@@ -72,8 +72,11 @@ def ocr_words(arr, scale=2):
     h, w = arr.shape[:2]
     if h < 2 or w < 2:
         return []
+    # Leptonica refuses very large images ("Overly large image"): a big scan is read at a smaller scale, at most
+    # 8000 px on a side and 40 Mpx in all; word boxes are divided by the scale actually used
+    scale = min(scale, 8000 / max(w, h), (40e6 / (w * h)) ** 0.5)
     pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, np.ascontiguousarray(arr).tobytes(), 0)
-    pix = pymupdf.Pixmap(pix, w * scale, h * scale, None)
+    pix = pymupdf.Pixmap(pix, max(1, round(w * scale)), max(1, round(h * scale)), None)
     with tempfile.TemporaryDirectory() as d:
         f = os.path.realpath(f"{d}/chart.png")     # Leptonica cannot open some symlinked paths (/tmp on macOS)
         pix.save(f)
@@ -510,6 +513,78 @@ def frame(arr, box, X, Y, open_right=False):
         t = y0 + s
     return [max(0, int(l) + 2), max(0, int(t)), min(w, int(r) + 1), min(h, int(b) - 1)]
 
+
+def split_at_y_axes(arr, xs, ys):
+    """An x-label row that runs under two side-by-side panels (a: 0.5 … 1.5, b: 2.0 … 3.5) can fit one line when
+    the steps happen to agree. It is two axes where a y axis's labels stand between two of its labels just above it
+    and no drawn spine runs unbroken across that gap (an inset's y axis sits over one continuous spine)."""
+    grey = (arr.min(2) < 200) & (arr.max(2).astype(int) - arr.min(2) < 40)
+    out = []
+    todo = list(xs)
+    while todo:
+        X = todo.pop()
+        labs = X["labels"]
+        cut = None
+        for Y in ys:
+            right = max(n["x1"] for n in Y["labels"])
+            bot = Y["labels"][-1]
+            sy = (bot["cy"] - Y["labels"][0]["cy"]) / max(1, len(Y["labels"]) - 1)
+            lh = bot["y1"] - bot["y0"]
+            xcy = float(np.median([n["cy"] for n in labs]))
+            if not 0 < xcy - bot["cy"] < 1.5 * sy + 3 * lh:
+                continue
+            k = next((i for i in range(1, len(labs)) if labs[i - 1]["cx"] < right < labs[i]["cx"]), None)
+            if k is None:
+                continue
+            a, b = int(labs[k - 1]["cx"]), int(labs[k]["cx"])
+            rows = grey[int(bot["cy"]):int(min(n["y0"] for n in labs)), a:b + 1]
+            if rows.size and not rows.all(1).any():
+                cut = k
+                break
+        if cut is not None:
+            parts = [fit_axis(labs[:cut], X["along"]), fit_axis(labs[cut:], X["along"])]
+            if all(parts):
+                todo += parts
+                continue
+        out.append(X)
+    return out
+
+def snap_to_ticks(arr, p):
+    """Tick labels are read by their ink, and a label's ink need not be centred on its tick ("0.5" set left of its
+    mark puts the fitted scale 4% out). Where the panel's spine has a tick mark under (x) or beside (y) every label,
+    one each, the axis is refitted on the tick marks."""
+    grey = (arr.min(2) < 200) & (arr.max(2).astype(int) - arr.min(2) < 40)
+    h, w = grey.shape
+    l, t, r, b = p["box"]
+    for key, horizontal in (("x", True), ("y", False)):
+        A = p.get(key)
+        if A is None or A.get("snapped") or len(A["labels"]) < 3:
+            continue
+        along = A["along"]
+        lh = float(np.median([n["y1"] - n["y0"] for n in A["labels"]]))
+        if horizontal:   # the spine's bottom row: the lowest row near the box bottom that a line covers
+            rows = [y for y in range(max(0, b - 3), min(h - 4, b + 8)) if grey[y, l:r].mean() > 0.9]
+            if not rows:
+                continue
+            ticks = _tick_marks(grey, rows[-1], l, r, True, max(lh, 6))
+        else:            # the spine's left column
+            cols = [x for x in range(max(4, l - 8), min(w, l + 3)) if grey[t:b, x].mean() > 0.9]
+            if not cols:
+                continue
+            ticks = _tick_marks(grey, cols[0], t, b, False, max(lh, 6))
+        pos = sorted(n[along] for n in A["labels"])
+        step = min(q - o for o, q in zip(pos, pos[1:]))
+        moved = []
+        for n in A["labels"]:
+            near = [tk for tk in ticks if abs(tk - n[along]) <= 0.3 * step]
+            if len(near) != 1:
+                break
+            moved.append(dict(n, **{along: near[0], "label_" + along: n[along]}))
+        if len(moved) < len(A["labels"]) or len({n[along] for n in moved}) < len(moved):
+            continue
+        fit = fit_axis(moved, along)
+        if fit and len(fit["labels"]) == len(moved):
+            A.update(fit, snapped=True)
 
 def panels(arr, xs, ys):
     """One panel per y axis: paired with the x axis below it whose first label sits just right of it (directly under
@@ -1082,6 +1157,7 @@ def analyse(arr, tol, want=()):
                 found.append(A)
             elif len(same) == 1 and len(A["labels"]) > len(found[same[0]]["labels"]):
                 found[same[0]] = A
+    xs = split_at_y_axes(arr, xs, ys)
     ps = panels(arr, xs, ys)
     ps += shared_panels(arr, ps, xs, float(np.median([wd["y1"] - wd["y0"] for wd in words if re.search(r"\d", wd["t"])
                                                        and wd["conf"] >= 40] or [10.0])))
@@ -1090,6 +1166,8 @@ def analyse(arr, tol, want=()):
             l, t, r, b = p["box"]
             lh = float(np.median([n["y1"] - n["y0"] for n in p["y"]["labels"]]))
             p["below"] = labels_under(arr, l, r, b, lh)
+    for p in ps:
+        snap_to_ticks(arr, p)
     rowh = float(np.median([p["box"][3] - p["box"][1] for p in ps])) / 2 if ps else 1
     ps.sort(key=lambda p: (round(p["box"][1] / rowh), p["box"][0]))
     out = {"colour_tolerance": tol,
@@ -1201,6 +1279,9 @@ def main():
         for fig in man["figures"]:
             if fig.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in fig.get("sources") or []):
                 continue
+            if not (fig.get("page") and fig.get("bbox")) and not any(
+                    s.lower().endswith((".png", ".jpg", ".jpeg")) for s in fig.get("sources") or []):
+                continue   # no image file: a figure that only groups subfigures, or one whose source is missing
             seen += 1
             try:
                 measured += run_figure(P, man, fig, doc, keep_empty=False)

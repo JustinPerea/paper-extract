@@ -21,7 +21,8 @@ from pathlib import Path
 import pymupdf
 from texmath import tex_to_text
 
-FUNCS = {"log", "exp", "max", "min", "Eval", "softmax", "argmax", "argmin", "sin", "cos"}
+FUNCS = {"log", "exp", "max", "min", "Eval", "softmax", "argmax", "argmin", "sin", "cos", "lim", "ln", "tan", "det",
+         "sup", "inf"}
 OPS = set("=+-/<>≤≥←→∈∉⊆⊂√Σ∏∑|·×…") - {"·", "…"}
 WARNINGS = []     # findings that do not fail the run; validate.py lists them under the verdict
 CANON = {"−": "-", "′": "'", "∑": "Σ", "∼": "~", "\u2009": " ", "\u00a0": " "}
@@ -35,7 +36,7 @@ def _canon(s):
 
 def atoms(text):
     """Atoms of a Unicode math string: base symbol + scripts, numbers, operators, function names, words."""
-    s = _canon(text)
+    s = _canon(unicodedata.normalize("NFC", text))   # "β" + combining bar and precomposed letters tokenise alike
     s = re.sub(r"\s*\(\d+\)\s*$", "", s.strip())              # equation number tag
     s = re.sub(r"(?m)(?:^|\s+)\(\d+[a-z]?\)[ \t]*$", "", s)      # per-row tags of a multi-number display
     s = re.sub(r"\$([^$]*)\$", r"\1", s)

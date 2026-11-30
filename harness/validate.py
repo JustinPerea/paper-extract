@@ -17,10 +17,10 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import json, pathlib, re, sys, unicodedata
+import functools, json, operator, pathlib, re, sys, unicodedata
 import pymupdf
 import meaning
-from pdftext import MATHFONT, footnote_marks
+from pdftext import MATHFONT, footnote_marks, text_dict
 from texmath import tex_to_text
 from collections import Counter, defaultdict
 
@@ -47,13 +47,14 @@ sidecars += " ".join(p.read_text() for p in (O / "figures").glob("*.json"))
 
 def plain(t):
     """Drop accents, including the spacing accents PDF text uses (Guti´errez → Gutierrez)."""
-    t = re.sub(r"[\u00b4\u00a8\u02c6\u02dc\u00af\u02d8\u02c7\u00b8\u02da]", "", t).replace("ı", "i")
+    t = re.sub(r"[\u00b4\u00a8\u02c6\u02dc\u00af\u02d8\u02c7\u00b8\u02da\u02d9]|(?<=[A-Za-z])\u0060(?=[A-Za-z])", "", t).replace("ı", "i")
     t = unicodedata.normalize("NFKD", t)
     return "".join(c for c in t if not unicodedata.combining(c))
 
 
 SUB, SUP = r"(\{[^{}]*\}|\w+)", r"(\{[^{}]*\}|\(\w+\)|\w+)"
-STACKED = re.compile(rf"\b(\w)(?:_{SUB}\^{SUP}|\^{SUP}_{SUB})")
+# a base can follow a one-letter script with no space: D_eH_{low}^{t_D}
+STACKED = re.compile(rf"(?:\b|(?<=[_^]\w))(\w)(?:_{SUB}\^{SUP}|\^{SUP}_{SUB})")
 
 
 def stack_parts(m):
@@ -62,7 +63,7 @@ def stack_parts(m):
     return m.group(1), sub.strip("{}"), sup.strip("{}")
 
 
-def strip_md(t):
+def strip_md(t, stack_sep=" ", stack_lead=""):
     """Make Markdown/Unicode math tokenize the way the PDF text layer renders it."""
     t = UNKNOWN_WORD.sub(" ", plain(t))
     t = re.sub(r"(\S)\[\^(\d+)\](?!:)", r"\1", t)               # footnote marks are dropped on both sides
@@ -73,8 +74,11 @@ def strip_md(t):
     t = re.sub(r"\b10\.\d{4,9}/\S+|https?://\S+", lambda m: m.group(0).replace("_", " "), t)  # DOIs/URLs: _ is not a subscript
     t = re.sub(r"Σ(?=(?:_(?:\{[^{}]*\}|\w+))?\^)", "P", t)     # an upper limit prints glued to the sum: Σ_{m=1}^{h_n} → "Phn m 1"
     t = re.sub(r"Σ", " P ", t)                                  # cmex summation glyph extracts as "P"
+    # a script inside a braced script prints with it: σ_i^{C_{sw}} → σ_i^{Csw}, so the stacked rule below sees it
+    while (t2 := re.sub(r"(\{[^{}]*?)[_^]\{([^{}]*)\}", r"\1\2", t)) != t:
+        t = t2
     # stacked scripts print superscript first: t_v^{err} → "terr v", y_v^{(b)} → "y(b) v"
-    t = STACKED.sub(lambda m: "{0}{2} {1}".format(*(re.sub(r"[_^{}]", "", x) for x in stack_parts(m))), t)
+    t = STACKED.sub(lambda m: "{0}{4}{2}{3}{1}".format(*(re.sub(r"[_^{}]", "", x) for x in stack_parts(m)), stack_sep, stack_lead), t)
     while (t2 := re.sub(r"(\w)[_^]\{([^{}]*)\}", r"\1\2", t)) != t:  # braced scripts, inner first: ℝ^{w_{span}} → ℝwspan
         t = t2
     t = re.sub(r"\b([A-Za-z])_([A-Za-z]\w*)", r"\1\2", t)       # single-letter base: k_semantic → ksemantic
@@ -170,17 +174,64 @@ def join_split_words(page_blocks):
     return joins
 
 
-page_blocks = [[["".join(s["text"] for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ()))
-                 for li, l in enumerate(b["lines"])]
-                for bi, b in enumerate(page.get_text("dict")["blocks"]) if b["type"] == 0]
+def running_heads(doc):
+    """Lines in the top or bottom page margin whose text (digits ignored) recurs on several pages: the class's
+    running heads and feet ("Field notes, page 5 of 19", "Harbor survey, draft B"). A margin line on
+    page 1 next to a line that shares three words with one of them is the first-page banner of the same class."""
+    cand = {}
+    for pno, page in enumerate(doc):
+        H = page.rect.height
+        for bi, b in enumerate(text_dict(page)["blocks"]):
+            for li, l in enumerate(b.get("lines", [])):
+                y0, y1 = l["bbox"][1], l["bbox"][3]
+                if y1 < 0.1 * H or y0 > 0.9 * H:
+                    t = " ".join("".join(s["text"] for s in l["spans"]).split())
+                    if re.search(r"[A-Za-z]{2}", t):
+                        cand[(pno, bi, li)] = (t, y0)
+    key = lambda t: re.sub(r"\d+", "#", t.lower())
+    pages_of = defaultdict(set)
+    for (pno, _, _), (t, _) in cand.items():
+        pages_of[key(t)].add(pno)
+    need = max(3, len(doc) // 4)
+    heads = {k for k, v in cand.items() if len(pages_of[key(v[0])]) >= need}
+    grams = {tuple(g) for k in heads for w in [norm(cand[k][0])] for g in zip(w, w[1:], w[2:])}
+    banner = [k for k, (t, y) in cand.items() if k[0] == 0 and k not in heads
+              and any(g in grams for w in [norm(t)] for g in zip(w, w[1:], w[2:]))]
+    for k in banner:
+        y = cand[k][1]
+        heads |= {k2 for k2, (t2, y2) in cand.items() if k2[0] == 0 and abs(y2 - y) < 15}
+    return {k: cand[k][0] for k in heads}
+
+
+RUNNING = running_heads(_doc) if man.get("route") != "pdf" else {}
+running_words = sum(len(re.findall(r"[a-z0-9]+", plain(t).lower())) for t in RUNNING.values())
+def join_spans(spans):
+    """A line's spans, with a space where the gap between two spans is a word space the PDF stores no
+    character for (math italic next to text: "units i and" would otherwise read "iand")."""
+    out, prev = "", None
+    for s in spans:
+        if prev is not None and out and not out[-1].isspace() and not s["text"][:1].isspace() \
+                and s["bbox"][0] - prev["bbox"][2] > 0.15 * max(s["size"], prev["size"]):
+            out += " "
+        out += s["text"]; prev = s
+    return out
+
+
+page_blocks = [[[join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ())])
+                 for li, l in enumerate(b["lines"]) if (pno, bi, li) not in RUNNING]
+                for bi, b in enumerate(text_dict(page)["blocks"]) if b["type"] == 0]
                for pno, page in enumerate(_doc)]
 split_joins = join_split_words(page_blocks)
 
 
 def _url_join(m):
     """A URL broken across lines, unless the next line is something else (the next footnote's URL)."""
-    joined = m.group(1) + m.group(2)
-    return joined if all(w in vocab for w in re.findall(r"[a-z0-9]+", plain(joined).lower())) else m.group(0)
+    if re.match(r"https?:", m.group(2)):
+        return m.group(0)
+    # the word the join creates must be one of the output's words (the rest of the URL may break again later)
+    a = re.search(r"[a-z0-9]+$", plain(m.group(1)).lower())
+    b = re.match(r"[a-z0-9]+", plain(m.group(2)).lower())
+    return m.group(1) + m.group(2) if not (a and b) or (a.group(0) + b.group(0)) in vocab else m.group(0)
 
 
 # PDF route: running headers/footers the layout model found, and table header rows printed again on a continuation
@@ -189,6 +240,8 @@ FURNITURE = {"repeated table header": "table header row repeated on a continuati
 FURNITURE_DEFAULT = "page header/footer (layout model; listed in the report)"
 furniture_seen = []
 pages, excluded = [], Counter()
+if running_words:
+    excluded["running head/foot repeated in the page margin (listed in the report)"] = running_words
 for pno, blocks in enumerate(page_blocks, 1):
     t = "".join("\n".join(lines) + "\n" for lines in blocks)
     for fu in (x for x in man.get("furniture", []) if x["page"] == pno):
@@ -201,7 +254,9 @@ for pno, blocks in enumerate(page_blocks, 1):
             t = t[:hit.start()] + " " + t[hit.end():]
         furniture_seen.append((pno, fu["kind"], fu["text"], bool(hit)))
     t = re.sub(r"(?m)^\s*\d{1,3}\s*$", "", t)            # page numbers
-    t = re.sub(r"(https?://\S+)\n(\S+)", _url_join, t)
+    # URLs and DOIs broken over several lines, including right after "https:" (each pass joins one more line)
+    while (t2 := re.sub(r"(https?:(?://)?\S*|\b10\.\d{4,9}/\S*)\n(\S+)", _url_join, t)) != t:
+        t = t2
     for m in UNKNOWN_WORD.finditer(t):
         excluded[UNKNOWN_RULE] += len(norm(m.group(0)))
     t = UNKNOWN_WORD.sub(" ", t)
@@ -284,25 +339,46 @@ for m in STACKED.finditer(plain(md)):
     stacked.append((Counter(norm(f"{b}{sup} {sub}")), Counter(norm(f"{b}{sub}{sup}"))))
 
 
-MATHCH = re.compile("[_^{}∈ℝℕℤΣ∑∏√×·∀∃≤≥≠→←↦∞∂∇⊤⊥\u0370-\u03ff\U0001d400-\U0001d7ff]")
+MATHCH = re.compile("[_^{}/=≈∝∼∈ℝℕℤΣ∑∏∫√×·∀∃≤≥≠→←↦∞∂∇⊤⊥\u0302\u0303\u0304\u0305\u0307\u20d7\u0370-\u03ff\U0001d400-\U0001d7ff]")
+
+
+def math_groups(a, b):
+    """The inline math spans in the paper.md lines holding tokens [a, b): runs of words that hold a math character,
+    with the one- and two-letter words between them."""
+    for line in md_lines[ml[a]: ml[b - 1] + 1] if b > a else []:
+        group, has = [], False
+        for ch in line.split() + [None]:
+            if ch is not None and (MATHCH.search(unicodedata.normalize("NFD", ch)) or len(ch.strip(".,;:()")) <= 2):
+                group.append(ch); has = has or bool(MATHCH.search(unicodedata.normalize("NFD", ch)))
+                continue
+            if has:
+                yield " ".join(group)
+            group, has = [], False
 
 
 def math_variants(a, b):
     """Other tokenizations of the inline math in the paper.md lines holding tokens [a, b): the PDF may print
     a script joined (rdmodel), split (w q i) or with no spaces (qiki). Only math spans are added."""
-    if b <= a:
-        return Counter()
     bag = Counter()
-    for line in md_lines[ml[a]: ml[b - 1] + 1]:
-        group, has = [], False
-        for ch in line.split() + [None]:
-            if ch is not None and (MATHCH.search(ch) or len(ch.strip(".,;:()")) <= 2):
-                group.append(ch); has = has or bool(MATHCH.search(ch))
-                continue
-            if has:
-                bag += both(" ".join(group))
-            group, has = [], False
+    for g in math_groups(a, b):
+        bag += both(g)
     return bag
+
+
+def math_glued(a, b):
+    """The inline math spans in the paper.md lines holding tokens [a, b), each as one run of letters and digits.
+    The PDF splits and glues scripts by their print position (B^x H_t → "B xHt", Q_{Aj} → "QA j"), so a PDF word
+    found inside one of these runs is that math, printed with other breaks."""
+    # an operator glyph also prints glued to what follows it: √(2 n_s E/m) → "p2 nsE m"
+    return [["".join(norm(strip_md(g))), "".join(norm(re.sub(r"[_^{}]", "", cmex_uni(g))))]
+            + ["".join(norm(strip_md(g.replace(sym, gl)))) for sym, gls in CMEX_UNI.items() if sym in g for gl in gls.split()]
+            for g in math_groups(a, b)]
+
+
+CAPTION_LINE = re.compile(r"\*\*(?:Figure|Table) [^*\n]*?\.\*\*")
+
+
+win_glued = {}               # (i, j) -> math_glued() of the run's in-place window
 
 
 def local_window(i, j):
@@ -313,9 +389,28 @@ def local_window(i, j):
     rights = gram_pos.get(tuple(pw[j:j + N]), [])
     cap = 6 * (j - i) + 600
     best = min(((r - l, l, r) for l in lefts for r in rights if 0 <= r - l <= cap), default=None)
+    # in dense math the words next to a run are matched by 8-grams that reach past them, so the 8-gram just
+    # before or after the run may not occur in paper.md: take the nearest one within 8 words instead
+    if not best and i >= 2 * N and j + 2 * N <= len(pw):
+        lefts = next((ls for d in range(N + 1) if (ls := [s + N for s in gram_pos.get(tuple(pw[i - N - d:i - d]), [])])), [])
+        rights = next((rs for d in range(N + 1) if (rs := gram_pos.get(tuple(pw[j + d:j + d + N]), []))), [])
+        best = min(((r - l, l, r) for l in lefts for r in rights if 0 <= r - l <= cap), default=None)
     if not best:
         return None
-    win = free_bag(best[1], best[2], i, j) | math_variants(best[1], best[2])
+    # the math is read from the window's lines, widened by one word: a glyph that norm() drops (√, ∫) leaves an
+    # empty window
+    lo, hi = max(0, best[1] - 1), min(len(mw), best[2] + 1)
+    win = free_bag(best[1], best[2], i, j) | math_variants(lo, hi)
+    win_glued[(i, j)] = math_glued(lo, hi)
+    # a heading the PDF prints after a float's caption sits before the float in paper.md (and the reverse): when a
+    # bracketing 8-gram lies in a caption line, the words just outside that caption belong to the window too
+    k = (j - i) + 20
+    if best[1] > 0 and CAPTION_LINE.match(md_lines[ml[best[1] - 1]]):
+        s = ml.index(ml[best[1] - 1])
+        win |= free_bag(s - k, s, i, j)
+    if best[2] < len(mw) and CAPTION_LINE.match(md_lines[ml[best[2]]]):
+        e = len(ml) - ml[::-1].index(ml[best[2]])
+        win |= free_bag(e, e + k, i, j)
     for sup_first, sub_first in stacked:
         if not (sup_first - win):
             win |= win + sub_first
@@ -351,19 +446,82 @@ def section(start, stops):
     return "\n".join(lines[a:b])
 
 
+# Big operators and wide accents come from the cmex font, whose glyphs extract as letters: the text and display
+# sizes of ∑ are "P" and "X", of ∫ "R" and "Z", of √ "p" to "t"; \widehat prints "b"-"d", \widetilde "e"-"g".
+# newtx's txex prints ∑ as "Õ"/"Í" and ∏ as "Ö" (plain() makes them O and I).
+CMEX_UNI = {"∑": "P X O I", "Σ": "P X O I", "∫": "R Z", "∏": "Q Y O", "Π": "Q Y O", "√": "p q r s", "∮": "H I",
+            "⋃": "S", "⋂": "T", "⨁": "L M", "⨂": "N O", "⨀": "J K", "∐": "a"}
+CMEX_TEX = {"sum": "P X O I", "int": "R Z", "iint": "R R Z Z", "iiint": "R R R Z Z Z", "prod": "Q Y O", "sqrt": "p q r s",
+            "oint": "H I", "bigcup": "S", "bigcap": "T", "bigoplus": "L M", "bigotimes": "N O", "bigodot": "J K",
+            "coprod": "a", "widehat": "b c d", "widetilde": "e f g"}
+
+
+def cmex_uni(t, sep="", lead="", glue=False, size=0):
+    t = unicodedata.normalize("NFD", t)
+    for acc, glyph in (("\u0302", "bcd"[size]), ("\u0303", "efg"[size])):     # Ĉ_s → "bCs", ỹ_t → "eyt"; wider: "c", "d"
+        t = re.sub(r"(\w)" + acc + r"((?:_|\^)(?:\{[^{}]*\}|\w))?",
+                   lambda m: lead + glyph + sep + m.group(1) + re.sub(r"[_^{}]", "", m.group(2) or ""), t)
+    # an upper limit prints glued to the operator glyph: Σ_{t'=0}^t → "It t'=0" (txex), "Pt" (cmex)
+    # (or before it: Σ_{s=1}^S → "SX s=1")
+    t = t if not glue else re.sub(r"([∑Σ∫∏Π])(_(?:\{[^{}]*\}|\w))?\^(\{[^{}]*\}|\w)", lambda m: " " + " ".join(
+        g + m.group(3).strip("{}") + " " + m.group(3).strip("{}") + g for g in CMEX_UNI[m.group(1)].split())
+        + " " + (m.group(2) or "")[1:].strip("{}") + " ", t)
+    return "".join(f" {CMEX_UNI[c]} " if c in CMEX_UNI else c for c in t)
+
+
+GREEK_SYMBOL = str.maketrans("αβγδεζηθικλμνξπρστυφχψωϕϵ", "abgdezhqiklmnxprstufcywfe")   # Symbol-font encoding: τ prints "t"
+
+
 def both(t):
     """Scripts may extract joined (rv) or split (r v), and math prints no spaces (λ_u u_v → λuuv)."""
-    return (Counter(norm(strip_md(t))) | Counter(norm(t)) | Counter(norm(re.sub(r"[ \t·]+", "", strip_md(t))))
-            | Counter(norm(re.sub(r"[_^{}]", "", t))))                # QK^T → QKT, as the PDF prints it
+    flat = re.sub(r"[ \t·]+", "", strip_md(t))
+    return (Counter(norm(strip_md(t))) | Counter(norm(t)) | Counter(norm(flat))
+            | Counter(norm(re.sub(r"[_^{}]", "", t)))                # QK^T → QKT, as the PDF prints it
+            | Counter(norm(strip_md(cmex_uni(t)))) | Counter(norm(re.sub(r"[_^{}\s]", "", cmex_uni(t))))
+            | Counter(norm(strip_md(cmex_uni(t, " "))))
+            | Counter(norm(strip_md(cmex_uni(t, "", " "))))      # the accent starts a new word: P_sĈ_s → "Ps bCs"
+            | Counter(norm(strip_md(cmex_uni(t, " ", " ", size=1)))) | Counter(norm(strip_md(cmex_uni(t, " ", " ", size=2))))
+            | Counter(norm(strip_md(cmex_uni(t, glue=True))))
+            # a prime prints above the subscript and splits the base from it: a_i′y_1 → "a iy1"
+            | Counter(norm(re.sub(r"[_^{}]", "", re.sub(r"(\w)_(\{[^{}]*\}|\w)[′']", r"\1 \2", t))))
+            # no spaces except where a stacked script splits off its subscript: A ≈ 17 n_{pier} d_{post}^2 → "17npierd2 post"
+            # ... or a tall superscript splits off from its base too: B_nH_n^{Q_n} → "BnH Qn n"; read with TeX's
+            # one-character scripts too (s_L^ss_E is s_L^s s_E → "ss LsE")
+            | functools.reduce(operator.or_, (Counter(norm(re.sub(r"[ \t·]+", "", strip_md(x, stack_sep="\x01", stack_lead=lead)).replace("\x01", " ")))
+                   for x in (t, re.sub(r"([_^])([^\W_])", r"\1{\2}", t)) for lead in ("", "\x01")))
+            # the cmex \Big brackets extract as letters, the closing one glued to its exponent: [x]^{1/2} → "h x i1 2"
+            | Counter(norm(strip_md(t.replace("[", " h ").replace("]", " i"))))
+            # a coefficient sets apart from the letters it multiplies: (6 N B) → "6 NB"
+            | Counter(norm(re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)(?=[A-Za-z])", r"\1 ", flat)))
+            # an operator name sets apart from its argument: logC̄ → "log C"
+            | Counter(norm(strip_md(opsplit := re.sub(r"(?<![A-Za-z])(log|exp|ln|lim|max|min|sup|inf|det|sin|cos|tan)(?=[^\W\d_])", r"\1 ", t))))
+            | Counter(norm(re.sub(r"[_^{}]", "", opsplit)))         # logA_KK_j → "log AKKj"
+            # a subscript digit inside a formula prints lower and splits it: n_{H₂O} → "nH O"
+            | Counter(norm(strip_md(re.sub("[\u2080-\u2089]+", " ", t))))
+            | Counter(norm(strip_md(t.translate(GREEK_SYMBOL)))) | Counter(norm(re.sub(r"[ \t·]+", "", strip_md(t.translate(GREEK_SYMBOL))))))
 
 
 def tex_tokens(tex):
     tex = re.sub(r"\\multi(?:column|row)\{[^}]*\}\{[^}]*\}", " ", tex)  # span and alignment arguments
+    cm = re.sub(r"\\(" + "|".join(sorted(CMEX_TEX, key=len, reverse=True)) + r")(?![A-Za-z])",
+                lambda m: " " + CMEX_TEX[m.group(1)] + " ", tex)
     tex = re.sub(r"\\sum\b", " P ", tex)
-    tex = re.sub(r"\\ell\b", "l", tex)                       # ℓ, which NFKC maps to l
-    tex = re.sub(r"\\(?:[a-zA-Z]+)", " ", tex).replace("{", "").replace("}", "")
+    cm = re.sub(r"\\(?:left|[bB]igg?l?)\s*\[", " h ", re.sub(r"\\(?:right|[bB]igg?r?)\s*\]", " i", cm))   # \Big brackets: "h", "i"
+
+    def common(x):
+        x = re.sub(r"\\ell\b", "l", x)                       # ℓ, which NFKC maps to l
+        x = re.sub(r"\\(log|exp|ln|lim|max|min|sup|inf|det|sin|cos|tan)\b", r" \1 ", x)   # operator names print as words
+        x = re.sub(r"\{\s*\\(?:rm|it|bf|sf|tt|cal)\b\s*", "{", x)   # z_{\rm max} prints "zmax", not "z max"
+        x = re.sub(r"\\(?:[a-zA-Z]+|[,;:!])", " ", x)
+        return x.replace("{", "").replace("}", "")
+    # scripts kept, so a stacked script prints superscript first: D_eH_{\rm low}^{t_D} → "DeHtD low"
+    st = re.sub(r"\\(?:[a-zA-Z]+|[,;:!])", " ", re.sub(r"\{\s*\\(?:rm|it|bf|sf|tt|cal|mathrm)\b\s*", "{", tex))
+    while (st2 := re.sub(r"\{\{([^{}]*)\}\}", r"{\1}", st)) != st:
+        st = st2
+    tex, cm = common(tex), common(cm)
     joined = re.sub(r"(\w)[_^](\w+)", r"\1\2", tex)
-    return Counter(norm(joined)) | Counter(norm(tex)) | Counter(norm(re.sub(r"\s+", "", joined)))
+    return (Counter(norm(joined)) | Counter(norm(strip_md(st))) | Counter(norm(tex)) | Counter(norm(re.sub(r"\s+", "", joined)))
+            | Counter(norm(cm)) | Counter(norm(re.sub(r"\s+", "", re.sub(r"(\w)[_^](\w+)", r"\1\2", cm)))))
 
 
 objects = defaultdict(list)   # page -> [(kind, name, source bag, output bag)]
@@ -383,12 +541,20 @@ def float_page(obj, bag):
     return max(range(1, len(pages) + 1), key=lambda k: sum((Counter(norm(pages[k - 1])) & bag).values()))
 
 
+def split_alnum(t):
+    """Letters and digits written as one word (v0, a2) split apart: a figure's own file, its transcription and the
+    paper's text layer can each glue or split a letter and its raised or lowered digit differently."""
+    return re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", t)
+
+
 for f in man["figures"]:
     src = Counter()
     drawn = [f"{f['id']}.pdf"] if f.get("drawn_in_tex") and f.get("id") and not f.get("sources") else []
     for s in (f.get("sources") or ([f["source_file"]] if f.get("source_file") else [])) + drawn:
         cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
-        src += Counter(norm(" ".join(b["text"] for b in json.loads(cj.read_text())["text_blocks"]))) if cj.exists() else Counter()
+        if cj.exists():
+            ct = " ".join(b["text"] for b in json.loads(cj.read_text())["text_blocks"])
+            src += Counter(norm(ct)) | Counter(norm(split_alnum(ct)))
     if f.get("pgfplots"):
         pj = json.dumps(f["pgfplots"], ensure_ascii=False)
         src += tex_tokens(pj) | Counter(norm(pj))
@@ -399,7 +565,10 @@ for f in man["figures"]:
     out = section(f"**{title}.**", ["## ", "**Figure ", "**Table "])
     fj = O / "figures" / f"{f.get('id', 'fig' + str(f['number']))}.json"
     out += fj.read_text() if fj.exists() else ""
-    objects[float_page(f, src)].append(("figure", title, src, Counter(norm(strip_md(out)))))
+    out_bag = Counter(norm(strip_md(out))) | Counter(norm(split_alnum(strip_md(out))))
+    if out_bag["figure"]:          # revtex and others print the label as "FIG. 1"
+        src["fig"] += 1; out_bag["fig"] += 1
+    objects[float_page(f, src)].append(("figure", title, src, out_bag))
 for t in man["tables"]:
     tid = t.get("id") or f"table{int(t['number']):02d}"
     csvf = O / "tables" / f"{tid}.csv"
@@ -416,6 +585,8 @@ if man.get("route") == "pdf":
 else:
     tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text()
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
+    if man["title_block"].get("keywords"):      # the class prints the label ("Key words.")
+        front_bag += Counter(norm("key words keywords"))
 objects[1].append(("front matter", "title block", front_bag, Counter(norm(strip_md(header)))))
 # PDF route: the reference list is an object too (an OCR layer can store a list's labels as one column block)
 ref_part = O / "parts/references.md"
@@ -464,7 +635,7 @@ for e in man["equations"]:
 # Body paragraphs: blocks of 2+ lines, mostly in the body font size, at least 30% of the page wide. A run found there
 # with its neighbouring words is prose the PDF prints in a paragraph: a figure or table cannot account for it.
 _sizes = Counter()
-_dict_pages = [page.get_text("dict")["blocks"] for page in _doc]
+_dict_pages = [text_dict(page)["blocks"] for page in _doc]
 for _bl in _dict_pages:
     for b in _bl:
         if b["type"] == 0:
@@ -482,7 +653,7 @@ for pno, _bl in enumerate(_dict_pages, 1):
         spans = [s for l in b["lines"] for s in l["spans"]]
         n_all = sum(len(s["text"].strip()) for s in spans)
         if n_all and sum(len(s["text"].strip()) for s in spans if abs(s["size"] - BODY_SIZE) <= 0.3) >= 0.8 * n_all:
-            chunks.append(" ".join(norm("\n".join("".join(s["text"] for s in l["spans"]) for l in b["lines"]), vocab)))
+            chunks.append(" ".join(norm("\n".join(join_spans(l["spans"]) for l in b["lines"]), vocab)))
     prose_text[pno] = " " + " | ".join(chunks) + " "
 
 
@@ -492,9 +663,18 @@ def in_prose(i, j):
     t = prose_text.get(pg[i], "")
     return f" {' '.join(pw[max(0, i - 3):j])} " in t or f" {' '.join(pw[i:j + 3])} " in t
 
+# A footnote shorter than an 8-gram (a bare URL) cannot match exactly, and it sits at the end of paper.md, far from
+# its PDF neighbours: a run that is exactly one such footnote's words is that footnote, moved by the break.
+short_notes = Counter(tuple(t) for l in md_lines if re.match(r"\[\^[^\]]+\]:", l)
+                      for t in [norm(strip_md(l))] if 0 < len(t) < N)
 unaccounted = []
 for i, j in runs:
     need = Counter(pw[i:j])
+    if short_notes[tuple(pw[i:j])] > 0:
+        short_notes[tuple(pw[i:j])] -= 1
+        for k in range(i, j):
+            status[k] = "break"
+        continue
     win = local_window(i, j)
     if win is not None and not (need - win):
         for k in range(i, j):
@@ -507,7 +687,7 @@ for i, j in runs:
         continue
     left = Counter(need)
     credit = Counter()
-    prose_run = j - i >= 2 and in_prose(i, j)
+    prose_run = in_prose(i, j)
     # a copy of a repeated passage whose other copy matched: the reference list's bag would count the surviving copy's
     # words a second time (figures legitimately print a sentence or the title again, so they keep their credit)
     repeat_run = any(k in repeat_tok for k in range(i, j))
@@ -538,6 +718,24 @@ for i, j in runs:
             take = left & bag
             credit[kind] += sum(take.values())
             left -= take
+    # a math word glued or split differently from the window's inline math; each occurrence credits once, and the
+    # run's words already credited use up their own occurrence first (ipvi credited leaves no "pv" inside it)
+    glued = [list(g) for g in win_glued.get((i, j), [])]
+    for w, c in (need - left).items():
+        for _ in range(c if len(w) >= 2 else 0):
+            k = next((n for n, g in enumerate(glued) if any(w in v for v in g)), None)
+            if k is None:
+                break
+            glued[k] = [v.replace(w, " ", 1) for v in glued[k]]
+    for w in list(left):
+        while left[w] > 0 and len(w) >= 2 and not w.isdigit():
+            k = next((n for n, g in enumerate(glued) if any(w in v for v in g)), None)
+            if k is None:
+                break
+            glued[k] = [v.replace(w, " ", 1) for v in glued[k]]
+            credit["reordered"] += 1
+            left[w] -= 1
+    left = +left
     # assign statuses token by token, in the order the credits were earned
     pool = [k for k, n in credit.items() for _ in range(n)]
     rest = Counter(left)
@@ -608,6 +806,11 @@ if furniture_seen:
     report += ["", f"Page headers/footers and repeated table headers excluded ({len(furniture_seen)}; text as printed, "
                    f"NOT FOUND = not excluded):", ""]
     report += [f"- p{p} ({k}): `{t[:120]}`" + ("" if ok else " NOT FOUND") for p, k, t, ok in furniture_seen]
+if RUNNING:
+    report += ["", f"Running heads/feet excluded ({len(RUNNING)} lines; margin text repeated on several pages):", ""]
+    report += [f"- p{p + 1}: `{t[:120]}`" for (p, _, _), t in sorted(RUNNING.items())][:12]
+    if len(RUNNING) > 12:
+        report.append(f"- … {len(RUNNING) - 12} more")
 report += ["", f"Unaccounted runs ({len(unaccounted)}):", ""]
 for p, run, left, before, after, diag in unaccounted:
     report.append(f"- p{p}: …{before} **`{run[:300]}`** {after}… — missing: {left} ({diag})")
@@ -629,11 +832,14 @@ for n in miss:
     ctx = re.search(r".{0,50}(?<![\d.])" + re.escape(n) + r"(?![\d.]).{0,50}", pdf_n.replace("\n", " "))
     report.append(f"  - `{n}` — context: `{ctx.group(0).strip() if ctx else '?'}`")
 report += ["", "## 3. Structure", ""]
+eq_code = "\n".join(re.findall(r"```text\n(.*?)```", md, re.S))
+eq_numbers = {n for e in man["equations"] for n in (e.get("numbers") or ([e["number"]] if e["number"] else []))}
 checks = {
-    "figures": (len(re.findall(r"^\*\*Figure (?:S?\d+|\(unnumbered\))\.\*\*", md, re.M)), len(man["figures"])),
-    "tables": (len(re.findall(r"^\*\*Table (?:S?\d+(?:, part \w+)?|\(unnumbered\))\.\*\*", md, re.M)), len(man["tables"])),
-    "numbered equations": (len(set(re.findall(r"\((\d+)\)\s*$", "\n".join(re.findall(r"```text\n(.*?)```", md, re.S)), re.M))),
-                           len({n for e in man["equations"] for n in (e.get("numbers") or ([e["number"]] if e["number"] else []))})),
+    # numbers as printed: 3, S2, 2a, B.1, A1, 1.4, IV, or a \tag name
+    "figures": (len(re.findall(r"^\*\*Figure (?:[\w.]+?|\(unnumbered\))\.\*\*", md, re.M)), len(man["figures"])),
+    "tables": (len(re.findall(r"^\*\*Table (?:[\w.]+?(?:, part \w+)?|\(unnumbered\))\.\*\*", md, re.M)), len(man["tables"])),
+    "numbered equations": (sum(1 for n in eq_numbers if re.search(r" \(" + re.escape(n) + r"\)\s*$", eq_code, re.M)),
+                           len(eq_numbers)),
     "unnumbered equations": (len(set(re.findall(r"(?m)^\*\*Unnumbered equation \((eq\d+)\)", md))
                                  & {e["id"] for e in man["equations"] if not e["number"]}),
                              sum(1 for e in man["equations"] if not e["number"])),
@@ -645,6 +851,10 @@ for k, (got, want) in checks.items():
     report.append(f"- {k}: {got}/{want} {'OK' if ok else 'MISMATCH'}")
     if not ok:
         failures.append(k)
+if man.get("citations") and not man["bibliography"]:
+    # 0 = 0 above: a bibliography format the parser does not know yields no entries at all
+    report.append(f"- bibliography: the text cites {len(man['citations'])} keys but no reference entry was parsed: FAIL")
+    failures.append("no reference entries parsed")
 # code blocks blanked line for line, so match positions keep paper.md's line numbers
 body_no_code = re.sub(r"```.*?```", lambda m: "\n" * m.group().count("\n"), md, flags=re.S)
 leftovers = {"placeholders": re.findall(r"ZZ[A-Z]+\d*ZZ", md), "latex commands": re.findall(r"\\[A-Za-z]{2,}", body_no_code),
@@ -687,7 +897,7 @@ if slim_f.exists() and idx_f.exists():
     lines = md.split("\n")
     bad = [s["title"] for s in idx["sections"] if not lines[s["line_start"] - 1].lstrip("#").strip() == s["title"]]
     bad += [f"{o['kind']} {o['number'] or o.get('id')}" for o in idx["objects"]
-            if not re.match(r"\*\*(Figure|Table|Eq\.) \(?" + o["number"] + r"\b" if o["number"]
+            if not re.match(r"\s*\*\*(Figure|Table|Eq\.) \(?" + re.escape(o["number"]) + r"(?!\w|\.\w)" if o["number"]
                             else r"\*\*Unnumbered equation \(" + str(o.get("id")) + r"\)", lines[o["line_start"] - 1])]
     bad += [f"byte range of {s['title']}" for s in idx["sections"]
             if md.encode()[s["byte_start"]:s["byte_end"]].decode(errors="replace").split("\n")[0].lstrip("#").strip() != s["title"]]

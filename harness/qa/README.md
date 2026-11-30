@@ -54,3 +54,12 @@ answer scores 50/50, and all-"NOT FOUND" scores 0/50.
 |---|---:|---:|---:|---|
 | 2611.34624 | 50/50 | 50/50 | 49/50 | The baseline guessed 6 of its 8 figure questions (low/medium confidence) and got one wrong. Full and slim were high confidence on every answer. |
 | 2611.34624, `--set hard` | 40/40 | 39/40 | 25/40 | Questions aimed at charts, diagrams, tables and equations. Baseline: charts 3/8, diagrams 1/8, tables 3/6. Slim's miss (h25) left out a bold "Total" that its part file shows. |
+| 1602.03837 (PDF only) | 49/50 → 50/50 | 50/50 | 45/50 | Full missed the radical extent in ηc (fixed, rerun). Baseline: 5 chart questions not found. |
+| 2001.08361 | 50/50 | 50/50 | 50/50 | Vector charts keep their labels in the text layer. |
+| 2611.31334 | 49/50 → 50/50 | 49/50 → 50/50 | 48/50 | Both missed the arXiv version (header fixed, rerun). Baseline: 2 diagram questions not found. |
+| 2611.33634 (PDF only) | 50/50 | 50/50 | 47/50 | Baseline: 1 chart and 2 diagram questions not found. |
+| 2611.34234 | 49/50 | 50/50 | 50/50 | Full's miss (q20) was a reader slip; the table row is correct. |
+| 2611.34722 | 49/50 → 50/50 | 50/50 | 48/50 | Full followed an agent note that had a sign wrong (fixed, rerun). Baseline: 2 chart values wrong. |
+| 2611.34867 | 50/50 | 50/50 | 49/50 | Baseline: 1 diagram question not found. |
+
+An arrow marks a condition rerun after a fix; the rerun answers and results are in `<paper>/qa/rerun/`.

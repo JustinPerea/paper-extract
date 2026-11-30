@@ -41,7 +41,7 @@ STRUTS = re.compile(r"\\rule(\[[^\]]*\])?\{[^}]*\}\{[^}]*\}|\\strut\b|\\[vh]spac
 def parse_cell(c):
     c = STRUTS.sub("", c).strip()
     span, rows = 1, 1
-    m = re.match(r"\\multicolumn\{(\d+)\}\{[^}]*\}\{", c)
+    m = re.match(r"\\multicolumn\s*\{(\d+)\}\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{", c)   # column spec may nest: {p{2cm}}
     if m:
         span = int(m.group(1))
         c, _ = find_group(c, m.end() - 1)
@@ -58,9 +58,13 @@ NESTED = re.compile(r"\\begin\{tabular\}(?:\[[^\]]*\])?\{[^{}]*(?:\{[^{}]*\}[^{}
 
 def parse_tabular(body):
     body = re.sub(r"\\(small|centering|scriptsize|footnotesize)\b", "", body)
+    body = re.sub(r"\\tabularnewline\b", r"\\\\", body)
     # a tabular inside a cell (\tabincell-style stacked text) becomes one cell with its lines joined
     body = NESTED.sub(lambda m: " ".join(x.strip() for x in split_top(m.group(1), "\\\\") if x.strip()), body)
     raw_rows = split_top(body, "\\\\")
+    # what follows a row break \\ may be its star and spacing argument (\\[0.5ex], \\*[-2mm]): not cell text
+    raw_rows = raw_rows[:1] + [re.sub(r"^\*?\s*\[\s*-?[\d.]+\s*(?:ex|em|pt|mm|cm|in|bp|pc|sp|mu|\\[A-Za-z]+)\s*\]|^\*", "", r)
+                               for r in raw_rows[1:]]
     rows, rule_after = [], []
     for r in raw_rows:
         if RULES.search(r):
@@ -85,9 +89,10 @@ def parse_tabular(body):
                 pending[j][1] -= 1
             elif c["rows"] > 1:
                 pending[j] = [c["text"], c["rows"] - 1]
-    # rows made only of filled-down \multirow copies and blanks repeat the row above: drop them
-    keep = [k for k, r in enumerate(rows) if k == 0 or not all(c.get("filled") or (c["text"] or "") == "" for c in r)
-            or all((c["text"] or "") == "" for c in r)]
+    # rows made only of filled-down \multirow copies and blanks repeat the row above, and all-blank rows are
+    # spacing struts (&&&\\[-2ex]): drop them
+    keep = [k for k, r in enumerate(rows) if not all((c["text"] or "") == "" for c in r)
+            and (k == 0 or not all(c.get("filled") or (c["text"] or "") == "" for c in r))]
     if len(keep) < len(rows):
         remap = {old: new for new, old in enumerate(keep)}
         rule_after = [remap.get(k, next((remap[o] for o in keep if o > k), len(keep))) for k in rule_after]
@@ -99,11 +104,12 @@ def build(t, override):
     rows, rules = parse_tabular(t["tabular"])
     hdr_n = override.get("header_rows")
     if hdr_n is None:
-        hdr_n = next((k for k in rules if k > 0), 1)
+        # the first rule between rows ends the header; rules only above and below the rows: no header row
+        hdr_n = next((k for k in rules if 0 < k < len(rows)), 0 if rules and len(rows) > 1 else 1)
         # grouped header: spanning group labels, then a rule, then the column names (no numbers yet)
         nxt = next((k for k in rules if k > hdr_n), None)
         numeric = re.compile(r"[\d.,%±+−\-–\s]+")
-        if (nxt and nxt - hdr_n <= 2 and any(c["text"] is None for c in rows[hdr_n - 1])
+        if (hdr_n and nxt and nxt < len(rows) and nxt - hdr_n <= 2 and any(c["text"] is None for c in rows[hdr_n - 1])
                 and not any(numeric.fullmatch(c["text"] or "x") for r in rows[hdr_n:nxt] for c in r)):
             hdr_n = nxt
     header, data = rows[:hdr_n], rows[hdr_n:]

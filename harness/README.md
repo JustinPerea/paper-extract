@@ -94,11 +94,20 @@ A fresh run from only `raw/` and `agent/` reproduces `out/` byte for byte (check
 
 ## What the automated stages handle
 
-Tested on five papers with different authoring styles:
+Tested on five papers with different authoring styles, then on five
+more TeX papers (revtex, A&A, econ and ML styles):
 
 - **Finding the main file:** `00README` toplevel entry, else the `.tex` file with `\documentclass` and `\begin{document}`.
 - **Bibliography:** runs bibtex when the `.bib` files ship; otherwise uses the shipped `.bbl` with the most
   `\bibitem`s. Numeric or author-year citations follow the natbib options; `\citep/t/author/year/alp` with notes.
+  Also `\harvarditem` lists (econ.bst), alpha labels with braces (`RWC{$^{+}$}19` → RWC+19), backref page
+  lists, and journal-abbreviation macros (`\apj`). A paper that cites but yields no reference entries fails.
+- **Front matter:** the title as printed (arXiv's metadata title can differ; it is not used), `\date`, revtex
+  `\author`/`\affiliation` pairs, A&A `\institute`, `\abstract{…}{…}` with run-in labels and `\keywords`.
+  `\tableofcontents`, `\listoffigures` and `\listoftables` print their entries from the `.toc`/`.lof`/`.lot`.
+- **Numbers as printed:** sections (revtex I, II, A from the `.aux`), equations (`\numberwithin`, per-appendix
+  A1 or A.1, `\tag` names, otherwise the `.aux` number), list labels set by `\renewcommand{\labelenumi}` or
+  `\item[x]`, and object ids/numbers such as S2, 2a, B.1, IV in `index.json`.
 - **Source layout:** recursive `\input`/`\include`; macros from `\newcommand`/`\renewcommand`/
   `\providecommand` (with optional-argument defaults), `\def`, `\DeclareMathOperator`, new non-`@` macros
   in shipped `.sty` files; zero-argument `\newenvironment` wrappers, including amsthm's
@@ -107,17 +116,27 @@ Tested on five papers with different authoring styles:
   symbols LaTeX uses (∗ † ‡ § ¶ ‖), `\textsuperscript{1}` prints ¹, and `\href` prints its text.
 - **Floats:** numbered and unnumbered figures and tables, several images or tabulars per float, multirow
   and multicolumn cells, nested tabulars, footnotes in cells, pgfplots data typed in the TeX (copied
-  exactly), and figures drawn in TeX (cropped from the PDF page, see above). The pgfplots table and
+  exactly), and figures drawn in TeX (cropped from the PDF page, see above). Subfigure environments give one
+  figure per subfigure with its own caption and number (2a); `\caption[short]{long}` prints the long form;
+  notes and source lines printed in a float besides its caption are kept, as is a caption's `\footnotemark`
+  whose `\footnotetext` follows the float. `\includegraphics[page=N, trim=…, clip]` uses that page of the PDF,
+  trimmed (cut out to `work/pages/`), and a tabular typed inside a figure float counts as the figure's printed
+  text. The pgfplots table and
   `out/figures/figN.json` stay when the figure has a transcription: the table is printed under it, so the
   transcription need not copy the values (an agent `data/figN.json` replaces only the JSON). When a table in
   the transcription already has the row `x | y1 | y2 …` with exactly the typed strings for every x, the
   automatic table is replaced by a one-line note saying so (the JSON is still written).
 - **Tables:** `\multicolumn` in a header is repeated across its columns; in a data row the value stays in
   its first column, and a "Merged cells" note under the table (and `spans` in the table JSON) says which
-  columns it covers. `\specialrule` is a rule; `\boldmath` makes the rest of the cell bold.
-- **Math:** equation, align, multline, gather, eqnarray and flalign, with one number per row and `\tag`;
+  columns it covers. `\specialrule` is a rule; `\boldmath` makes the rest of the cell bold. The first rule
+  between rows ends the header (none when rules sit only above and below the rows); all-blank strut rows are
+  dropped; `\tabularnewline` is a row break, and an optional `[0.5ex]` after a row break is spacing, not text.
+- **Math:** equation, align, multline, gather, eqnarray, flalign and `\[ \]`, with one number per row and `\tag`;
+  mhchem `\ce{}` as printed (H₂O, OH⁺);
   theorem and proof environments. `\underbrace{A}_{B}` is written `(A) [braced below: B]` (`above` for
-  `\overbrace`).
+  `\overbrace`). `\cancel{X}` is `cancel(X)`, `\stackrel{a}{b}` is `b^{a}`, `\mathfrak{R}` is ℜ, `\substack` rows
+  are separated by "; ", and `\log\frac{a}{b}` is `log(a/b)`. A command `texmath.py` does not know is written as
+  its name followed by a space (never glued to the next token) and listed in `texmath.UNKNOWN_COMMANDS`.
 - **Vector charts** (`chart_points.py`): tick labels and grid lines (linear axis fit, residual reported),
   circle/square/diamond markers, curve paths and dashed polylines, and every text block. `segments` lists
   solid straight lines that are not axis, tick or grid lines: diagonal ones anywhere, and exactly vertical or
@@ -174,7 +193,10 @@ Tested on five papers with different authoring styles:
   from a drawn spine's tick marks when OCR misses the labels (2611.31536 Figure 3c); unlabelled plots in a grid take the
   axes of the panels they line up with (`axes_shared_with`). Panel letters are read glyph by glyph; a lettered
   part with no measured panel is listed in `unread_regions` and still gets a reading packet. Stacked bars give
-  only the bottom segment; log axes, horizontal bars and pies are not measured.
+  only the bottom segment; log axes, horizontal bars and pies are not measured. Images too large for Tesseract are read at a smaller scale (at most 8000 px a side, 40 Mpx). An x-label
+  row that runs under two side-by-side panels is split where another panel's y axis stands between two of its
+  labels and no spine runs across the gap; where every label has one tick mark on the panel's spine, the axis is
+  fitted on the tick marks rather than on the labels' ink (2611.33634 Figure S2: a 4% scale error removed).
 - **Chart readings** (`crop_read.py`, stage 4c): pixel measurement is precise where it finds the right feature,
   but it loses lines hidden under others or crossing lines of one ink, and cannot say which legend entry a track is. A
   multimodal model given a crop and the caption reads every series, with estimates (median error
@@ -261,19 +283,27 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   note with examples. A label that is not a single character, or a key the PDF does not have, fails the run;
   a label that disagrees with the shape suggestion is a warning to look at again.
 - **Text:** taken from the PDF's own spans (in `work/text.pdf`) with their spacing, so ligatures,
-  hyphenation and glyphs that the layout model cannot map (U+FFFD) come out as printed. Raised, smaller spans
-  become `^x`. A raised number is a footnote mark `[^N]` only when a footnote starting with that number is
-  printed; otherwise (citations, affiliation marks) it is `^{N}` or `^{1,2}`. A footnote is placed after the
+  hyphenation and glyphs that the layout model cannot map (U+FFFD) come out as printed. A word hyphenated at a
+  line end is joined when the line goes on in lower case or in capitals (HAR-BOR → HARBOR). Raised, smaller spans
+  become `^x`; raised pieces set one after another are one script (`10^{−22}`), a smaller piece set under a
+  raised one is its lower bound (`520^{+130}_{−170}`), and a smaller piece after and below a raised one is the
+  script's own subscript (`e^{γ_{g}}`). Where a span stores a run of words with no space characters, only wider
+  gaps (for example, "surveyandrepair…"), a gap of 7% of the font size or more is a word space; the
+  validator reads the same spaces (`pdftext.text_dict`). A raised number is a footnote mark `[^N]` only when a
+  footnote starting with that number is printed; otherwise (citations, affiliation marks) it is `^{N}` or
+  `^{1,2}`. A page with eight or more lines starting with a small raised number (and the page after it, with
+  three or more) is a numbered affiliation list: each line starts `^{N}`, not `[^N]:`. A footnote is placed after the
   paragraph it interrupts, not inside it. TeX's `cmex` glyphs are mapped (Σ, Π, ∫ and big delimiters), and
   control codes and private-use glyphs are removed.
 - **Captions and objects:** `Figure N`/`Table N`, and `Supplementary Figure/Table N` (numbered `S N`; ids
-  `figS1`, `table_S1`). A caption is a caption only if it starts a block and does not continue a sentence
+  `figS1`, `table_S1`), also with a letter (`Table S2a`, id `table_S2a`). A heading printed above a table is a
+  table's lead line only when it lies over the table's columns. A caption is a caption only if it starts a block and does not continue a sentence
   ("Table 5 lists the tide gauges" is prose). A caption takes the pictures or tables on its own side (figures above,
   tables below), and split captions are merged, including a caption continued at the top of the next page.
   A caption the layout model classes as a heading ("Supplementary Table 7. Harbor depths") is still a caption when a
   picture or table is on its page.
 - **Tables:** cells are rebuilt from the PDF's words on the layout model's cell grid, so a word spanning two
-  cells merges them. A table continued on the next pages is one table (manifest `pages`), and the repeated
+  cells merges them. The words carry their scripts (`pdftext.script_words`): `28^{+3}_{−2}m_{dry}`, `Ca^{2+}`. A table continued on the next pages is one table (manifest `pages`), and the repeated
   header row is given once. The validator excludes the repeated copies and lists each one in the report.
   A table printed first on a page continues the previous page's table, or takes a caption printed at the foot
   of the previous page. A table printed between a picture and its figure caption is part of the figure (a
@@ -283,7 +313,8 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   the layout model read as paragraphs between two parts of a table are rebuilt from word positions on the
   table's columns. `agent/table_overrides.json` can fix the structure (below); it never edits a cell.
 - **Figures:** cropped to `out/figures/figN.png`. Vector figures are also cut out as PDFs for
-  `chart_points.py`, and their printed text is listed until a transcription exists. Lines printed in a font
+  `chart_points.py`, and their printed text is listed until a transcription exists. A picture box at most 6 pt
+  tall, at least 8 times as wide, with no text is a rule (under a running head), not a figure. Lines printed in a font
   with no character map are counted and the note says to read the image.
 - **Equations:** each display gets `out/equations/eqN.png` (crop), its glyphs as printed (`glyphs` in
   `equations.json`), and, with Docling installed, a LaTeX proposal. The **glyph check** (`meaning.glyph_check`)
@@ -333,7 +364,9 @@ caption, table, picture, formula, page header/footer), and engines only *propose
 - **References:** the list stays under its own heading where the paper prints it (`references.json` has one
   entry per printed item). In a numbered list, an entry without a number continues the one before (the
   layout model splits items at a line break); in an unnumbered list, only an entry starting in lower case or
-  with a URL or DOI does.
+  with a URL or DOI does. An entry holding the next label ("[77] … [78] …") is split there, and a numbered list
+  whose columns were read out of order ([25]–[33] before [1]) is put in label order; a numbered list printed with
+  no heading (revtex letters) is ordered the same way.
 - **Debugging:** `work/layout_items.json` lists every layout box after pairing: page, class, first line,
   caption number, the objects a caption owns, and whether a box was taken by an object.
 - **Furniture:** boxes the layout model classes as page header or footer, and the arXiv margin stamp, are
@@ -341,7 +374,8 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   lists each one in the report, marked NOT FOUND if it could not be excluded.
 
 Tested on five PDF-only papers, three TeX papers forced through the PDF route and one synthetic scan: all at
-100% accounting.
+100% accounting; then on two more PDF-only papers, an APS letter (1602.03837) and a
+biology paper with a supplement (2611.33634).
 
 ## Ids for agent files
 
@@ -469,7 +503,11 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **Text accounting must be 100%.** Every PDF word is either:
   - in an exact 8-word run shared with `paper.md`;
   - reordered between two such runs (the inline math there may be tokenized as the PDF prints it: scripts
-    joined, split or glued, e.g. `ℝ^{w_{span}}` as "rwspan" and `Σ_{m=1}^{h_n}` as "Phn"). Words between
+    joined, split or glued, e.g. `ℝ^{w_{span}}` as "rwspan", `Σ_{m=1}^{h_n}` as "Phn", `B_nH_n^{Q_n}` as
+    "BnH Qn n", `\Big[ \Big]` as "h" and "i"; a PDF word may also be found inside the math written as one run
+    of letters, `B^x H_t` holding "xht", each occurrence once and only if the run's other words have not used
+    it). When the 8-gram right next to a run is not in `paper.md` (dense math), the nearest one within 8 words
+    bounds the window. Words between
     the two runs that an exact match already used for PDF text elsewhere do not count, so a caption placed
     between two paragraphs cannot stand in for words deleted beside it; the break rule below uses the same words;
   - split at a page, column or footnote break: the words continue the output right after the PDF text before
@@ -480,7 +518,7 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     in that object's output (a figure's word needs to be present once, since transcriptions give labels repeated
     across panels once; a display's word may be split or joined differently, e.g. `arg max` for printed `argmax`).
     An object's source is a budget: each word is credited at most as often as the object prints it, summed
-    over all runs on its page. A run of 2+ words found, with the 3 words before or after it, in a body paragraph of the
+    over all runs on its page. A run (one word or more) found, with the 3 words before or after it, in a body paragraph of the
     PDF (a block of 2+ lines, mostly in the body font size, at least 30% of the page wide) gets no figure,
     table or equation credit: it is prose, and a float or display printing the same words cannot stand in
     for it. On the PDF route the reference list is an object too; its output is only the words of the list in

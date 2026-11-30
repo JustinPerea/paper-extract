@@ -16,7 +16,7 @@ import pymupdf
 from pymupdf4llm.helpers.document_layout import parse_document
 from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
-from pdftext import footnote_marks, mark_boxes
+from pdftext import footnote_marks, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
 from eqlayout import CMEX_CODES, layout as eq_layout, layout_marked as eq_layout_marked
@@ -37,14 +37,14 @@ for sub, dest in (("data", O / "figures"), ("code", O / "code")):
 meta = json.loads((R / "metadata.json").read_text())
 STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")
 CAPTION = re.compile(r"^\s*(?P<label>(?P<sup>(?:Supplementary|SUPPLEMENTARY)\s+)?"
-                     r"(?:(?:Fig\.|Figure|FIG\.|FIGURE)\s*(?P<fn>S?\d+)|(?:Table|TABLE)\s*(?P<tn>S?\d+|[IVX]+)))"
+                     r"(?:(?:Fig\.|Figure|FIG\.|FIGURE)\s*(?P<fn>S?\d+[a-z]?(?![A-Za-z]))|(?:Table|TABLE)\s*(?P<tn>S?\d+[a-z]?(?![A-Za-z])|[IVX]+)))"
                      r"(?P<sep>\s*[.:|]?\s*)")
 
 
 def cap_number(m, key):
     """The printed number; "Supplementary Figure 4" is numbered S4 (its printed label is kept with the object)."""
     n = m.group(key)
-    return "S" + n if m.group("sup") and n.isdigit() else n
+    return "S" + n if m.group("sup") and re.fullmatch(r"\d+[a-z]?", n) else n
 
 
 # ---------- text layer, OCR for scans ----------
@@ -81,12 +81,16 @@ doc = pymupdf.open(src_pdf)
 layout = parse_document(str(src_pdf), use_ocr=False, force_text=True)
 _fm = footnote_marks(doc)
 marks = mark_boxes(doc, _fm)
-# numbers that start a footnote somewhere in the PDF: a raised number with none is a citation or an affiliation
-# mark (written ^{16}, like ^{1,2}), not a footnote reference
-note_defs = set()
+# numbers that start a footnote, per page: a raised number with none on its page or the next is a citation, an
+# affiliation mark (written ^{16}, like ^{1,2}) or an exponent, not a footnote reference. A numbered affiliation list
+# at the end of a paper looks like footnotes: counted for the whole PDF, it made c² in 1602.03837 read c[^2]
+note_defs = {}
+AFFIL_PAGES = getattr(footnote_marks, "affiliation_pages", set())
 for _p, _keys in _fm.items():
+    if _p in AFFIL_PAGES:
+        continue          # numbered affiliations: their numbers label the list, the authors' marks point to it
     _blocks = doc[_p].get_text("dict")["blocks"]
-    note_defs |= {_blocks[bi]["lines"][li]["spans"][k]["text"].strip() for bi, li, k in _keys if k == 0}
+    note_defs[_p] = {_blocks[bi]["lines"][li]["spans"][k]["text"].strip() for bi, li, k in _keys if k == 0}
 
 
 def unknown_glyph_lines():
@@ -162,8 +166,8 @@ def span_text(s, pno, k, spans):
         if mt and t.strip() == mt and abs(s["bbox"][0] - x0) < 1 and abs(s["bbox"][1] - y0) < 1:
             if mt.isdigit():
                 if k == 0:
-                    return f"[^{mt}]: "
-                return f"[^{mt}]" if mt in note_defs else "^{" + mt + "}"
+                    return "^{" + mt + "} " if pno in AFFIL_PAGES else f"[^{mt}]: "
+                return f"[^{mt}]" if mt in note_defs.get(pno, set()) | note_defs.get(pno + 1, set()) else "^{" + mt + "}"
             return "^{" + mt + "}" if re.search(r"\d", mt) else mt      # raised citation numbers: context^{1,2}
     prev = spans[k - 1] if k > 0 else None
     if s["flags"] & 1 and t.strip() and prev is not None and s["size"] < 0.9 * prev["size"] \
@@ -179,7 +183,7 @@ _raw = {}
 def raw_spans(pno):
     """The page's spans in content-stream order, with their geometry (the layout model merges same-font spans)."""
     if pno not in _raw:
-        _raw[pno] = [dict(s, used=False, line=(bi, li)) for bi, blk in enumerate(doc[pno].get_text("dict")["blocks"])
+        _raw[pno] = [dict(s, used=False, line=(bi, li)) for bi, blk in enumerate(text_dict(doc[pno])["blocks"])
                      for li, l in enumerate(blk.get("lines", [])) for s in l["spans"]]
     return _raw[pno]
 
@@ -216,16 +220,82 @@ def box_lines(b, pno):
         parts = []
         for k, s in enumerate(sp):
             t = span_text(s, pno, k, sp)
+            # in 520 +130/−170 the lower bound is smaller and sits below the raised upper bound
+            low = k >= 2 and t.strip() and parts and parts[-1].startswith("^") and not t.startswith(("^", "[^")) \
+                and s.get("size", 10) < 0.9 * sp[k - 2].get("size", 10) \
+                and s["bbox"][1] >= sp[k - 1]["bbox"][1] + 0.3 * sp[k - 1].get("size", 10)
+            if low and s["bbox"][0] < sp[k - 1]["bbox"][2] - 0.3 * sp[k - 1].get("size", 10):
+                t = "_{" + t.strip() + "}"
+            # a subscript of the superscript (e^{γ_g}): smaller again, after it and lower, still above the baseline
+            elif low and s.get("size", 10) < 0.9 * sp[k - 1].get("size", 10) and s["bbox"][3] < sp[k - 2]["bbox"][3] \
+                    and s["bbox"][0] - sp[k - 1]["bbox"][2] < 0.15 * s.get("size", 10):
+                sup = parts.pop()[1:]
+                t = "^{" + (sup[1:-1] if sup.startswith("{") else sup) + "_{" + t.strip() + "}}"
             # the layout model drops whitespace-only spans ("Nature", " ", "596"): restore the space from the gap
             # spans from different PDF text lines (a superscript stacked over a subscript) are separate words
             gap = s["bbox"][0] - sp[k - 1]["bbox"][2]
-            if parts and t and not t[0].isspace() and not parts[-1][-1:].isspace() \
+            if parts and t and not t[0].isspace() and not parts[-1][-1:].isspace() and not t.startswith(("_{", "^{")) \
                     and (gap > 0.15 * s.get("size", 10) or s.get("line", 0) != sp[k - 1].get("line", 0)):
                 parts.append(" ")
             if t:
                 parts.append(t)
-        out.append("".join(parts).strip())
+        out.append(radical_groups(merge_scripts("".join(parts).strip()), l["bbox"], pno))
     return [x for x in out if x]
+
+
+_draw = {}
+
+
+def radical_groups(t, lbox, pno):
+    """An inline radical's extent is the bar printed from the √'s right end, either a rule or a run of filler glyphs
+    (APS PDFs set it as 'ﬃﬃﬃ', blank once repaired); the text read under the bar is grouped: √2Ec/(1+En/Ec) →
+    √(2Ec/(1 + En/Ec)). Left unchanged unless the glyphs under the bar are found, in order, right after the √."""
+    if "√" not in t:
+        return t
+    if pno not in _draw:
+        _draw[pno] = [d["rect"] for d in doc[pno].get_drawings() if d["rect"].height < 1.5 and d["rect"].width > 2]
+    y0, y1 = lbox[1] - 6, lbox[3] + 1
+    sp = [s for s in raw_spans(pno) if s["bbox"][3] > y0 and s["bbox"][1] < y1
+          and s["bbox"][2] > lbox[0] - 1 and s["bbox"][0] < lbox[2] + 1]
+    pos = 0
+    for root in sorted((s for s in sp if s["text"].strip() == "√"), key=lambda s: s["bbox"][0]):
+        rx1, ry0, ry1 = root["bbox"][2], root["bbox"][1], root["bbox"][3]
+        bars = [s["bbox"][2] for s in sp if len(s["text"]) >= 2 and not s["text"].strip(" \u00a0ﬀﬁﬂﬃﬄ")
+                and abs(s["bbox"][0] - rx1) < 1.5 and s["bbox"][1] < ry1 and s["bbox"][3] > ry0]
+        bars += [r.x1 for r in _draw[pno] if abs(r.x0 - rx1) < 1.5 and ry0 - 2 < r.y0 < (ry0 + ry1) / 2]
+        if not bars:
+            continue
+        bx1 = max(bars)
+        body = "".join(s["text"] for s in sorted(sp, key=lambda s: s["bbox"][0]) if s is not root and s["text"].strip(" \u00a0ﬀﬁﬂﬃﬄ")
+                       and rx1 - 0.5 < (s["bbox"][0] + s["bbox"][2]) / 2 < bx1 + 0.5
+                       and lbox[1] - 1 < (s["bbox"][1] + s["bbox"][3]) / 2 < lbox[3] + 1)   # not the line above
+        body = re.sub(r"\s", "", body)
+        k = t.find("√", pos)
+        if k < 0:
+            break
+        j, n = k + 1, 0
+        while j < len(t) and n < len(body):
+            if t[j] == body[n]:
+                n += 1
+            elif not (t[j].isspace() or t[j] in "_^{}"):
+                break
+            j += 1
+        pos = k + 1
+        if n == len(body) and len(body) > 1 and not (t[k + 1:j].startswith("(") and t[k + 1:j].endswith(")")):
+            t = t[:k + 1] + "(" + t[k + 1:j] + ")" + t[j:]
+            pos = j + 2
+    return t
+
+
+_SCRIPT_PAIR = re.compile(r"(?<!\[)\^(\{[^{}]*\}|[^\s{}\[\]^_])([./]?)\^(\{[^{}]*\}|[^\s{}\[\]^_])")
+
+
+def merge_scripts(t):
+    """Raised pieces set one after another are one superscript: 10^−^{6} → 10^{−6}, (…)^{1}/^{3} → (…)^{1/3},
+    3.0^+^{0}.^{5} → 3.0^{+0.5} (the PDF stores the sign, digits and point as separate raised spans)."""
+    while (t2 := _SCRIPT_PAIR.sub(lambda m: "^{" + m.group(1).strip("{}") + m.group(2) + m.group(3).strip("{}") + "}", t)) != t:
+        t = t2
+    return t
 
 
 all_words = Counter()
@@ -240,8 +310,8 @@ def join_lines(lines):
     text = ""
     for ln in lines:
         m = re.search(r"([A-Za-z]+)-$", text)
-        n = re.match(r"([a-z]+)", ln)
-        if m and n and all_words[(m.group(1) + n.group(1)).lower()] > 0:
+        n = re.match(r"([a-z]+|[A-Z]+\b)", ln)     # an all-capitals word splits too: PAS- | CAL
+        if m and n and (n.group(1).islower() or m.group(1).isupper()) and all_words[(m.group(1) + n.group(1)).lower()] > 0:
             text = text[:-1] + ln
         elif text.endswith("-") or text.endswith("/") or not text \
                 or re.search(r"(?:https?://|doi\.org/|arxiv\.org/)\S*[.\d]$", text) and re.match(r"[\w/]", ln):
@@ -255,7 +325,7 @@ def clip_lines(page, r, unreadable=None):
     """Text printed inside a region, line by line, in block order. Lines whose font has no character map (only
     control codes) are left out and counted in unreadable[0]."""
     out = []
-    for b in page.get_text("dict", clip=r)["blocks"]:
+    for b in text_dict(page, clip=r)["blocks"]:
         for l in b.get("lines", []):
             raw = "".join(s["text"] for s in l["spans"])
             t = " ".join("".join(clean_text(s["text"], s["font"]) for s in l["spans"]).split())
@@ -434,7 +504,9 @@ for c in items:
     if first is None:
         continue
     lead = [it for it in items if it["page"] == c["page"] and it["cls"] in ("section-header", "text") and not it.get("caption")
-            and len(it["lines"]) == 1 and it["rect"].y0 >= c["rect"].y1 - 2 and it["rect"].y1 <= first["rect"].y0 + 2]
+            and len(it["lines"]) == 1 and it["rect"].y0 >= c["rect"].y1 - 2 and it["rect"].y1 <= first["rect"].y0 + 2
+            # in the table's column: a heading of the next column's text at the same height is not part of it
+            and min(it["rect"].x1, first["rect"].x1) - max(it["rect"].x0, first["rect"].x0) >= 0.5 * it["rect"].width]
     for it in lead:
         it["owned"] = True
     c["lead"] = [it["lines"][0] for it in sorted(lead, key=lambda it: it["rect"].y0)]
@@ -573,7 +645,7 @@ def regrid(t, page):
     rows, cells = [list(r) for r in (t.get("extract") or [])], t.get("cells") or []
     if not cells or len(cells) != len(rows):
         return rows
-    words = page.get_text("words")
+    words = script_words(page)
     out = []
     for r, geo in zip(rows, cells):
         cols = [c for c in geo if c]
@@ -651,7 +723,7 @@ def merged_geometry(t, cols):
 def rows_from_words(page, region, starts):
     """Rows rebuilt from the PDF's words in a region: one row per printed line, each word in the column whose
     start (from the table part above) is the last one left of the word's centre."""
-    words = [w for w in page.get_text("words") if region.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2))]
+    words = [w for w in script_words(page) if region.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2))]
     lines = []
     for w in sorted(words, key=lambda w: ((w[1] + w[3]) / 2, w[0])):
         yc = (w[1] + w[3]) / 2
@@ -715,7 +787,7 @@ def apply_overrides(rows, ov):
 def table_block(cap, objs):
     m = cap["caption"]
     n = cap_number(m, "tn")
-    num = n if re.fullmatch(r"S?\d+", n) else str(sum(1 for t in man["tables"] if t["number"]) + 1)   # roman → sequential
+    num = n if re.fullmatch(r"S?\d+[a-z]?", n) else str(sum(1 for t in man["tables"] if t["number"]) + 1)   # roman → sequential
     tid = f"table{int(num):02d}" if num.isdigit() else f"table_{num}"
     rest = join_lines(cap["lines"])[m.end():].strip()
     label = m.group("label").strip()
@@ -1060,6 +1132,9 @@ for it in items:
     if cls in ("picture", "table"):     # no caption found: still published, unnumbered
         flush()
         page = doc[it["page"] - 1]
+        if cls == "picture" and it["rect"].height <= 6 and it["rect"].width >= 8 * it["rect"].height \
+                and not clip_lines(page, it["rect"]):
+            continue      # a rule (a line across the page under the running head), not a figure
         k = sum(1 for x in out if x.startswith("**Figure (unnumbered)") or x.startswith("**Table (unnumbered)")) + 1
         name = f"unnumbered{k}"
         page.get_pixmap(dpi=150, clip=it["rect"]).save(O / "figures" / f"{name}.png")
@@ -1128,6 +1203,36 @@ for r in refs:
     else:
         _joined.append(r)
 refs = _joined
+
+
+def numbered_list_order(entries):
+    """A numbered reference list as printed: two entries the layout model read as one block ("[77] … (2014). [78]
+    M. Pürrer, …") split before the next label, and columns read in the wrong order ([25]–[33] before [1]) put back
+    in label order when the labels are distinct numbers."""
+    split = []
+    for r in entries:
+        while (lm := re.match(r"^\[(\d+)\]", r)) and (nm := re.search(rf"\s(?=\[{int(lm.group(1)) + 1}\]\s)", r)):
+            split.append(r[:nm.start()]); r = r[nm.end():]
+        split.append(r)
+    labels = [re.match(r"^\[(\d+)\]|^\(?(\d+)[.)]", r) for r in split]
+    if all(labels):
+        nums = [int(m.group(1) or m.group(2)) for m in labels]
+        if len(set(nums)) == len(nums) and nums != sorted(nums):
+            split = [r for _, r in sorted(zip(nums, split), key=lambda p: p[0])]
+    return split
+
+
+if _is_numbered:
+    refs = numbered_list_order(refs)
+# a reference list printed with no heading (revtex letters) reaches paper.md as list items "- [N] …"
+_k = 0
+while _k < len(out):
+    _e = _k
+    while _e < len(out) and isinstance(out[_e], str) and re.match(r"^- \[\d+\]\s", out[_e]):
+        _e += 1
+    if _e - _k >= 5:
+        out[_k:_e] = ["- " + r for r in numbered_list_order([x[2:] for x in out[_k:_e]])]
+    _k = max(_e, _k + 1)
 ref_block = V.part("references", "\n".join(f"- {r}" for r in refs), f"reference list ({len(refs)} entries)",
                    " · data: `references.json`") if refs else None
 if "ZZREFSZZ" in out:

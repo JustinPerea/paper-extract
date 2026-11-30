@@ -27,10 +27,41 @@ SYMBOLS = {
     "succ": "≻", "prec": "≺", "succeq": "⪰", "preceq": "⪯",
     "langle": "⟨", "rangle": "⟩", "colon": ":", "|": "‖", "Vert": "‖", "lVert": "‖", "rVert": "‖",
     "lvert": "|", "rvert": "|",
+    "ast": "∗", "circ": "∘", "odot": "⊙", "gg": "≫", "ll": "≪", "gtrsim": "≳", "lesssim": "≲", "simeq": "≃",
+    "equiv": "≡", "implies": "⟹", "int": "∫", "iint": "∬", "oint": "∮", "ln": "ln", "hdots": "…",
+    "vdots": "⋮", "ddots": "⋱", "iddots": "⋰", "adots": "⋰",
+    "varphi": "φ", "vartheta": "ϑ", "varpi": "ϖ", "varrho": "ϱ", "varsigma": "ς", "varkappa": "ϰ",
+    "iota": "ι", "upsilon": "υ", "omicron": "ο", "Xi": "Ξ", "Upsilon": "Υ",
+    "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
+    "uparrow": "↑", "downarrow": "↓", "Uparrow": "⇑", "Downarrow": "⇓", "updownarrow": "↕",
+    "longrightarrow": "⟶", "longleftarrow": "⟵", "Longrightarrow": "⟹", "Longleftarrow": "⟸",
+    "Leftarrow": "⇐", "leftrightarrow": "↔", "Leftrightarrow": "⇔", "longleftrightarrow": "⟷",
+    "iff": "⟺", "hookrightarrow": "↪", "nearrow": "↗", "searrow": "↘", "rightleftharpoons": "⇌",
+    "longmapsto": "⟼", "gets": "←",
+    "setminus": "∖", "backslash": "\\", "wedge": "∧", "vee": "∨", "oplus": "⊕", "otimes": "⊗", "ominus": "⊖",
+    "perp": "⊥", "bot": "⊥", "parallel": "∥", "angle": "∠", "hbar": "ℏ", "Re": "ℜ", "Im": "ℑ", "aleph": "ℵ",
+    "supset": "⊃", "supseteq": "⊇", "subsetneq": "⊊", "ni": "∋", "cong": "≅", "ne": "≠", "leqslant": "⩽",
+    "geqslant": "⩾", "lnot": "¬", "triangle": "△", "square": "□", "Box": "□", "diamond": "⋄", "bigcup": "⋃",
+    "bigcap": "⋂", "bigoplus": "⨁", "bigotimes": "⨂", "coprod": "∐", "amalg": "⨿", "wp": "℘", "imath": "ı",
+    "jmath": "ȷ", "flat": "♭", "sharp": "♯", "natural": "♮", "models": "⊨", "vdash": "⊢", "dashv": "⊣",
+    "asymp": "≍", "doteq": "≐", "lessgtr": "≶", "nless": "≮", "ngtr": "≯", "nleq": "≰", "ngeq": "≱",
+    "approxeq": "≊", "sqsubseteq": "⊑", "sqsupseteq": "⊒", "lhd": "⊲", "rhd": "⊳", "unlhd": "⊴", "unrhd": "⊵",
+    "therefore": "∴", "because": "∵", "checkmark": "✓", "S": "§", "P": "¶", "copyright": "©", "pounds": "£",
+    "textbackslash": "\\", "textasciitilde": "~", "textless": "<", "textgreater": ">", "textbar": "|",
 }
+FUNC_NAMES = {"log", "ln", "exp", "max", "min", "arg", "lim", "sin", "cos", "tan", "cot", "sec", "csc", "sinh",
+              "cosh", "tanh", "coth", "arcsin", "arccos", "arctan", "det", "dim", "ker", "deg", "gcd", "inf", "sup",
+              "Pr", "hom", "lg", "liminf", "limsup"}
+SYMBOLS.update({f: f for f in FUNC_NAMES})
+SYMBOLS.update({"liminf": "lim inf", "limsup": "lim sup"})
+FRAKTUR = {c: chr(0x1D504 + i) for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")}
+FRAKTUR.update({"C": "ℭ", "H": "ℌ", "I": "ℑ", "R": "ℜ", "Z": "ℨ"})
+FRAKTUR.update({c: chr(0x1D51E + i) for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")})
+STRIKE = {"cancel", "bcancel", "xcancel", "sout", "cancelto"}
+UNKNOWN_COMMANDS = set()   # commands tex_to_text had no rule for (written as their name); callers may report them
 STYLE_PASSTHRU = {"mathrm", "text", "textrm", "operatorname", "mathit", "textit", "mathsf",
                   "texttt", "textnormal", "mbox", "emph", "textsf", "boldsymbol", "bm", "textsc", "textup",
-                  "hbox", "mathnormal", "textmd"}
+                  "hbox", "mathnormal", "textmd", "ensuremath"}
 BOLD = {"mathbf", "textbf"}
 SCRIPT = {c: s for c, s in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
           "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵")}
@@ -49,8 +80,9 @@ TEXT_LETTERS = {"i": "ı", "j": "ȷ", "o": "ø", "O": "Ø", "l": "ł", "L": "Ł"
 DROP_NOARG = {"small", "tiny", "scriptsize", "footnotesize", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
               "xspace", "selectfont", "bf", "it", "rm", "tt", "sc", "sf", "em", "centering", "raggedright",
               "raggedleft", "arraybackslash", "hfill", "vfill", "noindent", "par", "relax", "protect", "null",
-              "strut", "smallskip", "medskip", "bigskip", "newline", "linebreak", "allowbreak", "nobreak", "unboldmath"}
-DROP_ARGS = {"vspace": 1, "hspace": 1, "vskip": 0, "label": 1, "fontsize": 2, "phantom": 1, "hphantom": 1,
+              "strut", "cal", "smallskip", "medskip", "bigskip", "newline", "linebreak", "allowbreak", "nobreak", "unboldmath",
+              "limits", "nolimits", "scriptstyle", "textstyle", "scriptscriptstyle"}
+DROP_ARGS = {"tag": 1, "vspace": 1, "hspace": 1, "vskip": 0, "label": 1, "fontsize": 2, "phantom": 1, "hphantom": 1,
              "vphantom": 1, "rule": 2, "color": 1}
 
 
@@ -105,7 +137,8 @@ def _wrap_script(text):
 
 def tex_to_text(s):
     s = re.sub(r"\\penalty-?\d+\s*", "", s)
-    s = re.sub(r"\\\\\s*\[[^\]]*\]", r"\\\\", s)   # \\[2mm]: drop the spacing argument of a line break
+    s = re.sub(r"\\\\\*?\s*\[[^\]]*\]", r"\\\\", s)   # \\[2mm], \\*[2mm]: drop the spacing argument of a line break
+    s = re.sub(r"\\\\\*", r"\\\\", s)
     out, i = [], 0
     while i < len(s):
         c = s[i]
@@ -116,15 +149,16 @@ def tex_to_text(s):
                 continue
             name = m.group(1)
             i += len(m.group(0))
-            if name in ("frac", "dfrac", "tfrac"):
+            if name in ("frac", "dfrac", "tfrac", "cfrac", "sfrac", "nicefrac"):
                 a, i = _read_arg(s, i)
                 b, i = _read_arg(s, i)
                 ta, tb = tex_to_text(a).strip(), tex_to_text(b).strip()
                 pa = ta if re.fullmatch(r"[\w.]+", ta) else f"({ta})"
                 atomic = re.fullmatch(r"[\w.]+", tb) or (tb.startswith("√(") and tb.endswith(")") and tb.count("(") == tb.count(")") and tb.find(")") == len(tb) - 1 - (tb.count(")") - 1))
                 pb = tb if atomic else f"({tb})"
-                out.append(f"{pa}/{pb}")
-            elif name in ("underset", "overset"):     # \underset{a}{b}: b with a set below (printed like b_a)
+                # an operator name takes the whole fraction as its argument: \log\frac{a}{b} is log(a/b), not log a / b
+                out.append(f"({pa}/{pb})" if out and out[-1] in FUNC_NAMES else f"{pa}/{pb}")
+            elif name in ("underset", "overset", "stackrel"):     # \underset{a}{b}: b with a set below (printed like b_a)
                 a, i = _read_arg(s, i)
                 b, i = _read_arg(s, i)
                 out.append(tex_to_text(b).strip() + ("_" if name == "underset" else "^") + _wrap_script(tex_to_text(a).strip()))
@@ -143,9 +177,37 @@ def tex_to_text(s):
             elif name in ACCENT:
                 a, i = _read_arg(s, i)
                 t = tex_to_text(a)
-                out.append(t + ACCENT[name] if len(t) == 1 else f"{name}({t})")
+                # a single letter with scripts (\widehat{Y_t}) takes the accent on its base: Ŷ_t
+                # (an already accented letter, \tilde{\bar\beta}, is one letter too: its marks stay with it)
+                one = re.fullmatch(r"\w[\u0300-\u036f\u20d0-\u20ff]*(?:[_^](?:\{[^{}]*\}|\w)(?:[_^](?:\{[^{}]*\}|\w))?)?", t)
+                k = len(re.match(r"\w[\u0300-\u036f\u20d0-\u20ff]*", t).group(0)) if one else 0
+                out.append(t[:k] + ACCENT[name] + t[k:] if one else f"{name}({t})")
             elif name in STYLE_PASSTHRU:
                 a, i = _read_arg(s, i)
+                out.append(tex_to_text(a))
+            elif name == "mathfrak":
+                a, i = _read_arg(s, i)
+                out.append("".join(FRAKTUR.get(ch, ch) for ch in tex_to_text(a)))
+            elif name in STRIKE:                       # a struck-through term: kept, and marked as struck
+                if name == "cancelto":
+                    to, i = _read_arg(s, i)
+                a, i = _read_arg(s, i)
+                if out and re.search(r"\w$", out[-1]):
+                    out.append(" ")
+                out.append(f"cancel({tex_to_text(a).strip()})" + (f"→{tex_to_text(to).strip()}" if name == "cancelto" else ""))
+            elif name == "substack":                   # \substack{a\\ b}: stacked limits, one row each
+                a, i = _read_arg(s, i)
+                out.append(tex_to_text(a).strip())
+            elif name in ("multicolumn", "multirow"):  # \multicolumn{n}{spec}{X}, \multirow[v]{n}[b]{w}[f]{X}: X
+                for _ in range(2):
+                    j = _skip_ws(s, i)
+                    while j < len(s) and s[j] == "[":
+                        j = _skip_ws(s, s.index("]", j) + 1)
+                    _, i = _read_arg(s, j)
+                j = _skip_ws(s, i)
+                while j < len(s) and s[j] == "[":
+                    j = _skip_ws(s, s.index("]", j) + 1)
+                a, i = _read_arg(s, j)
                 out.append(tex_to_text(a))
             elif name in ("underbrace", "overbrace"):
                 a, i = _read_arg(s, i)
@@ -169,18 +231,28 @@ def tex_to_text(s):
             elif name in DROP_NOARG:
                 pass
             elif name in DROP_ARGS:
+                i += s.startswith("*", i)          # \hspace*{...}
                 for _ in range(DROP_ARGS[name]):
                     _, i = _read_arg(s, i)
-            elif name == "\\":
+            elif name in ("\\", "tabularnewline"):
                 out.append("; ")
             elif name in SYMBOLS:
-                if name in ("log", "exp", "max", "min", "arg", "lim") and out and re.search(r"\w$", out[-1]):
+                if name in FUNC_NAMES and out and re.search(r"\w$", out[-1]):
                     out.append(" ")
                 out.append(SYMBOLS[name])
-                if name in ("log", "exp", "max", "min", "arg", "lim") and i < len(s) and s[i] not in "_^({[\\":
+                if name in FUNC_NAMES and i < len(s) and s[i] not in "_^({[\\":
                     out.append(" ")
             else:
-                out.append(name)
+                # no rule: the name is kept as a word of its own, never glued to its neighbours ("lfloor xrfloor")
+                if re.fullmatch(r"[A-Za-z]+", name):
+                    UNKNOWN_COMMANDS.add(name)
+                    if out and re.search(r"\w$", out[-1]):
+                        out.append(" ")
+                    out.append(name)
+                    if i < len(s) and (s[i].isalnum() or s[i] == "{"):
+                        out.append(" ")
+                else:
+                    out.append(name)
         elif c == "$":  # math shift inside \text{...} within math
             i += 1
         elif c in "^_":
@@ -205,6 +277,8 @@ def tex_to_text(s):
             out.append(c)
             i += 1
     text = "".join(out)
+    # a line break in the source is a space; only a row break ("; ") may keep the line break after it
+    text = re.sub(r"(?<![;\s])[ \t]*\n\s*", " ", text)
     text = re.sub(r"[ \t]{2,}", lambda m: m.group(0) if len(m.group(0)) >= 3 else " ", text)
     return text
 

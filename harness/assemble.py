@@ -198,17 +198,19 @@ def eq_block(m):
     nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
     head = ((f"**Eq. ({nums[0]}).**\n\n" if len(nums) == 1 else f"**Eq. ({nums[0]}) to ({nums[-1]}).**\n\n") if nums
             else f"**Unnumbered equation ({e['id']}).**\n\n")
-    if len(nums) > 1 and not re.search(r"\\tag", e["latex"]):
-        out, k = [], 0
+    no_num = r"\\(?:nonumber|notag)\b|\\tag\*?\{[^{}]*\}"
+    if len(nums) > 1:
+        tagged, out, k = bool(re.search(r"\\tag\b", e["latex"])), [], 0
         for r in eq_rows(e["latex"]):
-            numbered = not re.search(r"\\(nonumber|notag)\b", r)
-            line = tex_to_text(re.sub(r"\\(nonumber|notag)\b", "", r)).strip()
+            # with \tag, only the tagged rows carry a number
+            numbered = bool(re.search(r"\\tag\b", r)) if tagged else not re.search(r"\\(nonumber|notag)\b", r)
+            line = tex_to_text(re.sub(no_num, "", r)).strip()
             if numbered and k < len(nums):
                 line, k = f"{line} ({nums[k]})", k + 1
             out.append(line)
         return head + "```text\n" + "\n".join(out) + "\n```"
     tag = f" ({e['number']})" if e["number"] else ""
-    return f"{head}```text\n{tex_to_text(e['latex']).strip()}{tag}\n```"
+    return f"{head}```text\n{tex_to_text(re.sub(no_num, '', e['latex'])).strip()}{tag}\n```"
 
 
 def prompt_block(m):

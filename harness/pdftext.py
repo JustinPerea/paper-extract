@@ -18,6 +18,15 @@ def footnote_marks(doc):
                 for s in l["spans"]:
                     sizes[round(s["size"], 1)] += len(s["text"])
     body = sizes.most_common(1)[0][0]
+    small_start = lambda sp, s: (0.5 * body <= s["size"] <= 0.75 * body and len(sp) > 1
+                                 and re.fullmatch(r"\d{1,3}", s["text"].strip()))
+    # a page listing many numbered affiliations (each line starts with its small raised number, anywhere on the page)
+    starts = [sum(1 for b in page.get_text("dict")["blocks"] for l in b.get("lines", [])
+                  if l["spans"] and small_start(l["spans"], l["spans"][0])) for page in doc]
+    affil = set()
+    for pno, n in enumerate(starts):
+        if n >= 8 or (n >= 3 and pno - 1 in affil):   # the list's last few entries on the next page
+            affil.add(pno)
     marks = {}
     for pno, page in enumerate(doc):
         for bi, b in enumerate(page.get_text("dict")["blocks"]):
@@ -35,9 +44,10 @@ def footnote_marks(doc):
                     raised = (s["flags"] & 1 and prev is not None and not re.search(r"\d$", prev["text"])
                               and not MATHFONT.match(prev["font"]) and not power)
                     note_start = (k == 0 and 0.5 * body <= s["size"] <= 0.75 * body and k + 1 < len(sp)
-                                  and s["bbox"][1] > 0.5 * page.rect.height)
+                                  and (s["bbox"][1] > 0.5 * page.rect.height or pno in affil))
                     if raised or note_start:
                         marks.setdefault(pno, set()).add((bi, li, k))
+    footnote_marks.affiliation_pages = affil
     return marks
 
 
@@ -49,4 +59,102 @@ def mark_boxes(doc, marks):
         for bi, li, k in keys:
             s = blocks[bi]["lines"][li]["spans"][k]
             out.setdefault(pno, []).append((*s["bbox"], s["text"].strip()))
+    return out
+
+def _respace(chars, size):
+    """A span's text from its characters. Some PDFs store a run of words with no space characters at all, only
+    wider gaps ("surveyandrepairandinspection"): in a long space-less span, a gap of 7% of the font size or
+    more between two characters is a word space."""
+    text = "".join(c["c"] for c in chars)
+    if len(text) < 20 or " " in text or "\u00a0" in text:
+        return text
+    cut = [k for k in range(1, len(chars)) if chars[k]["bbox"][0] - chars[k - 1]["bbox"][2] > 0.07 * size]
+    if len(cut) < 2:
+        return text
+    out, last = [], 0
+    for k in cut:
+        out.append(text[last:k]); last = k
+    out.append(text[last:])
+    return " ".join(out)
+
+
+def text_dict(page, **kw):
+    """page.get_text("dict", ...) with word spaces restored where the PDF stores none (see _respace); the block,
+    line and span numbering is unchanged."""
+    d = page.get_text("rawdict", **kw)
+    for b in d["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                s["text"] = _respace(s.pop("chars", []), s["size"])
+    return d
+
+
+def script_words(page):
+    """page.get_text("words") with superscripts and subscripts marked: a run of smaller characters set higher than the
+    full-size text it follows is ^{…}, set lower _{…}. A lower bound printed under an upper one (520 +130 over −170,
+    stored as a separate line) joins the word it belongs to: 520^{+130}_{−170}. Same tuple layout as "words"."""
+    spans = []
+    d = page.get_text("rawdict")
+    for bi, b in enumerate(d["blocks"]):
+        for li, l in enumerate(b.get("lines", [])):
+            if l.get("dir", (1, 0))[1] != 0:
+                spans += [(bi, li, s, "") for s in l["spans"]]
+                continue
+            for s in l["spans"]:
+                spans.append((bi, li, s, None))
+    full = [s for _, _, s, _ in spans]
+    role = []
+    for k, (bi, li, s, r) in enumerate(spans):
+        if r is None:
+            r = ""
+            x0, y0, _, y1 = s["bbox"]
+            base = [o for o in full if o["size"] >= 1.15 * s["size"] and abs(o["bbox"][2] - x0) < 1.5
+                    and "".join(c["c"] for c in o["chars"]).strip()
+                    and min(o["bbox"][3], y1) - max(o["bbox"][1], y0) > 0.4 * (y1 - y0)]
+            prev = role[-1] if role else None
+            if prev and prev[3] and abs(prev[2]["size"] - s["size"]) < 0.1 and abs(prev[2]["bbox"][2] - x0) < 1.5 \
+                    and abs(prev[2]["bbox"][1] - y0) < 0.15 * s["size"]:
+                r = prev[3]          # the next piece of the same script (+ then 160)
+            elif base:
+                o = max(base, key=lambda o: min(o["bbox"][3], y1) - max(o["bbox"][1], y0))
+                if y1 < o["bbox"][3] - 0.15 * o["size"]:
+                    r = "^"
+                elif y0 > o["bbox"][1] + 0.25 * o["size"] and y1 > o["bbox"][3] - 0.05 * o["size"]:
+                    r = "_"          # a subscript reaches down to the base's line or below it
+        role.append((bi, li, s, r))
+    words, cur = [], None
+    for bi, li, s, r in role:
+        for c in s["chars"]:
+            if c["c"].isspace():
+                cur = None
+                continue
+            if cur is None or cur["key"] != (bi, li) or c["bbox"][0] - cur["bbox"][2] > 0.15 * s["size"]:
+                cur = {"key": (bi, li), "bbox": list(c["bbox"]), "runs": []}
+                words.append(cur)
+            if cur["runs"] and cur["runs"][-1][0] == r:
+                cur["runs"][-1][1] += c["c"]
+            else:
+                cur["runs"].append([r, c["c"], c["bbox"][0]])
+            cur["bbox"] = [min(cur["bbox"][0], c["bbox"][0]), min(cur["bbox"][1], c["bbox"][1]),
+                           max(cur["bbox"][2], c["bbox"][2]), max(cur["bbox"][3], c["bbox"][3])]
+    # a word that starts with a lower script set directly under another word's final raised script (on its own
+    # text line) is that word's lower bound: the two words are one
+    for w in words:
+        if w["runs"][0][0] != "_" or w.get("gone"):
+            continue
+        for o in words:
+            if o is w or o.get("gone") or o["runs"][-1][0] != "^":
+                continue
+            if abs(o["runs"][-1][2] - w["bbox"][0]) < 1.5 and 0 < w["bbox"][1] - o["bbox"][1] < 1.5 * (o["bbox"][3] - o["bbox"][1]):
+                o["runs"] += w["runs"]
+                o["bbox"] = [min(o["bbox"][0], w["bbox"][0]), o["bbox"][1], max(o["bbox"][2], w["bbox"][2]), o["bbox"][3]]
+                w["gone"] = True
+                break
+    out, n = [], {}
+    for w in words:
+        if w.get("gone"):
+            continue
+        t = "".join(x if r == "" else f"{r}{{{x}}}" for r, x, _ in w["runs"])
+        k = n[w["key"]] = n.get(w["key"], -1) + 1
+        out.append((*w["bbox"], t, w["key"][0], w["key"][1], k))
     return out

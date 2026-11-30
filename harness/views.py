@@ -67,9 +67,13 @@ class Views:
         objects = []
         eq_ids = {n: e["id"] for e in man["equations"] for n in (e.get("numbers") or ([e["number"]] if e["number"] else []))}
         # figures and tables start at the assembler's own "**Figure N.**" (an agent file may use "**Figure N: …**" inside)
-        for m in re.finditer(r"(?m)^\*\*(?:(Figure|Table) (S?\d+)\.\*\*|Eq\. \((S?\d+)\)(?:[.:]| to \()|Unnumbered equation \((eq\d+)\))", full):
+        # numbers as printed: 3, S2, 2a, B.1, A1, 1.4, IV; equations also take \tag names
+        num2id = {("Figure", f["number"]): f["id"] for f in man["figures"] if f.get("number")}
+        num2id.update({("Table", t["number"]): t["id"] for t in man["tables"] if t.get("number") and not t.get("part")})
+        for m in re.finditer(r"(?m)^[ \t]*\*\*(?:(Figure|Table) ([\w.]+?)\.\*\*|Eq\. \(((?:[^()\s]|\([^()\s]*\))+)\)(?:[.:]| to \()"
+                             r"|Unnumbered equation \((eq\d+)\))", full):
             kind, n, eid = m.group(1) or "Eq", m.group(2) or m.group(3), m.group(4)
-            key = {"Figure": f"fig{n}", "Table": f"table{int(n):02d}" if n.isdigit() else f"table_{n}"}.get(kind) if n else None
+            key = (num2id.get((kind, n)) or {"Figure": f"fig{n}", "Table": f"table{int(n):02d}" if n.isdigit() else f"table_{n}"}.get(kind)) if n else None
             if key in spans:
                 end = spans[key][1]
             else:  # equation: its code block plus the explanation paragraphs that follow it
@@ -78,7 +82,7 @@ class Views:
                     end = full.find("\n\n", end + 2) if full.find("\n\n", end + 2) > 0 else len(full)
             sec = [s["title"] for s in sections if s["byte_start"] <= len(full[:m.start()].encode()) < s["byte_end"]]
             side = (["equations.json"] if kind == "Eq" else
-                    [f"figures/fig{n}.png", f"figures/fig{n}.json"] if kind == "Figure" else [f"tables/{key}.csv"])
+                    [f"figures/{key}.png", f"figures/{key}.json"] if kind == "Figure" else [f"tables/{key}.csv"])
             objects.append({"kind": {"Eq": "equation"}.get(kind, kind.lower()), "number": n,
                             **({"id": eid or eq_ids.get(n)} if kind == "Eq" else {}),
                             "section": sec[-1] if sec else None, **loc(m.start(), end),
@@ -126,12 +130,21 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
         facts.append(f"arXiv comment: \"{meta['comment']}\"")
     if meta.get("license"):
         facts.append(f"licence: <{meta['license']}>")
-    lines = [f"# {meta['title']}", "", f"**Authors:** {', '.join(meta.get('authors', []))}",
-             f"**arXiv:** {' · '.join(facts)}"]
     tb = man.get("title_block") or {}
+    # the title as the paper prints it; arXiv's metadata title is typed separately and can differ from it
+    printed = re.sub(r"[∗†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)", "", tb.get("title") or "").strip()
+    key = lambda t: re.sub(r"[\W_]+", "", t.lower())
+    title = printed if man.get("route") != "pdf" and printed else meta["title"]
+    lines = [f"# {title}", "", f"**Authors:** {', '.join(meta.get('authors', []))}",
+             f"**arXiv:** {' · '.join(facts)}"]
+    if title != meta["title"] and key(title) != key(meta["title"]):
+        lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {meta['title']}"]
     if tb.get("author"):
         lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {l}  " for l in tb["author"]]
         lines[-1] = lines[-1].rstrip()
+    for key, label in (("institute", "Affiliations"), ("date", "Date line"), ("keywords", "Key words")):
+        if tb.get(key):
+            lines += ["", f"**{label} (as printed):** {tb[key]}"]
     v = venue_lines(P / "raw/paper.pdf") if venue else []
     if v:
         lines += ["", "**Printed at the foot of page 1 by the conference style (taken from the PDF):** " + " ".join(v)]

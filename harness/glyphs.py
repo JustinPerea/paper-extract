@@ -12,11 +12,14 @@ subscript s reads "$". The glyph outlines are still embedded, so each unmapped g
      the sheet and disagreements are reported; it is never applied by itself. Where Tesseract's one-character reading
      of the drawn glyph (most common answer over up to 3 occurrences, none on a tie) agrees with that suggestion (letter
      case aside), the glyph gets an `ocr_shape` reading: on SCATTER, 42 such agreements all matched the label. A label that disagrees with it is reported, never changed.
+Type1C fonts whose ToUnicode map the glyph shapes contradict (APS's math fonts map "=" to "¼") are treated the same way:
+their glyphs that the shape does not confirm are unmapped and need labels (_misleading_cff).
 work/text.pdf is the PDF with those characters added to its ToUnicode maps; glyphs still unidentified extract as
 "⍰" (U+2370), never as a wrong character. Everything downstream (layout, equations, validate.py) reads it.
 usage: glyphs.py <paper_dir>    (assemble_pdf.py calls repair() itself)
 """
 import glob, io, json, os, pathlib, re, sys
+import unicodedata
 from collections import Counter
 import pymupdf
 from fontTools.ttLib import TTFont
@@ -108,13 +111,173 @@ def outline_key(gs, gname):
     return repr([(op, tuple((round(x), round(y)) for x, y in pts)) for op, pts in pen.value])
 
 
+# ---------- Type1C (CFF) fonts whose character map contradicts the shapes ----------
+# Some journal math fonts (APS's Advent "pi" fonts) name their symbols after Latin-1 characters and ship a ToUnicode
+# map to match: "=" extracts as "¼", "(" as "ð", "+" as "þ", "{" as "f". The text layer is then wrong, not missing,
+# so the font's own map cannot be checked against itself; the drawn shapes are compared with the characters instead.
+_SYMBOLS = "=+−-()[]{}<>√±×·∼≈≤≥∫∑∏∂∇∞|/\\"
+
+
+class _CFFFont:
+    """The parts of a TTFont this module uses, for a bare CFF font program (a PDF's Type1C FontFile3)."""
+    def __init__(s, buf):
+        from fontTools.cffLib import CFFFontSet
+        cff = CFFFontSet()
+        cff.decompile(io.BytesIO(buf), None)
+        s.top = cff[cff.fontNames[0]]
+        fm = getattr(s.top, "FontMatrix", None) or [0.001]
+        s.upm = round(1 / fm[0]) if fm[0] else 1000
+
+    def getGlyphSet(s):
+        return s.top.CharStrings
+
+    def getGlyphOrder(s):
+        return list(s.top.charset)
+
+    def __getitem__(s, key):
+        if key == "head":
+            return type("Head", (), {"unitsPerEm": s.upm})()
+        raise KeyError(key)
+
+
+def _local_font(patterns, chars):
+    """(glyph set, cmap, bitmap cache) of the first local font matching one of `patterns` that maps every one of
+    `chars`, or None."""
+    for name in patterns:
+        for d in _font_dirs():
+            for f in sorted(glob.glob(f"{d}/**/{name}", recursive=True)):
+                try:
+                    tt = TTFont(f, lazy=True)
+                    cmap = tt.getBestCmap() or {}
+                except Exception:
+                    continue
+                if all(ord(c) in cmap for c in chars):
+                    return tt.getGlyphSet(), cmap, {}
+    return None
+
+
+_ref_fonts = None
+
+
+def _reference_fonts():
+    """An upright font with every character of _SYMBOLS, then an italic one if found (math letters are italic)."""
+    global _ref_fonts
+    if _ref_fonts is None:
+        up = _local_font(("STIXTwoMath*.otf", "STIXGeneral.otf", "DejaVuSans.ttf"), _SYMBOLS)
+        it = _local_font(("STIXTwoText-Italic.ttf", "STIXGeneralItalic.otf", "DejaVuSans-Oblique.ttf"), "fx")
+        _ref_fonts = [r for r in (up, it) if r] if up else []
+    return _ref_fonts
+
+
+def _char_bitmaps(ch):
+    """Bitmaps of one character as the reference fonts draw it (upright, italic)."""
+    out = []
+    for gs, cmap, cache in _reference_fonts():
+        if len(ch) == 1 and ord(ch) in cmap:
+            if ch not in cache:
+                cache[ch] = _bitmap(gs, cmap[ord(ch)])
+            out.append(cache[ch])
+    return out
+
+
+def _symbol_refs():
+    refs = _reference_fonts()
+    return [(c, _char_bitmaps(c)[0]) for c in _SYMBOLS] if refs else []
+
+
+def _differences(doc, xref):
+    """{code: glyph name} from a simple font's /Encoding /Differences array."""
+    k = doc.xref_get_key(xref, "Encoding")
+    obj = doc.xref_object(int(k[1].split()[0])) if k[0] == "xref" else k[1] if k[0] == "dict" else ""
+    m = re.search(r"/Differences\s*\[(.*?)\]", obj, re.S)
+    names, code = {}, None
+    for tok in (re.findall(r"\d+|/[^\s/\[\]<>()]+", m.group(1)) if m else []):     # "[33/a/b 40/c]": spaces optional
+        if tok.isdigit():
+            code = int(tok)
+        elif code is not None:
+            names[code] = tok.lstrip("/")
+            code += 1
+    return names
+
+
+def _misleading_cff(doc, xref, base):
+    """A Type1C font whose ToUnicode map the drawn shapes contradict, as a candidate whose suspect codes must be
+    labelled like unmapped ones; None for every other font. A code is contradicted when its glyph looks nothing like
+    the character it maps to (shape score under 0.2 against both an upright and an italic drawing of it: an italic f
+    alone resembles ∫) and clearly like a common symbol (0.35 or more, 0.15 above). The font is misleading when two
+    or more codes are: a sans-serif "l" alone resembles "|" (0.29 against "l", 1512.03385). _candidates also accepts
+    a font with one, when another font of the same PDF has two or more. Then every code whose shape does not confirm
+    its character (score under 0.2) is suspect; this also catches the radical sign, mapped "p", whose shape matches
+    no whole symbol. Codes are read through the PDF encoding: /Differences over WinAnsi (by glyph name) or over the
+    font program's own encoding; APS's italic math font draws "/" in the slot named "equal"."""
+    from fontTools import agl
+    syms = _symbol_refs()
+    if not syms:
+        return None
+    try:
+        font = _CFFFont(doc.extract_font(xref)[3])
+    except Exception:
+        return None
+    gs = font.getGlyphSet()
+    order = font.getGlyphOrder()
+    names = {}
+    enc = doc.xref_get_key(xref, "Encoding")
+    enc_obj = doc.xref_object(int(enc[1].split()[0])) if enc[0] == "xref" else enc[1]
+    if "WinAnsiEncoding" in enc_obj:    # each glyph is drawn by the cp1252 byte of its name's character
+        for g in order:
+            try:
+                b = agl.toUnicode(g).encode("cp1252")
+            except UnicodeEncodeError:
+                continue
+            if len(b) == 1:
+                names.setdefault(b[0], g)
+    else:                               # the font program's own encoding
+        from fontTools.encodings.StandardEncoding import StandardEncoding
+        builtin = getattr(font.top, "Encoding", None)
+        builtin = StandardEncoding if builtin in (None, "StandardEncoding") else builtin
+        if isinstance(builtin, list):
+            names = {c: g for c, g in enumerate(builtin) if g and g != ".notdef"}
+    names.update(_differences(doc, xref))
+    tu_xref = _ref(doc, xref, "ToUnicode")
+    tu = parse_cmap(doc.xref_stream(tu_xref))[0] if tu_xref else {}
+    own, contradicted = {}, 0
+    for code, g in names.items():
+        if g not in gs:
+            continue
+        bm = _bitmap(gs, g)
+        t = tu.get(code) or agl.toUnicode(g)
+        # math alphanumerics (𝐺, 𝛼) are drawn as their base letters by the reference fonts
+        rbs = (_char_bitmaps(t) or _char_bitmaps(unicodedata.normalize("NFKC", t))) if usable(t) else []
+        if not rbs:     # no drawing of the mapped character to compare with: no evidence either way
+            continue
+        own[code] = max(suggest(bm, [(t, rb)])[1] for rb in rbs)
+        best = suggest(bm, [r for r in syms if r[0] != t])[1]
+        if own[code] < 0.2 and best >= 0.35 and best - own[code] >= 0.15:
+            contradicted += 1
+    if not contradicted:
+        return None
+    gid = {g: i for i, g in enumerate(order)}
+    return {"xref": xref, "base": base, "name": re.sub(r"^[A-Z]{6}\+", "", base), "cid": None, "nbytes": 1,
+            "tu_xref": tu_xref, "tu": tu, "font": font, "order": order,
+            "code_of_gid": {gid[g]: c for c, g in names.items() if g in gid},
+            "suspect": {c for c, s in own.items() if s < 0.2}, "contradicted": contradicted}
+
 def _candidates(doc):
     """Embedded TrueType fonts whose codes can reach extraction unmapped: simple fonts without an /Encoding
-    (symbolic subsets such as Word's Cambria Math) and Identity-encoded CID fonts. {xref: info}."""
-    seen, out = set(), {}
+    (symbolic subsets such as Word's Cambria Math) and Identity-encoded CID fonts; and Type1C fonts whose character
+    map the glyph shapes contradict (_misleading_cff). {xref: info}."""
+    seen, out, cff = set(), {}, {}
     for page in doc:
         for xref, ext, typ, base, *_ in page.get_fonts(full=True):
-            if xref in seen or ext != "ttf" or typ not in ("TrueType", "Type0"):
+            if xref in seen:
+                continue
+            if ext == "cff" and typ == "Type1":
+                seen.add(xref)
+                info = _misleading_cff(doc, xref, base)
+                if info:
+                    cff[xref] = info
+                continue
+            if ext != "ttf" or typ not in ("TrueType", "Type0"):
                 continue
             seen.add(xref)
             if typ == "TrueType" and doc.xref_get_key(xref, "Encoding")[0] != "null":
@@ -149,6 +312,9 @@ def _candidates(doc):
             out[xref] = {"xref": xref, "base": base, "name": re.sub(r"^[A-Z]{6}\+", "", base), "cid": cid,
                          "nbytes": nbytes, "tu_xref": tu_xref, "tu": tu, "font": tt, "order": order,
                          "code_of_gid": code_of_gid}
+    # a font with a single contradicted code is misleading only beside one that is clearly so (same producer)
+    if any(f["contradicted"] >= 2 for f in cff.values()):
+        out.update({x: f for x, f in cff.items()})
     return out
 
 
@@ -198,9 +364,11 @@ def fonts_with_gaps(doc, path, limit=3):
     for x, f in cands.items():
         tu, mapped, unmapped = f["tu"], {}, []
         for code, got in sorted(drawn[x].items()):
-            if usable(tu.get(code, "")):
+            if code in f.get("suspect", ()):
+                unmapped.append(code)
+            elif usable(tu.get(code, "")):
                 mapped[code] = tu[code]
-            elif usable(got) and got != chr(code):
+            elif usable(got) and (got != chr(code) or "suspect" in f):     # a Type1C font extracts by name
                 mapped[code] = got           # recovered by MuPDF without a ToUnicode entry; kept as is
             else:
                 unmapped.append(code)
@@ -208,7 +376,7 @@ def fonts_with_gaps(doc, path, limit=3):
             gname = {c: f["order"][g] for g, c in f["code_of_gid"].items()}
             out.append({"xref": x, "name": f["name"], "base": f["base"], "nbytes": f["nbytes"], "tu_xref": f["tu_xref"],
                         "tounicode": mapped, "font": f["font"], "glyph_of": {c: gname[c] for c in drawn[x]},
-                        "unmapped": unmapped, "mapped": mapped, "raw_tu": tu,
+                        "unmapped": unmapped, "mapped": mapped, "raw_tu": tu, "suspect": f.get("suspect", set()),
                         "extracted": {c: drawn[x][c] for c in unmapped}, "contexts": ctx[x], "where": where[x]})
     return out
 
@@ -471,7 +639,8 @@ def repair(pdf_path, paper_dir):
         for c in f["unmapped"]:
             gid = f"{f['xref']}:{c:0{2 * f['nbytes']}x}"
             today = f["extracted"][c]
-            sug, score = suggest(_bitmap(gs, f["glyph_of"][c]), refs)
+            # a misleading font's glyphs are mostly symbols, which the PDF's other mapped glyphs rarely include
+            sug, score = suggest(_bitmap(gs, f["glyph_of"][c]), refs + _symbol_refs() if f.get("suspect") else refs)
             g = {"id": gid, "xref": f["xref"], "code": c, "font": f["base"], "extracted_as": today,
                  "size": (f["contexts"].get(c) or [{}])[0].get("size"),
                  "contexts": f["contexts"].get(c, []), "where": f["where"].get(c, []), "suggestion": sug, "suggestion_score": score,
