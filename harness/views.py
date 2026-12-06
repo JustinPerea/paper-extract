@@ -115,10 +115,15 @@ def venue_lines(pdf):
 
 
 def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
-    """Header from arXiv metadata when no agent/header.md has been written."""
+    """Header from arXiv or PDF metadata when no agent/header.md has been written."""
     pdf_pages = re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", str(P / "raw/paper.pdf")],
                                                               capture_output=True, text=True).stdout)
-    facts = [f"[{meta['id']}](https://arxiv.org/abs/{meta['id']})"]
+    is_non_arxiv = meta.get("source_type") in ("local_pdf", "url_pdf")
+    if is_non_arxiv:
+        src_label = meta.get("source_url") or meta.get("source_file") or meta["id"]
+        facts = [f"<{src_label}>" if str(src_label).startswith("http") else f"`{src_label}`"]
+    else:
+        facts = [f"[{meta['id']}](https://arxiv.org/abs/{meta['id']})"]
     if meta.get("published"):
         facts.append(f"submitted {meta['published'][:10]}" + (f", updated {meta['updated'][:10]}"
                                                                 if meta.get("updated", "")[:10] != meta["published"][:10] else ""))
@@ -135,8 +140,11 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     printed = re.sub(r"[∗†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)", "", tb.get("title") or "").strip()
     key = lambda t: re.sub(r"[\W_]+", "", t.lower())
     title = printed if man.get("route") != "pdf" and printed else meta["title"]
-    lines = [f"# {title}", "", f"**Authors:** {', '.join(meta.get('authors', []))}",
-             f"**arXiv:** {' · '.join(facts)}"]
+    src_hdr = "**Source:**" if is_non_arxiv else "**arXiv:**"
+    lines = [f"# {title}", ""]
+    if meta.get("authors") or not is_non_arxiv:
+        lines.append(f"**Authors:** {', '.join(meta.get('authors', []))}")
+    lines.append(f"{src_hdr} {' · '.join(facts)}")
     if title != meta["title"] and key(title) != key(meta["title"]):
         lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {meta['title']}"]
     if tb.get("author"):

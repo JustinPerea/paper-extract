@@ -420,10 +420,24 @@ def compare_panel(answers, panel):
             value = st.median(ys)
             pix = next((v for q in pieces if (v := _pixel_value(q[1], q[2], xv, xspan)) is not None), None)
             spread = (max(ys) - min(ys)) / yspan
+            tiebreak_used = False
+            # When 3+ runs read a point, a strict majority agreeing within tol resolves a single outlier run
+            if len(ys) >= 3 and spread * yspan > tol:
+                best_cluster = []
+                for y0 in ys:
+                    cl = [y for y in ys if abs(y - y0) <= tol]
+                    if len(cl) > len(best_cluster):
+                        best_cluster = cl
+                if len(best_cluster) * 2 > len(ys) and (max(best_cluster) - min(best_cluster)) <= tol:
+                    cand = st.median(best_cluster)
+                    if pix is None or abs(pix - cand) <= tol:
+                        value = cand
+                        spread = (max(best_cluster) - min(best_cluster)) / yspan
+                        tiebreak_used = True
             why = []
             # a point only one run gave is not a disagreement (the runs split the chart into series differently, or
             # one skipped it): it gets its own status unless the pixel measurement disagrees with it
-            if 1 < len(d) < nruns:
+            if 1 < len(d) < nruns and not tiebreak_used:
                 why.append(f"only {len(d)} of {nruns} runs gave this point")
             if spread * yspan > tol:
                 why.append(f"runs differ by {spread:.1%} of the y span")
@@ -438,6 +452,8 @@ def compare_panel(answers, panel):
             else:
                 status = "runs agree"
             row = {"x": xv, "y": round(value, 6), "runs": [round(v, 6) for v in ys], "status": status}
+            if tiebreak_used:
+                row["tiebreak"] = True
             if printed:
                 row["printed"] = True
             if len(given) < len(d):
@@ -559,7 +575,8 @@ def main():
     args = sys.argv[1:]
     runs = int(args[args.index("--runs") + 1]) if "--runs" in args else 2
     force = "--force" in args
-    args = [a for i, a in enumerate(args) if a not in ("--force", "--runs") and (i == 0 or args[i - 1] != "--runs")]
+    tiebreak = "--tiebreak" in args or bool(os.environ.get("PAPER_EXTRACT_READER_3"))
+    args = [a for i, a in enumerate(args) if a not in ("--force", "--runs", "--tiebreak") and (i == 0 or args[i - 1] != "--runs")]
     only_compare = args[0] == "--compare"
     if args[0] in ("--paper", "--compare"):
         P = pathlib.Path(args[1]).resolve()
@@ -570,6 +587,7 @@ def main():
     man = json.loads((P / "work/manifest.json").read_text())
     cmd = shlex.split(os.environ.get("PAPER_EXTRACT_READER", ""))
     cmds = [cmd] + ([shlex.split(os.environ["PAPER_EXTRACT_READER_2"])] if cmd and os.environ.get("PAPER_EXTRACT_READER_2") else [])
+    cmd3 = shlex.split(os.environ.get("PAPER_EXTRACT_READER_3", "")) or (cmds[-1] if cmds else [])
     jobs = []
     if not only_compare:
         for name in names:
@@ -584,6 +602,23 @@ def main():
                 res = list(ex.map(lambda j: run_reader(*j, cmds[(j[2] - 1) % len(cmds)], force), jobs))
             bad = [f"{j[0].name} panel{j[1]} run{j[2]}: {r}" for j, r in zip(jobs, res) if r not in ("ok", "cached")]
             print(f"crop_read: {len(jobs)} reader runs ({res.count('cached')} cached)" + (f"; FAILED: {bad}" if bad else ""))
+    # Optional targeted 3rd-reader tiebreak on panels that still have `check` points
+    if not only_compare and tiebreak and cmd3 and runs == 2:
+        tb_jobs = []
+        for name in names:
+            out0 = compare(P, name)
+            if not out0:
+                continue
+            D = P / "work/reading" / name
+            for p in out0["panels"]:
+                if any(q["status"] == "check" for s in p["series"] for q in s["points"]):
+                    pf = D / f"{stem(p['panel'])}.prompt.txt"
+                    if pf.exists():
+                        tb_jobs.append((D, p["panel"], 3, pf.read_text()))
+        if tb_jobs:
+            with cf.ThreadPoolExecutor(int(os.environ.get("PAPER_EXTRACT_READER_JOBS", "6"))) as ex:
+                res = list(ex.map(lambda j: run_reader(*j, cmd3, force), tb_jobs))
+            print(f"crop_read: {len(tb_jobs)} tiebreak run(s) ({res.count('cached')} cached)")
     summary = []
     for name in names:
         out = compare(P, name)

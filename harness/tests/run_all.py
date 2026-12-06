@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Unified regression & unit test suite for paper-extract.
+
+Checks:
+  1. Synthetic vector chart tests (harness/tests/chart_panels/check.py)
+  2. Universal fetch.resolve_input() unit tests (arXiv IDs/URLs, PDF URLs, local PDFs)
+  3. crop_read.compare_panel() 3rd-reader majority tiebreaker unit tests
+  4. meaning.check_figure_extrema() unit tests (eyeball error caught, calibrated value passes)
+  5. Local non-arXiv PDF end-to-end CLI smoke test (run, worklist, read)
+  6. Core validator mutation suite (control PASS; sentence, table-row, and number deletions FAIL)
+  7. Full 17-paper validate.py sweep (unless --fast is passed)
+
+usage: .venv/bin/python harness/tests/run_all.py [--fast]
+"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import pymupdf
+
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+HARNESS = TESTS_DIR.parent
+REPO = HARNESS.parent
+PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
+CLI = str(HARNESS / "cli.py")
+
+sys.path.insert(0, str(HARNESS))
+import crop_read  # noqa: E402
+import fetch  # noqa: E402
+import meaning  # noqa: E402
+
+
+def section(title):
+    print(f"\n=== {title} ===")
+
+
+def test_chart_panels():
+    section("1. Synthetic chart_panels")
+    cp = subprocess.run([PY, str(TESTS_DIR / "chart_panels/check.py")], capture_output=True, text=True)
+    print(cp.stdout.strip())
+    assert cp.returncode == 0 and "PASS" in cp.stdout, cp.stdout + cp.stderr
+
+
+def test_fetch_resolve():
+    section("2. Universal fetch.resolve_input()")
+    with tempfile.TemporaryDirectory() as td:
+        loc = pathlib.Path(td) / "My Technical Report 2026.pdf"
+        loc.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        cases = [
+            ("2611.34624", "arxiv", "2611.34624"),
+            ("arXiv:2611.34624v2", "arxiv", "2611.34624v2"),
+            ("https://arxiv.org/abs/1602.03837", "arxiv", "1602.03837"),
+            ("https://arxiv.org/pdf/2001.08361v1.pdf", "arxiv", "2001.08361v1"),
+            ("https://openreview.net/pdf?id=AbCdEf123", "url", "AbCdEf123"),
+            ("https://example.org/papers/scaling_2026.pdf", "url", "scaling_2026"),
+            (str(loc), "local", "My-Technical-Report-2026"),
+        ]
+        for spec, exp_kind, exp_slug in cases:
+            got = fetch.resolve_input(spec)
+            assert got["kind"] == exp_kind and got["slug"] == exp_slug, f"{spec}: got {got}"
+            print(f"  ok  {spec} -> {got['kind']}:{got['slug']}")
+
+
+def test_crop_read_tiebreaker():
+    section("3. crop_read 3rd-reader tiebreaker")
+    panel = {"y_axis": {"ticks": [[0, 100], [10, 0]], "units_per_pixel": 0.01}, "x_axis": {"ticks": [[0, 0], [10, 100]]}, "series": []}
+    run1 = {"series": [{"name": "A", "style": "solid", "points": [[1, 5.00]]}]}
+    run2 = {"series": [{"name": "A", "style": "solid", "points": [[1, 5.40]]}]}
+    run3_agree = {"series": [{"name": "A", "style": "solid", "points": [[1, 5.01]]}]}
+    run3_diff = {"series": [{"name": "A", "style": "solid", "points": [[1, 5.90]]}]}
+
+    s2, _, _ = crop_read.compare_panel([run1, run2], panel)
+    assert s2[0]["points"][0]["status"] == "check", s2
+    print("  ok  2 disagreeing runs -> check")
+
+    s3, _, _ = crop_read.compare_panel([run1, run2, run3_agree], panel)
+    pt = s3[0]["points"][0]
+    assert pt["status"] == "runs agree" and pt.get("tiebreak") is True and abs(pt["y"] - 5.005) < 0.01, pt
+    print(f"  ok  3 runs with 2/3 majority -> {pt['status']} (y={pt['y']}, tiebreak={pt['tiebreak']})")
+
+    s3b, _, _ = crop_read.compare_panel([run1, run2, run3_diff], panel)
+    assert s3b[0]["points"][0]["status"] == "check", s3b
+    print("  ok  3 disagreeing runs -> stays check")
+
+
+def test_meaning_figure_extrema():
+    section("4. meaning.check_figure_extrema()")
+    ch_path = REPO / "papers/2611.34867/work/charts/testfluxes_p2_t30-14-5-1.json"
+    ch = json.loads(ch_path.read_text())
+    ext = meaning._chart_extrema(ch)
+    assert not meaning._extrema_match(0.05, ext), "eyeball 0.05 should NOT match calibrated peak 0.0263"
+    assert meaning._extrema_match(0.026, ext), "calibrated 0.026 should match peak 0.0263"
+    assert meaning._extrema_match(-8.15e11, ext), "calibrated -8.15e11 should match symlog peak"
+    print("  ok  catches eyeball 0.05, accepts calibrated 0.026 and -8.15e11")
+
+
+def _make_sample_local_pdf(pdf_path):
+    """Build a crisp 2-page non-arXiv technical note PDF with prose, numbers, and a vector bar chart."""
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=612, height=792)
+    p1.insert_text((72, 72), "Synthetic Benchmark Note on Verified Extraction", fontsize=16)
+    p1.insert_text((72, 98), "Alex Rivera and Morgan Chen", fontsize=11)
+    body1 = (
+        "1. Introduction\n\n"
+        "Automated paper extraction systems convert portable document format files into structured "
+        "representations that software agents can query reliably without viewing page images. "
+        "Across our three benchmark conditions, baseline accuracy reached 68.4 percent while the "
+        "calibrated pipeline achieved 99.2 percent over 120 test items with zero dropped tokens. "
+        "Each run records exact word coverage, distinct numeric tokens, and vector chart coordinates "
+        "so downstream readers can verify every claim against the source pages.\n\n"
+        "2. Method\n\n"
+        "The ingestion stage accepts arXiv identifiers, direct web links, and local files without "
+        "requiring LaTeX source tarballs. Layout analysis orders text blocks while preserving every "
+        "printed word verbatim from the PDF text layer. Figure 1 summarizes the measured accuracy "
+        "across three configurations using an embedded vector graphic on page two."
+    )
+    p1.insert_textbox(pymupdf.Rect(72, 130, 540, 720), body1, fontsize=10.5)
+
+    p2 = doc.new_page(width=612, height=792)
+    p2.insert_text((72, 72), "3. Results and Discussion", fontsize=13)
+    body2 = (
+        "We compare plain text extraction, neural layout conversion, and verified vector extraction "
+        "on identical hardware. The verified pipeline preserves all 148 printed words on page one "
+        "and reports an average runtime of 4.7 seconds per document. Future work will extend this "
+        "framework to multi-column chemistry supplements and scanned historical monographs."
+    )
+    p2.insert_textbox(pymupdf.Rect(72, 100, 540, 260), body2, fontsize=10.5)
+    # Draw a simple vector figure box with caption
+    p2.draw_rect(pymupdf.Rect(100, 290, 480, 460), color=(0, 0, 0), width=1)
+    p2.draw_rect(pymupdf.Rect(140, 350, 200, 460), color=(0.2, 0.4, 0.8), fill=(0.2, 0.4, 0.8))
+    p2.draw_rect(pymupdf.Rect(260, 320, 320, 460), color=(0.2, 0.7, 0.4), fill=(0.2, 0.7, 0.4))
+    p2.draw_rect(pymupdf.Rect(380, 300, 440, 460), color=(0.8, 0.3, 0.2), fill=(0.8, 0.3, 0.2))
+    p2.insert_text((100, 482), "Figure 1: Accuracy comparison across baseline (68.4%), neural (81.5%), and verified (99.2%) methods.", fontsize=9.5)
+    doc.set_metadata({"title": "Synthetic Benchmark Note on Verified Extraction", "author": "Alex Rivera, Morgan Chen"})
+    doc.save(str(pdf_path))
+    doc.close()
+
+
+def test_local_pdf_e2e():
+    section("5. Local non-arXiv PDF end-to-end CLI smoke test")
+    with tempfile.TemporaryDirectory() as td:
+        td = pathlib.Path(td)
+        pdf = td / "synthetic_note.pdf"
+        _make_sample_local_pdf(pdf)
+        out_dir = td / "bundle"
+        env = dict(os.environ, PAPER_EXTRACT_DOCLING="off")
+
+        cp = subprocess.run(
+            [PY, CLI, "run", str(pdf), "--dir", str(out_dir), "--json"],
+            capture_output=True, text=True, env=env,
+        )
+        assert cp.returncode == 0, f"run failed:\n{cp.stdout}\n{cp.stderr}"
+        res = json.loads(cp.stdout)
+        assert res["verdict"] == "PASS" and res["accounted"] == 100.0 and res["route"] == "pdf", res
+        print(f"  ok  run local PDF -> PASS (accounted={res['accounted']}%, exact={res['exact']}%, words={res['pdf_words']})")
+
+        wl_cp = subprocess.run([PY, CLI, "worklist", str(out_dir), "--json"], capture_output=True, text=True)
+        assert wl_cp.returncode == 0, wl_cp.stderr
+        wl = json.loads(wl_cp.stdout)
+        assert any(it["target"] == "agent/overview.md" for it in wl["items"]), wl
+        print(f"  ok  worklist -> {wl['missing_count']} missing agent file(s)")
+
+        st_cp = subprocess.run([PY, CLI, "read", str(out_dir), "--status", "--json"], capture_output=True, text=True)
+        assert st_cp.returncode == 0, st_cp.stderr
+        st_data = json.loads(st_cp.stdout)
+        assert st_data["verdict"] == "PASS", st_data
+
+        sr_cp = subprocess.run([PY, CLI, "read", str(out_dir), "--search", "99\\.2"], capture_output=True, text=True)
+        assert sr_cp.returncode == 0 and "99.2" in sr_cp.stdout, sr_cp.stdout
+        print("  ok  read --status and --search verified")
+        # Exercise decompose loop end-to-end with a custom deterministic worker command
+        worker_script = td / "fake_agent.py"
+        worker_script.write_text(
+            "import json, pathlib, sys\n"
+            "P = pathlib.Path(sys.argv[1])\n"
+            "(P / 'agent/figures').mkdir(parents=True, exist_ok=True)\n"
+            "(P / 'agent/overview.md').write_text('Overview of the synthetic benchmark note.\\n')\n"
+            "(P / 'agent/figures/fig1.md').write_text("
+            "'Bar chart read off the image showing baseline (68.4%), neural (81.5%), and verified (99.2%) methods.\\n')\n"
+        )
+        dec_cp = subprocess.run(
+            [
+                PY, CLI, "decompose", str(pdf), "--dir", str(out_dir), "--max-rounds", "2",
+                "--agent-cmd", f"{PY} {worker_script} {{paper_dir}}", "--json",
+            ],
+            capture_output=True, text=True, env=env,
+        )
+        assert dec_cp.returncode == 0, f"decompose failed:\n{dec_cp.stdout}\n{dec_cp.stderr}"
+        dec = json.loads(dec_cp.stdout)
+        assert dec["verdict"] == "PASS" and dec["missing_agent_files"] == [] and dec["decompose_rounds"] == 1, dec
+        print("  ok  decompose loop -> PASS with 0 missing agent files in 1 round")
+
+        # Exercise fail-fast when agent worker fails without writing anything
+        out_dir2 = td / "bundle_fail"
+        bad_cp = subprocess.run(
+            [
+                PY, CLI, "decompose", str(pdf), "--dir", str(out_dir2), "--max-rounds", "3",
+                "--agent-cmd", f"{PY} -c 'import sys; sys.exit(2)'", "--json",
+            ],
+            capture_output=True, text=True, env=env,
+        )
+        assert bad_cp.returncode != 0, "expected non-zero exit on failing worker"
+        bad_res = json.loads(bad_cp.stdout)
+        assert bad_res["decompose_rounds"] == 1 and bad_res.get("worker_error"), bad_res
+        print("  ok  decompose fail-fast on broken worker (stopped after 1 round)")
+
+
+def test_mutations():
+    section("6. Core validator mutation suite")
+    with tempfile.TemporaryDirectory() as td:
+        td = pathlib.Path(td)
+
+        def clone_paper(pid, name):
+            src = REPO / "papers" / pid
+            dst = td / name
+            for sub in ("raw", "work", "out", "agent"):
+                if (src / sub).exists():
+                    if sub == "raw":
+                        dst.mkdir(parents=True, exist_ok=True)
+                        (dst / "raw").symlink_to(src / "raw")
+                    else:
+                        shutil.copytree(src / sub, dst / sub)
+            return dst
+
+        def validate_ok(p):
+            cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(p)], capture_output=True, text=True)
+            return cp.returncode == 0 and "**Verdict: PASS**" in cp.stdout
+
+        # Control (TeX route: 2611.34624)
+        c1 = clone_paper("2611.34624", "ctrl_tex")
+        assert validate_ok(c1), "unmodified TeX control failed"
+        print("  ok  TeX unmodified control -> PASS")
+
+        # Mutation 1: delete a body sentence
+        m1 = clone_paper("2611.34624", "mut_sent")
+        txt = (m1 / "out/paper.md").read_text()
+        import hashlib
+        # Identify the exact control passage without embedding the source text.
+        target, = (l for l in txt.splitlines() if hashlib.sha256(l.encode()).hexdigest()
+                   == "74c33e2fe7813d5f0bca010a2045d80a36761e655c7c6f92e5a8aaef839169be")
+        idx = txt.index(target)
+        end = txt.index(".", idx) + 1
+        (m1 / "out/paper.md").write_text(txt[:idx] + txt[end:])
+        assert not validate_ok(m1), "sentence deletion was not caught"
+        print("  ok  sentence deletion -> FAIL (caught)")
+
+        # Mutation 2: delete a Markdown table row while leaving CSV intact
+        m2 = clone_paper("2611.34624", "mut_tablerow")
+        txt2 = (m2 / "out/paper.md").read_text()
+        lines2 = txt2.splitlines(keepends=True)
+        drop_i = next(i for i, l in enumerate(lines2) if hashlib.sha256(l.strip().encode()).hexdigest()
+                      == "8fb1522c07e7e1f388d4aae0431230d72e27e934a9cdc9bc17f99c1920c18444")
+        del lines2[drop_i]
+        (m2 / "out/paper.md").write_text("".join(lines2))
+        assert not validate_ok(m2), "Markdown table row deletion was not caught"
+        print("  ok  Markdown table row deletion (CSV untouched) -> FAIL (caught)")
+
+        # Mutation 3: PDF-route control + number deletion (1602.03837)
+        c2 = clone_paper("1602.03837", "ctrl_pdf")
+        assert validate_ok(c2), "unmodified PDF control failed"
+        print("  ok  PDF-route unmodified control -> PASS")
+
+        m3 = clone_paper("1602.03837", "mut_num")
+        txt3 = (m3 / "out/paper.md").read_text()
+        assert "150914" in txt3
+        (m3 / "out/paper.md").write_text(txt3.replace("150914", "XXXXXX"))
+        assert not validate_ok(m3), "numeric deletion on PDF route was not caught"
+        print("  ok  PDF-route numeric token deletion -> FAIL (caught)")
+
+
+def test_all_17_papers():
+    section("7. Full 17-paper validate.py regression sweep")
+    papers = sorted(p for p in (REPO / "papers").iterdir() if (p / "out/paper.md").exists())
+    bad = []
+    for p in papers:
+        cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(p)], capture_output=True, text=True)
+        ok = cp.returncode == 0 and "**Verdict: PASS**" in cp.stdout
+        print(f"  {'PASS' if ok else 'FAIL'}  {p.name}")
+        if not ok:
+            bad.append(p.name)
+    assert not bad, f"Failed papers: {bad}"
+    print(f"  ok  {len(papers)}/{len(papers)} PASS")
+
+
+def main():
+    fast = "--fast" in sys.argv[1:]
+    test_chart_panels()
+    test_fetch_resolve()
+    test_crop_read_tiebreaker()
+    test_meaning_figure_extrema()
+    test_local_pdf_e2e()
+    test_mutations()
+    if not fast:
+        test_all_17_papers()
+    print("\nALL TESTS PASSED")
+
+
+if __name__ == "__main__":
+    main()

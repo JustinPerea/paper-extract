@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+"""Turnkey CLI for paper-extract: ingest, decompose, validate, inspect worklists, and read verified bundles.
+
+Subcommands:
+  paper-extract run <arxiv_id | url | local.pdf> [--out DIR] [--dir DIR] [--route auto|pdf] [--json]
+  paper-extract worklist <paper_dir> [--json]
+  paper-extract decompose <arxiv_id | url | local.pdf> [--out DIR] [--dir DIR] [--route auto|pdf]
+                          [--max-rounds 3] [--agent-cmd CMD] [--model MODEL] [--skip-agent] [--json]
+  paper-extract read <paper_dir> [--status | --index | --slim | --part ID | --section QUERY |
+                                  --figure ID | --table ID | --equation ID | --search PATTERN] [--json]
+"""
+import argparse
+import json
+import os
+import pathlib
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+HARNESS = pathlib.Path(__file__).resolve().parent
+REPO = HARNESS.parent
+DEFAULT_PAPERS = REPO / "papers"
+PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
+
+sys.path.insert(0, str(HARNESS))
+import fetch as fetch_mod  # noqa: E402
+
+
+def _parse_report(P):
+    """Parse key metrics, failures, warnings, and missing agent files from out/validation_report.md."""
+    rep_path = P / "out/validation_report.md"
+    if not rep_path.exists():
+        return {
+            "verdict": "MISSING",
+            "accounted": None,
+            "exact": None,
+            "pdf_words": None,
+            "failures": ["validation_report.md missing"],
+            "warnings": [],
+            "missing_agent_files": [],
+        }
+    txt = rep_path.read_text()
+    m_v = re.search(r"\*\*Verdict:\s*(\w+)\*\*", txt)
+    m_acc = re.search(r"Accounted for:\s*\*\*([\d.]+)%\*\*", txt)
+    m_ex = re.search(r"Exact 8-gram coverage[^*]*\*\*([\d.]+)%\*\*", txt)
+    m_w = re.search(r"PDF words:\s*(\d+)", txt)
+
+    failures = []
+    m_fail = re.search(r"failures:\s*(\[.*?\])", txt)
+    if m_fail:
+        try:
+            failures = json.loads(m_fail.group(1).replace("'", '"'))
+        except Exception:
+            failures = [m_fail.group(1)]
+
+    warnings = []
+    in_warn = False
+    for line in txt.splitlines():
+        if line.startswith("## ") or line.startswith("### "):
+            in_warn = "warning" in line.lower()
+            continue
+        if in_warn and line.startswith("- "):
+            warnings.append(line[2:].strip())
+        elif line.startswith("- Warning:") or line.startswith("> **Warning"):
+            warnings.append(line.strip())
+
+    missing_agent = _find_missing_agent_files(P)
+    return {
+        "verdict": m_v.group(1) if m_v else "UNKNOWN",
+        "accounted": float(m_acc.group(1)) if m_acc else None,
+        "exact": float(m_ex.group(1)) if m_ex else None,
+        "pdf_words": int(m_w.group(1)) if m_w else None,
+        "failures": failures,
+        "warnings": warnings,
+        "missing_agent_files": missing_agent,
+    }
+
+
+def _find_missing_agent_files(P):
+    """Determine which agent/ files are still missing for a paper based on work/manifest.json."""
+    man_path = P / "work/manifest.json"
+    if not man_path.exists():
+        return []
+    man = json.loads(man_path.read_text())
+    A = P / "agent"
+    missing = []
+    if not (A / "overview.md").exists():
+        missing.append("agent/overview.md")
+    for f in man.get("figures", []):
+        fid = f.get("id") or f"fig{f.get('number')}"
+        if not (A / "figures" / f"{fid}.md").exists():
+            missing.append(f"agent/figures/{fid}.md")
+    # PDF-route equations whose proposal did not match (or had unmapped glyphs) benefit from agent/equations/<id>.md
+    is_pdf = man.get("route") == "pdf" or (P / "raw/no_tex_source").exists()
+    for e in man.get("equations", []):
+        eid = e["id"]
+        if is_pdf:
+            st = (e.get("proposal_check") or {}).get("status")
+            if st in ("mismatch", "unverifiable", None) and not (A / "equations" / f"{eid}.md").exists():
+                missing.append(f"agent/equations/{eid}.md")
+        else:
+            if not (A / "equations" / f"{eid}.md").exists():
+                missing.append(f"agent/equations/{eid}.md")
+    if (P / "work/glyphs/unmapped.json").exists():
+        ug = json.loads((P / "work/glyphs/unmapped.json").read_text()).get("glyphs", [])
+        unlabelled = [g for g in ug if not g.get("label")]
+        if unlabelled and not (A / "glyphs.json").exists():
+            missing.append("agent/glyphs.json")
+    return missing
+
+
+def _run_stage(cmd, cwd, env, quiet=False):
+    cp = subprocess.run(cmd, cwd=cwd, env=env, capture_output=quiet, text=True)
+    if cp.returncode != 0:
+        if quiet:
+            if cp.stdout:
+                sys.stderr.write(cp.stdout)
+            if cp.stderr:
+                sys.stderr.write(cp.stderr)
+        return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
+    return 0, (cp.stdout or "")
+
+
+def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False):
+    """Run all deterministic stages for <spec> (arXiv ID, URL, local PDF, or existing paper dir)."""
+    spec_path = pathlib.Path(spec).expanduser()
+    if paper_dir:
+        P = pathlib.Path(paper_dir).expanduser().resolve()
+    elif spec_path.is_dir() and (spec_path / "raw/paper.pdf").exists():
+        P = spec_path.resolve()
+    else:
+        info = fetch_mod.resolve_input(spec)
+        root = pathlib.Path(out_root).expanduser().resolve() if out_root else DEFAULT_PAPERS
+        root.mkdir(parents=True, exist_ok=True)
+        P = root / info["slug"]
+
+    env = dict(os.environ)
+    if route == "pdf":
+        env["PAPER_ROUTE"] = "pdf"
+
+    # Stage 1: fetch (skip if caller passed an already-populated paper_dir)
+    if not (spec_path.is_dir() and (spec_path / "raw/paper.pdf").exists()):
+        src_arg = str(spec_path.resolve()) if spec_path.is_file() else str(spec)
+        if not quiet:
+            print("== 1 fetch")
+        rc, out = _run_stage([PY, str(HARNESS / "fetch.py"), src_arg, str(P)], HARNESS, env, quiet=quiet)
+        if rc != 0:
+            raise SystemExit(f"fetch failed (exit {rc})")
+
+    use_pdf_route = (not (P / "raw/src").exists()) or (env.get("PAPER_ROUTE") == "pdf")
+    if use_pdf_route:
+        stages = [
+            ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),
+            ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
+            ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
+            ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
+            ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
+        ]
+    else:
+        stages = [
+            ("1b build TeX", [PY, str(HARNESS / "build_tex.py"), str(P)]),
+            ("2 prepare TeX", [PY, str(HARNESS / "prepare_tex.py"), str(P)]),
+            ("3 tables", [PY, str(HARNESS / "latex_tables.py"), str(P)]),
+            ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
+            ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
+            ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
+            ("5 assemble", [PY, str(HARNESS / "assemble.py"), str(P)]),
+            ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
+        ]
+
+    val_rc = 0
+    for label, cmd in stages:
+        if not quiet:
+            print(f"== {label}")
+        rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
+        if label == "6 validate":
+            val_rc = rc
+        elif rc != 0:
+            raise SystemExit(f"stage {label!r} failed (exit {rc})")
+
+    rep = _parse_report(P)
+    idx_path = P / "out/index.json"
+    tokens = {}
+    if idx_path.exists():
+        idx = json.loads(idx_path.read_text())
+        tokens = {k: v.get("tokens") for k, v in idx.get("files", {}).items()}
+    summary = {
+        "paper_dir": str(P),
+        "route": "pdf" if use_pdf_route else "tex",
+        "exit_code": val_rc,
+        **rep,
+        "tokens": tokens,
+        "bundle": {
+            "paper_slim": str(P / "out/paper.slim.md"),
+            "paper_full": str(P / "out/paper.md"),
+            "index": str(P / "out/index.json"),
+            "validation_report": str(P / "out/validation_report.md"),
+        },
+    }
+    return summary
+
+
+def build_worklist(P):
+    """Build a structured worklist describing every missing agent/ file and validation issue."""
+    P = pathlib.Path(P).resolve()
+    rep = _parse_report(P)
+    man = json.loads((P / "work/manifest.json").read_text()) if (P / "work/manifest.json").exists() else {}
+    A = P / "agent"
+    items = []
+
+    if not (A / "overview.md").exists():
+        items.append({
+            "target": "agent/overview.md",
+            "kind": "overview",
+            "evidence": [str(P / "out/paper.md"), str(P / "out/index.json")],
+            "instructions": (
+                "Write a concise reading guide: paper map, 1-paragraph summary, key numbers table with exact "
+                "locations, notation/abbreviations, and any internal inconsistencies."
+            ),
+        })
+
+    for f in man.get("figures", []):
+        fid = f.get("id") or f"fig{f.get('number')}"
+        target = f"agent/figures/{fid}.md"
+        if (A / "figures" / f"{fid}.md").exists():
+            continue
+        ev = []
+        for s in (f.get("sources") or [f.get("source_file")]):
+            if s:
+                cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
+                if cj.exists():
+                    ev.append(str(cj))
+        for cand in [
+            P / f"work/charts/{fid}.json",
+            P / f"work/charts/{fid}_raster.json",
+            P / f"work/charts/{fid}_reading.json",
+            P / f"work/figures_hires/{fid}.png",
+            P / f"out/figures/{fid}.png",
+        ]:
+            if cand.exists() and str(cand) not in ev:
+                ev.append(str(cand))
+        items.append({
+            "target": target,
+            "kind": "figure",
+            "figure_id": fid,
+            "number": f.get("number"),
+            "caption": (f.get("caption") or "")[:300],
+            "evidence": ev,
+            "instructions": (
+                "Transcribe every printed label verbatim, describe axes/panels/series, and report calibrated values "
+                "from work/charts/*.json (never eyeball when calibrated vector or reading JSON exists). For raster "
+                "or outlined-text figures with no text layer, explicitly note that labels were 'read off the image'."
+            ),
+        })
+
+    is_pdf = man.get("route") == "pdf" or (P / "raw/no_tex_source").exists()
+    for e in man.get("equations", []):
+        eid = e["id"]
+        target = f"agent/equations/{eid}.md"
+        if (A / "equations" / f"{eid}.md").exists():
+            continue
+        st = (e.get("proposal_check") or {}).get("status")
+        if is_pdf and st not in ("mismatch", "unverifiable", None):
+            continue
+        ev = [str(P / "out/equations.json")]
+        crop = P / f"out/equations/{eid}.png"
+        if crop.exists():
+            ev.append(str(crop))
+        items.append({
+            "target": target,
+            "kind": "equation",
+            "equation_id": eid,
+            "number": e.get("number"),
+            "status": st,
+            "evidence": ev,
+            "instructions": (
+                "Write the display equation in clear Unicode inside a fenced code block plus a brief "
+                "'Explanation added during extraction (not paper text)' defining each symbol."
+            ),
+        })
+
+    if (P / "work/glyphs/unmapped.json").exists():
+        ug = json.loads((P / "work/glyphs/unmapped.json").read_text()).get("glyphs", [])
+        unlabelled = [g for g in ug if not g.get("label")]
+        if unlabelled and not (A / "glyphs.json").exists():
+            ev = [str(P / "work/glyphs/unmapped.json")]
+            for sh in sorted((P / "work/glyphs").glob("*.png")):
+                ev.append(str(sh))
+            items.append({
+                "target": "agent/glyphs.json",
+                "kind": "glyphs",
+                "count": len(unlabelled),
+                "evidence": ev,
+                "instructions": "Label each unmapped glyph ID from the contact sheet PNGs.",
+            })
+
+    return {
+        "paper_dir": str(P),
+        "verdict": rep["verdict"],
+        "accounted": rep["accounted"],
+        "failures": rep["failures"],
+        "warnings": rep["warnings"],
+        "missing_count": len(items),
+        "items": items,
+    }
+
+
+def _write_decompose_prompt(P, wl, round_num):
+    lines = [
+        f"You are completing the agent-authored extraction files for the paper bundle at `{P}` (round {round_num}).",
+        "",
+        "## Hard rules",
+        f"- Write ONLY inside `{P}/agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
+        "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
+        "- Read `harness/README.md` only if you need format reminders; every required evidence file is listed below.",
+        "- For every vector chart with a `work/charts/*.json` file, report exact calibrated values from that JSON (do not eyeball from the PNG).",
+        "- For every figure whose text has no text layer (raster or outlined vector text), explicitly state that labels were `read off the image` and include all printed words so OCR checks pass.",
+        "- Mark all interpretation clearly (e.g. `Explanation added during extraction (not paper text)`).",
+        "",
+        f"## Current status: Verdict = {wl['verdict']} (accounted = {wl['accounted']}%)",
+    ]
+    if wl["failures"]:
+        lines += ["", "### Validation failures to fix", *[f"- {f}" for f in wl["failures"]]]
+    if wl["warnings"]:
+        lines += ["", "### Validation warnings to inspect", *[f"- {w}" for w in wl["warnings"][:15]]]
+    if wl["items"]:
+        lines += ["", f"### Missing agent files ({len(wl['items'])})"]
+        for it in wl["items"]:
+            lines.append(f"- **`{it['target']}`** ({it['kind']}): {it['instructions']}")
+            if it.get("caption"):
+                lines.append(f"  - Caption: {it['caption']}")
+            if it.get("evidence"):
+                lines.append("  - Evidence: " + ", ".join(f"`{e}`" for e in it["evidence"]))
+    lines += [
+        "",
+        f"When finished writing the files in `{P}/agent/`, summarize which files you created or updated.",
+    ]
+    pf = P / "work/decompose_prompt.md"
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text("\n".join(lines) + "\n")
+    return pf
+
+
+def _run_agent_worker(P, prompt_file, agent_cmd=None, model=None, quiet=False):
+    tpl = agent_cmd or os.environ.get("PAPER_EXTRACT_AGENT")
+    if tpl:
+        if "{prompt_file}" in tpl or "{paper_dir}" in tpl:
+            cmd = shlex.split(tpl.format(prompt_file=str(prompt_file), paper_dir=str(P)))
+        else:
+            cmd = shlex.split(tpl) + [prompt_file.read_text()]
+    else:
+        droid = shutil.which("droid") or str(pathlib.Path.home() / ".local/bin/droid")
+        if not pathlib.Path(droid).exists():
+            raise SystemExit(
+                "decompose: `droid` not found on PATH. Set PAPER_EXTRACT_AGENT or pass --agent-cmd "
+                "(e.g. --agent-cmd 'claude -p --cwd {paper_dir} ...')."
+            )
+        cmd = [droid, "exec", "--auto", "medium", "--cwd", str(P), "-f", str(prompt_file)]
+        m = model or os.environ.get("PAPER_EXTRACT_AGENT_MODEL")
+        if m:
+            cmd += ["-m", m]
+    if not quiet:
+        print(f"== agent worker: {' '.join(cmd[:6])} ...")
+    cp = subprocess.run(cmd, cwd=str(P), stdout=sys.stderr if quiet else None)
+    return cp.returncode
+
+
+def cmd_run(args):
+    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, quiet=args.json)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"\nSummary: {res['verdict']} | accounted={res['accounted']}% exact={res['exact']}% | "
+            f"route={res['route']} | missing_agent_files={len(res['missing_agent_files'])} | "
+            f"bundle={res['bundle']['paper_slim']}"
+        )
+    return 0 if res["verdict"] == "PASS" and res["exit_code"] == 0 else 1
+
+
+def cmd_worklist(args):
+    wl = build_worklist(args.paper_dir)
+    if args.json:
+        print(json.dumps(wl, indent=2, ensure_ascii=False))
+    else:
+        print(f"Paper: {wl['paper_dir']}")
+        print(f"Verdict: {wl['verdict']} (accounted={wl['accounted']}%)")
+        print(f"Failures ({len(wl['failures'])}): {wl['failures']}")
+        print(f"Warnings ({len(wl['warnings'])}):")
+        for w in wl["warnings"][:15]:
+            print(f"  - {w}")
+        print(f"Missing agent files ({wl['missing_count']}):")
+        for it in wl["items"]:
+            print(f"  - {it['target']} ({it['kind']}) -> evidence: {', '.join(it['evidence'][:4])}")
+    return 0
+
+
+def _agent_snapshot(P):
+    A = P / "agent"
+    if not A.exists():
+        return {}
+    return {str(f.relative_to(A)): (f.stat().st_size, f.stat().st_mtime_ns) for f in A.rglob("*") if f.is_file()}
+
+
+def cmd_decompose(args):
+    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, quiet=args.json)
+    P = pathlib.Path(res["paper_dir"])
+    if args.skip_agent:
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0 if res["verdict"] == "PASS" else 1
+
+    rounds = 0
+    worker_error = None
+    while rounds < args.max_rounds:
+        wl = build_worklist(P)
+        if wl["verdict"] == "PASS" and wl["missing_count"] == 0 and not wl["failures"]:
+            break
+        rounds += 1
+        if not args.json:
+            print(
+                f"\n== decompose round {rounds}/{args.max_rounds}: "
+                f"verdict={wl['verdict']}, missing_agent={wl['missing_count']}, failures={len(wl['failures'])}"
+            )
+        pf = _write_decompose_prompt(P, wl, rounds)
+        before = _agent_snapshot(P)
+        rc = _run_agent_worker(P, pf, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json)
+        after = _agent_snapshot(P)
+        if rc != 0 and before == after:
+            worker_error = (
+                f"agent worker exited {rc} without writing to {P / 'agent'}. "
+                f"Prompt saved at {pf}; check authentication (e.g. FACTORY_API_KEY) or set PAPER_EXTRACT_AGENT."
+            )
+            if not args.json:
+                print(f"error: {worker_error}", file=sys.stderr)
+            break
+        if rc != 0 and not args.json:
+            print(f"warning: agent worker exited with code {rc}; re-validating bundle anyway")
+        res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+
+    res["decompose_rounds"] = rounds
+    if worker_error:
+        res["worker_error"] = worker_error
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"\nDecompose finished ({rounds} agent round(s)): {res['verdict']} | "
+            f"accounted={res['accounted']}% | missing_agent_files={len(res['missing_agent_files'])} | "
+            f"slim={res['bundle']['paper_slim']}"
+        )
+    return 0 if res["verdict"] == "PASS" and not res["missing_agent_files"] and not worker_error else 1
+
+
+def cmd_read(args):
+    P = pathlib.Path(args.paper_dir).resolve()
+    O = P / "out"
+    if not (O / "index.json").exists():
+        raise SystemExit(f"read: {P} has no out/index.json (run `paper-extract run` first)")
+    idx = json.loads((O / "index.json").read_text())
+    rep = _parse_report(P)
+
+    if args.status:
+        payload = {
+            "paper": idx.get("paper"),
+            "id": idx.get("arxiv_id"),
+            "verdict": rep["verdict"],
+            "accounted": rep["accounted"],
+            "exact": rep["exact"],
+            "pdf_words": rep["pdf_words"],
+            "missing_agent_files": rep["missing_agent_files"],
+            "files": idx.get("files"),
+            "counts": {
+                "sections": len(idx.get("sections", [])),
+                "figures": sum(1 for o in idx.get("objects", []) if o["kind"] == "figure"),
+                "tables": sum(1 for o in idx.get("objects", []) if o["kind"] == "table"),
+                "equations": sum(1 for o in idx.get("objects", []) if o["kind"] == "equation"),
+                "parts": len(idx.get("parts", {})),
+            },
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"{payload['paper']} ({payload['id']})")
+            print(f"Verdict: {payload['verdict']} | accounted={payload['accounted']}% | exact={payload['exact']}% | words={payload['pdf_words']}")
+            finfo = payload["files"] or {}
+            print(
+                f"Tokens: full={finfo.get('paper.md', {}).get('tokens')} | "
+                f"slim={finfo.get('paper.slim.md', {}).get('tokens')} | "
+                f"counts={payload['counts']}"
+            )
+            if payload["missing_agent_files"]:
+                print(f"Missing agent files ({len(payload['missing_agent_files'])}): {payload['missing_agent_files'][:8]}")
+        return 0
+
+    if args.slim:
+        print((O / "paper.slim.md").read_text())
+        return 0
+
+    if args.part:
+        key = args.part.removesuffix(".md")
+        pf = O / "parts" / f"{key}.md"
+        if not pf.exists():
+            avail = sorted(p.stem for p in (O / "parts").glob("*.md"))
+            raise SystemExit(f"part {args.part!r} not found. Available: {avail}")
+        print(pf.read_text())
+        return 0
+
+    if args.figure:
+        key = args.figure if args.figure.startswith("fig") else f"fig{args.figure}"
+        pf = O / "parts" / f"{key}.md"
+        if pf.exists():
+            print(pf.read_text())
+        jf = O / "figures" / f"{key}.json"
+        if jf.exists():
+            print(f"\n--- sidecar: {jf} ---\n" + jf.read_text())
+        if not pf.exists() and not jf.exists():
+            raise SystemExit(f"figure {args.figure!r} not found in {O}")
+        return 0
+
+    if args.table:
+        raw_t = args.table
+        cands = [raw_t]
+        if raw_t.isdigit():
+            cands.append(f"table{int(raw_t):02d}")
+        elif not raw_t.startswith("table"):
+            cands += [f"table{raw_t}", f"table_{raw_t}"]
+        hit = next((O / "parts" / f"{c}.md" for c in cands if (O / "parts" / f"{c}.md").exists()), None)
+        csv_hit = next((O / "tables" / f"{c}.csv" for c in cands if (O / "tables" / f"{c}.csv").exists()), None)
+        if hit:
+            print(hit.read_text())
+        if csv_hit:
+            print(f"\n--- sidecar CSV: {csv_hit} ---\n" + csv_hit.read_text())
+        if not hit and not csv_hit:
+            raise SystemExit(f"table {args.table!r} not found in {O}")
+        return 0
+
+    if args.equation:
+        eqs = json.loads((O / "equations.json").read_text()) if (O / "equations.json").exists() else []
+        q = args.equation.strip()
+        hit = next((e for e in eqs if e.get("id") == q or str(e.get("number")) == q), None)
+        if not hit:
+            raise SystemExit(f"equation {q!r} not found (ids: {[e.get('id') for e in eqs[:15]]})")
+        print(json.dumps(hit, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.section:
+        q = args.section.lower()
+        secs = [s for s in idx.get("sections", []) if q in s["title"].lower()]
+        if not secs:
+            raise SystemExit(f"no section matching {args.section!r}")
+        s = secs[0]
+        lines = (O / "paper.md").read_text().splitlines()
+        print("\n".join(lines[s["line_start"] - 1 : s["line_end"]]))
+        return 0
+
+    if args.search:
+        rx = re.compile(args.search, re.I)
+        lines = (O / "paper.md").read_text().splitlines()
+        secs = idx.get("sections", [])
+        hits = []
+        for i, line in enumerate(lines, 1):
+            if rx.search(line):
+                sec = next((s["title"] for s in reversed(secs) if s["line_start"] <= i <= s["line_end"]), None)
+                hits.append({"line": i, "section": sec, "text": line})
+        if args.json:
+            print(json.dumps(hits[:50], indent=2, ensure_ascii=False))
+        else:
+            for h in hits[:40]:
+                print(f"L{h['line']} [{h['section'] or '-'}]: {h['text']}")
+            if len(hits) > 40:
+                print(f"... ({len(hits) - 40} more matches)")
+        return 0
+
+    # Default / --index: compact map of sections & objects
+    if args.json:
+        print(json.dumps(idx, indent=2, ensure_ascii=False))
+    else:
+        print(f"# {idx.get('paper')} ({idx.get('arxiv_id')}) | Verdict: {rep['verdict']} ({rep['accounted']}%)")
+        print("## Sections")
+        for s in idx.get("sections", []):
+            indent = "  " * max(0, s["level"] - 1)
+            print(f"{indent}- {s['title']} (L{s['line_start']}-L{s['line_end']}, {s['tokens']} tok)")
+        print("\n## Objects")
+        for o in idx.get("objects", []):
+            part = f" -> {o['part']}" if o.get("part") else ""
+            side = f" sidecars={o['sidecars']}" if o.get("sidecars") else ""
+            print(f"- {o['kind']} {o.get('number') or o.get('id')} (L{o['line_start']}-L{o['line_end']}, {o['tokens']} tok){part}{side}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="paper-extract", description="Verified research paper extraction CLI")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run", help="Run deterministic extraction + validation on any paper")
+    p_run.add_argument("input", help="arXiv ID, arXiv URL, direct PDF URL, local PDF path, or paper dir")
+    p_run.add_argument("--out", help="Papers root directory (default: ./papers)")
+    p_run.add_argument("--dir", help="Explicit output paper directory")
+    p_run.add_argument("--route", choices=("auto", "pdf"), default="auto")
+    p_run.add_argument("--json", action="store_true", help="Print machine-readable JSON summary")
+    p_run.set_defaults(func=cmd_run)
+
+    p_wl = sub.add_parser("worklist", help="List remaining agent/ files and validation issues for a paper")
+    p_wl.add_argument("paper_dir", help="Path to paper directory")
+    p_wl.add_argument("--json", action="store_true")
+    p_wl.set_defaults(func=cmd_worklist)
+
+    p_dec = sub.add_parser("decompose", help="End-to-end extraction + headless agent authoring + validation loop")
+    p_dec.add_argument("input", help="arXiv ID, arXiv URL, direct PDF URL, local PDF path, or paper dir")
+    p_dec.add_argument("--out", help="Papers root directory (default: ./papers)")
+    p_dec.add_argument("--dir", help="Explicit output paper directory")
+    p_dec.add_argument("--route", choices=("auto", "pdf"), default="auto")
+    p_dec.add_argument("--max-rounds", type=int, default=3, help="Max agent authoring/fix rounds (default: 3)")
+    p_dec.add_argument("--agent-cmd", help="Override headless agent command (supports {prompt_file}, {paper_dir})")
+    p_dec.add_argument("--model", help="Optional model ID passed to droid exec -m")
+    p_dec.add_argument("--skip-agent", action="store_true", help="Run deterministic stages only")
+    p_dec.add_argument("--json", action="store_true")
+    p_dec.set_defaults(func=cmd_decompose)
+
+    p_rd = sub.add_parser("read", help="Agent-friendly reader for verified paper bundles")
+    p_rd.add_argument("paper_dir", help="Path to extracted paper directory")
+    p_rd.add_argument("--status", action="store_true", help="Show verdict, accounting %, token counts")
+    p_rd.add_argument("--index", action="store_true", help="Show section and object index (default)")
+    p_rd.add_argument("--slim", action="store_true", help="Print paper.slim.md")
+    p_rd.add_argument("--part", help="Print parts/<id>.md")
+    p_rd.add_argument("--figure", help="Print figure transcription and JSON sidecar")
+    p_rd.add_argument("--table", help="Print table Markdown and CSV sidecar")
+    p_rd.add_argument("--equation", help="Print equation JSON entry by id or number")
+    p_rd.add_argument("--section", help="Print first section whose heading matches query")
+    p_rd.add_argument("--search", help="Regex search across paper.md with section labels")
+    p_rd.add_argument("--json", action="store_true")
+    p_rd.set_defaults(func=cmd_read)
+
+    args = ap.parse_args(argv)
+    raise SystemExit(args.func(args))
+
+
+if __name__ == "__main__":
+    main()

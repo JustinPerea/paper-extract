@@ -30,9 +30,26 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 ## Run
 
 ```bash
-harness/run.sh <arxiv_id> [papers_root]     # default papers_root: ./papers (a relative root is taken from the directory you run in)
+# Turnkey CLI (accepts arXiv ID, arXiv URL, direct PDF URL, or local .pdf path)
+.venv/bin/paper-extract run <arxiv_id | url | local.pdf> [--out papers_dir] [--route auto|pdf] [--json]
+.venv/bin/paper-extract worklist <paper_dir> [--json]
+.venv/bin/paper-extract decompose <arxiv_id | url | local.pdf> [--max-rounds 3] [--agent-cmd CMD] [--model MODEL]
+.venv/bin/paper-extract read <paper_dir> [--status | --index | --slim | --part ID | --section QUERY | --figure ID | --table ID | --equation ID | --search PATTERN]
+
+# Legacy shell wrapper (also accepts arXiv ID, URL, or local PDF)
+harness/run.sh <arxiv_id | url | local.pdf> [papers_root]
 PAPER_ROUTE=pdf harness/run.sh <arxiv_id>   # force the PDF route on a paper that has TeX source (for testing)
+
+# Unified regression & unit test suite
+.venv/bin/python harness/tests/run_all.py          # full suite incl. 17-paper validate.py sweep
+.venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
 ```
+
+`paper-extract decompose` defaults to `droid exec --auto medium --cwd <paper_dir> -f <prompt_file>` for authoring
+missing `agent/` files (requires login or `FACTORY_API_KEY`); override via `PAPER_EXTRACT_AGENT` (supports
+`{prompt_file}` and `{paper_dir}` placeholders) or `--agent-cmd`. For raster charts, setting
+`PAPER_EXTRACT_READER_3` (or passing `--tiebreak` to `crop_read.py`) runs a targeted 3rd-reader pass only on panels
+that still have `check` points and resolves 2-of-3 majorities.
 
 Every stage is idempotent: fetch and build skip work that is already done (`build_tex.py --force` rebuilds).
 `fetch.py` records a paper without TeX source in `raw/no_tex_source`, and `run.sh` then takes the PDF route.

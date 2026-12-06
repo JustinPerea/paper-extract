@@ -1,48 +1,192 @@
 #!/usr/bin/env python3
-"""Stage 1: download everything arXiv offers for a paper into <out>/raw.
+"""Stage 1: ingest a paper from an arXiv ID/URL, a direct PDF URL (or landing page), or a local PDF file into <out>/raw.
 
-Saves: metadata.json (arXiv API, plus the licence from arXiv's OAI-PMH record), paper.pdf,
-source.tar.gz + src/ (if TeX source exists, else the marker no_tex_source), html_available flag. Existing files are kept (idempotent);
-a metadata.json written before the licence was recorded gains it.
-usage: fetch.py <arxiv_id> <paper_dir>
+Saves:
+  - metadata.json (arXiv API + OAI-PMH licence for arXiv inputs; PDF/page-1 metadata for non-arXiv PDFs)
+  - paper.pdf
+  - source.tar.gz + src/ (arXiv papers with TeX source; otherwise marker no_tex_source)
+
+Existing files are kept (idempotent).
+usage: fetch.py <arxiv_id | url | local.pdf> <paper_dir>
+       fetch.py --resolve-slug <arxiv_id | url | local.pdf>
 """
-import gzip, io, json, os, pathlib, sys, tarfile, urllib.request, xml.etree.ElementTree as ET
+import gzip
+import hashlib
+import html as html_mod
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import sys
+import tarfile
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 
-UA = {"User-Agent": "paper-extract-harness/0.1 (research use)"}
+UA = {"User-Agent": "paper-extract-harness/0.2 (research use)"}
+
+ARXIV_ID_RE = re.compile(
+    r"^(?:arXiv:)?(?P<id>(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)$",
+    re.I,
+)
+ARXIV_URL_RE = re.compile(
+    r"^https?://(?:(?:www\.)?arxiv\.org|ar5iv\.labs\.arxiv\.org)/(?:abs|pdf|html|src)/"
+    r"(?P<id>(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)(?:\.pdf)?(?:\?.*|#.*)?$",
+    re.I,
+)
 
 
 def get(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
-        return r.read(), r.headers.get("Content-Type", "")
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read(), r.headers.get("Content-Type", ""), r.geturl()
 
 
-def main(aid, out):
-    raw = pathlib.Path(out) / "raw"; raw.mkdir(parents=True, exist_ok=True)
+def slugify(text, fallback="paper"):
+    s = re.sub(r"[^a-zA-Z0-9._-]+", "-", text.strip()).strip("-._")
+    return s[:64] or fallback
+
+
+def resolve_input(spec):
+    """Classify an input spec into {kind: 'arxiv'|'local'|'url', slug, ...}."""
+    s = str(spec).strip()
+    m = ARXIV_URL_RE.match(s)
+    if m:
+        aid = m.group("id")
+        base_id = re.sub(r"v\d+$", "", aid)
+        return {"kind": "arxiv", "id": aid, "base_id": base_id, "slug": aid.replace("/", "_")}
+    m = ARXIV_ID_RE.match(s)
+    if m:
+        aid = m.group("id")
+        base_id = re.sub(r"v\d+$", "", aid)
+        return {"kind": "arxiv", "id": aid, "base_id": base_id, "slug": aid.replace("/", "_")}
+    p = pathlib.Path(s).expanduser()
+    if p.exists() and p.is_file():
+        rp = p.resolve()
+        h = hashlib.sha1(str(rp).encode()).hexdigest()[:6]
+        slug = slugify(rp.stem, fallback=f"local-{h}")
+        return {"kind": "local", "path": str(rp), "slug": slug}
+    if re.match(r"^https?://", s, re.I):
+        u = urllib.parse.urlparse(s)
+        stem = pathlib.Path(urllib.parse.unquote(u.path)).stem
+        if not stem or stem.lower() in ("pdf", "download", "paper", "document", "view"):
+            qs = urllib.parse.parse_qs(u.query)
+            q_id = next((v[0] for k in ("id", "pdf", "paper", "doc") if (v := qs.get(k))), None)
+            stem = q_id or slugify(u.netloc + "-" + hashlib.sha1(s.encode()).hexdigest()[:8])
+        slug = slugify(stem, fallback="url-" + hashlib.sha1(s.encode()).hexdigest()[:8])
+        return {"kind": "url", "url": s, "slug": slug}
+    raise SystemExit(f"fetch.py: cannot interpret input {spec!r} as an arXiv ID, URL, or existing local PDF")
+
+
+def _extract_pdf_metadata(pdf_path, slug, source_type, extra=None):
+    import pymupdf
+
+    doc = pymupdf.open(pdf_path)
+    info = doc.metadata or {}
+    title = (info.get("title") or "").strip()
+    if not title or title.lower().endswith(".pdf") or title.lower() in ("untitled", "document"):
+        # Heuristic: largest-font lines in the top 45% of page 1
+        p0 = doc[0]
+        h = p0.rect.height
+        best_sz, cands = 0.0, []
+        for b in p0.get_text("dict").get("blocks", []):
+            if b.get("type") != 0 or b["bbox"][1] > 0.45 * h:
+                continue
+            for l in b.get("lines", []):
+                txt = " ".join("".join(sp["text"] for sp in l["spans"]).split())
+                if not txt or len(txt) < 4:
+                    continue
+                sz = max((sp.get("size", 0) for sp in l["spans"]), default=0)
+                if sz > best_sz + 0.5:
+                    best_sz, cands = sz, [txt]
+                elif abs(sz - best_sz) <= 0.8:
+                    cands.append(txt)
+        if cands:
+            title = " ".join(cands[:3]).strip()
+    if not title:
+        title = slug
+    raw_auth = (info.get("author") or "").strip()
+    authors = [a.strip() for a in re.split(r"\s*[,;]\s*|\s+and\s+", raw_auth) if a.strip()] if raw_auth else []
+    meta = {
+        "id": slug,
+        "source_type": source_type,
+        "title": title,
+        "authors": authors,
+        "published": "",
+        "updated": "",
+        "abstract": "",
+        "categories": [],
+        "comment": None,
+        "doi": None,
+        "pages": len(doc),
+        "links": {},
+    }
+    if extra:
+        for k, v in extra.items():
+            if v:
+                meta[k] = v
+    return meta
+
+
+def _parse_html_meta(html_text, base_url):
+    """Extract citation_pdf_url, citation_title, citation_author from an academic landing page."""
+    pdf_url, title, authors = None, None, []
+    for tag in re.findall(r"<meta\b[^>]+>", html_text, re.I):
+        nm = re.search(r'name\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+        ct = re.search(r'content\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+        if not (nm and ct):
+            continue
+        k, v = nm.group(1).lower(), html_mod.unescape(ct.group(1)).strip()
+        if k == "citation_pdf_url" and not pdf_url:
+            pdf_url = urllib.parse.urljoin(base_url, v)
+        elif k == "citation_title" and not title:
+            title = v
+        elif k == "citation_author":
+            authors.append(v)
+    return pdf_url, title, authors
+
+
+def _fetch_arxiv(info, raw):
+    aid = info["id"]
+    base_id = info["base_id"]
     meta_path = raw / "metadata.json"
     if not meta_path.exists():
-        xml, _ = get(f"https://export.arxiv.org/api/query?id_list={aid}")
+        xml, _, _ = get(f"https://export.arxiv.org/api/query?id_list={aid}")
         ns = {"a": "http://www.w3.org/2005/Atom", "x": "http://arxiv.org/schemas/atom"}
         e = ET.fromstring(xml).find("a:entry", ns)
+        if e is None or e.findtext("a:title", "", ns).strip().lower() == "error":
+            raise SystemExit(f"fetch.py: arXiv API returned no entry for {aid}")
         meta = {
             "id": aid,
             "title": " ".join(e.findtext("a:title", "", ns).split()),
             "authors": [a.findtext("a:name", "", ns) for a in e.findall("a:author", ns)],
-            "published": e.findtext("a:published", "", ns), "updated": e.findtext("a:updated", "", ns),
+            "published": e.findtext("a:published", "", ns),
+            "updated": e.findtext("a:updated", "", ns),
             "abstract": " ".join(e.findtext("a:summary", "", ns).split()),
             "categories": [c.get("term") for c in e.findall("a:category", ns)],
-            "comment": e.findtext("x:comment", "", ns), "doi": f"10.48550/arXiv.{aid}",
-            "links": {"abs": f"https://arxiv.org/abs/{aid}", "pdf": f"https://arxiv.org/pdf/{aid}",
-                      "html": f"https://arxiv.org/html/{aid}", "source": f"https://arxiv.org/src/{aid}"},
+            "comment": e.findtext("x:comment", "", ns),
+            "doi": f"10.48550/arXiv.{base_id}",
+            "links": {
+                "abs": f"https://arxiv.org/abs/{aid}",
+                "pdf": f"https://arxiv.org/pdf/{aid}",
+                "html": f"https://arxiv.org/html/{aid}",
+                "source": f"https://arxiv.org/src/{aid}",
+            },
         }
         try:
-            get(meta["links"]["html"]); meta["html_available"] = True
+            get(meta["links"]["html"])
+            meta["html_available"] = True
         except Exception:
             meta["html_available"] = False
         meta_path.write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     meta = json.loads(meta_path.read_text())
     if "license" not in meta:  # the Atom API has no licence field; OAI-PMH does
         try:
-            rec, _ = get(f"https://oaipmh.arxiv.org/oai?verb=GetRecord&identifier=oai:arXiv.org:{aid}&metadataPrefix=arXiv")
+            rec, _, _ = get(
+                f"https://oaipmh.arxiv.org/oai?verb=GetRecord&identifier=oai:arXiv.org:{base_id}&metadataPrefix=arXiv"
+            )
             lic = ET.fromstring(rec).find(".//{http://arxiv.org/OAI/arXiv/}license")
             meta["license"] = lic.text.strip() if lic is not None and lic.text else None
         except Exception as ex:
@@ -54,7 +198,7 @@ def main(aid, out):
     # PAPER_ROUTE=pdf skips the source (to test the PDF route on a paper that has TeX); a PDF-only submission is
     # remembered in raw/no_tex_source so later runs do not ask arXiv again
     if not (raw / "src").exists() and os.environ.get("PAPER_ROUTE") != "pdf" and not (raw / "no_tex_source").exists():
-        data, ctype = get(f"https://arxiv.org/src/{aid}")
+        data, _, _ = get(f"https://arxiv.org/src/{aid}")
         if data[:4] == b"%PDF":
             (raw / "no_tex_source").write_text("arXiv /src returned the PDF: no TeX source was submitted\n")
             print("no TeX source on arXiv (PDF-only submission); using the PDF route")
@@ -65,8 +209,82 @@ def main(aid, out):
                 tarfile.open(fileobj=io.BytesIO(data)).extractall(raw / "src", filter="data")
             except tarfile.ReadError:
                 (raw / "src/main.tex").write_bytes(gzip.decompress(data))
-    print(json.dumps(json.loads(meta_path.read_text()), indent=1)[:600])
+
+
+def _fetch_local(info, raw):
+    src = pathlib.Path(info["path"])
+    pdf_dest = raw / "paper.pdf"
+    if not pdf_dest.exists():
+        if src.read_bytes()[:4] != b"%PDF":
+            raise SystemExit(f"fetch.py: local file {src} is not a PDF")
+        shutil.copy2(src, pdf_dest)
+    if not (raw / "no_tex_source").exists():
+        (raw / "no_tex_source").write_text(f"local PDF input ({src.name}): using the PDF route\n")
+    meta_path = raw / "metadata.json"
+    if not meta_path.exists():
+        meta = _extract_pdf_metadata(
+            pdf_dest,
+            info["slug"],
+            "local_pdf",
+            extra={"source_file": src.name, "source_path": str(src)},
+        )
+        meta_path.write_text(json.dumps(meta, indent=1, ensure_ascii=False))
+
+
+def _fetch_url(info, raw):
+    url = info["url"]
+    pdf_dest = raw / "paper.pdf"
+    html_meta = {}
+    if not pdf_dest.exists():
+        data, ctype, final_url = get(url)
+        if data[:4] != b"%PDF":
+            if "html" in ctype.lower() or b"<html" in data[:2048].lower():
+                pdf_url, title, authors = _parse_html_meta(data.decode("utf-8", "replace"), final_url)
+                if not pdf_url:
+                    raise SystemExit(f"fetch.py: URL {url} returned HTML with no citation_pdf_url")
+                if title:
+                    html_meta["title"] = title
+                if authors:
+                    html_meta["authors"] = authors
+                html_meta["links"] = {"landing": final_url, "pdf": pdf_url}
+                data, _, final_url = get(pdf_url)
+                if data[:4] != b"%PDF":
+                    raise SystemExit(f"fetch.py: citation_pdf_url {pdf_url} did not return a PDF")
+            else:
+                raise SystemExit(f"fetch.py: URL {url} did not return a PDF (Content-Type: {ctype})")
+        else:
+            html_meta["links"] = {"pdf": final_url}
+        pdf_dest.write_bytes(data)
+    if not (raw / "no_tex_source").exists():
+        (raw / "no_tex_source").write_text(f"direct PDF URL ({url}): using the PDF route\n")
+    meta_path = raw / "metadata.json"
+    if not meta_path.exists():
+        meta = _extract_pdf_metadata(
+            pdf_dest,
+            info["slug"],
+            "url_pdf",
+            extra={"source_url": url, **html_meta},
+        )
+        meta_path.write_text(json.dumps(meta, indent=1, ensure_ascii=False))
+
+
+def main(spec, out):
+    info = resolve_input(spec)
+    raw = pathlib.Path(out) / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    if info["kind"] == "arxiv":
+        _fetch_arxiv(info, raw)
+    elif info["kind"] == "local":
+        _fetch_local(info, raw)
+    else:
+        _fetch_url(info, raw)
+    print(json.dumps(json.loads((raw / "metadata.json").read_text()), indent=1)[:600])
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    if len(sys.argv) == 3 and sys.argv[1] == "--resolve-slug":
+        print(resolve_input(sys.argv[2])["slug"])
+    elif len(sys.argv) == 3:
+        main(sys.argv[1], sys.argv[2])
+    else:
+        raise SystemExit("usage: fetch.py <arxiv_id | url | local.pdf> <paper_dir>")

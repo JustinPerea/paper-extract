@@ -906,9 +906,128 @@ def check_figure_text(P, O, man):
     return rep, fails
 
 
+
+_PEAK_CLAIM_RE = re.compile(
+    r"\b(peak(?:s|ing)?|max(?:imum)?|min(?:imum)?)\b[^.\n;]{0,45}?\b(?:at|near|around|of)\s+"
+    r"(?:[a-zA-Z_][a-zA-Z0-9_]*\s*[=≈~]\s*)?([−-]?\d+(?:\.\d+)?(?:\s*(?:×|x|\*)\s*10\^?[−-]?\d+|e[−+-]?\d+)?)",
+    re.I,
+)
+
+
+def _parse_sci_num(s):
+    s = s.replace("−", "-").replace(" ", "")
+    m = re.match(r"^([+-]?\d+(?:\.\d+)?)(?:[×x\*]10\^?([+-]?\d+))$", s, re.I)
+    if m:
+        return float(m.group(1)) * (10.0 ** int(m.group(2)))
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _chart_extrema(ch):
+    """Calibrated extrema (value, axis_span, axis_scale) from a chart_points JSON."""
+    vals = []
+    pans = ch.get("panels") or []
+    if not pans and (ch.get("x_axis") or ch.get("y_axis")):
+        pans = [ch]
+    for p in pans:
+        xa, ya = p.get("x_axis"), p.get("y_axis")
+        if not (xa and ya):
+            continue
+        x_ticks = [t["value"] for t in xa.get("ticks") or [] if isinstance(t.get("value"), (int, float))]
+        y_ticks = [t["value"] for t in ya.get("ticks") or [] if isinstance(t.get("value"), (int, float))]
+        xspan = (max(x_ticks) - min(x_ticks)) if len(x_ticks) >= 2 else None
+        yspan = (max(y_ticks) - min(y_ticks)) if len(y_ticks) >= 2 else None
+        for l in p.get("lines") or []:
+            pts = l.get("points") or []
+            if len(pts) < 2:
+                continue
+            for fn in (min, max):
+                for key_fn in (lambda q: q[0], lambda q: q[1], lambda q: abs(q[0]), lambda q: abs(q[1])):
+                    px, py = fn(pts, key=key_fn)
+                    vals.append((px, xspan, xa.get("scale")))
+                    vals.append((py, yspan, ya.get("scale")))
+        for m in p.get("markers") or []:
+            if isinstance(m.get("x"), (int, float)):
+                vals.append((m["x"], xspan, xa.get("scale")))
+            if isinstance(m.get("y"), (int, float)):
+                vals.append((m["y"], yspan, ya.get("scale")))
+        for b in p.get("bars") or []:
+            for k in ("x", "value", "top", "y"):
+                if isinstance(b.get(k), (int, float)):
+                    vals.append((b[k], yspan, ya.get("scale")))
+    return vals
+
+
+def _extrema_match(v, extrema):
+    for ev, span, scale in extrema:
+        if ev == 0 and v == 0:
+            return True
+        if scale in ("log10", "symlog") and v * ev > 0:
+            if abs(math.log10(abs(v)) - math.log10(abs(ev))) <= 0.12:
+                return True
+        elif span and span > 0:
+            if abs(v - ev) <= max(0.04 * span, 0.08 * abs(ev)):
+                return True
+        elif abs(ev) > 0 and abs(v - ev) / abs(ev) <= 0.08:
+            return True
+    return False
+
+
+def check_figure_extrema(P, O, man):
+    """Audit explicit peak/extremum numbers quoted in agent/figures/*.md against calibrated vector chart JSON."""
+    rep, fails = ["### Figure-note peak/extremum audit (calibrated vector charts)", ""], []
+    checked = 0
+    for f in man["figures"]:
+        n, fid = f["number"], f.get("id", f"fig{f['number']}")
+        tf = P / "agent/figures" / f"{fid}.md"
+        if not tf.exists():
+            continue
+        srcs = [s for s in (f.get("sources") or [f.get("source_file")]) + [_drawn_src(P, f)] if s]
+        cfs = [P / "work/charts" / f"{Path(s).stem}.json" for s in srcs]
+        cfs = [c for c in cfs if c.exists()]
+        if not cfs:
+            continue
+        ext = []
+        for c in cfs:
+            ext += _chart_extrema(json.loads(c.read_text()))
+        if not ext:
+            continue
+        txt = re.sub(r"[`*]+", "", tf.read_text())
+        claims = []
+        for m in _PEAK_CLAIM_RE.finditer(txt):
+            v = _parse_sci_num(m.group(2))
+            if v is not None:
+                claims.append((m.group(0).strip(), v))
+        if not claims:
+            continue
+        checked += len(claims)
+        unmatched = [(snippet, v) for snippet, v in claims if not _extrema_match(v, ext)]
+        if unmatched:
+            WARNINGS.append(
+                f"Figure {n or fid}: {len(unmatched)} peak/extremum value(s) in agent/figures/{fid}.md do not match "
+                f"any calibrated vector extremum in work/charts/: {[u[0] for u in unmatched[:4]]}"
+            )
+            rep.append(
+                f"- Figure {n or fid}: WARNING; {len(claims) - len(unmatched)}/{len(claims)} peak/extremum claims "
+                f"matched calibrated vector extrema; unmatched: {[u[0] for u in unmatched[:4]]}"
+            )
+        else:
+            rep.append(f"- Figure {n or fid}: OK; {len(claims)}/{len(claims)} peak/extremum claims match calibrated vector extrema")
+    if checked == 0:
+        rep.append("- no peak/extremum prose claims on calibrated vector charts")
+    return rep, fails
+
+
 def run(P, O, man):
     rep, fails = ["", "## 5. Meaning checks (agent-written content vs source)", ""], []
-    for r, f in (check_equations(P, O, man), check_charts(P, O, man, P / "work/overlays"), check_figure_text(P, O, man)):
+    for r, f in (
+        check_equations(P, O, man),
+        check_charts(P, O, man, P / "work/overlays"),
+        check_figure_text(P, O, man),
+        check_figure_extrema(P, O, man),
+    ):
         rep += r + (["- none"] if len(r) == 2 else []) + [""]
         fails += f
     return rep, fails
