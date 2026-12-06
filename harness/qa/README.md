@@ -67,6 +67,17 @@ answer scores 50/50, and all-"NOT FOUND" scores 0/50.
 | 2611.33634, `--set hard` (PDF only) | 40/40 | 40/40 | 24/40 | Baseline: charts 2/10, diagrams 3/9, multihop 5/7. |
 | 2611.34234, `--set hard` | 40/40 | 40/40 | 38/40 | Baseline re-solved model equations in Python for Fig 1, missing only 2 graphic labels in Fig 2. |
 | 2611.34722, `--set hard` | 40/40 | 40/40 | 19/40 | Baseline: charts 1/16, multihop 2/8. |
-| 2611.34867, `--set hard` | 39/40 | 39/40 | 30/40 | Full/slim missed h2 (eyeball error in Fig 2 bottom-right note: 0.05 vs 0.026 au). Baseline: charts 3/10, diagrams 2/5. |
+| 2611.34867, `--set hard` | 39/40 → 40/40 | 39/40 → 40/40 | 30/40 | Initial run missed h2 (uncalibrated symlog x-axis in Fig 2); fixed by symlog/`10^k` log10 axis calibration (`qa/hard_rerun/`). Baseline: charts 3/10, diagrams 2/5. |
 
-An arrow marks a condition rerun after a fix; the rerun answers and results are in `<paper>/qa/rerun/`.
+An arrow marks a condition rerun after a fix; the rerun answers and results are in `<paper>/qa/rerun/` or `<paper>/qa/hard_rerun/`.
+
+### Eight-paper hard set vs. Firecrawl `/v2/parse` (320 questions, Claude Opus 5.5)
+
+Archived in `<paper>/qa/hard_firecrawl/`:
+
+| Condition | Chart (85) | Diagram (35) | Equation (51) | Table (46) | Multi-hop (55) | Caption (24) | Unanswerable (24) | Total (320) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | 85 | 35 | 51 | 46 | 55 | 24 | 24 | **320 (100.0%)** |
+| slim | 85 | 35 | 51 | 45 | 55 | 24 | 24 | **319 (99.7%)** |
+| Firecrawl `/v2/parse` | 44 | 20 | 49 | 43 | 46 | 23 | 24 | **249 (77.8%)** |
+| baseline (`pdftotext`) | 25 | 10 | 51 | 43 | 45 | 23 | 24 | **221 (69.1%)** |

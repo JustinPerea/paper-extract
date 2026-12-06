@@ -285,6 +285,105 @@ def _upright(w):
     return (w[3] - w[1]) <= 1.5 * (w[2] - w[0]) or len(w[4]) < 3
 
 
+def _parse_pow10(s):
+    """Parse '0' or '[+-]?10^{exp}' from script_words; returns ('zero', 0) or ('pow10', sign, exp) or None."""
+    t = s.replace("−", "-").replace("–", "-").strip()
+    if t in ("0", "0.0"):
+        return ("zero", 0)
+    m = re.fullmatch(r"([+-])?10\^\{([+-]?\d+)\}", t)
+    if m:
+        return ("pow10", -1 if m.group(1) == "-" else 1, int(m.group(2)))
+    return None
+
+
+def _fit_script_log_x(swords, region, V):
+    """Fit a log10 or symmetric-log (symlog) x-axis from script_words below region when linear tick_runs found none."""
+    xl, right, bot = region.x0, region.x1 - 2, region.y1 - 2
+    cand = [w for w in swords if bot - 6 <= w[1] <= bot + 25 and xl - 20 <= (w[0] + w[2]) / 2 <= right + 20
+            and _parse_pow10(w[4]) is not None]
+    if len(cand) < 3:
+        return None
+    rows = _clusters(cand, lambda w: w[3], 3.0)
+    row = max(rows, key=len)
+    row = sorted(row, key=lambda w: (w[0] + w[2]) / 2)
+    vpos = [l[0] for l in V if l[1] <= bot + 6 and l[2] >= bot - 6]
+    def snap(w):
+        c = (w[0] + w[2]) / 2
+        near = [p for p in vpos if abs(p - c) < 8]
+        return (min(near, key=lambda p: abs(p - c)) if near else c), bool(near)
+    parsed = [(_parse_pow10(w[4]), *snap(w)) for w in row]
+    zeros = [i for i, (p, _, _) in enumerate(parsed) if p[0] == "zero"]
+    # Case 1: symlog — a single 0 flanked by decreasing powers of 10 on the left and increasing powers on the right
+    if len(zeros) == 1:
+        zi = zeros[0]
+        left = [(p[2], pos, sn) for p, pos, sn in parsed[:zi] if p[0] == "pow10"]
+        right_ = [(p[2], pos, sn) for p, pos, sn in parsed[zi + 1:] if p[0] == "pow10"]
+        zpos, zsn = parsed[zi][1], parsed[zi][2]
+        if len(left) >= 2 and len(right_) >= 2 \
+                and all(a[0] > b[0] for a, b in zip(left, left[1:])) \
+                and all(a[0] < b[0] for a, b in zip(right_, right_[1:])):
+            e_lin = min(left[-1][0], right_[0][0])
+            # Fit log10(|v|) = m * pos + c on strictly logarithmic outer ticks (>= e_lin + 1 if available, else all)
+            l_outer = [t for t in left if t[0] > e_lin] if sum(t[0] > e_lin for t in left) >= 2 else left
+            r_outer = [t for t in right_ if t[0] > e_lin] if sum(t[0] > e_lin for t in right_) >= 2 else right_
+            ml, cl = np.polyfit([t[1] for t in l_outer], [t[0] for t in l_outer], 1)
+            mr, cr = np.polyfit([t[1] for t in r_outer], [t[0] for t in r_outer], 1)
+            res_l = float(max(abs(ml * t[1] + cl - t[0]) for t in l_outer))
+            res_r = float(max(abs(mr * t[1] + cr - t[0]) for t in r_outer))
+            if max(res_l, res_r) <= 0.05 and ml < 0 and mr > 0:
+                linthresh = 10.0 ** e_lin
+                pos_neg = left[-1][1]
+                pos_pos = right_[0][1]
+                ticks = ([{"value": -(10.0 ** e), "pos": round(p, 2)} for e, p, _ in left]
+                         + [{"value": 0.0, "pos": round(zpos, 2)}]
+                         + [{"value": 10.0 ** e, "pos": round(p, 2)} for e, p, _ in right_])
+                return {
+                    "axis": "x", "scale": "symlog", "linthresh": linthresh,
+                    "zero_pos": round(zpos, 2), "neg_thresh_pos": round(pos_neg, 2), "pos_thresh_pos": round(pos_pos, 2),
+                    "neg_slope": float(ml), "neg_intercept": float(cl),
+                    "pos_slope": float(mr), "pos_intercept": float(cr),
+                    "max_residual": max(res_l, res_r),
+                    "snapped_to_lines": sum(t[2] for t in left) + int(zsn) + sum(t[2] for t in right_),
+                    "n_ticks": len(ticks), "ticks": ticks,
+                }
+    # Case 2: pure log10 — 3+ monotonic powers of 10 with no zero
+    if not zeros and all(p[0] == "pow10" and p[1] == 1 for p, _, _ in parsed):
+        exps = [p[2] for p, _, _ in parsed]
+        poss = [pos for _, pos, _ in parsed]
+        if len(exps) >= 3 and (all(a < b for a, b in zip(exps, exps[1:])) or all(a > b for a, b in zip(exps, exps[1:]))):
+            m, c = np.polyfit(poss, exps, 1)
+            resid = float(max(abs(m * p + c - e) for p, e in zip(poss, exps)))
+            if resid <= 0.05:
+                return {
+                    "axis": "x", "scale": "log10", "slope": float(m), "intercept": float(c),
+                    "max_residual": resid, "snapped_to_lines": sum(sn for _, _, sn in parsed),
+                    "n_ticks": len(exps),
+                    "ticks": [{"value": 10.0 ** e, "pos": round(p, 2)} for e, p in zip(exps, poss)],
+                }
+    return None
+
+
+def _map_x(fit, px):
+    if fit is None:
+        return None
+    sc = fit.get("scale", "linear")
+    if sc == "symlog":
+        lt = fit["linthresh"]
+        zp, pn, pp = fit["zero_pos"], fit["neg_thresh_pos"], fit["pos_thresh_pos"]
+        if px >= pp:
+            val = 10.0 ** (fit["pos_slope"] * px + fit["pos_intercept"])
+        elif px <= pn:
+            val = -(10.0 ** (fit["neg_slope"] * px + fit["neg_intercept"]))
+        elif px >= zp:
+            val = lt * (px - zp) / max(pp - zp, 1e-9)
+        else:
+            val = -lt * (zp - px) / max(zp - pn, 1e-9)
+        return float(f"{val:.6g}") if abs(val) >= 1e5 or (0 < abs(val) < 1e-3) else round(val, 6)
+    if sc == "log10":
+        val = 10.0 ** (fit["slope"] * px + fit["intercept"])
+        return float(f"{val:.6g}")
+    return round(fit["slope"] * px + fit["intercept"], 6)
+
 def _axes(page, ycols, xrows, H, V):
     """The plot area of each y-axis tick column, with the x-axis tick row printed just below it if there is one."""
     found = []
@@ -342,6 +441,7 @@ def panels(page, words, H, V):
         hold = [c for c in clips if c.x0 - 0.5 <= r.x0 and c.y0 - 0.5 <= r.y0 and r.x1 <= c.x1 + 0.5 and r.y1 <= c.y1 + 0.5
                 and min(abs(c.x0 - r.x0), abs(c.y0 - r.y0), abs(c.x1 - r.x1), abs(c.y1 - r.y1)) < 0.3]
         return max(hold, key=lambda c: c.get_area()) if hold else None
+    swords = script_words(page)
     found = _axes(page, ycols, xrows, H, V)
     regions = [f[3] for f in found]
     swatches, vbars = [], []                  # (x, y, colour, dashes, label) and (x, y_top, y_bottom, colour)
@@ -399,8 +499,8 @@ def panels(page, words, H, V):
         # a label would otherwise win
         yfit = fit_axis([(v, (w[1] + w[3]) / 2) for v, w in yc], [l[0] for l in H if l[1] <= xl + 6 and l[2] >= xl - 6], "y")
         xfit = fit_axis([(v, (w[0] + w[2]) / 2) for v, w in xr], [l[0] for l in V if l[1] <= bot + 6 and l[2] >= bot - 6], "x") \
-            if xr else None
-        tx = (lambda px: round(xfit["slope"] * px + xfit["intercept"], 6)) if xfit else (lambda px: None)
+            if xr else _fit_script_log_x(swords, region, V)
+        tx = (lambda px: _map_x(xfit, px)) if xfit else (lambda px: None)
         ty = lambda py: round(yfit["slope"] * py + yfit["intercept"], 6)
         markers, boxes, lines_, cloud = [], [], [], []
         for d in drawings:
@@ -533,7 +633,7 @@ def panels(page, words, H, V):
         under = [i for i in images if (i & region).get_area() > 0.25 * region.get_area()]
         if not (markers or bars or lines_ or cloud or (xfit and under)):
             continue                                  # a colour bar or a tick column with nothing to its right
-        p = {"bbox_pt": [round(v, 1) for v in region], "x_axis": xfit, "y_axis": yfit, "x_categorical": xr is None,
+        p = {"bbox_pt": [round(v, 1) for v in region], "x_axis": xfit, "y_axis": yfit, "x_categorical": xfit is None,
              "title": _line_text(mine("title")), "x_label": _line_text(mine("x_label")),
              "y_label": _line_text(_words_in([w for w in plain if not inside_other(w)], yx0 - 30, region.y0, yx0 - 1,
                                              region.y1)),
