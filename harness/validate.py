@@ -385,14 +385,26 @@ def math_variants(a, b):
     return bag
 
 
+SUB_SUP_SWAP = re.compile(r"(_(?:\{[^{}]*\}|[^\W_]))(\^(?:\{[^{}]*\}|[^\W_]))")
+
+
 def math_glued(a, b):
     """The inline math spans in the paper.md lines holding tokens [a, b), each as one run of letters and digits.
     The PDF splits and glues scripts by their print position (B^x H_t → "B xHt", Q_{Aj} → "QA j"), so a PDF word
     found inside one of these runs is that math, printed with other breaks."""
     # an operator glyph also prints glued to what follows it: √(2 n_s E/m) → "p2 nsE m"
-    return [["".join(norm(strip_md(g))), "".join(norm(re.sub(r"[_^{}]", "", cmex_uni(g))))]
-            + ["".join(norm(strip_md(g.replace(sym, gl)))) for sym, gls in CMEX_UNI.items() if sym in g for gl in gls.split()]
-            for g in math_groups(a, b)]
+    # stacked limits print superscript before subscript: LSE_{k=0}^{K_d-1} → "lsekd 1 k 0"
+    res = []
+    for g in math_groups(a, b):
+        sw = SUB_SUP_SWAP.sub(r"\2\1", g)
+        res.append(["".join(norm(strip_md(g))), "".join(norm(strip_md(sw))),
+                    "".join(norm(re.sub(r"[_^{}]", "", cmex_uni(g))))]
+                   + ["".join(norm(strip_md(g.replace(sym, gl)))) for sym, gls in CMEX_UNI.items() if sym in g for gl in gls.split()])
+    # adjacent token pairs in the window (narrow inter-word space before italic math: "uses K" → "usesk")
+    lo, hi = max(0, a), min(len(mw), b)
+    for k in range(lo, max(lo, hi - 1)):
+        res.append([mw[k] + mw[k + 1]])
+    return res
 
 
 CAPTION_LINE = re.compile(r"\*\*(?:Figure|Table) [^*\n]*?\.\*\*")
@@ -469,11 +481,12 @@ def section(start, stops):
 # Big operators and wide accents come from the cmex font, whose glyphs extract as letters: the text and display
 # sizes of ∑ are "P" and "X", of ∫ "R" and "Z", of √ "p" to "t"; \widehat prints "b"-"d", \widetilde "e"-"g".
 # newtx's txex prints ∑ as "Õ"/"Í" and ∏ as "Ö" (plain() makes them O and I).
-CMEX_UNI = {"∑": "P X O I", "Σ": "P X O I", "∫": "R Z", "∏": "Q Y O", "Π": "Q Y O", "√": "p q r s", "∮": "H I",
+# Tall extensible \sqrt in cmex10 draws top hook "v", repeated vertical stem "u", and bottom "t"
+CMEX_UNI = {"∑": "P X O I", "Σ": "P X O I", "∫": "R Z", "∏": "Q Y O", "Π": "Q Y O", "√": "p q r s t u u u u v", "∮": "H I",
             "⋃": "S", "⋂": "T", "⨁": "L M", "⨂": "N O", "⨀": "J K", "∐": "a"}
-CMEX_TEX = {"sum": "P X O I", "int": "R Z", "iint": "R R Z Z", "iiint": "R R R Z Z Z", "prod": "Q Y O", "sqrt": "p q r s",
-            "oint": "H I", "bigcup": "S", "bigcap": "T", "bigoplus": "L M", "bigotimes": "N O", "bigodot": "J K",
-            "coprod": "a", "widehat": "b c d", "widetilde": "e f g"}
+CMEX_TEX = {"sum": "P X O I", "int": "R Z", "iint": "R R Z Z", "iiint": "R R R Z Z Z", "prod": "Q Y O",
+            "sqrt": "p q r s t u u u u v", "oint": "H I", "bigcup": "S", "bigcap": "T", "bigoplus": "L M",
+            "bigotimes": "N O", "bigodot": "J K", "coprod": "a", "widehat": "b c d", "widetilde": "e f g"}
 
 
 def cmex_uni(t, sep="", lead="", glue=False, size=0):
@@ -482,10 +495,13 @@ def cmex_uni(t, sep="", lead="", glue=False, size=0):
         t = re.sub(r"(\w)" + acc + r"((?:_|\^)(?:\{[^{}]*\}|\w))?",
                    lambda m: lead + glyph + sep + m.group(1) + re.sub(r"[_^{}]", "", m.group(2) or ""), t)
     # an upper limit prints glued to the operator glyph: Σ_{t'=0}^t → "It t'=0" (txex), "Pt" (cmex)
-    # (or before it: Σ_{s=1}^S → "SX s=1")
-    t = t if not glue else re.sub(r"([∑Σ∫∏Π])(_(?:\{[^{}]*\}|\w))?\^(\{[^{}]*\}|\w)", lambda m: " " + " ".join(
-        g + m.group(3).strip("{}") + " " + m.group(3).strip("{}") + g for g in CMEX_UNI[m.group(1)].split())
-        + " " + (m.group(2) or "")[1:].strip("{}") + " ", t)
+    # (or before it: Σ_{s=1}^S → "SX s=1"), and a radical bottom glyph glues to the first token inside it (√(N...) → "tN")
+    if glue:
+        t = re.sub(r"([∑Σ∫∏Π])(_(?:\{[^{}]*\}|\w))?\^(\{[^{}]*\}|\w)", lambda m: " " + " ".join(
+            g + m.group(3).strip("{}") + " " + m.group(3).strip("{}") + g for g in CMEX_UNI[m.group(1)].split())
+            + " " + (m.group(2) or "")[1:].strip("{}") + " ", t)
+        t = re.sub(r"√\s*\(?\s*(\w+)", lambda m: " " + " ".join(
+            g + m.group(1) for g in ("p", "q", "r", "s", "t")) + " u u u u v " + m.group(1) + " ", t)
     return "".join(f" {CMEX_UNI[c]} " if c in CMEX_UNI else c for c in t)
 
 
@@ -527,8 +543,10 @@ def both(t):
 
 def tex_tokens(tex):
     tex = re.sub(r"\\multi(?:column|row)\{[^}]*\}\{[^}]*\}", " ", tex)  # span and alignment arguments
+    # \sqrt{N...} can glue the radical bottom glyph "t" onto the first identifier ("tN")
+    cm = re.sub(r"\\sqrt\s*\{\s*([A-Za-z]+)", lambda m: f" p q r s t u u u u v t{m.group(1)} {m.group(1)} ", tex)
     cm = re.sub(r"\\(" + "|".join(sorted(CMEX_TEX, key=len, reverse=True)) + r")(?![A-Za-z])",
-                lambda m: " " + CMEX_TEX[m.group(1)] + " ", tex)
+                lambda m: " " + CMEX_TEX[m.group(1)] + " ", cm)
     tex = re.sub(r"\\sum\b", " P ", tex)
     cm = re.sub(r"\\(?:left|[bB]igg?l?)\s*\[", " h ", re.sub(r"\\(?:right|[bB]igg?r?)\s*\]", " i", cm))   # \Big brackets: "h", "i"
 
@@ -556,7 +574,8 @@ eq_joined = {}                # id(output bag) -> the display's output as one ru
 
 def eq_output(text):
     bag = both(text)
-    eq_joined[id(bag)] = "".join(norm(strip_md(text)))
+    sw = SUB_SUP_SWAP.sub(r"\2\1", text)
+    eq_joined[id(bag)] = "".join(norm(strip_md(text))) + " " + "".join(norm(strip_md(sw)))
     return bag
 def float_page(obj, bag):
     """Labelled floats have an .aux page; otherwise use the PDF page that shares the most words with the object."""
@@ -632,7 +651,8 @@ else:
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
     if man["title_block"].get("keywords"):      # the class prints the label ("Key words." or "Keywords:")
         front_bag += Counter(norm("key words keywords"))
-    if man["title_block"].get("correspondingauthor"):
+    if man["title_block"].get("correspondingauthor") or any(
+            "corresponding" in t.lower() for t in (man["title_block"].get("thanks") or ())):
         front_bag += Counter(norm("corresponding author s"))
     from views import venue_lines as _venue_lines
     _vl = _venue_lines(PDF)
@@ -906,7 +926,9 @@ if man.get("citations") and not man["bibliography"]:
     failures.append("no reference entries parsed")
 # code blocks blanked line for line, so match positions keep paper.md's line numbers
 body_no_code = re.sub(r"```.*?```", lambda m: "\n" * m.group().count("\n"), md, flags=re.S)
-leftovers = {"placeholders": re.findall(r"ZZ[A-Z]+\d*ZZ", md), "latex commands": re.findall(r"\\[A-Za-z]{2,}", body_no_code),
+# Commands literally printed in the PDF (e.g., dataset excerpts quoting LaTeX or \n escapes) are content, not converter debris
+_latex_cmd_matches = [m for m in re.finditer(r"\\[A-Za-z]{2,}", body_no_code) if m.group() not in pdf]
+leftovers = {"placeholders": re.findall(r"ZZ[A-Z]+\d*ZZ", md), "latex commands": [m.group() for m in _latex_cmd_matches],
              "unresolved refs": re.findall(r"\?\?|UNRESOLVED", md),
              # converter debris: pandoc's empty-group separator, symbol names left as words in superscripts
              "html comments": re.findall(r"<!--.*?-->", body_no_code, re.S),
@@ -923,7 +945,7 @@ def where(pos):
 for k, v in leftovers.items():
     report.append(f"- leftover {k}: {len(v)} {sorted(set(v))[:15]}")
     if k == "latex commands" and v:
-        report += [f"  - `{m.group()}` ({where(m.start())})" for m in re.finditer(r"\\[A-Za-z]{2,}", body_no_code)][:20]
+        report += [f"  - `{m.group()}` ({where(m.start())})" for m in _latex_cmd_matches[:20]]
     if v:
         failures.append(k)
 cited = set(re.findall(r"\(([^()]*?\d{4}[a-z]?)\)", md))

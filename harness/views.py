@@ -101,17 +101,37 @@ class Views:
 
 
 def venue_lines(pdf):
-    """Venue/copyright/date lines a class file prints in page-1 margins (they are not in the LaTeX source)."""
+    """Venue/copyright/date/reference-format lines a class file prints on page 1 (not in the LaTeX source)."""
     import pymupdf
     page = pymupdf.open(pdf)[0]
+    H = page.rect.height
     out = []
+    VENUE_CUE = re.compile(
+        r"\b(Conference|Proceedings|Workshop|Symposium|Preprint|Copyright|Accepted|Published|Under review"
+        r"|Creative Commons|ACM ISBN|ISBN|Licensed under)\b|©|doi\.org/10\.\d+",
+        re.I,
+    )
     for b in page.get_text("dict")["blocks"]:
-        for l in b.get("lines", []):
-            t = " ".join("".join(s["text"] for s in l["spans"]).split())
-            if l["bbox"][1] > 0.75 * page.rect.height and re.search(
-                    r"\b(Conference|Proceedings|Workshop|Symposium|Preprint|Copyright|Accepted|Published|Under review)\b|©", t):
+        blines = [
+            (l["bbox"][1], " ".join("".join(s["text"] for s in l["spans"]).split()))
+            for l in b.get("lines", [])
+        ]
+        blines = [(y, t) for y, t in blines if t]
+        if not blines:
+            continue
+        btext = " ".join(t for _, t in blines)
+        # acmart prints an "ACM Reference Format:" block on page 1 (typically mid-left column)
+        if btext.startswith("ACM Reference Format:"):
+            out.extend(t for _, t in blines)
+            continue
+        # Bottom-margin copyright/venue block: keep all lines in the block when any line has a venue/copyright cue
+        if blines[0][0] > 0.75 * H and VENUE_CUE.search(btext):
+            out.extend(t for _, t in blines)
+            continue
+        for y, t in blines:
+            if y > 0.75 * H and VENUE_CUE.search(t):
                 out.append(t)
-            elif l["bbox"][1] < 0.12 * page.rect.height and re.fullmatch(
+            elif y < 0.12 * H and re.fullmatch(
                     r"(?:20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}\s+[A-Z][a-z]+\s+20\d{2}|[A-Z][a-z]+\s+\d{1,2},?\s+20\d{2})", t):
                 out.append(t)
     return out

@@ -82,9 +82,11 @@ def _ce(m):
 
 
 tex = re.sub(r"\\ce\s*\{([^{}]*)\}", _ce, tex)
-# A&A's acknowledgements environment is a run-in paragraph
+# A&A's acknowledgements environment is a run-in paragraph; acmart's acks is an unnumbered section
 tex = re.sub(r"\\begin\{acknowledgements?\}", r"\\paragraph{Acknowledgements.}", tex)
 tex = re.sub(r"\\end\{acknowledgements?\}", "", tex)
+tex = re.sub(r"\\begin\{acks\}", r"\\section*{Acknowledgments}", tex)
+tex = re.sub(r"\\end\{acks\}", "", tex)
 
 
 # ---------- macros ----------
@@ -279,12 +281,19 @@ for m in re.finditer(r"\\bibcite\{([^}]*)\}\{", aux):
     n = re.sub(r"\\etalchar\s*\{([^{}]*)\}", r"\1", n)
     n = re.sub(r"\$\^\{?([^{}$]*)\}?\$", r"\1", n).replace("{", "").replace("}", "").strip()
     cites[key] = {"n": int(n) if n.isdigit() else n, "year": "", "label": n, "style": "numeric"}
+_DOC_CLS_M = re.search(r"\\documentclass\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}", tex)
+_CLASS_OPTS = (_DOC_CLS_M.group(1) or "") if _DOC_CLS_M else ""
+_CLASS = _DOC_CLS_M.group(2) if _DOC_CLS_M else ""
 natbib_opts = ",".join(x for tup in re.findall(r"\\PassOptionsToPackage\{([^}]*)\}\{natbib\}|\\usepackage\[([^\]]*)\]\{natbib\}"
                                                r"|\\setcitestyle\{([^}]*)\}", tex) for x in tup if x)
-if re.search(r"\bnumbers\b|\bsuper\b", natbib_opts):  # natbib still writes author-year labels to the .aux
+_acmart_numeric = (_CLASS == "acmart"
+                   and not re.search(r"\bauthoryear\b", _CLASS_OPTS)
+                   and not re.search(r"\\citestyle\{acmauthoryear\}", tex))
+if re.search(r"\bnumbers\b|\bsuper\b", natbib_opts) or _acmart_numeric:  # natbib still writes author-year labels to the .aux
     for c in cites.values():
         c["style"] = "numeric"
-sort_cites, compress_cites = "sort" in natbib_opts, "compress" in natbib_opts
+sort_cites = "sort" in natbib_opts or _acmart_numeric
+compress_cites = "compress" in natbib_opts or _acmart_numeric
 style = "numeric" if cites and all(c["style"] == "numeric" for c in cites.values()) else "author-year"
 
 
@@ -359,8 +368,34 @@ def ref_sub(m):
 tex = re.sub(r"\\(ref|eqref|pageref|autoref|cref|Cref)\*?\{([^}]*)\}", ref_sub, tex)
 
 # ---------- bibliography from .bbl (or an inline thebibliography) ----------
+def _expand_bbl_cmd(s, cmd, nargs=1, keep=1):
+    """Expand brace-matched .bbl tagging macros (\\bibfield{k}{v} -> v, \\showISSN{v} -> '', etc.)."""
+    pat = re.compile(r"\\" + cmd + r"(?![A-Za-z])")
+    out, pos = [], 0
+    while (m := pat.search(s, pos)):
+        i, args = m.end(), []
+        while len(args) < nargs:
+            while i < len(s) and s[i] in " \t\n":
+                i += 1
+            if i < len(s) and s[i] == "{":
+                a, i = find_group(s, i)
+                args.append(a)
+            else:
+                break
+        if len(args) < nargs:
+            out.append(s[pos:m.end()])
+            pos = m.end()
+            continue
+        out.append(s[pos:m.start()] + (args[keep - 1] if keep else ""))
+        pos = i
+    out.append(s[pos:])
+    return "".join(out)
+
+
 bbl_f = BUILD / f"{stem}.bbl"
 bbl = bbl_f.read_text(errors="ignore") if bbl_f.exists() else ""
+# Strip TeX % line-continuation comments (ACM-Reference-Format.bst puts %\n between \bibitem[...] and {key})
+bbl = re.sub(r"(?<!\\)%[^\n]*\n[ \t]*", "", bbl)
 # econ.bst / harvard: \harvarditem[short]{long}{year}{key} starts an entry as \bibitem{key} does
 bbl = re.sub(r"\\harvarditem\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{[^{}]*\}\s*\{([^{}]*)\}", r"\\bibitem{\1}", bbl)
 bbl = re.sub(r"\\bysame\b\s*", "——— ", bbl)
@@ -370,7 +405,8 @@ if "\\bibitem" not in bbl:
     m = re.search(r"\\begin\{thebibliography\}.*?\\end\{thebibliography\}", tex, re.S)
     bbl = m.group(0) if m else ""
 # journal abbreviations (\apj, \mnras) are the paper's own zero-argument macros
-BBL_STRUCTURE = {"newblock", "bibitem", "etalchar", "bibinfo", "bibnamefont", "bibfnamefont", "citenamefont", "url", "doi"}
+BBL_STRUCTURE = {"newblock", "bibitem", "etalchar", "bibinfo", "bibfield", "bibnamefont", "bibfnamefont",
+                 "citenamefont", "url", "doi", "showarticletitle", "shownote", "showURL", "showeprint"}
 for _name in sorted((n for n in PAPER_MACROS if PAPER_MACROS[n][0] == 0 and n not in BBL_STRUCTURE), key=len, reverse=True):
     bbl = re.sub(r"\\" + _name + r"(?![A-Za-z])(\{\})?", macros[_name][1].replace("\\", "\\\\"), bbl)
 # backref: the pages citing each entry, printed after it
@@ -383,8 +419,19 @@ if _brf.exists() and re.search(r"\\usepackage\[[^\]]*\b(?:hyperpageref|pagebackr
             if bm.group(2) not in lst:
                 lst.append(bm.group(2))
 bib = []
-for m in re.finditer(r"\\bibitem(?:\[(.*?)\])?\s*\{([^}]*)\}(.*?)(?=\\bibitem|\\end\{thebibliography\})", bbl, re.S):
+for m in re.finditer(r"\\bibitem(?:\[([^\]]*)\])?\s*\{([^}]*)\}(.*?)(?=\\bibitem|\\end\{thebibliography\})", bbl, re.S):
     key, body = m.group(2), m.group(3)
+    # ACM-Reference-Format.bst macros: \urldef\tempurl\url{...}\showURL{\tempurl}, \bibfield, \bibinfo, \show*
+    body = re.sub(r"\\urldef\\tempurl\s*", "", body)
+    body = re.sub(r"\\showURL\s*\{\s*\\tempurl\s*\}", "", body)
+    body = re.sub(r"\\showeprint\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}",
+                  lambda em: f"{em.group(1) or 'arXiv'}:{em.group(2)}", body)
+    for _sup in ("showCODEN", "showISBNx", "showISBNxiii", "showISSN", "showLCCN"):
+        body = _expand_bbl_cmd(body, _sup, nargs=1, keep=0)
+    for _two in ("bibfield", "bibinfo"):
+        body = _expand_bbl_cmd(body, _two, nargs=2, keep=2)
+    for _one in ("showarticletitle", "shownote", "showURL"):
+        body = _expand_bbl_cmd(body, _one, nargs=1, keep=1)
     # natbib prints the a/b year suffix only in author-year mode
     body = re.sub(r"\\natexlab\{([^}]*)\}", "" if cites.get(key, {}).get("style") == "numeric" else r"\1", body)
     body = re.sub(r"\\doi\{([^}]*)\}", r"doi: \1", body)
@@ -418,10 +465,15 @@ def _title_tex(raw):
     """Title-block markup the table/cell converter does not know: links, superscript marks, font switches."""
     raw = re.sub(r"\\href\s*\{[^{}]*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1", raw)
     raw = re.sub(r"\\(?:nolinkurl|url|textnormal|textrm|textmd|textup)\s*\{([^{}]*)\}", r"\1", raw)
+    # acmart \affiliation sub-fields (\institution, \department, \city, \state, \country, \postcode, \streetaddress)
+    for _af in ("institution", "department", "streetaddress", "city", "state", "postcode", "country"):
+        raw = re.sub(r"\\" + _af + r"\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r" \1, ", raw)
+    raw = re.sub(r",\s*,", ",", raw)
+    raw = re.sub(r"\\corresponding\b", "∗", raw)
+    raw = re.sub(r"\\(?:bfseries|mdseries|normalfont|rmfamily|itshape|upshape|tiny|scriptsize|footnotesize|small|"
+                 r"normalsize|large|Large|LARGE|huge|Huge|rm|bf|it|sf)(?![A-Za-z])\s*", "", raw)
     raw = re.sub(r"\\textsuperscript\s*\{([^{}]*)\}",
                  lambda m: m.group(1).translate(SUPERSCRIPT) if re.fullmatch(r"[\d,]+", m.group(1)) else m.group(1), raw)
-    raw = re.sub(r"\\(?:bfseries|mdseries|normalfont|rmfamily|itshape|upshape|tiny|scriptsize|footnotesize|small|"
-                 r"normalsize|large|Large|LARGE|huge|Huge)(?![A-Za-z])\s*", "", raw)
     raw = re.sub(r"\\footnotemark\s*\[(\d+)\]", lambda m: FNSYMBOL[(int(m.group(1)) - 1) % len(FNSYMBOL)], raw)
     raw = re.sub(r"\\inst\s*\{([^{}]*)\}", lambda m: m.group(1).translate(SUPERSCRIPT), raw)     # A&A affiliation marks
     raw = re.sub(r"\\(?:begin|end)\{(?:center|flushleft|flushright)\}|\\vskip\s*-?[\d.]+\s*\w+", " ", raw)
@@ -444,6 +496,7 @@ def _depth(s, pos):
 def title_block(t):
     """Title, author lines and \\thanks notes as printed on page 1 (from the LaTeX, not the PDF)."""
     out, thanks = {}, []
+    has_corresponding = False
     for cmd in ("title", "author", "date"):
         m = re.search(r"\\" + cmd + r"\s*(?:\[[^\]]*\])?\s*\{", t)
         if not m:
@@ -452,12 +505,14 @@ def title_block(t):
         if cmd == "date" and re.fullmatch(r"\s*\\today\s*|\s*", raw):
             continue
         if cmd == "author" and re.search(r"\\(?:affiliation|affil)\s*(?:\[[^\]]*\])?\s*\{", t):
-            # revtex (\affiliation) and authblk (\affil): collect all author/affiliation/email lines as one block
+            # revtex/acmart (\affiliation) and authblk (\affil): collect all author/affiliation/email lines as one block
             end_tb = min([k for k in (t.find("\\maketitle"), t.find("\\begin{abstract}")) if k > 0] or [len(t)])
             # include \author/\affil in preamble even when \begin{abstract} precedes \begin{document}
             end_tb = max(end_tb, t.find("\\maketitle") if t.find("\\maketitle") > 0 else 0) or len(t)
             raw = "\\\\".join(find_group(t, am.end() - 1)[0] for am in re.finditer(
                 r"\\(?:author|affiliation|altaffiliation|affil|email)\s*(?:\[[^\]]*\])?\s*\{", t[:end_tb]))
+        if cmd == "author" and re.search(r"\\corresponding\b", raw):
+            has_corresponding = True
         while (tm := re.search(r"\\thanks\s*\{", raw)):
             note, end = find_group(raw, tm.end() - 1)
             mark = FNSYMBOL[len(thanks) % len(FNSYMBOL)]
@@ -468,12 +523,19 @@ def title_block(t):
         # a break inside a group (\textbf{A \\ B}) cannot split the group into two lines: it is a space there
         raw = re.sub(r"\\\\(?:\[[^\]]*\])?|\\newline\b",
                      lambda m: "\n" if _depth(raw, m.start()) == 0 else " ", raw)
-        lines = [cell_to_text(l, bold_markdown=False) for l in raw.split("\n")]
+        lines = [cell_to_text(l, bold_markdown=False).strip(" ,") for l in raw.split("\n")]
         out[cmd] = [l for l in lines if l] if cmd == "author" else " ".join(l for l in lines if l)
-    for cmd in ("institute", "keywords", "correspondingauthor"):     # A&A / class front matter
+    for cmd in ("institute", "affiliations", "keywords", "correspondingauthor"):     # A&A / AAAI / class front matter
         m = re.search(r"\\" + cmd + r"\s*\{", t)
         if m:
-            out[cmd] = cell_to_text(_title_tex(re.sub(r"\\and\b", ";", find_group(t, m.end() - 1)[0])), bold_markdown=False).strip()
+            raw_v = re.sub(r"\\and\b", ";", find_group(t, m.end() - 1)[0])
+            raw_v = re.sub(r"\\\\(?:\[[^\]]*\])?", "; ", raw_v)
+            val = cell_to_text(_title_tex(raw_v), bold_markdown=False).strip(" ;,")
+            key_out = "institute" if cmd == "affiliations" else cmd
+            if val and not out.get(key_out):
+                out[key_out] = val
+    if has_corresponding:
+        thanks.append("∗ Corresponding author.")
     out["thanks"] = thanks
     return out
 
@@ -514,9 +576,25 @@ elif (m := re.search(r"\\abstract\s*\{", doc)):
     names = ["Context", "Aims", "Methods", "Results", "Conclusions"] if len(parts) == 5 else [None] * len(parts)
     abstract = "\n\n".join((f"*{n}.* {p}" if n else p) for n, p in zip(names, parts) if p)
     doc = doc[:m.start()] + doc[end:]
-for _cmd in ("institute", "keywords", "date"):     # printed from the title block (front)
+for _cmd in ("institute", "affiliations", "keywords", "date"):     # printed from the title block (front)
     if (_m := re.search(r"\\" + _cmd + r"\s*\{", doc)):
         doc = doc[:_m.start()] + doc[find_group(doc, _m.end() - 1)[1]:]
+
+
+def _unwrap_prose_text(s):
+    """Pandoc drops \\text{...} when authors write it outside math mode (prose); unwrap it outside $...$/\\(...\\)."""
+    # Split on inline/display math so math-mode \text{...} stays untouched
+    parts = re.split(r"(\$\$.*?\$\$|\$(?:\\.|[^$\\])+\$|\\\(.*?\\\)|\\\[.*?\\\])", s, flags=re.S)
+    for k in range(0, len(parts), 2):
+        seg = parts[k]
+        while (tm := re.search(r"\\text\s*\{", seg)):
+            inner, end = find_group(seg, tm.end() - 1)
+            seg = seg[:tm.start()] + inner + seg[end:]
+        parts[k] = seg
+    return "".join(parts)
+
+
+doc = _unwrap_prose_text(doc)
 TOCDEPTH = int((re.findall(r"\\setcounter\{tocdepth\}\{(-?\d)\}", tex) or ["3"])[-1])
 TOC_LEVEL = {"part": 0, "chapter": 0, "section": 1, "subsection": 2, "subsubsection": 3, "paragraph": 4,
              "subparagraph": 5, "figure": 1, "table": 1}
@@ -554,12 +632,17 @@ manifest = {"main_tex": main_name, "citation_style": style, "natbib_options": na
 
 def caption_label(env_body):
     caps = []
-    # \caption[list-of-figures entry]{caption}: only the long form is printed under the float
-    for cm in re.finditer(r"\\caption\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", env_body):
+    # \caption[short]{long} or \captionof{table|figure}[short]{long}: only the long form is printed under the float
+    for cm in re.finditer(r"\\(?:caption|captionof\s*\{(?:table|figure)\})\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", env_body):
         cap, end = find_group(env_body, cm.end() - 1)
         lm = re.search(r"\\label\{([^}]*)\}", cap) or re.search(r"\\label\{([^}]*)\}", env_body[end:end + 200])
         cap = re.sub(r"\\label\{[^}]*\}", "", cap)
         caps.append((cap, lm.group(1) if lm else None, cm.start()))
+    if len(caps) == 1 and caps[0][1] is None:
+        # Single-caption float where \caption is at the top and \label is at the bottom after \end{tabular} (>200 chars)
+        lm = re.search(r"\\label\{([^}]*)\}", env_body)
+        if lm:
+            caps[0] = (caps[0][0], lm.group(1), caps[0][2])
     return caps
 
 
@@ -701,7 +784,7 @@ def float_notes(env, body):
         while (m := re.search(r"\\begin\{" + re.escape(envn) + r"\}", t)):
             e = env_end(t, m.end(), envn)
             t = t[:m.start()] + " " + t[e + len("\\end{" + envn + "}"):]
-    while (m := re.search(r"\\caption\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", t)):
+    while (m := re.search(r"\\(?:caption|captionof\s*\{[^}]*\})\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", t)):
         _, e = find_group(t, m.end() - 1)
         t = t[:m.start()] + " " + t[e:]
     t = re.sub(r"\\caption\*\s*\{", "{", t)                    # an unnumbered caption is printed text
@@ -774,6 +857,27 @@ def float_tabular_text(body):
 
 
 def fig_handler(env, body):
+    # A figure float that also stacks a \captionof{table} + tabular inside it (e.g., to keep a figure and ablation table
+    # together on one page): split out the table so both the figure and the table are extracted as first-class objects.
+    extra_table = ""
+    cm_tab = re.search(r"\\captionof\s*\{table\}\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", body)
+    if cm_tab and top_level_tabulars(body):
+        cap_txt, cap_end = find_group(body, cm_tab.end() - 1)
+        lm = re.match(r"\s*\\label\{([^}]*)\}", body[cap_end:])
+        cap_slice_end = cap_end + (lm.end() if lm else 0)
+        cap_chunk = body[cm_tab.start():cap_slice_end]
+        tabs = top_level_tabulars(body)
+        # Collect the tabular(s) paired with this \captionof{table}
+        tab_spans = [(tm.start(), e + len("\\end{" + tm.group(1) + "}")) for tm, e in tabs]
+        tab_chunks = [body[a:b] for a, b in tab_spans]
+        # Remove the table spans and \captionof{table} from the figure body (from back to front)
+        cuts = sorted(tab_spans + [(cm_tab.start(), cap_slice_end)], reverse=True)
+        fig_body = body
+        for a, b in cuts:
+            fig_body = fig_body[:a] + "\n" + fig_body[b:]
+        tab_body = "\n".join(tab_chunks) + "\n" + cap_chunk
+        body = fig_body
+        extra_table = table_handler("table", tab_body)
     n0 = len(manifest["figures"])
     subs = [(m.start(), env_end(body, m.end(), "subfigure")) for m in re.finditer(r"\\begin\{subfigure\}", body)]
     # nested subfigures are part of their outer one
@@ -784,7 +888,7 @@ def fig_handler(env, body):
         for f in manifest["figures"][n0:]:
             if not f.get("parent"):
                 f["source_text"] = (f.get("source_text", "") + " " + typed).strip()
-    return out
+    return out + extra_table
 
 
 def plain_fig_handler(env, body):
@@ -857,7 +961,7 @@ _eq_labels = {k for m in re.finditer(r"\\begin\{(equation|align|gather|multline|
 _eq_aux = [labels[k]["number"] for k in _eq_labels if k in labels and not labels[k].get("duplicate")]
 EQ_WITHIN = bool(re.search(r"\\numberwithin\s*\{equation\}\s*\{section\}", tex)) or (
     bool(_eq_aux) and all(re.fullmatch(r"[A-Z\d]+\.\d+", n) for n in _eq_aux))
-_CLASS = (re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}", tex) or [None, ""])[1]
+# _CLASS was parsed above alongside natbib_opts
 EQ_APP_SEP = ("." if any(re.fullmatch(r"[A-Z]\.\d+", n) for n in _eq_aux) else
               "" if any(re.fullmatch(r"[A-Z]\d+", n) for n in _eq_aux) else
               "" if _CLASS.startswith("revtex") else "." if _CLASS == "aa" else None)
@@ -976,8 +1080,154 @@ def theorem_handler(env, body):
     return f"\n\n\\textbf{{{theorems[env]} {num}{name}.}} {body.strip()}\n\n"
 
 
+def extract_captionof_tables(d):
+    """Extract non-floating tables that pair \\captionof{table} with a tabular inside center/minipage or bare prose."""
+    # Pass 1: center / minipage wrappers containing both \captionof{table} and a tabular
+    for wrap in ("center", "minipage"):
+        pat = re.compile(r"\\begin\{" + wrap + r"\}")
+        out, pos = [], 0
+        while (m := pat.search(d, pos)):
+            e = env_end(d, m.end(), wrap)
+            inner = d[m.end():e]
+            if re.search(r"\\captionof\s*\{table\}", inner) and top_level_tabulars(inner):
+                out.append(d[pos:m.start()] + table_handler("table", inner))
+                pos = e + len("\\end{" + wrap + "}")
+            else:
+                out.append(d[pos:m.end()])
+                pos = m.end()
+        out.append(d[pos:])
+        d = "".join(out)
+    # Pass 2: bare \captionof{table} paired with a directly adjacent tabular (before or after)
+    while (cm := re.search(r"\\captionof\s*\{table\}\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", d)):
+        _, cap_end = find_group(d, cm.end() - 1)
+        lm = re.match(r"\s*\\label\{([^}]*)\}", d[cap_end:])
+        c_end = cap_end + (lm.end() if lm else 0)
+        # Prefer a tabular immediately before or immediately after the captionof
+        after_tabs = top_level_tabulars(d[c_end:c_end + 800])
+        before_win_start = max(0, cm.start() - 8000)
+        before_tabs = top_level_tabulars(d[before_win_start:cm.start()])
+        picked = None
+        if before_tabs:
+            tm, te = before_tabs[-1]
+            t_start = before_win_start + tm.start()
+            t_end = before_win_start + te + len("\\end{" + tm.group(1) + "}")
+            if not re.search(r"\\(?:section|subsection|end\{)", d[t_end:cm.start()]):
+                picked = (t_start, c_end)
+        if not picked and after_tabs:
+            tm, te = after_tabs[0]
+            t_start = c_end + tm.start()
+            t_end = c_end + te + len("\\end{" + tm.group(1) + "}")
+            if not re.search(r"\\(?:section|subsection)", d[c_end:t_start]):
+                picked = (cm.start(), t_end)
+        if not picked:
+            break
+        a, b = picked
+        d = d[:a] + table_handler("table", d[a:b]) + d[b:]
+    return d
+
+
+alg_counter = [0]
+
+
+def _render_algorithmic(body):
+    """Convert algorithmic / algpseudocode markup into clean LaTeX lines so Pandoc preserves every step and math."""
+    numbered = bool(re.match(r"\s*\[\s*1\s*\]", body))
+    body = re.sub(r"^\s*\[[^\]]*\]\s*", "", body)
+    # Tokenize on algorithmic control keywords
+    KW = re.compile(
+        r"\\(REQUIRE|ENSURE|STATE|FORALL|FOR|ENDFOR|WHILE|ENDWHILE|ELSIF|ELSE|IF|ENDIF|REPEAT|UNTIL|RETURN|PRINT"
+        r"|Require|Ensure|State|ForAll|For|EndFor|While|EndWhile|ElsIf|Else|If|EndIf|Repeat|Until|Return|Print)\b"
+    )
+    matches = list(KW.finditer(body))
+    if not matches:
+        return body.strip()
+    lines, lineno, indent = [], 0, 0
+    for idx, m in enumerate(matches):
+        kw = m.group(1).upper()
+        seg = body[m.end():matches[idx + 1].start() if idx + 1 < len(matches) else len(body)].strip()
+        # Unwrap leading {arg} for block keywords (\FOR{...}, \IF{...}, \WHILE{...}, \UNTIL{...})
+        arg = ""
+        if kw in ("FOR", "FORALL", "WHILE", "IF", "ELSIF", "UNTIL") and seg.startswith("{"):
+            arg, end_a = find_group(seg, 0)
+            seg = seg[end_a:].strip()
+        arg = re.sub(r"\\TO\b", r"\\textbf{to}", arg)
+        arg = re.sub(r"\\DOWNTO\b", r"\\textbf{downto}", arg)
+        seg = re.sub(r"\\COMMENT\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r" // \1", seg, flags=re.I)
+        if kw in ("ENDFOR", "ENDWHILE", "ENDIF", "UNTIL", "ELSE", "ELSIF"):
+            indent = max(0, indent - 1)
+        pad = ""
+        if kw == "REQUIRE":
+            lines.append(f"\\textbf{{Require:}} {seg}")
+            continue
+        if kw == "ENSURE":
+            lines.append(f"\\textbf{{Ensure:}} {seg}")
+            continue
+        lineno += 1
+        pfx = f"{lineno}: " if numbered else ""
+        if kw == "STATE":
+            txt = seg
+        elif kw == "FOR":
+            txt = f"\\textbf{{for}} {arg} \\textbf{{do}}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "FORALL":
+            txt = f"\\textbf{{for all}} {arg} \\textbf{{do}}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "ENDFOR":
+            txt = "\\textbf{end for}"
+        elif kw == "WHILE":
+            txt = f"\\textbf{{while}} {arg} \\textbf{{do}}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "ENDWHILE":
+            txt = "\\textbf{end while}"
+        elif kw == "IF":
+            txt = f"\\textbf{{if}} {arg} \\textbf{{then}}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "ELSIF":
+            txt = f"\\textbf{{else if}} {arg} \\textbf{{then}}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "ELSE":
+            txt = "\\textbf{else}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "ENDIF":
+            txt = "\\textbf{end if}"
+        elif kw == "REPEAT":
+            txt = "\\textbf{repeat}" + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw == "UNTIL":
+            txt = f"\\textbf{{until}} {arg}"
+        elif kw == "RETURN":
+            txt = f"\\textbf{{return}} {seg}"
+        elif kw == "PRINT":
+            txt = f"\\textbf{{print}} {seg}"
+        else:
+            txt = seg
+        lines.append(f"{pad}{pfx}{txt}")
+    return "\n\n".join(lines)
+
+
+def algorithm_handler(env, body):
+    caps = caption_label(body)
+    cap, lab = (caps[0][0], caps[0][1]) if caps else (None, None)
+    num = labels.get(lab, {}).get("number") if lab and not labels.get(lab, {}).get("duplicate") else None
+    if num and num.isdigit():
+        alg_counter[0] = int(num)
+    elif not num:
+        alg_counter[0] += 1
+        num = str(alg_counter[0])
+    head = f"\\textbf{{Algorithm {num}:}} {cap.strip()}" if cap else f"\\textbf{{Algorithm {num}.}}"
+    am = re.search(r"\\begin\{algorithmic\}", body)
+    if am:
+        ae = env_end(body, am.end(), "algorithmic")
+        algo_body = _render_algorithmic(body[am.end():ae])
+    else:
+        algo_body = float_notes(env, body).strip()
+    return f"\n\n{head}\n\n{algo_body}\n\n"
+
+
 doc = replace_env(doc, ["figure*", "figure", "wrapfigure"], fig_handler)
 doc = replace_env(doc, ["table*", "table", "wraptable"], table_handler)
+doc = extract_captionof_tables(doc)
+doc = replace_env(doc, ["algorithm*", "algorithm"], algorithm_handler)
 
 
 def float_caption_notes(doc):

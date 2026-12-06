@@ -304,16 +304,17 @@ all_words = Counter()
 for pg in layout.pages:
     for b in pg.boxes:
         for l in b.textlines or []:
-            all_words.update(w.lower() for w in re.findall(r"[A-Za-z]+", " ".join(s["text"] for s in l["spans"])))
+            all_words.update(w.lower() for w in re.findall(r"[A-Za-z0-9]+", " ".join(s["text"] for s in l["spans"])))
 
 
 def join_lines(lines):
     """One paragraph: a line-end hyphen is a word split when the joined word occurs elsewhere in the PDF."""
     text = ""
     for ln in lines:
-        m = re.search(r"([A-Za-z]+)-$", text)
-        n = re.match(r"([a-z]+|[A-Z]+\b)", ln)     # an all-capitals word splits too: PAS- | CAL
-        if m and n and (n.group(1).islower() or m.group(1).isupper()) and all_words[(m.group(1) + n.group(1)).lower()] > 0:
+        m = re.search(r"([A-Za-z0-9]+)-$", text)
+        n = re.match(r"([a-z0-9]+|[A-Z][A-Za-z0-9]*)", ln)     # lowercase, ALL-CAPS (HAR-|BOR), or CamelCase (Bay-|Map2)
+        if m and n and all_words[(m.group(1) + n.group(1)).lower()] > 0 and (
+                n.group(1).islower() or m.group(1).isupper() or re.search(r"[a-z][A-Z]|[A-Za-z]\d", m.group(1) + n.group(1))):
             text = text[:-1] + ln
         elif text.endswith("-") or text.endswith("/") or not text \
                 or re.search(r"(?:https?://|doi\.org/|arxiv\.org/)\S*[.\d]$", text) and re.match(r"[\w/]", ln):
@@ -1129,6 +1130,17 @@ def flush():
     notes.clear()
 
 
+pending_floats = []
+_orig_flush = flush
+
+
+def flush():
+    _orig_flush()
+    if pending_floats:
+        out.extend(pending_floats)
+        pending_floats.clear()
+
+
 prev_it = None
 for it in items:
     cls, lines = it["cls"], it["lines"]
@@ -1136,8 +1148,13 @@ for it in items:
         continue
     last_it, prev_it = prev_it, it
     if it.get("caption"):
-        flush()
-        out.append(figure_block(it, it.get("objs", [])) if it["kind"] == "figure" else table_block(it, it.get("objs", [])))
+        blk = figure_block(it, it.get("objs", [])) if it["kind"] == "figure" else table_block(it, it.get("objs", []))
+        if para is not None and para.endswith("-"):
+            # float interrupts a mid-word hyphenation across a column/page break: let the word finish before emitting it
+            pending_floats.append(blk)
+        else:
+            flush()
+            out.append(blk)
         continue
     if cls == "formula":
         flush()

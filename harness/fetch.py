@@ -21,6 +21,7 @@ import re
 import shutil
 import sys
 import tarfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -279,15 +280,41 @@ def _fetch_local(info, raw):
         meta_path.write_text(json.dumps(meta, indent=1, ensure_ascii=False))
 
 
+BOT_CHALLENGE_RE = re.compile(
+    r"verifying your browser|checking your browser|just a moment\.\.\.|attention required!"
+    r"|enable javascript and cookies|cf-browser-verification|please verify you are a human",
+    re.I,
+)
+
+
+def _is_bot_challenge(html_text, final_url):
+    u = final_url.lower()
+    return "/challenge?" in u or "/cdn-cgi/challenge" in u or bool(BOT_CHALLENGE_RE.search(html_text[:8192]))
+
+
 def _fetch_url(info, raw):
     url = info["url"]
     pdf_dest = raw / "paper.pdf"
     html_meta = {}
     if not pdf_dest.exists():
-        data, ctype, final_url = get(url)
+        try:
+            data, ctype, final_url = get(url)
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429):
+                raise SystemExit(
+                    f"fetch.py: {url} returned HTTP {e.code} (likely bot/access protection); "
+                    f"download the PDF in a browser and pass the local .pdf path (or pass an arXiv ID/URL)"
+                ) from e
+            raise
         if data[:4] != b"%PDF":
             if "html" in ctype.lower() or b"<html" in data[:4096].lower() or b"<!doctype html" in data[:4096].lower():
-                pdf_url, arxiv_id, title, authors = _parse_html_meta(data.decode("utf-8", "replace"), final_url)
+                html_text = data.decode("utf-8", "replace")
+                if _is_bot_challenge(html_text, final_url):
+                    raise SystemExit(
+                        f"fetch.py: {url} is behind a browser/bot challenge ({final_url}); "
+                        f"download the PDF in a browser and pass the local .pdf path (or pass an arXiv ID/URL)"
+                    )
+                pdf_url, arxiv_id, title, authors = _parse_html_meta(html_text, final_url)
                 if arxiv_id:
                     arx_info = resolve_input(arxiv_id)
                     print(f"discovered arXiv paper {arx_info['id']} from {final_url}; fetching arXiv PDF + TeX source")
@@ -302,8 +329,21 @@ def _fetch_url(info, raw):
                 if authors:
                     html_meta["authors"] = authors
                 html_meta["links"] = {"landing": final_url, "pdf": pdf_url}
-                data, _, final_url = get(pdf_url)
+                try:
+                    data, _, final_url = get(pdf_url)
+                except urllib.error.HTTPError as e:
+                    if e.code in (403, 429):
+                        raise SystemExit(
+                            f"fetch.py: discovered PDF URL {pdf_url} returned HTTP {e.code} (likely bot/access protection); "
+                            f"download the PDF in a browser and pass the local .pdf path (or pass an arXiv ID/URL)"
+                        ) from e
+                    raise
                 if data[:4] != b"%PDF":
+                    if _is_bot_challenge(data.decode("utf-8", "replace"), final_url):
+                        raise SystemExit(
+                            f"fetch.py: discovered PDF URL {pdf_url} is behind a browser/bot challenge; "
+                            f"download the PDF in a browser and pass the local .pdf path"
+                        )
                     raise SystemExit(f"fetch.py: discovered PDF URL {pdf_url} did not return a PDF")
             else:
                 raise SystemExit(f"fetch.py: URL {url} did not return a PDF (Content-Type: {ctype})")

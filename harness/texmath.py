@@ -289,11 +289,25 @@ def cell_to_text(s, bold_markdown=True):
     s = s.replace("---", "—").replace("--", "–").replace("``", '"').replace("''", '"')
     res, i = [], 0
     while i < len(s):
-        if s[i] == "$" and (i == 0 or s[i - 1] != "\\"):
-            j = s.index("$", i + 1)
-            res.append(tex_to_text(s[i + 1:j]))
-            i = j + 1
-            continue
+        if s[i] == "$":
+            # Only an odd run of preceding backslashes escapes $ (\$); \\$ is a line break followed by math mode
+            bs = 0
+            while i - 1 - bs >= 0 and s[i - 1 - bs] == "\\":
+                bs += 1
+            if bs % 2 == 0:
+                j = i + 1
+                while j < len(s):
+                    if s[j] == "$":
+                        jbs = 0
+                        while j - 1 - jbs >= 0 and s[j - 1 - jbs] == "\\":
+                            jbs += 1
+                        if jbs % 2 == 0:
+                            break
+                    j += 1
+                if j < len(s):
+                    res.append(tex_to_text(s[i + 1:j]))
+                    i = j + 1
+                    continue
         if s.startswith("\\boldmath", i):  # bold for the rest of the cell
             inner = cell_to_text(s[i + 9:], bold_markdown)
             res.append(f"**{inner}**" if bold_markdown and inner.strip() else inner)
@@ -357,7 +371,14 @@ def cell_to_text(s, bold_markdown=True):
             elif name in ("raggedright", "centering", "arraybackslash", "small", "footnotesize",
                           "scriptsize", "normalsize", "hfill", "noindent", "par", "relax"):
                 pass
-            elif name in ("emph", "textit", "textsc", "textrm", "mbox"):
+            elif name in ("emph", "textit", "textsc", "textrm", "mbox", "shortstack", "makecell"):
+                if name in ("shortstack", "makecell"):
+                    while i < len(s) and s[i] in " \t":
+                        i += 1
+                    if i < len(s) and s[i] == "[":
+                        end_opt = s.find("]", i)
+                        if end_opt != -1:
+                            i = end_opt + 1
                 a, i = _read_arg(s, i)
                 res.append(cell_to_text(a, bold_markdown))
             elif name == "\\":

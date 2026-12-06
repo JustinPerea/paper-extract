@@ -348,6 +348,103 @@ def test_round28_fixes():
         assert len(rep["warnings"]) == 1 and "overview.md" in rep["warnings"][0], rep
     print("  ok  cli._parse_report parses failures and warnings accurately")
 
+def test_round28_6_fixes():
+    print("\n=== 4c. Stress-test regressions (bot challenge, texmath \\\\$/shortstack, acmart, captionof, algorithm) ===")
+    sys.path.insert(0, str(HARNESS))
+    import fetch
+    from texmath import cell_to_text
+
+    # 1. Bot-challenge detection (OpenReview / Cloudflare)
+    assert fetch._is_bot_challenge("<html><title>Verifying your browser</title></html>", "https://openreview.net/challenge?redirect=%2Fforum")
+    assert not fetch._is_bot_challenge("<html><title>ICML Paper</title></html>", "https://proceedings.mlr.press/v235/paper.html")
+    print("  ok  bot-challenge detection verified")
+
+    # 2. texmath.cell_to_text: \\$ line break before math, escaped \$, and \shortstack / \makecell
+    ss = cell_to_text(r"\shortstack{$0.101$\\$[0.080,0.122]$}")
+    assert "0.101" in ss and "[0.080,0.122]" in ss and "shortstack" not in ss, f"got {ss!r}"
+    mc = cell_to_text(r"\makecell[c]{Row A\\$x=1$}")
+    assert "Row A" in mc and "x=1" in mc and "makecell" not in mc, f"got {mc!r}"
+    esc = cell_to_text(r"Cost is \$5 for $n=2$")
+    assert "$5" in esc and "n=2" in esc, f"got {esc!r}"
+    print(f"  ok  texmath \\\\$, \\$, \\shortstack, \\makecell verified ({ss!r})")
+
+    # 3. Synthetic prepare_tex.py check: acmart (.bbl %\n + \bibfield + numeric cites + \begin{acks} + prose \text{}),
+    #    \captionof{table} inside figure* and standalone center, and \begin{algorithm}/\begin{algorithmic}[1]
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "raw/src").mkdir(parents=True)
+        (tp / "build").mkdir(parents=True)
+        (tp / "work").mkdir(parents=True)
+        (tp / "raw/src/fig1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (tp / "raw/src/main.tex").write_text(
+            "\\documentclass[sigconf]{acmart}\n"
+            "\\title{Test ACM Paper}\n"
+            "\\author{Jane Doe}\n"
+            "\\affiliation{\\institution{Uni Test}\\city{Melbourne}\\country{Australia}}\n"
+            "\\email{jane@uni.test}\n"
+            "\\begin{document}\n"
+            "\\begin{abstract}Short abstract.\\end{abstract}\n"
+            "\\maketitle\n"
+            "\\section{Intro}\n"
+            "See \\cite{alpha2024}. Where \\text{Dependent\\_Variable} is tested.\n"
+            "\\begin{figure*}[t]\n"
+            "\\includegraphics{fig1.png}\n"
+            "\\caption{Main plot.}\\label{fig:main}\n"
+            "\\begin{tabular}{lc}\\toprule A & B \\\\\\midrule 1 & 2 \\\\\\bottomrule\\end{tabular}\n"
+            "\\captionof{table}{Stacked ablation.}\\label{tab:stack}\n"
+            "\\end{figure*}\n"
+            "\\begin{center}\n"
+            "\\begin{tabular}{lc}\\toprule X & Y \\\\\\midrule 3 & 4 \\\\\\bottomrule\\end{tabular}\n"
+            "\\captionof{table}{Standalone table.}\\label{tab:stand}\n"
+            "\\end{center}\n"
+            "\\begin{algorithm}[t]\n"
+            "\\caption{Demo loop}\\label{alg:demo}\n"
+            "\\begin{algorithmic}[1]\n"
+            "\\REQUIRE input $x$\n"
+            "\\FOR{$t=1$ \\TO $T$}\n"
+            "  \\STATE $y \\leftarrow x + t$\n"
+            "\\ENDFOR\n"
+            "\\RETURN $y$\n"
+            "\\end{algorithmic}\n"
+            "\\end{algorithm}\n"
+            "\\begin{acks}Supported by Grant 42.\\end{acks}\n"
+            "\\bibliography{refs}\n"
+            "\\end{document}\n"
+        )
+        (tp / "build/main.aux").write_text(
+            "\\bibcite{alpha2024}{{1}{2024}{{Alpha}}{{Alpha}}}\n"
+            "\\newlabel{fig:main}{{1}{1}{Main plot}{figure.1}{}}\n"
+            "\\newlabel{tab:stack}{{1}{1}{Stacked ablation}{table.1}{}}\n"
+            "\\newlabel{tab:stand}{{A2}{2}{Standalone table}{table.2}{}}\n"
+            "\\newlabel{alg:demo}{{1}{2}{Demo loop}{algorithm.1}{}}\n"
+        )
+        (tp / "build/main.bbl").write_text(
+            "\\begin{thebibliography}{1}\n"
+            "\\bibitem[Alpha(2024)]%\n"
+            "        {alpha2024}\n"
+            "\\bibfield{author}{\\bibinfo{person}{Ada Alpha}.} \\bibinfo{year}{2024}\\natexlab{}.\n"
+            "\\newblock \\showarticletitle{First Paper}.\n"
+            "\\newblock \\bibinfo{journal}{\\emph{Proc. Test}} (2024).\n"
+            "\\newblock \\showISSN{1234-5678}\n"
+            "\\urldef\\tempurl%\n"
+            "\\url{https://example.org/p1}\n"
+            "\\showURL{%\n\\tempurl}\n"
+            "\\end{thebibliography}\n"
+        )
+        cp = subprocess.run([PY, str(HARNESS / "prepare_tex.py"), str(tp)], capture_output=True, text=True)
+        assert cp.returncode == 0, f"prepare_tex failed:\n{cp.stdout}\n{cp.stderr}"
+        man = json.loads((tp / "work/manifest.json").read_text())
+        body = (tp / "work/body.tex").read_text()
+        assert man["citation_style"] == "numeric", man["citation_style"]
+        assert len(man["bibliography"]) == 1 and "First Paper" in man["bibliography"][0]["title"] and "1234-5678" not in " ".join(man["bibliography"][0]["printed"]), man["bibliography"]
+        assert "Australia" in " ".join(man["title_block"].get("author", [])), man["title_block"]
+        assert len(man["figures"]) == 1 and len(man["tables"]) == 2, (len(man["figures"]), len(man["tables"]))
+        assert {t["number"] for t in man["tables"]} == {"1", "A2"}, [t["number"] for t in man["tables"]]
+        assert "[1]" in body and "Dependent\\_Variable" in body and "\\section*{Acknowledgments}" in body, body
+        assert "Algorithm 1:" in body and "Require:" in body and "\\textbf{for}" in body and "\\textbf{return}" in body, body
+    print("  ok  acmart (.bbl/numeric/acks/affiliation), prose \\text{}, \\captionof{table}, and \\begin{algorithm} verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -355,6 +452,7 @@ def main():
     test_crop_read_tiebreaker()
     test_meaning_figure_extrema()
     test_round28_fixes()
+    test_round28_6_fixes()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:
