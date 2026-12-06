@@ -28,11 +28,15 @@ import xml.etree.ElementTree as ET
 UA = {"User-Agent": "paper-extract-harness/0.2 (research use)"}
 
 ARXIV_ID_RE = re.compile(
-    r"^(?:arXiv:)?(?P<id>(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)$",
+    r"^(?:arXiv:|doi:10\.48550/arXiv\.)?(?P<id>(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)$",
     re.I,
 )
 ARXIV_URL_RE = re.compile(
-    r"^https?://(?:(?:www\.)?arxiv\.org|ar5iv\.labs\.arxiv\.org)/(?:abs|pdf|html|src)/"
+    r"^https?://(?:(?:www\.)?arxiv\.org/(?:abs|pdf|html|src)/"
+    r"|ar5iv\.labs\.arxiv\.org/(?:abs|html|pdf)/"
+    r"|(?:www\.)?alphaxiv\.org/(?:abs|overview|pdf)/"
+    r"|(?:www\.)?huggingface\.co/papers/"
+    r"|(?:dx\.)?doi\.org/10\.48550/arXiv\.)"
     r"(?P<id>(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)(?:\.pdf)?(?:\?.*|#.*)?$",
     re.I,
 )
@@ -131,8 +135,8 @@ def _extract_pdf_metadata(pdf_path, slug, source_type, extra=None):
 
 
 def _parse_html_meta(html_text, base_url):
-    """Extract citation_pdf_url, citation_title, citation_author from an academic landing page."""
-    pdf_url, title, authors = None, None, []
+    """Extract PDF URL (or linked arXiv URL), title, and authors from an academic/project landing page."""
+    pdf_url, arxiv_id, title, authors = None, None, None, []
     for tag in re.findall(r"<meta\b[^>]+>", html_text, re.I):
         nm = re.search(r'name\s*=\s*["\']([^"\']+)["\']', tag, re.I)
         ct = re.search(r'content\s*=\s*["\']([^"\']+)["\']', tag, re.I)
@@ -141,11 +145,55 @@ def _parse_html_meta(html_text, base_url):
         k, v = nm.group(1).lower(), html_mod.unescape(ct.group(1)).strip()
         if k == "citation_pdf_url" and not pdf_url:
             pdf_url = urllib.parse.urljoin(base_url, v)
+        elif k == "citation_arxiv_id" and not arxiv_id:
+            arxiv_id = v
         elif k == "citation_title" and not title:
             title = v
         elif k == "citation_author":
             authors.append(v)
-    return pdf_url, title, authors
+
+    if not pdf_url:
+        # <link rel="alternate" type="application/pdf" href="...">
+        for tag in re.findall(r"<link\b[^>]+>", html_text, re.I):
+            if re.search(r'type\s*=\s*["\']application/pdf["\']', tag, re.I):
+                hm = re.search(r'href\s*=\s*["\']([^"\']+)["\']', tag, re.I)
+                if hm:
+                    pdf_url = urllib.parse.urljoin(base_url, html_mod.unescape(hm.group(1)).strip())
+                    break
+
+    # Scan anchor tags for arXiv links or direct PDF links when metadata lacked them
+    if not pdf_url and not arxiv_id:
+        arxiv_hits, pdf_hits = [], []
+        for hm in re.finditer(r'<a\b[^>]*href\s*=\s*["\']([^"\']+)["\'][^>]*>(.*?)</a>', html_text, re.I | re.S):
+            href = urllib.parse.urljoin(base_url, html_mod.unescape(hm.group(1)).strip())
+            label = re.sub(r"<[^>]+>", " ", hm.group(2)).strip().lower()
+            am = ARXIV_URL_RE.match(href)
+            if am:
+                score = 3 if any(w in label for w in ("paper", "pdf", "arxiv", "preprint")) else 1
+                arxiv_hits.append((score, am.group("id")))
+            elif re.search(r"\.pdf(?:\?.*|#.*)?$", href, re.I) or "/pdf?" in href.lower():
+                score = 3 if any(w in label for w in ("paper", "pdf", "preprint", "download", "full text")) else 1
+                pdf_hits.append((score, href))
+        # Prefer a single unambiguous arXiv paper (or highest-scoring paper/arXiv link)
+        uniq_arxiv = {aid for _, aid in arxiv_hits}
+        if len(uniq_arxiv) == 1:
+            arxiv_id = next(iter(uniq_arxiv))
+        elif arxiv_hits and max(s for s, _ in arxiv_hits) >= 3:
+            arxiv_id = sorted(arxiv_hits, key=lambda x: -x[0])[0][1]
+        elif pdf_hits:
+            pdf_url = sorted(pdf_hits, key=lambda x: -x[0])[0][1]
+
+    # Check if discovered pdf_url itself points to arXiv
+    if pdf_url and not arxiv_id:
+        am = ARXIV_URL_RE.match(pdf_url)
+        if am:
+            arxiv_id = am.group("id")
+
+    # OpenReview forum?id=... -> pdf?id=...
+    if not pdf_url and not arxiv_id and "openreview.net/forum" in base_url.lower():
+        pdf_url = re.sub(r"/forum\b", "/pdf", base_url, count=1, flags=re.I)
+
+    return pdf_url, arxiv_id, title, authors
 
 
 def _fetch_arxiv(info, raw):
@@ -238,10 +286,17 @@ def _fetch_url(info, raw):
     if not pdf_dest.exists():
         data, ctype, final_url = get(url)
         if data[:4] != b"%PDF":
-            if "html" in ctype.lower() or b"<html" in data[:2048].lower():
-                pdf_url, title, authors = _parse_html_meta(data.decode("utf-8", "replace"), final_url)
+            if "html" in ctype.lower() or b"<html" in data[:4096].lower() or b"<!doctype html" in data[:4096].lower():
+                pdf_url, arxiv_id, title, authors = _parse_html_meta(data.decode("utf-8", "replace"), final_url)
+                if arxiv_id:
+                    arx_info = resolve_input(arxiv_id)
+                    print(f"discovered arXiv paper {arx_info['id']} from {final_url}; fetching arXiv PDF + TeX source")
+                    _fetch_arxiv(arx_info, raw)
+                    return
                 if not pdf_url:
-                    raise SystemExit(f"fetch.py: URL {url} returned HTML with no citation_pdf_url")
+                    raise SystemExit(
+                        f"fetch.py: URL {url} returned HTML with no citation_pdf_url, arXiv link, or PDF link"
+                    )
                 if title:
                     html_meta["title"] = title
                 if authors:
@@ -249,7 +304,7 @@ def _fetch_url(info, raw):
                 html_meta["links"] = {"landing": final_url, "pdf": pdf_url}
                 data, _, final_url = get(pdf_url)
                 if data[:4] != b"%PDF":
-                    raise SystemExit(f"fetch.py: citation_pdf_url {pdf_url} did not return a PDF")
+                    raise SystemExit(f"fetch.py: discovered PDF URL {pdf_url} did not return a PDF")
             else:
                 raise SystemExit(f"fetch.py: URL {url} did not return a PDF (Content-Type: {ctype})")
         else:

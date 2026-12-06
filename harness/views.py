@@ -101,7 +101,7 @@ class Views:
 
 
 def venue_lines(pdf):
-    """Venue/copyright lines a class file prints at the foot of page 1 (they are not in the LaTeX source)."""
+    """Venue/copyright/date lines a class file prints in page-1 margins (they are not in the LaTeX source)."""
     import pymupdf
     page = pymupdf.open(pdf)[0]
     out = []
@@ -110,6 +110,9 @@ def venue_lines(pdf):
             t = " ".join("".join(s["text"] for s in l["spans"]).split())
             if l["bbox"][1] > 0.75 * page.rect.height and re.search(
                     r"\b(Conference|Proceedings|Workshop|Symposium|Preprint|Copyright|Accepted|Published|Under review)\b|©", t):
+                out.append(t)
+            elif l["bbox"][1] < 0.12 * page.rect.height and re.fullmatch(
+                    r"(?:20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}\s+[A-Z][a-z]+\s+20\d{2}|[A-Z][a-z]+\s+\d{1,2},?\s+20\d{2})", t):
                 out.append(t)
     return out
 
@@ -150,12 +153,12 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     if tb.get("author"):
         lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {l}  " for l in tb["author"]]
         lines[-1] = lines[-1].rstrip()
-    for key, label in (("institute", "Affiliations"), ("date", "Date line"), ("keywords", "Key words")):
+    for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("keywords", "Keywords")):
         if tb.get(key):
             lines += ["", f"**{label} (as printed):** {tb[key]}"]
     v = venue_lines(P / "raw/paper.pdf") if venue else []
     if v:
-        lines += ["", "**Printed at the foot of page 1 by the conference style (taken from the PDF):** " + " ".join(v)]
+        lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + " ".join(v)]
     if tb.get("thanks"):
         lines += ["", "**Title-block footnotes:**", ""] + [f"- {t}" for t in tb["thanks"]]
     return "\n".join(lines)

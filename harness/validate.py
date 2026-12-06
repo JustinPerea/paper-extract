@@ -630,8 +630,14 @@ if man.get("route") == "pdf":
 else:
     tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text()
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
-    if man["title_block"].get("keywords"):      # the class prints the label ("Key words.")
+    if man["title_block"].get("keywords"):      # the class prints the label ("Key words." or "Keywords:")
         front_bag += Counter(norm("key words keywords"))
+    if man["title_block"].get("correspondingauthor"):
+        front_bag += Counter(norm("corresponding author s"))
+    from views import venue_lines as _venue_lines
+    _vl = _venue_lines(PDF)
+    if _vl:
+        front_bag += Counter(norm(" ".join(_vl)))
 objects[1].append(("front matter", "title block", front_bag, Counter(norm(strip_md(header)))))
 # PDF route: the reference list is an object too (an OCR layer can store a list's labels as one column block)
 ref_part = O / "parts/references.md"

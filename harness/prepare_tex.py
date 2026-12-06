@@ -251,19 +251,34 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}.*\{(([A-Za-z]+)\.[^{}]*)\}\{[^{}]*\
         if m.group(2) in _dests:
             lab["page"] = str(_dests[m.group(2)]["page"] + 1)
 cites = {}
-for m in re.finditer(r"\\bibcite\{([^}]*)\}\{\{(\d+)\}\{(.*?)\}\{\{(.*?)\}\}", aux):
-    year = re.sub(r"[{}]", "", m.group(3))
-    label = m.group(4).replace("~", " ").replace("{", "").replace("}", "")
-    if label.strip():
-        cites[m.group(1)] = {"n": int(m.group(2)), "year": year, "label": label, "style": "author-year"}
 for m in re.finditer(r"\\bibcite\{([^}]*)\}\{", aux):
-    if m.group(1) not in cites:  # plain/numeric styles: \bibcite{key}{12}, natbib numeric: {{12}{}{{}}{{}}}
-        raw = find_group(aux, m.end() - 1)[0]
-        n = find_group(raw, 0)[0] if raw.startswith("{") else raw
-        # alpha styles: RWC{\etalchar{+}}19 or RWC{$^{+}$}19 prints RWC+19
-        n = re.sub(r"\\etalchar\s*\{([^{}]*)\}", r"\1", n)
-        n = re.sub(r"\$\^\{?([^{}$]*)\}?\$", r"\1", n).replace("{", "").replace("}", "").strip()
-        cites[m.group(1)] = {"n": int(n) if n.isdigit() else n, "year": "", "label": n, "style": "numeric"}
+    key = m.group(1)
+    raw, _ = find_group(aux, m.end() - 1)
+    # natbib author-year format: {{num}{year}{{short_author}}{{long_author}}}
+    if raw.startswith("{"):
+        p = 0
+        fields = []
+        while p < len(raw) and len(fields) < 4:
+            while p < len(raw) and raw[p] in " \t\n":
+                p += 1
+            if p < len(raw) and raw[p] == "{":
+                grp, p = find_group(raw, p)
+                fields.append(grp)
+            else:
+                break
+        if len(fields) >= 3 and fields[0].strip().isdigit() and fields[2].startswith("{"):
+            short_raw, _ = find_group(fields[2], 0)
+            year = re.sub(r"[{}]", "", fields[1]).strip()
+            label = cell_to_text(short_raw.replace("~", " "), bold_markdown=False).strip()
+            if label:
+                cites[key] = {"n": int(fields[0].strip()), "year": year, "label": label, "style": "author-year"}
+                continue
+    # plain/numeric styles: \bibcite{key}{12}, natbib numeric: {{12}{}{{}}{{}}}
+    n = find_group(raw, 0)[0] if raw.startswith("{") else raw
+    # alpha styles: RWC{\etalchar{+}}19 or RWC{$^{+}$}19 prints RWC+19
+    n = re.sub(r"\\etalchar\s*\{([^{}]*)\}", r"\1", n)
+    n = re.sub(r"\$\^\{?([^{}$]*)\}?\$", r"\1", n).replace("{", "").replace("}", "").strip()
+    cites[key] = {"n": int(n) if n.isdigit() else n, "year": "", "label": n, "style": "numeric"}
 natbib_opts = ",".join(x for tup in re.findall(r"\\PassOptionsToPackage\{([^}]*)\}\{natbib\}|\\usepackage\[([^\]]*)\]\{natbib\}"
                                                r"|\\setcitestyle\{([^}]*)\}", tex) for x in tup if x)
 if re.search(r"\bnumbers\b|\bsuper\b", natbib_opts):  # natbib still writes author-year labels to the .aux
@@ -436,11 +451,13 @@ def title_block(t):
         raw = find_group(t, m.end() - 1)[0]
         if cmd == "date" and re.fullmatch(r"\s*\\today\s*|\s*", raw):
             continue
-        if cmd == "author" and re.search(r"\\affiliation\s*\{", t):
-            # revtex: \author{A}\affiliation{X}\author{B}... is printed as one block of lines
+        if cmd == "author" and re.search(r"\\(?:affiliation|affil)\s*(?:\[[^\]]*\])?\s*\{", t):
+            # revtex (\affiliation) and authblk (\affil): collect all author/affiliation/email lines as one block
             end_tb = min([k for k in (t.find("\\maketitle"), t.find("\\begin{abstract}")) if k > 0] or [len(t)])
+            # include \author/\affil in preamble even when \begin{abstract} precedes \begin{document}
+            end_tb = max(end_tb, t.find("\\maketitle") if t.find("\\maketitle") > 0 else 0) or len(t)
             raw = "\\\\".join(find_group(t, am.end() - 1)[0] for am in re.finditer(
-                r"\\(?:author|affiliation|altaffiliation|email)\s*(?:\[[^\]]*\])?\s*\{", t[:end_tb]))
+                r"\\(?:author|affiliation|altaffiliation|affil|email)\s*(?:\[[^\]]*\])?\s*\{", t[:end_tb]))
         while (tm := re.search(r"\\thanks\s*\{", raw)):
             note, end = find_group(raw, tm.end() - 1)
             mark = FNSYMBOL[len(thanks) % len(FNSYMBOL)]
@@ -453,7 +470,7 @@ def title_block(t):
                      lambda m: "\n" if _depth(raw, m.start()) == 0 else " ", raw)
         lines = [cell_to_text(l, bold_markdown=False) for l in raw.split("\n")]
         out[cmd] = [l for l in lines if l] if cmd == "author" else " ".join(l for l in lines if l)
-    for cmd in ("institute", "keywords"):     # A&A front matter
+    for cmd in ("institute", "keywords", "correspondingauthor"):     # A&A / class front matter
         m = re.search(r"\\" + cmd + r"\s*\{", t)
         if m:
             out[cmd] = cell_to_text(_title_tex(re.sub(r"\\and\b", ";", find_group(t, m.end() - 1)[0])), bold_markdown=False).strip()
@@ -475,13 +492,17 @@ for _env, (_b, _e) in user_envs.items():
     _b, _e = _amsthm(_b), _amsthm(_e)
     if _env not in ("figure", "table", "abstract", "proof"):
         doc = doc.replace("\\begin{" + _env + "}", _b + " ").replace("\\end{" + _env + "}", " " + _e)
-front = title_block(expand_arg_macros(tex.split("\\begin{document}", 1)[0]) + doc)
+preamble = expand_arg_macros(tex.split("\\begin{document}", 1)[0])
+front = title_block(preamble + doc)
 doc = re.sub(r"\\fontsize\{[^}]*\}\{[^}]*\}\s*(\\selectfont\b)?\s*|\\selectfont\b\s*", "", doc)
 abstract = ""
 m = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", doc, re.S)
 if m:
     abstract = cell_to_text(m.group(1).strip())
     doc = doc[:m.start()] + doc[m.end():]
+elif (m := re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", preamble, re.S)):
+    # Classes such as googledeepmind, revtex, elsarticle, and acmart place abstract in the preamble before \begin{document}
+    abstract = cell_to_text(m.group(1).strip())
 elif (m := re.search(r"\\abstract\s*\{", doc)):
     # A&A: \abstract{context}{aims}{methods}{results}{conclusions}, printed with run-in labels
     parts, end = [], m.end() - 1

@@ -48,18 +48,25 @@ def _parse_report(P):
     m_w = re.search(r"PDF words:\s*(\d+)", txt)
 
     failures = []
-    m_fail = re.search(r"failures:\s*(\[.*?\])", txt)
-    if m_fail:
-        try:
-            failures = json.loads(m_fail.group(1).replace("'", '"'))
-        except Exception:
-            failures = [m_fail.group(1)]
+    m_vfail = re.search(r"\*\*Verdict:\s*FAIL\*\*\s*\(failures?:\s*([^)]+)\)", txt)
+    if m_vfail:
+        failures = [f.strip() for f in m_vfail.group(1).split(",") if f.strip()]
+    else:
+        m_fail = re.search(r"failures:\s*(\[.*?\])", txt)
+        if m_fail:
+            try:
+                failures = json.loads(m_fail.group(1).replace("'", '"'))
+            except Exception:
+                failures = [m_fail.group(1)]
 
     warnings = []
     in_warn = False
     for line in txt.splitlines():
         if line.startswith("## ") or line.startswith("### "):
             in_warn = "warning" in line.lower()
+            continue
+        if line.startswith("**Warnings**"):
+            in_warn = True
             continue
         if in_warn and line.startswith("- "):
             warnings.append(line[2:].strip())
@@ -90,6 +97,9 @@ def _find_missing_agent_files(P):
         missing.append("agent/overview.md")
     for f in man.get("figures", []):
         fid = f.get("id") or f"fig{f.get('number')}"
+        # Skip uncaptioned/unrendered layout artifacts (e.g. publisher logo on page 1)
+        if f.get("number") is None and not f.get("caption") and not (P / "out/figures" / f"{fid}.png").exists():
+            continue
         if not (A / "figures" / f"{fid}.md").exists():
             missing.append(f"agent/figures/{fid}.md")
     # PDF-route equations whose proposal did not match (or had unmapped glyphs) benefit from agent/equations/<id>.md

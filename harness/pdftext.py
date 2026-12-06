@@ -53,9 +53,14 @@ def footnote_marks(doc):
                              and re.match(r"\s*[=<>≈≤≥]", nxt["text"]))
                     raised = (s["flags"] & 1 and prev is not None and not re.search(r"\d$", prev["text"])
                               and not MATHFONT.match(prev["font"]) and not power)
+                    affil_p1 = (pno == 0 and k == 0 and nxt is not None
+                                and s["size"] < 0.85 * nxt["size"] and s["bbox"][3] < nxt["bbox"][3]
+                                and 0.45 * body <= s["size"] <= 0.75 * body
+                                and re.fullmatch(r"\d{1,2}", s["text"].strip())
+                                and bool(nxt["text"].lstrip()[:1].isupper()))
                     note_start = (k == 0 and 0.5 * body <= s["size"] <= 0.75 * body and k + 1 < len(sp)
                                   and (s["bbox"][1] > 0.5 * page.rect.height or pno in affil))
-                    if raised or note_start:
+                    if raised or note_start or affil_p1:
                         marks.setdefault(pno, set()).add((bi, li, k))
     footnote_marks.affiliation_pages = affil
     return marks

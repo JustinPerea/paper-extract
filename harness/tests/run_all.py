@@ -287,12 +287,74 @@ def test_all_17_papers():
     print(f"  ok  {len(papers)}/{len(papers)} PASS")
 
 
+def test_round28_fixes():
+    print("\n=== 4b. Indirect landing pages, braced bibcite accents, and CLI report parser ===")
+    sys.path.insert(0, str(HARNESS))
+    import fetch
+    import cli as cli_mod
+    from texmath import find_group, cell_to_text
+
+    # 1. Indirect arXiv URLs (HuggingFace Papers, alphaXiv, arXiv DOI)
+    for spec, want_id in [
+        ("https://huggingface.co/papers/2612.04545", "2612.04545"),
+        ("https://alphaxiv.org/abs/2612.04545", "2612.04545"),
+        ("https://doi.org/10.48550/arXiv.2612.04545", "2612.04545"),
+        ("doi:10.48550/arXiv.2612.04545", "2612.04545"),
+    ]:
+        r = fetch.resolve_input(spec)
+        assert r["kind"] == "arxiv" and r["id"] == want_id, (spec, r)
+    # 2. HTML landing page with <a href="https://arxiv.org/abs/..."> and OpenReview forum rewrite
+    pdf_u, aid, _, _ = fetch._parse_html_meta(
+        '<html><body><a href="https://arxiv.org/abs/2612.04545">Read Paper</a></body></html>',
+        "https://example.org/blog/post",
+    )
+    assert aid == "2612.04545", (pdf_u, aid)
+    pdf_u2, aid2, _, _ = fetch._parse_html_meta(
+        "<html><body>No meta tags</body></html>",
+        "https://openreview.net/forum?id=XyZ123",
+    )
+    assert pdf_u2 == "https://openreview.net/pdf?id=XyZ123" and aid2 is None, (pdf_u2, aid2)
+    print("  ok  indirect landing page & mirror/DOI discovery verified")
+
+    # 3. Braced TeX accents inside natbib \bibcite (Pro{\v {s}}ek et~al.)
+    aux_sample = r"\bibcite{prosek2024boats}{{43}{2024{a}}{{Pro{\v {s}}ek et~al.}}{{Pro{\v {s}}ek, Lake}}}"
+    m = re.search(r"\\bibcite\{([^}]*)\}\{", aux_sample)
+    raw, _ = find_group(aux_sample, m.end() - 1)
+    p, fields = 0, []
+    while p < len(raw) and len(fields) < 4:
+        while p < len(raw) and raw[p] in " \t\n":
+            p += 1
+        grp, p = find_group(raw, p)
+        fields.append(grp)
+    short_raw, _ = find_group(fields[2], 0)
+    label = cell_to_text(short_raw.replace("~", " "), bold_markdown=False).strip()
+    assert label == "Prošek et al.", f"got {label!r}"
+    print(f"  ok  braced TeX accent in bibcite -> {label!r}")
+
+    # 4. CLI _parse_report parses FAIL (failures: ...) and **Warnings** bullets
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "out").mkdir()
+        (tp / "out/validation_report.md").write_text(
+            "# Validation report\n\n"
+            "**Verdict: FAIL** (failures: unaccounted text, figure 1 text)\n\n"
+            "**Warnings** (do not fail the run):\n\n"
+            "- agent files not written yet: ['overview.md']\n\n"
+            "## 1. Text accounting\n- PDF words: 100\n- Exact 8-gram coverage: **95.00%**\n- Accounted for: **98.50%**\n"
+        )
+        rep = cli_mod._parse_report(tp)
+        assert rep["verdict"] == "FAIL", rep
+        assert rep["failures"] == ["unaccounted text", "figure 1 text"], rep
+        assert len(rep["warnings"]) == 1 and "overview.md" in rep["warnings"][0], rep
+    print("  ok  cli._parse_report parses failures and warnings accurately")
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
     test_fetch_resolve()
     test_crop_read_tiebreaker()
     test_meaning_figure_extrema()
+    test_round28_fixes()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:
