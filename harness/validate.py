@@ -17,7 +17,7 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import functools, json, operator, pathlib, re, sys, unicodedata
+import bisect, functools, json, operator, pathlib, re, sys, unicodedata
 import pymupdf
 import meaning
 from pdftext import MATHFONT, footnote_marks, text_dict
@@ -342,26 +342,46 @@ for m in STACKED.finditer(plain(md)):
 MATHCH = re.compile("[_^{}/=≈∝∼∈ℝℕℤΣ∑∏∫√×·∀∃≤≥≠→←↦∞∂∇⊤⊥\u0302\u0303\u0304\u0305\u0307\u20d7\u0370-\u03ff\U0001d400-\U0001d7ff]")
 
 
-def math_groups(a, b):
+_line_tok0 = {}
+for _k, _l in enumerate(ml):
+    _line_tok0.setdefault(_l, _k)
+
+
+@functools.lru_cache(maxsize=None)
+def _word_tokens(li):
+    """The paper.md token index at which each whitespace word of evidence line li starts (and one past the last)."""
+    words, t0 = md_lines[li].split(), _line_tok0.get(li, 0)
+    return [t0 + len(norm(strip_md(" ".join(words[:w])))) for w in range(len(words) + 1)]
+
+
+def math_groups(a, b, spans=False):
     """The inline math spans in the paper.md lines holding tokens [a, b): runs of words that hold a math character,
-    with the one- and two-letter words between them."""
-    for line in md_lines[ml[a]: ml[b - 1] + 1] if b > a else []:
-        group, has = [], False
-        for ch in line.split() + [None]:
+    with the one- and two-letter words between them. spans=True: (text, first token, end token) of each."""
+    if not mw:
+        return
+    for li in range(ml[max(0, min(a, len(mw)) - 1)], ml[min(b, len(mw) - 1)] + 1):
+        words, at = md_lines[li].split(), _word_tokens(li)
+        group, has, w0 = [], False, 0
+        for w, ch in enumerate(words + [None]):
             if ch is not None and (MATHCH.search(unicodedata.normalize("NFD", ch)) or len(ch.strip(".,;:()")) <= 2):
+                w0 = w if not group else w0
                 group.append(ch); has = has or bool(MATHCH.search(unicodedata.normalize("NFD", ch)))
                 continue
             if has:
-                yield " ".join(group)
+                yield (" ".join(group), at[w0], at[w]) if spans else " ".join(group)
             group, has = [], False
 
 
 def math_variants(a, b):
-    """Other tokenizations of the inline math in the paper.md lines holding tokens [a, b): the PDF may print
-    a script joined (rdmodel), split (w q i) or with no spaces (qiki). Only math spans are added."""
+    """Other tokenizations of the inline math at paper.md tokens [a, b): the PDF may print a script joined
+    (rdmodel), split (w q i) or with no spaces (qiki). Only math spans that reach into [a, b) are added (a span
+    of glyphs norm() drops, such as √, counts when it touches it), and without their words outside [a, b): the
+    PDF text there matched them, so a word deleted inside cannot be found again in a twin next to it (1/2 Δt
+    diffusion, 1/2 Δt settling)."""
     bag = Counter()
-    for g in math_groups(a, b):
-        bag += both(g)
+    for g, s, e in math_groups(a, b, spans=True):
+        if s <= b and e >= a:
+            bag += both(g) - Counter(mw[k] for k in range(s, e) if not a <= k < b)
     return bag
 
 
@@ -397,10 +417,10 @@ def local_window(i, j):
         best = min(((r - l, l, r) for l in lefts for r in rights if 0 <= r - l <= cap), default=None)
     if not best:
         return None
-    # the math is read from the window's lines, widened by one word: a glyph that norm() drops (√, ∫) leaves an
-    # empty window
+    # glued math is read from the window widened by one word: a glyph that norm() drops (√, ∫) leaves an empty
+    # window (math_variants takes the spans that touch the window)
     lo, hi = max(0, best[1] - 1), min(len(mw), best[2] + 1)
-    win = free_bag(best[1], best[2], i, j) | math_variants(lo, hi)
+    win = free_bag(best[1], best[2], i, j) | math_variants(best[1], best[2])
     win_glued[(i, j)] = math_glued(lo, hi)
     # a heading the PDF prints after a float's caption sits before the float in paper.md (and the reverse): when a
     # bracketing 8-gram lies in a caption line, the words just outside that caption belong to the window too
@@ -496,6 +516,10 @@ def both(t):
             # an operator name sets apart from its argument: logC̄ → "log C"
             | Counter(norm(strip_md(opsplit := re.sub(r"(?<![A-Za-z])(log|exp|ln|lim|max|min|sup|inf|det|sin|cos|tan)(?=[^\W\d_])", r"\1 ", t))))
             | Counter(norm(re.sub(r"[_^{}]", "", opsplit)))         # logA_KK_j → "log AKKj"
+            # an accented letter sets apart from the letter before it: (C̄Ī) → "C I", and its script from it: C̄^2 → "C 2"
+            | Counter(norm(strip_md(accsplit := re.sub(r"(?<=[\w\u0300-\u036f])(?=\w[\u0300-\u036f])", " ",
+                                                         unicodedata.normalize("NFD", t)))))
+            | Counter(norm(re.sub(r"[_^{}]", " ", accsplit)))
             # a subscript digit inside a formula prints lower and splits it: n_{H₂O} → "nH O"
             | Counter(norm(strip_md(re.sub("[\u2080-\u2089]+", " ", t))))
             | Counter(norm(strip_md(t.translate(GREEK_SYMBOL)))) | Counter(norm(re.sub(r"[ \t·]+", "", strip_md(t.translate(GREEK_SYMBOL))))))
@@ -553,7 +577,7 @@ for f in man["figures"]:
     for s in (f.get("sources") or ([f["source_file"]] if f.get("source_file") else [])) + drawn:
         cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
         if cj.exists():
-            ct = " ".join(b["text"] for b in json.loads(cj.read_text())["text_blocks"])
+            ct = " ".join(b["text"] + " " + b.get("text_marked", "") for b in json.loads(cj.read_text())["text_blocks"])
             src += Counter(norm(ct)) | Counter(norm(split_alnum(ct)))
     if f.get("pgfplots"):
         pj = json.dumps(f["pgfplots"], ensure_ascii=False)
@@ -565,19 +589,40 @@ for f in man["figures"]:
     out = section(f"**{title}.**", ["## ", "**Figure ", "**Table "])
     fj = O / "figures" / f"{f.get('id', 'fig' + str(f['number']))}.json"
     out += fj.read_text() if fj.exists() else ""
-    out_bag = Counter(norm(strip_md(out))) | Counter(norm(split_alnum(strip_md(out))))
+    # ... and a script printed apart from its base (10^5 drawn as "10" and a raised "5")
+    out_bag = (Counter(norm(strip_md(out))) | Counter(norm(split_alnum(strip_md(out))))
+               | Counter(norm(re.sub(r"[_^]", " ", out))))
     if out_bag["figure"]:          # revtex and others print the label as "FIG. 1"
         src["fig"] += 1; out_bag["fig"] += 1
     objects[float_page(f, src)].append(("figure", title, src, out_bag))
+# paper.md words that an exact 8-gram of PDF text covers
+md_cov = [False] * len(mw)
+for _s in range(len(mw) - N + 1):
+    if tuple(mw[_s:_s + N]) in pdf_gram_pos:
+        for _k in range(_s, _s + N):
+            md_cov[_k] = True
+
+
+def section_tokens(start, stops):
+    """The paper.md tokens of the section that section() returns, as indices into mw."""
+    a = next((k for k, l in enumerate(md_lines) if l.startswith(start)), None)
+    if a is None:
+        return range(0)
+    b = next((k for k in range(a + 1, len(md_lines)) if any(md_lines[k].startswith(s) and
+              (s not in ("**Figure ", "**Table ") or re.match(r"\*\*(Figure|Table) [^*\n]*?\.\*\*", md_lines[k]))
+              for s in stops)), len(md_lines))
+    return range(bisect.bisect_left(ml, a), bisect.bisect_left(ml, b))
+
+
 for t in man["tables"]:
-    tid = t.get("id") or f"table{int(t['number']):02d}"
-    csvf = O / "tables" / f"{tid}.csv"
     title = (f"Table {t['number']}" + (f", part {t['part']}" if t.get("part") else "")) if t["number"] else "Table (unnumbered)"
-    out = section(f"**{title}.**", ["## ", "**Figure ", "**Table ", "*Data:"]) + (csvf.read_text() if csvf.exists() else "")
+    # paper.md's own table, not the CSV (a row deleted from paper.md is still in the CSV), and only its words that no
+    # exact 8-gram covers, each credited once: the copy of a number in the next row cannot stand in for a deleted cell
+    out = Counter(mw[k] for k in section_tokens(f"**{title}.**", ["## ", "**Figure ", "**Table ", "*Data:"]) if not md_cov[k])
     src = (tex_tokens(t.get("tabular", "")) + tex_tokens(f"{title}: " + t.get("caption", ""))
            + Counter(norm(t.get("source_text", ""))))
     for tpg in ([int(p) for p in t["pages"]] if t.get("pages") else [float_page(t, src)]):   # PDF route: continued tables
-        objects[tpg].append(("table", title, src, Counter(norm(strip_md(out)))))
+        objects[tpg].append(("table", title, src, out))
 eq_blocks = re.findall(r"```text\n(.*?)```", md, re.S)
 header = md[:md.find("\n## ")]
 if man.get("route") == "pdf":
@@ -597,12 +642,7 @@ if man.get("references_source"):
     _rl = ref_part.read_text().strip("\n").split("\n") if ref_part.exists() else []
     _r0 = next((k for k, l in enumerate(md_lines) if _rl and l == _rl[0]), None)
     _rlines = set(range(_r0, _r0 + len(_rl))) if _r0 is not None else set(range(len(md_lines)))
-    _cov = [False] * len(mw)
-    for s in range(len(mw) - N + 1):
-        if tuple(mw[s:s + N]) in pdf_gram_pos:
-            for k in range(s, s + N):
-                _cov[k] = True
-    ref_out = Counter(mw[k] for k in range(len(mw)) if ml[k] in _rlines and not _cov[k])
+    ref_out = Counter(mw[k] for k in range(len(mw)) if ml[k] in _rlines and not md_cov[k])
     for rpg, rtext in man["references_source"].items():
         objects[int(rpg)].append(("references", "reference list", Counter(norm(rtext)), ref_out))
 # \underbrace/\overbrace draw their brace with cmex pieces, and the middle piece extracts as the letter "z"
@@ -647,13 +687,16 @@ prose_text = {}
 for pno, _bl in enumerate(_dict_pages, 1):
     W_ = _doc[pno - 1].rect.width
     chunks = []
-    for b in _bl:
+    for bi, b in enumerate(_bl):
         if b["type"] != 0 or len(b["lines"]) < 2 or b["bbox"][2] - b["bbox"][0] < 0.3 * W_:
             continue
         spans = [s for l in b["lines"] for s in l["spans"]]
         n_all = sum(len(s["text"].strip()) for s in spans)
         if n_all and sum(len(s["text"].strip()) for s in spans if abs(s["size"] - BODY_SIZE) <= 0.3) >= 0.8 * n_all:
-            chunks.append(" ".join(norm("\n".join(join_spans(l["spans"]) for l in b["lines"]), vocab)))
+            # without the marks dropped from the PDF text, so the paragraph reads like the run it is checked against
+            chunks.append(" ".join(norm("\n".join(
+                join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno - 1, ())])
+                for li, l in enumerate(b["lines"])), vocab)))
     prose_text[pno] = " " + " | ".join(chunks) + " "
 
 
@@ -706,7 +749,7 @@ for i, j in runs:
         # so a deleted body passage cannot borrow words the figure or table prints
         for w, c in take.items():
             src[w] -= c
-            if kind == "references":
+            if kind in ("references", "table"):
                 out[w] -= c
     for p in dict.fromkeys((pg[i], pg[j - 1])):
         take = min(left["z"], brace_glyphs[p])
@@ -754,7 +797,7 @@ cnt = Counter(s or "unaccounted" for s in status)
 labels_ = [("exact", "exact 8-gram match"), ("reordered", "same words, reordered in place"),
            ("break", "same words, split at a page, column or footnote break"),
            ("brace glyph", "\\underbrace/\\overbrace pieces, which extract as \"z\""),
-           ("figure", "figure text → transcription / figure JSON"), ("table", "table text → Markdown table / CSV"),
+           ("figure", "figure text → transcription / figure JSON"), ("table", "table text → Markdown table"),
            ("equation", "equation glyphs → equation block"), ("front matter", "title block → header"),
            ("unaccounted", "unaccounted")]
 acc = (tot - cnt["unaccounted"]) / tot
@@ -762,7 +805,7 @@ report += ["## 1. Text accounting", "",
            f"- PDF words: {tot} (of which {sum(excluded.values())} excluded by rule); paper.md words used as evidence: {len(mw)} "
            "(overview, figure transcriptions, extraction explanations and extraction notes not counted)",
            f"- Footnote/affiliation marks dropped from the PDF text before matching: {n_marks} (raised digits/symbols in "
-           "the text font, and note numbers that start footnote lines); paper.md's `[^N]` marks are dropped too",
+           "the text font, note numbers that start footnote lines, and raised note letters); paper.md's `[^N]` marks are dropped too",
            f"- Words hyphenated across a column, page or footnote break, joined: {len(split_joins)}"
            + (f" ({'; '.join(split_joins)})" if split_joins else ""),
            f"- Passages the PDF prints more often than paper.md holds them: {len(repeat_copies)} cop"

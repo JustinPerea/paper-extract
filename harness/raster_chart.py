@@ -27,7 +27,10 @@ The agent can only judge positions in such a figure by eye. This tool measures t
      and flat strokes (dashed gridlines); they are marked "neutral". Where two tracks of one ink meet, a column
      holds one run for both lines and a track can leave on the other line: the tracks are cut there, those columns
      get no value ("crossings_x"), and crop_read.py assigns the pieces ("curves_cut_at_crossings") by value;
-  5. panel letters (a, b, c, ... read glyph by glyph): each letter heads a part of the figure, and a part with no
+  5. shaded bands (a confidence interval): a light fill over a large share of the plot, in one stretch of x, with
+     edges that are not both flat; its upper and lower edge per sampled column ("bands"), except where another ink
+     lies on the edge;
+  6. panel letters (a, b, c, ... read glyph by glyph): each letter heads a part of the figure, and a part with no
      measured panel is listed in "unread_regions", which crop_read.py gives a reading packet of its own.
 Every value is read off pixels with a calibration from the printed tick labels, so it is a measurement with the
 precision of the image (reported per axis as units per pixel), not data the paper states. Linear axes only.
@@ -772,6 +775,110 @@ def neutral_inks(area, colour_rgbs, tol, words, box):
     return out
 
 
+def band_fills(arr, panel):
+    """Shaded bands (a confidence interval, a range) in one panel: a light fill over at least 5% of the plot box, in
+    one stretch of x, whose edges are not both flat (a flat-edged fill is a highlighted zone or a background).
+    [{"color", "pixels", "upper": [[x, y]], "lower": [[x, y]]}]. An edge gets no value in a column where another ink
+    lies just outside it (a marker or line drawn over the edge) or where the fill meets the plot frame."""
+    l, t, r, b = panel["box"]
+    area = arr[t:b, l:r].astype(int)
+    h, w = area.shape[:2]
+    lum = area.mean(2)
+    light = (lum >= 150) & (area.min(2) < 245)
+    if light.sum() < 0.05 * h * w:
+        return []
+    keys, cnt = np.unique(area[light] // 8, axis=0, return_counts=True)
+    X, Y = panel["x"], panel["y"]
+    ux, uy = (abs(X["a"]) if X else 0), abs(Y["a"])
+    rnd = lambda v, u: float(f"{v:.{max(0, int(-np.floor(np.log10(u))) + 1)}f}") if u > 0 else v
+    xval = lambda c: rnd(X["a"] * (c + l) + X["b"], ux) if X else round(c + l, 1)
+    yval = lambda y: rnd(Y["a"] * (y + t) + Y["b"], uy)
+    clear = lambda ys, c: all(0 <= y < h and lum[y, c] >= 200 for y in ys)
+    major = [keys[i] * 8 + 4 for i in np.argsort(-cnt) if cnt[i] >= 0.05 * h * w]
+    out, taken = [], np.zeros((h, w), bool)
+    for i in np.argsort(-cnt):
+        if cnt[i] < 0.05 * h * w:
+            break
+        rgb = keys[i] * 8 + 4
+        # translucent bands that overlap leave a third colour where they meet: a fill's edge only counts where it
+        # meets the background itself, not through another fill
+        others = np.zeros((h, w), bool)
+        for q in major:
+            if np.abs(q - rgb).max() > 10:
+                others |= np.abs(area - q).max(2) <= 10
+        fill = (np.abs(area - rgb).max(2) <= 10) & ~taken
+        # a pale tint is within the tolerance of a light grey too: the anti-aliased rim of a grey marker on the edge
+        # would pass for fill, so a tinted fill keeps only pixels with at least half its tint
+        if np.ptp(rgb) >= 8:
+            fill &= np.ptp(area, axis=2) >= np.ptp(rgb) / 2
+        else:
+            # and a grey fill keeps only grey pixels: a pale tinted band laid over it is a fill of its own
+            fill &= np.ptp(area, axis=2) <= 3
+        if fill.sum() < 0.05 * h * w:
+            continue
+        taken |= fill
+        xs = np.nonzero(fill.sum(0) >= 3)[0]
+        if len(xs) < 2:
+            continue
+        # bars and separate patches leave gaps in x; a band is one stretch (stray pixels of its colour elsewhere,
+        # such as anti-aliased frame edges, are left out)
+        runs = np.split(xs, np.where(np.diff(xs) > 0.03 * w)[0] + 1)
+        xs = max(runs, key=lambda q: q[-1] - q[0])
+        if xs[-1] - xs[0] < 0.3 * w or sum(len(q) for q in runs) > 1.5 * len(xs):
+            continue
+        back = (lum >= 248) | (area.min(2) >= 245)
+        step = max(1, w // 60)
+        upper, lower, ncols = [], [], 0
+        for c in sorted(set(range(int(xs[0]), int(xs[-1]) + 1, step)) | {int(xs[-1])}):
+            rows = np.nonzero(fill[:, c])[0]
+            if len(rows) < 3:
+                continue
+            ncols += 1
+            # the band's own extent: from its longest run of fill, across lines and markers drawn over it, up to
+            # background; fill-coloured halos of markers outside the band are cut off by the background between
+            pieces = np.split(rows, np.where(np.diff(rows) > 1)[0] + 1)
+            core = max(pieces, key=len)
+            top, bot = int(core[0]), int(core[-1])
+            while top > 0 and not back[top - 1, c]:
+                top -= 1
+            while bot < h - 1 and not back[bot + 1, c]:
+                bot += 1
+            hit = rows[(rows >= top) & (rows <= bot)]
+            out_top, out_bot = top, bot
+            top, bot = int(hit.min()), int(hit.max())
+            # the edge lies half a pixel outside the first and last filled pixel
+            if top > 1 and clear(range(top - 3, top), c) and others[out_top:top, c].sum() <= 2:
+                upper.append((c, top - 0.5))
+            if bot < h - 2 and clear(range(bot + 1, bot + 4), c) and others[bot + 1:out_bot + 1, c].sum() <= 2:
+                lower.append((c, bot + 0.5))
+        # an edge on the plot frame is the fill running out of the plot, not a band edge; in the columns next to the
+        # left and right frame the frame's anti-aliasing or a marker cut by it breaks the fill
+        m = max(3, 0.02 * h)
+        upper = [(c, y) for c, y in upper if y > m and 3 <= c <= w - 4]
+        lower = [(c, y) for c, y in lower if y < h - m and 3 <= c <= w - 4]
+        # where a band ends inside the plot, its end column holds the band's closing side or a marker over it: an
+        # end value that jumps from its neighbour is not on the edge
+        for e in (upper, lower):
+            while len(e) >= 3 and abs(e[-1][1] - e[-2][1]) > 0.06 * h:
+                e.pop()
+            while len(e) >= 3 and abs(e[0][1] - e[1][1]) > 0.06 * h:
+                e.pop(0)
+        both = set(c for c, _ in upper) & set(c for c, _ in lower)
+        # an edge jumps where it is a gridline or a patch boundary, not the outline of a band
+        smooth = lambda e: len(e) >= 3 and np.mean(np.abs(np.diff([y for _, y in e])) <= 0.06 * h) >= 0.85
+        flat = lambda e: len(e) < 3 or np.ptp([y for _, y in e]) <= 2
+        # a band has two edges that can be followed along it, in the same columns; a fill with one edge on the axis
+        # or the frame (a histogram, a stacked area, a shaded period or quadrant) or whose edges are hidden under
+        # drawn lines is not read as one
+        if (len(both) < max(3, ncols / 3) or not (smooth(upper) and smooth(lower))
+                or (flat(upper) and flat(lower) and len(both) < ncols / 2)):
+            continue
+        out.append({"color": "#%02x%02x%02x" % tuple(int(v) for v in rgb), "pixels": int(fill.sum()),
+                    "upper": [[xval(c), yval(y)] for c, y in upper], "lower": [[xval(c), yval(y)] for c, y in lower],
+                    "px_upper": [[int(c + l), round(y + t, 1)] for c, y in upper],
+                    "px_lower": [[int(c + l), round(y + t, 1)] for c, y in lower]})
+    return out
+
 def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
     """Bars, markers, reference lines and curve tracks of one ink in one panel: a colour within tol of rgb, or a
     neutral band (black or grey) from NEUTRAL_BANDS without the pixels in ignore."""
@@ -1187,6 +1294,8 @@ def analyse(arr, tol, want=()):
                 if any(s[kk] for kk in ("bars", "markers", "dotted_line_dots", "curves")):
                     series.append(dict(s, neutral=True))
         entry = {"panel": k, "plot_box_px": p["box"], "x_axis": ax(p["x"]), "y_axis": ax(p["y"]), "series": series}
+        if not want and (bands := band_fills(arr, p)):
+            entry["bands"] = bands
         if p.get("shared"):   # axes printed only on a neighbouring panel of the grid
             entry["axes_shared_with"] = {a: ps.index(q) + 1 for a, q in p["shared"].items() if q is not None}
         out["panels"].append(entry)
@@ -1202,6 +1311,9 @@ def analyse(arr, tol, want=()):
                 x0, y0, x1, y1 = q["px"]
                 overlay[y0:y1, [x0, x1 - 1]] = (0, 200, 0)
                 overlay[[y0, y1 - 1], x0:x1] = (0, 200, 0)
+        for bd in entry.get("bands", []):
+            for x, y in bd["px_upper"] + bd["px_lower"]:
+                overlay[max(0, int(y) - 2):int(y) + 3, max(0, x - 2):x + 3] = (220, 0, 220)
     # lettered parts of the figure with no measured panel (axes not read, or not a chart): crop_read.py gives each
     # its own reading packet, so nothing printed in the figure goes unread
     regions = letter_regions(arr, panel_letters(arr, words, [p["box"] for p in ps]), [p["box"] for p in ps])

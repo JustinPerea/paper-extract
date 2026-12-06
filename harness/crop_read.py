@@ -240,6 +240,12 @@ def _pixel_tracks(panel):
         bars = [(b.get("x"), _key(b.get("category") or ""), b["top"]) for b in s.get("bars") or []]
         if bars:
             out.append((f"{c} bars", "bars", bars, False, c))
+    # a shaded band's edges are lines a reader gives as series of their own
+    for b in panel.get("bands") or []:
+        for edge in ("upper", "lower"):
+            if len(b.get(edge) or []) >= 3:
+                out.append((f"{b['color']} band {edge} edge", "curve", sorted(tuple(v) for v in b[edge]), False,
+                            f"{b['color']} band"))
     return out
 
 

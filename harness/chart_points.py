@@ -17,6 +17,7 @@ import json, re, sys
 from collections import Counter
 import numpy as np
 import pymupdf
+from pdftext import script_words
 
 
 def parse_num(s):
@@ -244,22 +245,36 @@ def _line_text(ws):
 
 def _text_blocks(page):
     """Text blocks with the words of each horizontal line in left-to-right order (a text layer can store them out of
-    order, e.g. token rows in a diagram); vertical lines keep their stored order."""
-    lines_ = {}
-    for w in page.get_text("words", sort=False):
-        lines_.setdefault((w[5], w[6]), []).append(w)
+    order, e.g. token rows in a diagram); vertical lines keep their stored order. "text" is the text layer as stored
+    (10^8 reads "108"); where scripts occur, "text_marked" has them marked (10^{8}, 10^{−8} with a drawn minus)."""
+    def rows_of(words):
+        lines_ = {}
+        for w in words:
+            lines_.setdefault((w[5], w[6]), []).append(w)
+        rows = {}
+        for (bn, ln), ws in sorted(lines_.items()):
+            flat = max(w[3] for w in ws) - min(w[1] for w in ws) < 2 * max(w[3] - w[1] for w in ws) and all(_upright(w) for w in ws)
+            rows.setdefault(bn, []).append(" ".join(w[4] for w in (sorted(ws, key=lambda w: w[0]) if flat else ws)))
+        return rows
+    words = page.get_text("words", sort=False)
+    plain = rows_of(words)
+    # script_words reads rawdict, whose image blocks split the text blocks differently: each marked word takes the
+    # block and line of the stored word it overlaps most
+    def home(m):
+        r = pymupdf.Rect(m[:4])
+        best = max(words, key=lambda w: (r & pymupdf.Rect(w[:4])).get_area(), default=None)
+        return (best[5], best[6]) if best and (r & pymupdf.Rect(best[:4])).get_area() > 0 else (-1, 0)
+    marked = rows_of([(*m[:5], *home(m), m[7]) for m in script_words(page)])
     out = []
     for b in page.get_text("blocks"):
         if b[6] != 0:
             continue
-        rows = []
-        for (bn, ln), ws in sorted(lines_.items()):
-            if bn != b[5]:
-                continue
-            flat = max(w[3] for w in ws) - min(w[1] for w in ws) < 2 * max(w[3] - w[1] for w in ws) and all(_upright(w) for w in ws)
-            rows.append(" ".join(w[4] for w in (sorted(ws, key=lambda w: w[0]) if flat else ws)))
-        text = "\n".join(rows) if rows else b[4].strip()
-        out.append({"bbox": [round(b[0]), round(b[1]), round(b[2]), round(b[3])], "text": text.strip()})
+        text = "\n".join(plain[b[5]]) if b[5] in plain else b[4].strip()
+        blk = {"bbox": [round(b[0]), round(b[1]), round(b[2]), round(b[3])], "text": text.strip()}
+        m = "\n".join(marked.get(b[5], [])).strip()
+        if m and m != blk["text"] and re.search(r"[_^]\{", m):
+            blk["text_marked"] = m
+        out.append(blk)
     return out
 
 

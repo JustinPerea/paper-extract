@@ -122,13 +122,15 @@ def vector_text_block(f):
     for k, s in enumerate(srcs):
         cj = W / "charts" / f"{pathlib.Path(s).stem}.json"
         if cj.exists():
-            blocks = [b["text"].replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"] if b["text"].strip()]
+            blocks = [b.get("text_marked", b["text"]).replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"]
+                      if b["text"].strip()]
             if blocks:
                 out += ([f"Panel {k + 1} (`{s}`):"] if len(srcs) > 1 else []) + [f"- {b}" for b in blocks]
     if not out:
         return None
     return ("Text printed inside the figure, machine-extracted from the vector PDF in block order "
-            "(positions and meaning not interpreted):\n\n" + "\n".join(out))
+            "(positions and meaning not interpreted; raised and lowered characters are marked ^{…} and _{…}):\n\n"
+            + "\n".join(out))
 
 
 def fig_block(m):

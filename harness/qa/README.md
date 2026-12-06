@@ -61,5 +61,12 @@ answer scores 50/50, and all-"NOT FOUND" scores 0/50.
 | 2611.34234 | 49/50 | 50/50 | 50/50 | Full's miss (q20) was a reader slip; the table row is correct. |
 | 2611.34722 | 49/50 → 50/50 | 50/50 | 48/50 | Full followed an agent note that had a sign wrong (fixed, rerun). Baseline: 2 chart values wrong. |
 | 2611.34867 | 50/50 | 50/50 | 49/50 | Baseline: 1 diagram question not found. |
+| 1602.03837, `--set hard` (PDF only) | 32/40 | 32/40 | 21/40 | Full/slim missed 8 unmeasured curve values in outlined-text vector figures (Figs 1–4). Baseline: charts 0/10, diagrams 0/6. |
+| 2001.08361, `--set hard` | 40/40 | 40/40 | 34/40 | Baseline: charts 5/11 (missing legends/curves in text layer). |
+| 2611.31334, `--set hard` | 40/40 | 40/40 | 30/40 | Baseline: charts 3/10, diagrams 2/5. |
+| 2611.33634, `--set hard` (PDF only) | 40/40 | 40/40 | 24/40 | Baseline: charts 2/10, diagrams 3/9, multihop 5/7. |
+| 2611.34234, `--set hard` | 40/40 | 40/40 | 38/40 | Baseline re-solved model equations in Python for Fig 1, missing only 2 graphic labels in Fig 2. |
+| 2611.34722, `--set hard` | 40/40 | 40/40 | 19/40 | Baseline: charts 1/16, multihop 2/8. |
+| 2611.34867, `--set hard` | 39/40 | 39/40 | 30/40 | Full/slim missed h2 (eyeball error in Fig 2 bottom-right note: 0.05 vs 0.026 au). Baseline: charts 3/10, diagrams 2/5. |
 
 An arrow marks a condition rerun after a fix; the rerun answers and results are in `<paper>/qa/rerun/`.

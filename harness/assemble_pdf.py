@@ -164,6 +164,8 @@ def span_text(s, pno, k, spans):
     t = clean_text(t, s.get("font", ""))
     for x0, y0, x1, y1, mt in marks.get(pno, []):
         if mt and t.strip() == mt and abs(s["bbox"][0] - x0) < 1 and abs(s["bbox"][1] - y0) < 1:
+            if re.fullmatch(r",?[a-z]", mt):      # a note letter in Lake,^{1,a} and ^{a} Data editor
+                return "^{" + mt + "}" + (" " if k == 0 else "")
             if mt.isdigit():
                 if k == 0:
                     return "^{" + mt + "} " if pno in AFFIL_PAGES else f"[^{mt}]: "
@@ -670,6 +672,16 @@ def regrid(t, page):
             for i in hit:
                 group[root(i)] = root(own)
             home.append(own)
+        # a line that runs on across a column boundary with an ordinary word space is one cell spanning those
+        # columns: a group label printed across the table ("Site B: depth + tide height + wave period")
+        on_line = {}
+        for w, i in zip(ws, home):
+            on_line.setdefault((w[5], w[6]), []).append((w, i))
+        for items in on_line.values():
+            items.sort(key=lambda p: p[0][0])
+            for (a, ia), (b, ib) in zip(items, items[1:]):
+                if root(ia) != root(ib) and 0 <= b[0] - a[2] < 0.3 * min(a[3] - a[1], b[3] - b[1]):
+                    group[root(ib)] = root(ia)
         texts = {}
         for w, i in sorted(zip(ws, home), key=lambda p: (p[0][5], p[0][6], p[0][7])):
             texts.setdefault(root(i), {}).setdefault((w[5], w[6]), []).append(w[4])
@@ -741,7 +753,7 @@ def rows_from_words(page, region, starts):
     return rows
 
 
-NUMERIC_CELL = re.compile(r"[\d\s.,%€$£±+\-–−()]*\d[\d\s.,%€$£±+\-–−()]*")
+NUMERIC_CELL = re.compile(r"[\d\s.,:/%€$£±+\-–−()]*\d[\d\s.,:/%€$£±+\-–−()]*")      # 0.670, 8:10, +94/ − 18
 
 
 def merge_wrapped(rows):
@@ -779,6 +791,8 @@ def apply_overrides(rows, ov):
     if ov.get("header_rows", 1) > 1:
         k = ov["header_rows"]
         rows = [[" / ".join(x for x in col if x) for col in zip(*rows[:k])]] + rows[k:]
+    elif ov.get("header_rows") == 0:      # no header printed: an empty header row, so the first row stays data
+        rows = [[""] * max(len(r) for r in rows)] + rows
     if ov.get("columns"):
         rows[0] = [esc(c) for c in ov["columns"]] + rows[0][len(ov["columns"]):]
     return rows

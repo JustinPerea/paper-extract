@@ -8,8 +8,8 @@ MATHFONT = re.compile(r"^(CMMI|CMSY|CMEX|MSAM|MSBM|CMBSY|LMMathItalic|LMMathSymb
 
 
 def footnote_marks(doc):
-    """Footnote/affiliation marks: raised digits or symbols in the text font, and note numbers that start a
-    small-font line in the lower part of a page. Math superscripts (math fonts, or after a digit) are kept.
+    """Footnote/affiliation marks: raised digits or symbols in the text font, note numbers that start a small-font
+    line in the lower part of a page, and raised note letters after a mark or at the start of a note. Math superscripts (math fonts, or after a digit) are kept.
     Returns {page index: {(block, line, span)}} in page.get_text("dict") numbering."""
     sizes = Counter()
     for page in doc:
@@ -33,11 +33,21 @@ def footnote_marks(doc):
             for li, l in enumerate(b.get("lines", [])):
                 sp = l["spans"]
                 for k, s in enumerate(sp):
+                    prev = sp[k - 1] if k else None
+                    nxt = sp[k + 1] if k + 1 < len(sp) else None
+                    # a note letter, set small and high: after an author's affiliation mark ("Lake,1,a") and
+                    # before the note it keys ("a Data editor"), where the text layer runs it into the word
+                    if (re.fullmatch(r",?[a-z]", s["text"].strip()) and s["size"] <= 0.75 * body
+                            and not MATHFONT.match(s["font"])):
+                        line = max(sp, key=lambda x: x["size"])
+                        high = s["bbox"][3] < line["bbox"][3] - 0.15 * line["size"]
+                        if high and ((k and (bi, li, k - 1) in marks.get(pno, ()))
+                                     or (k == 0 and nxt is not None and (s["bbox"][1] > 0.5 * page.rect.height or pno in affil))):
+                            marks.setdefault(pno, set()).add((bi, li, k))
+                        continue
                     if (not re.fullmatch(r"[\d∗*†‡§¶,]{1,5}", s["text"].strip()) or s["size"] >= 0.85 * body
                             or MATHFONT.match(s["font"])):
                         continue
-                    prev = sp[k - 1] if k else None
-                    nxt = sp[k + 1] if k + 1 < len(sp) else None
                     # R² = 0.94: a raised digit between a one-letter variable and a relation is an exponent
                     power = (prev is not None and nxt is not None and re.search(r"(?:^|\W)[A-Za-z]$", prev["text"])
                              and re.match(r"\s*[=<>≈≤≥]", nxt["text"]))
@@ -94,6 +104,16 @@ def script_words(page):
     full-size text it follows is ^{…}, set lower _{…}. A lower bound printed under an upper one (520 +130 over −170,
     stored as a separate line) joins the word it belongs to: 520^{+130}_{−170}. Same tuple layout as "words"."""
     spans = []
+    # a minus sign a plotting library draws as a short filled bar (matplotlib's mathtext), not as a character
+    dashes = []
+    for dr in page.get_drawings():
+        for it in dr["items"]:
+            if it[0] == "l" and abs(it[1].y - it[2].y) < 0.3:
+                dashes.append((min(it[1].x, it[2].x), max(it[1].x, it[2].x), it[1].y))
+            elif it[0] in ("re", "qu"):
+                q = it[1] if it[0] == "re" else it[1].rect
+                if q.height < 1.5 and q.width > 2 * q.height:
+                    dashes.append((q.x0, q.x1, (q.y0 + q.y1) / 2))
     d = page.get_text("rawdict")
     for bi, b in enumerate(d["blocks"]):
         for li, l in enumerate(b.get("lines", [])):
@@ -105,12 +125,19 @@ def script_words(page):
     full = [s for _, _, s, _ in spans]
     role = []
     for k, (bi, li, s, r) in enumerate(spans):
+        minus = None
         if r is None:
             r = ""
             x0, y0, _, y1 = s["bbox"]
-            base = [o for o in full if o["size"] >= 1.15 * s["size"] and abs(o["bbox"][2] - x0) < 1.5
-                    and "".join(c["c"] for c in o["chars"]).strip()
-                    and min(o["bbox"][3], y1) - max(o["bbox"][1], y0) > 0.4 * (y1 - y0)]
+            base_at = lambda x: [o for o in full if o["size"] >= 1.15 * s["size"] and abs(o["bbox"][2] - x) < 1.5
+                                 and "".join(c["c"] for c in o["chars"]).strip()
+                                 and min(o["bbox"][3], y1) - max(o["bbox"][1], y0) > 0.4 * (y1 - y0)]
+            base = base_at(x0)
+            if not base:       # 10, a drawn minus, then the exponent: 10^{−8}
+                for dx0, dx1, dy in dashes:
+                    if abs(dx1 - x0) < 1.5 and y0 < dy < y1 and dx1 - dx0 < 1.2 * s["size"] and (base := base_at(dx0)):
+                        minus = base
+                        break
             prev = role[-1] if role else None
             if prev and prev[3] and abs(prev[2]["size"] - s["size"]) < 0.1 and abs(prev[2]["bbox"][2] - x0) < 1.5 \
                     and abs(prev[2]["bbox"][1] - y0) < 0.15 * s["size"]:
@@ -121,20 +148,29 @@ def script_words(page):
                     r = "^"
                 elif y0 > o["bbox"][1] + 0.25 * o["size"] and y1 > o["bbox"][3] - 0.05 * o["size"]:
                     r = "_"          # a subscript reaches down to the base's line or below it
-        role.append((bi, li, s, r))
+            if r != "^":
+                minus = None
+        role.append((bi, li, s, r, minus))
     words, cur = [], None
-    for bi, li, s, r in role:
-        for c in s["chars"]:
+    for bi, li, s, r, minus in role:
+        for n, c in enumerate(s["chars"]):
             if c["c"].isspace():
                 cur = None
                 continue
-            if cur is None or cur["key"] != (bi, li) or c["bbox"][0] - cur["bbox"][2] > 0.15 * s["size"]:
+            ch, joined = c["c"], False
+            if n == 0 and minus:
+                # the drawn minus bridges the gap to the base: the exponent joins the base's word
+                o = max(minus, key=lambda o: o["bbox"][3] - o["bbox"][1])
+                cur = next((w for w in reversed(words) if abs(w["bbox"][2] - o["bbox"][2]) < 1.5
+                            and min(w["bbox"][3], o["bbox"][3]) - max(w["bbox"][1], o["bbox"][1]) > 0), None)
+                joined, ch = cur is not None, "−" + ch
+            if cur is None or (not joined and (cur["key"] != (bi, li) or c["bbox"][0] - cur["bbox"][2] > 0.15 * s["size"])):
                 cur = {"key": (bi, li), "bbox": list(c["bbox"]), "runs": []}
                 words.append(cur)
             if cur["runs"] and cur["runs"][-1][0] == r:
-                cur["runs"][-1][1] += c["c"]
+                cur["runs"][-1][1] += ch
             else:
-                cur["runs"].append([r, c["c"], c["bbox"][0]])
+                cur["runs"].append([r, ch, c["bbox"][0]])
             cur["bbox"] = [min(cur["bbox"][0], c["bbox"][0]), min(cur["bbox"][1], c["bbox"][1]),
                            max(cur["bbox"][2], c["bbox"][2]), max(cur["bbox"][3], c["bbox"][3])]
     # a word that starts with a lower script set directly under another word's final raised script (on its own
@@ -150,6 +186,21 @@ def script_words(page):
                 o["bbox"] = [min(o["bbox"][0], w["bbox"][0]), o["bbox"][1], max(o["bbox"][2], w["bbox"][2]), o["bbox"][3]]
                 w["gone"] = True
                 break
+    # a script that the layout breaks at a wide glyph (mathtext sets "0" and ".050" apart) continues the script of the
+    # word just before it: T^{−0} ^{.47} → T^{−0.47}
+    p = None
+    for w in words:
+        if w.get("gone"):
+            continue
+        r, h = w["runs"][0][0], w["bbox"][3] - w["bbox"][1]
+        if p is not None and r and p["runs"][-1][0] == r and w["key"][0] == p["key"][0] \
+                and -0.5 < w["bbox"][0] - p["bbox"][2] < 0.3 * h and abs(w["bbox"][1] - p["bbox"][1]) < 0.3 * h:
+            p["runs"][-1][1] += w["runs"][0][1]
+            p["runs"] += w["runs"][1:]
+            p["bbox"] = [p["bbox"][0], min(p["bbox"][1], w["bbox"][1]), w["bbox"][2], max(p["bbox"][3], w["bbox"][3])]
+            w["gone"] = True
+            continue
+        p = w
     out, n = [], {}
     for w in words:
         if w.get("gone"):

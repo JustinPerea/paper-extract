@@ -789,8 +789,8 @@ def check_figure_text(P, O, man):
         if not tf.exists():
             rep.append(f"- Figure {n or fid}: skipped (no agent transcription)")
             continue
-        printed = [l for c in cfs for b in json.loads(c.read_text())["text_blocks"] for l in b["text"].split("\n")
-                   if l.strip()]
+        blocks = [(b["text"], b.get("text_marked")) for c in cfs for b in json.loads(c.read_text())["text_blocks"]]
+        printed = [l for t, _ in blocks for l in t.split("\n") if l.strip()]
         if not printed:       # a raster image, or a vector figure whose text is drawn as outlines: read off the image
             img = _raster_image(P, man, f, vector=bool(cf and cf.exists()))
             if img is None:
@@ -823,23 +823,32 @@ def check_figure_text(P, O, man):
                                 f"not in the transcription (check the image; OCR can misread)")
             continue
         tr = norm(tf.read_text().replace("**", "").replace("`", ""))
-        lines = printed
         # a script written in TeX notation (BERT_{BASE}) prints joined to its base (BERTBASE)
         tr_j = re.sub(r"(?<=\w)[_^](\w)", r"\1", re.sub(r"(?<=\w)[_^]\{([^{}]*)\}", r"\1", tr))
         flat = re.sub(r"\s+", "", tr) + "\n" + re.sub(r"\s+", "", tr_j)
         words = " " + " ".join(re.findall(r"[a-z0-9]+", tr)) + " \n " + " ".join(re.findall(r"[a-z0-9]+", tr_j)) + " "
-        verbatim, in_order, missing = 0, 0, []
-        one_word = 0
-        for l in lines:
+        def found(l):
             toks = re.findall(r"[a-z0-9]+", norm(l))
-            one_word += len(toks) == 1
             # a one-word label must match a whole word: "linear" is not found inside "nonlinear"
             if len(toks) != 1 and re.sub(r"\s+", "", norm(l)) in flat:
-                verbatim += 1
-            elif toks and f" {' '.join(toks)} " in words:
-                in_order += 1                     # same words in the same order; punctuation/icons differ
-            else:
-                missing.append(l)
+                return "verbatim"
+            if toks and f" {' '.join(toks)} " in words:
+                return "in_order"                 # same words in the same order; punctuation/icons differ
+            return None
+        # a block whose scripts are marked (10^{−8}, where the text layer has "108") is checked line by line in that
+        # form, each line also as its scripts flattened; a transcription that quotes the text layer as stored passes
+        # on the stored lines instead
+        lines = []
+        for t, mk in blocks:
+            res = None
+            if mk:
+                res = [(l, found(l) or found(re.sub(r"[_^]\{([^{}]*)\}", r"\1", l))) for l in mk.split("\n") if l.strip()]
+                res = res if all(k for _, k in res) else None
+            lines += res or [(l, found(l)) for l in t.split("\n") if l.strip()]
+        verbatim = sum(k == "verbatim" for _, k in lines)
+        in_order = sum(k == "in_order" for _, k in lines)
+        missing = [l for l, k in lines if not k]
+        one_word = sum(len(re.findall(r"[a-z0-9]+", norm(l))) == 1 for l, _ in lines)
         ok = not missing
         # part of a vector figure's text can be drawn as outlines (no text layer): OCR the render and look for words
         # that neither the text layer nor the transcription has
