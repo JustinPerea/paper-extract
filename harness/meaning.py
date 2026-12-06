@@ -14,7 +14,7 @@ the same thing as the source:
   words OCR reads in a vector figure that are in neither its text layer (text drawn as outlines) nor the
   transcription.
 """
-import hashlib, json, os, re, shutil, statistics as st, subprocess, tempfile, unicodedata
+import hashlib, json, math, os, re, shutil, statistics as st, subprocess, tempfile, unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -218,15 +218,24 @@ def _key(s):
 
 
 def _to_pt(v, ax):
-    # chart_points fits value = slope * pos + intercept
-    return (v - ax["intercept"]) / ax["slope"]
+    # chart_points fits value (or log10(value) for scale="log10") = slope * pos + intercept
+    y = math.log10(v) if ax.get("scale") == "log10" else v
+    return (y - ax["intercept"]) / ax["slope"]
 
 
 def _tol_pt(v, ax):
     """Half a unit of the published value's last decimal, in points, and never under 0.5 pt."""
     s = repr(float(v))
-    dec = len(s.split(".")[1]) if "." in s and "e" not in s else 6
-    return max(0.5, abs(0.5 * 10 ** -dec / ax["slope"]))
+    if "e" in s or "E" in s:
+        mant, exp = s.lower().split("e")
+        dec = len(mant.split(".")[1]) if "." in mant else 0
+        dv = 0.5 * 10 ** (int(exp) - dec)
+    else:
+        dec = len(s.split(".")[1]) if "." in s else 6
+        dv = 0.5 * 10 ** -dec
+    if ax.get("scale") == "log10" and v > 0:
+        return max(0.5, abs((math.log10(v + dv) - math.log10(v)) / ax["slope"]))
+    return max(0.5, abs(dv / ax["slope"]))
 
 
 def _check_lines(P, n, fid, data, default_src, tr_text):
@@ -245,11 +254,13 @@ def _check_lines(P, n, fid, data, default_src, tr_text):
             nolines.append(f"panel {idx}: chart has {len(panels)} panels")
             continue
         cp = panels[idx]
-        xa, ya = cp["x_axis"], cp["y_axis"]
+        use_y2 = panel.get("y_axis") == "y2" and cp.get("y2_axis") is not None
+        xa, ya = cp["x_axis"], (cp["y2_axis"] if use_y2 else cp["y_axis"])
         if not (xa and ya):
             nolines.append(f"panel {idx}: no axis fit")
             continue
-        drawn = [[(_to_pt(x, xa), _to_pt(y, ya)) for x, y in l["points"]] for l in cp["lines"]]
+        drawn = [[(_to_pt(x, xa), _to_pt(y, ya)) for x, y in (l.get("points_y2") if use_y2 and l.get("points_y2") else l["points"])]
+                 for l in cp["lines"]]
         used = set()
         for s in panel.get("series", []):
             pts = s.get("points") or s.get("points_x_y") or []
@@ -393,8 +404,13 @@ def _check_points(P, man, n, fid, data, src, out_dir):
         claimed.add(k)
         dists.append((p["id"], round(d, 2), px, py))
     # data values may be rounded to printed labels: allow half a unit of the coarser of the two printed precisions
-    tol_pt = max(abs(0.5 * 10 ** -1 * 1e3 / xa["slope"]), abs(0.0005 / ya["slope"]), 0.5)
-    far = [(i, d) for i, d, _, _ in dists if d > tol_pt]
+    if xa.get("scale") == "log10" or ya.get("scale") == "log10":
+        far = [(p["id"], d) for p, (_, d, _, _) in zip(data["points"], dists)
+               if d > max(_tol_pt(p[xkey], xa), _tol_pt(p[ykey], ya), 1.5)]
+        tol_pt = max((max(_tol_pt(p[xkey], xa), _tol_pt(p[ykey], ya), 1.5) for p in data["points"]), default=1.5)
+    else:
+        tol_pt = max(abs(0.5 * 10 ** -1 * 1e3 / xa["slope"]), abs(0.0005 / ya["slope"]), 0.5)
+        far = [(i, d) for i, d, _, _ in dists if d > tol_pt]
     x_lo, x_hi = sorted(t["pos"] for t in xa["ticks"])[0] - 40, sorted(t["pos"] for t in xa["ticks"])[-1] + 40
     y_lo, y_hi = sorted(t["pos"] for t in ya["ticks"])[0] - 40, sorted(t["pos"] for t in ya["ticks"])[-1] + 40
     # every marker drawn in the same style as the data markers must be claimed by a data point

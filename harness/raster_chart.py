@@ -1341,17 +1341,54 @@ def image_file(path):
     return a[:, :, :3].astype(np.uint8)
 
 
+def _vector_fallback_pdfs(P, man, fig):
+    """Vector PDFs of fig whose chart_points JSON has no axis fits and no real text layer (outlined text),
+    excluding multi-photo collages (e.g. microscopy panels) where raster axis OCR is meaningless."""
+    pdfs = []
+    root = P / man.get("src_root", "raw/src")
+    for s in fig.get("sources") or []:
+        if s.lower().endswith(".pdf") and (root / s).exists():
+            pdfs.append((pathlib.Path(s).stem, root / s, s))
+    if fig.get("drawn_in_tex") and not pdfs:
+        fid = fig.get("id")
+        p = P / "work/figsrc" / f"{fid}.pdf"
+        if p.exists():
+            pdfs.append((fid, p, f"work/figsrc/{fid}.pdf"))
+    out = []
+    for stem, path, rel in pdfs:
+        cf = P / "work/charts" / f"{stem}.json"
+        if not cf.exists():
+            continue
+        ch = json.loads(cf.read_text())
+        if ch.get("x_axis") or ch.get("y_axis") or ch.get("panels"):
+            continue
+        if len(ch.get("text_blocks") or []) > 2:
+            continue
+        pg = pymupdf.open(path)[0]
+        if len(pg.get_text("words")) >= 4 or len(pg.get_images()) > 2:
+            continue
+        out.append((stem, path, rel))
+    return out
+
+
+def _render_pdf(path, dpi=300, max_dim=1800):
+    pg = pymupdf.open(path)[0]
+    scale = min(dpi / 72.0, max_dim / max(pg.rect.width, pg.rect.height, 1.0))
+    pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
+    return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].copy()
+
+
 def figure_sources(P, man, fig, doc):
     """[(name, image, colour tolerance, where)] for a raster figure: the embedded image on its page (PDF route) or its
-    PNG/JPEG source files (TeX route). Empty for a vector figure."""
+    PNG/JPEG source files (TeX route). Falls back to rendering an outlined-text vector PDF at 300 dpi when
+    chart_points.py found no axis fits and no/minimal text layer."""
     if fig.get("page") and fig.get("bbox"):
         got = figure_image(doc, doc[int(fig["page"]) - 1], fig["bbox"])
-        if got is None:
-            return []
-        arr, xref, place = got
-        # JPEG noise spreads one ink over a wide band of colours; lossless images keep near colours (red, orange) apart
-        tol = 48 if "DCT" in doc.xref_get_key(xref, "Filter")[1] else 26
-        return [(fig["id"], arr, tol, {"xref": xref, "pdf_page": int(fig["page"]), "pdf_bbox": [round(v, 1) for v in place]})]
+        if got is not None:
+            arr, xref, place = got
+            # JPEG noise spreads one ink over a wide band of colours; lossless images keep near colours (red, orange) apart
+            tol = 48 if "DCT" in doc.xref_get_key(xref, "Filter")[1] else 26
+            return [(fig["id"], arr, tol, {"xref": xref, "pdf_page": int(fig["page"]), "pdf_bbox": [round(v, 1) for v in place]})]
     srcs = [s for s in fig.get("sources") or [] if s.lower().endswith((".png", ".jpg", ".jpeg"))]
     root = P / man.get("src_root", "raw/src")
     out = []
@@ -1359,6 +1396,12 @@ def figure_sources(P, man, fig, doc):
         if (root / s).exists():
             name = fig["id"] if len(srcs) == 1 else f"{fig['id']}-{k}"
             out.append((name, image_file(root / s), 48 if s.lower().endswith((".jpg", ".jpeg")) else 26, {"source": s}))
+    if out:
+        return out
+    vpdfs = _vector_fallback_pdfs(P, man, fig)
+    for k, (stem, path, rel) in enumerate(vpdfs, 1):
+        name = fig["id"] if len(vpdfs) == 1 else f"{fig['id']}-{k}"
+        out.append((name, _render_pdf(path, 300), 26, {"vector_render": rel, "dpi": 300}))
     return out
 
 
@@ -1389,9 +1432,10 @@ def main():
         doc = pymupdf.open(P / "raw/paper.pdf")
         seen, measured = 0, []
         for fig in man["figures"]:
-            if fig.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in fig.get("sources") or []):
+            is_vec = fig.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in fig.get("sources") or [])
+            if is_vec and not _vector_fallback_pdfs(P, man, fig):
                 continue
-            if not (fig.get("page") and fig.get("bbox")) and not any(
+            if not is_vec and not (fig.get("page") and fig.get("bbox")) and not any(
                     s.lower().endswith((".png", ".jpg", ".jpeg")) for s in fig.get("sources") or []):
                 continue   # no image file: a figure that only groups subfigures, or one whose source is missing
             seen += 1

@@ -61,7 +61,7 @@ answer scores 50/50, and all-"NOT FOUND" scores 0/50.
 | 2611.34234 | 49/50 | 50/50 | 50/50 | Full's miss (q20) was a reader slip; the table row is correct. |
 | 2611.34722 | 49/50 → 50/50 | 50/50 | 48/50 | Full followed an agent note that had a sign wrong (fixed, rerun). Baseline: 2 chart values wrong. |
 | 2611.34867 | 50/50 | 50/50 | 49/50 | Baseline: 1 diagram question not found. |
-| 1602.03837, `--set hard` (PDF only) | 32/40 | 32/40 | 21/40 | Full/slim missed 8 unmeasured curve values in outlined-text vector figures (Figs 1–4). Baseline: charts 0/10, diagrams 0/6. |
+| 1602.03837, `--set hard` (PDF only) | 32/40 → 40/40 | 32/40 → 40/40 | 21/40 | Initial run missed 8 unmeasured curve values in outlined-text vector figures (Figs 1–4); fixed by `chart_points.py` `ocr_vector` fallback (`qa/hard_rerun/`). Baseline: charts 0/10, diagrams 0/6. |
 | 2001.08361, `--set hard` | 40/40 | 40/40 | 34/40 | Baseline: charts 5/11 (missing legends/curves in text layer). |
 | 2611.31334, `--set hard` | 40/40 | 40/40 | 30/40 | Baseline: charts 3/10, diagrams 2/5. |
 | 2611.33634, `--set hard` (PDF only) | 40/40 | 40/40 | 24/40 | Baseline: charts 2/10, diagrams 3/9, multihop 5/7. |

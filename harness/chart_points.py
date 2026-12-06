@@ -13,7 +13,7 @@ usage: chart_points.py <figure.pdf> [--out file.json]
 Output is evidence for an agent to interpret; semantic labels (which marker is which series)
 are assigned by nearest text and must be checked against the rendered image.
 """
-import json, re, sys
+import collections, itertools, json, math, os, re, shutil, subprocess, sys, tempfile
 from collections import Counter
 import numpy as np
 import pymupdf
@@ -550,6 +550,557 @@ def panels(page, words, H, V):
     return out
 
 
+
+def _tesseract():
+    exe = os.environ.get("PAPER_EXTRACT_TESSERACT") or shutil.which("tesseract") or "/opt/homebrew/bin/tesseract"
+    return exe if os.path.exists(exe) else None
+
+
+def _dark(c):
+    return c is not None and max(c) < 0.55
+
+
+def _dark_hv(page):
+    """Dark horizontal and vertical segments from both stroked paths and thin filled rectangles (outlined strokes)."""
+    H, V = [], []
+    W, Hh = page.rect.width, page.rect.height
+    for d in page.get_drawings():
+        r = d["rect"]
+        if r.x1 < -2 or r.x0 > W + 2 or r.y1 < -2 or r.y0 > Hh + 2:
+            continue
+        t = d["type"]
+        if t in ("f", "fs") and _dark(d.get("fill")):
+            if r.height <= 2.0 and r.width > 0.8:
+                H.append(((r.y0 + r.y1) / 2, max(0.0, r.x0), min(W, r.x1)))
+            elif r.width <= 2.0 and r.height > 0.8:
+                V.append(((r.x0 + r.x1) / 2, max(0.0, r.y0), min(Hh, r.y1)))
+        if t in ("s", "fs") and _dark(d.get("color")):
+            for it in d["items"]:
+                if it[0] in ("re", "qu"):
+                    rr = it[1].rect if it[0] == "qu" else it[1]
+                    if rr.width > 10 and rr.height > 10:
+                        H += [(rr.y0, rr.x0, rr.x1), (rr.y1, rr.x0, rr.x1)]
+                        V += [(rr.x0, rr.y0, rr.y1), (rr.x1, rr.y0, rr.y1)]
+                elif it[0] == "l":
+                    a, b = it[1], it[2]
+                    if abs(a.y - b.y) < 0.1 and abs(a.x - b.x) > 0.8:
+                        H.append((a.y, min(a.x, b.x), max(a.x, b.x)))
+                    elif abs(a.x - b.x) < 0.1 and abs(a.y - b.y) > 0.8:
+                        V.append((a.x, min(a.y, b.y), max(a.y, b.y)))
+    return H, V
+
+
+def _merge_1d(segs, tol_pos=0.8, tol_gap=1.5):
+    if not segs:
+        return []
+    groups = []
+    for p, a, b in sorted(segs):
+        if groups and abs(p - groups[-1][0]) <= tol_pos:
+            groups[-1][1].append((a, b))
+        else:
+            groups.append([p, [(a, b)]])
+    out = []
+    for p, spans in groups:
+        spans.sort()
+        ca, cb = spans[0]
+        for a, b in spans[1:]:
+            if a <= cb + tol_gap:
+                cb = max(cb, b)
+            else:
+                out.append((p, ca, cb))
+                ca, cb = a, b
+        out.append((p, ca, cb))
+    return out
+
+
+def _span_coverage(segs, pos, a, b, tol=1.5):
+    iv = sorted((max(a, s[1]), min(b, s[2])) for s in segs if abs(s[0] - pos) <= tol and s[2] > a and s[1] < b)
+    if not iv:
+        return 0.0
+    tot, ca, cb = 0.0, iv[0][0], iv[0][1]
+    for x0, x1 in iv[1:]:
+        if x0 <= cb:
+            cb = max(cb, x1)
+        else:
+            tot += cb - ca
+            ca, cb = x0, x1
+    tot += cb - ca
+    return tot / max(1e-6, b - a)
+
+
+def _major_ticks(tks, tol=1.0):
+    """Deduplicate ticks and keep major ticks (longest tick length appearing >= 3 times when > 12 ticks)."""
+    out = []
+    for p, ln in sorted(tks):
+        if not out or p - out[-1][0] > tol:
+            out.append([p, ln])
+        else:
+            out[-1] = [(out[-1][0] + p) / 2, max(out[-1][1], ln)]
+    if len(out) > 12:
+        counts = collections.Counter(round(ln, 1) for _, ln in out)
+        cand = [l for l, c in counts.items() if c >= 3]
+        if cand:
+            maj_len = max(cand)
+            maj = [t for t in out if abs(t[1] - maj_len) <= 0.35]
+            if len(maj) >= 3:
+                out = maj
+    return [round(p, 2) for p, _ in out]
+
+
+def _find_plot_frames(page):
+    """Dark rectangular plot frames with tick marks, handling both stroked frames and outlined-stroke fills."""
+    H, V = _dark_hv(page)
+    W, Hh = page.rect.width, page.rect.height
+    longH = [s for s in _merge_1d([s for s in H if s[2] - s[1] > 10]) if s[2] - s[1] >= 40]
+    longV = [s for s in _merge_1d([s for s in V if s[2] - s[1] > 10]) if s[2] - s[1] >= 25]
+    boxes = []
+    for x0, vy0, vy1 in longV:
+        hs = sorted({round(y, 2) for y, hx0, hx1 in longH
+                     if hx0 <= x0 + 2.0 and hx1 >= x0 + 40 and vy0 - 2.0 <= y <= vy1 + 2.0})
+        uhs = []
+        for v in hs:
+            if not uhs or v - uhs[-1] > 1.5:
+                uhs.append(v)
+        for i, y0 in enumerate(uhs):
+            for y1 in uhs[i + 1:]:
+                if y1 - y0 < 25:
+                    continue
+                cand_x1 = [hx1 for y, hx0, hx1 in longH
+                           if (abs(y - y0) <= 1.5 or abs(y - y1) <= 1.5) and abs(hx0 - x0) <= 2.5 and hx1 - x0 >= 40]
+                if not cand_x1:
+                    continue
+                x1 = max(cand_x1)
+                cov_l = _span_coverage(V, x0, y0, y1)
+                cov_r = 1.0 if W - x1 <= 2.0 else _span_coverage(V, x1, y0, y1)
+                cov_t = _span_coverage(H, y0, x0, x1)
+                cov_b = _span_coverage(H, y1, x0, x1)
+                if cov_l < 0.85 or cov_r < 0.85 or cov_t < 0.80 or cov_b < 0.70:
+                    continue
+                if any(y0 + 4 < y < y1 - 4 and _span_coverage(H, y, x0, x1) > 0.85 for y in uhs):
+                    continue
+                xt = _major_ticks([(x, ty1 - ty0) for x, ty0, ty1 in V if 0.8 <= ty1 - ty0 <= 8.5
+                                   and x0 - 1 <= x <= x1 + 1 and (abs(ty0 - y1) <= 2.0 or abs(ty1 - y1) <= 2.0)])
+                yt = _major_ticks([(y, tx1 - tx0) for y, tx0, tx1 in H if 0.8 <= tx1 - tx0 <= 8.5
+                                   and y0 - 1 <= y <= y1 + 1 and (abs(tx0 - x0) <= 2.0 or abs(tx1 - x0) <= 2.0)])
+                y2t = _major_ticks([(y, tx1 - tx0) for y, tx0, tx1 in H if 0.8 <= tx1 - tx0 <= 8.5
+                                    and y0 - 1 <= y <= y1 + 1 and (abs(tx0 - x1) <= 2.0 or abs(tx1 - x1) <= 2.0)])
+                if len(xt) >= 2 or len(yt) >= 2:
+                    boxes.append({"rect": (round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)),
+                                  "xt": xt, "yt": yt, "y2t": y2t})
+    uniq = []
+    for b in boxes:
+        r = pymupdf.Rect(b["rect"])
+        if any(abs(r.x0 - o["rect"][0]) < 2 and abs(r.y0 - o["rect"][1]) < 2
+               and abs(r.x1 - o["rect"][2]) < 2 and abs(r.y1 - o["rect"][3]) < 2 for o in uniq):
+            continue
+        uniq.append(b)
+    keep = []
+    for b in uniq:
+        r = pymupdf.Rect(b["rect"])
+        if not any(o is not b and (r & pymupdf.Rect(o["rect"])).get_area() > 0.9 * r.get_area()
+                   and pymupdf.Rect(o["rect"]).get_area() > 1.2 * r.get_area() for o in uniq):
+            keep.append(b)
+    keep.sort(key=lambda b: (round(b["rect"][1] / 20), b["rect"][0]))
+    return keep
+
+
+def _tess_line(exe, crop, wl="0123456789.-+"):
+    h, w = crop.shape[:2]
+    if h < 4 or w < 4:
+        return ""
+    pad = 16
+    img = np.full((h + 2 * pad, w + 2 * pad, 3), 255, np.uint8)
+    img[pad:-pad, pad:-pad] = crop
+    pix = pymupdf.Pixmap(pymupdf.csRGB, img.shape[1], img.shape[0], np.ascontiguousarray(img).tobytes(), 0)
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.realpath(f"{d}/c.png")
+        pix.save(f)
+        args = [exe, f, "stdout", "--psm", "7"]
+        if wl:
+            args += ["-c", f"tessedit_char_whitelist={wl}"]
+        return subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+
+
+def _read_tick_crop(exe, arr, scale, x0, y0, x1, y1, side="left"):
+    """Read one tick label next to a spine via Tesseract; splits raised 10^{exp} superscripts."""
+    H, W = arr.shape[:2]
+    ix0, iy0 = max(0, int(round(x0 * scale))), max(0, int(round(y0 * scale)))
+    ix1, iy1 = min(W, int(round(x1 * scale))), min(H, int(round(y1 * scale)))
+    if ix1 - ix0 < 4 or iy1 - iy0 < 4:
+        return None
+    sub = arr[iy0:iy1, ix0:ix1]
+    ink = sub.min(2) < 180
+    if ink.sum() < 8:
+        return None
+    cols = np.nonzero(ink.any(0))[0]
+    if not len(cols):
+        return None
+    gap_px = max(8, int(round(3.8 * scale)))
+    groups = np.split(cols, np.where(np.diff(cols) > gap_px)[0] + 1)
+    sh = sub.shape[0]
+    valid = []
+    for g in groups:
+        sub_g = ink[:, g[0]:g[-1] + 1]
+        rs = np.nonzero(sub_g.any(1))[0]
+        if rs[0] == 0 and rs[-1] == sh - 1:
+            continue
+        if side in ("left", "right") and (rs[0] == 0 or rs[-1] == sh - 1) and (rs[-1] - rs[0] + 1) > 0.78 * sh:
+            continue
+        valid.append((g, rs[0], rs[-1] + 1))
+    if not valid:
+        return None
+    if side == "left":
+        valid.sort(key=lambda t: t[0][-1], reverse=True)
+    elif side == "right":
+        valid.sort(key=lambda t: t[0][0])
+    else:
+        mid = sub.shape[1] / 2
+        valid.sort(key=lambda t: abs((t[0][0] + t[0][-1]) / 2 - mid))
+    g0, ry0, ry1 = valid[0]
+    if side == "left" and (sub.shape[1] - g0[-1]) > 10 * scale:
+        return None
+    if side == "right" and g0[0] > 10 * scale:
+        return None
+    crop = sub[ry0:ry1, g0[0]:g0[-1] + 1]
+    ink_c = crop.min(2) < 180
+    ch, cw = crop.shape[:2]
+    col_bot = np.array([np.nonzero(ink_c[:, c])[0][-1] if ink_c[:, c].any() else -1 for c in range(cw)])
+    base_bot = np.percentile(col_bot[col_bot >= 0], 90)
+    base_cols = np.nonzero(col_bot >= base_bot - 0.22 * ch)[0]
+    if len(base_cols):
+        last_base = base_cols[-1]
+        if last_base < cw - max(4, int(0.16 * cw)):
+            rb = col_bot[last_base + 1:]
+            rb = rb[rb >= 0]
+            if len(rb) >= 3 and np.max(rb) < base_bot - 0.22 * ch:
+                base_txt = _tess_line(exe, crop[:, :last_base + 1], "0123456789.-")
+                sup_txt = _tess_line(exe, crop[:, last_base + 1:], "0123456789-+")
+                if base_txt == "10" and re.fullmatch(r"[-+]?\d{1,2}", sup_txt):
+                    return 10.0 ** int(sup_txt)
+    txt = _tess_line(exe, crop, "0123456789.-+")
+    if re.fullmatch(r"[-+]?\d+(?:\.\d+)?", txt):
+        return float(txt)
+    return None
+
+
+def _fit_lin_or_log(pairs, along):
+    """Best consistent linear or log10 axis fit from [(value, pos), ...], dropping OCR outliers or axis-break ticks."""
+    if len(pairs) < 3:
+        return None
+    want_sign = -1 if along == "y" else 1
+
+    def try_fit(pts, log=False):
+        xs = np.array([p[1] for p in pts], float)
+        vs = np.array([p[0] for p in pts], float)
+        if np.ptp(xs) < 1 or np.ptp(vs) == 0:
+            return None
+        if log:
+            if not np.all(vs > 0):
+                return None
+            ys = np.log10(vs)
+        else:
+            ys = vs
+        a, b = np.polyfit(xs, ys, 1)
+        if want_sign * a <= 0:
+            return None
+        span = float(np.ptp(ys))
+        res = float(np.max(np.abs(a * xs + b - ys)))
+        if span > 0 and res <= 0.015 * span:
+            return {"axis": along, "scale": "log10" if log else "linear", "slope": float(a), "intercept": float(b),
+                    "max_residual": round(res, 6), "snapped_to_lines": len(pts), "n_ticks": len(pts),
+                    "ticks": [{"value": v, "pos": round(p, 2)} for v, p in pts]}
+        return None
+
+    for log in (False, True):
+        f = try_fit(pairs, log)
+        if f:
+            return f
+    best = None
+    for log in (False, True):
+        valid = [p for p in pairs if not log or p[0] > 0]
+        if len(valid) < 3:
+            continue
+        ys_all = [math.log10(v) if log else v for v, _ in valid]
+        span = max(ys_all) - min(ys_all)
+        if span == 0:
+            continue
+        for p1, p2 in itertools.combinations(valid, 2):
+            if abs(p2[1] - p1[1]) < 1 or p1[0] == p2[0]:
+                continue
+            y1, y2 = (math.log10(p1[0]), math.log10(p2[0])) if log else (p1[0], p2[0])
+            a = (y2 - y1) / (p2[1] - p1[1])
+            if want_sign * a <= 0:
+                continue
+            b = y1 - a * p1[1]
+            inl = [q for q in valid if abs(a * q[1] + b - (math.log10(q[0]) if log else q[0])) <= 0.015 * span]
+            if len(inl) >= 3 and (best is None or len(inl) > len(best["ticks"])):
+                f = try_fit(inl, log)
+                if f:
+                    best = f
+    return best
+
+
+def _axis_val(pos, ax):
+    if ax is None:
+        return None
+    y = ax["slope"] * pos + ax["intercept"]
+    v = 10.0 ** y if ax.get("scale") == "log10" else y
+    if ax.get("scale") == "log10" or (v != 0 and abs(v) < 1e-3):
+        return float(f"{v:.6g}")
+    return round(v, 6)
+
+
+def _sample_bezier(p0, p1, p2, p3, n=4):
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        u = 1.0 - t
+        x = u**3 * p0.x + 3 * u**2 * t * p1.x + 3 * u * t**2 * p2.x + t**3 * p3.x
+        y = u**3 * p0.y + 3 * u**2 * t * p1.y + 3 * u * t**2 * p2.y + t**3 * p3.y
+        pts.append(pymupdf.Point(x, y))
+    return pts
+
+
+def _outlined_curve_pts(items, region):
+    """Extract midline samples and exact top/bottom extrema from an Illustrator-outlined stroke fill."""
+    pts = []
+    for it in items:
+        if it[0] == "l":
+            pts += [it[1], it[2]]
+        elif it[0] == "c":
+            pts += [it[1], it[4]]
+    inside = [(p.x, p.y) for p in pts if region.x0 - 1 <= p.x <= region.x1 + 1 and region.y0 - 1 <= p.y <= region.y1 + 1]
+    if len(inside) < 6:
+        return [], None, None
+    xs = np.array([p[0] for p in inside])
+    ys = np.array([p[1] for p in inside])
+    x0, x1 = float(xs.min()), float(xs.max())
+    if x1 - x0 < 5:
+        return [], None, None
+    # Exact peak (min PDF y) and trough (max PDF y): average only apex vertices (within 0.25 pt x and 2.5 pt y)
+    # so stroke half-width cancels without pulling in steep flanks of a sharp spike
+    i_top = int(np.argmin(ys))
+    near_top = ys[(np.abs(xs - xs[i_top]) <= 0.25) & (ys - ys[i_top] <= 2.5)]
+    peak_top = (float(xs[i_top]), float(0.5 * (near_top.min() + near_top.max()))) if len(near_top) else (float(xs[i_top]), float(ys[i_top]))
+    i_bot = int(np.argmax(ys))
+    near_bot = ys[(np.abs(xs - xs[i_bot]) <= 0.25) & (ys[i_bot] - ys <= 2.5)]
+    peak_bot = (float(xs[i_bot]), float(0.5 * (near_bot.min() + near_bot.max()))) if len(near_bot) else (float(xs[i_bot]), float(ys[i_bot]))
+    nbins = min(160, max(40, int(round(x1 - x0))))
+    edges = np.linspace(x0, x1, nbins + 1)
+    mid = []
+    for k in range(nbins):
+        m = (xs >= edges[k]) & (xs <= edges[k + 1])
+        if m.any():
+            mid.append((float(0.5 * (edges[k] + edges[k + 1])), float(0.5 * (ys[m].min() + ys[m].max()))))
+    return mid, peak_top, peak_bot
+
+
+def _header_strip_ocr(exe, arr, scale, x0, y0, x1, y1, xfit):
+    """OCR labels in a header strip (e.g. significance scale bars) with their x positions in data units."""
+    H, W = arr.shape[:2]
+    ix0, iy0 = max(0, int(round(x0 * scale))), max(0, int(round(y0 * scale)))
+    ix1, iy1 = min(W, int(round(x1 * scale))), min(H, int(round(y1 * scale)))
+    if ix1 - ix0 < 10 or iy1 - iy0 < 6:
+        return []
+    sub = arr[iy0:iy1, ix0:ix1]
+    pad = 12
+    img = np.full((sub.shape[0] + 2 * pad, sub.shape[1] + 2 * pad, 3), 255, np.uint8)
+    img[pad:-pad, pad:-pad] = sub
+    pix = pymupdf.Pixmap(pymupdf.csRGB, img.shape[1], img.shape[0], np.ascontiguousarray(img).tobytes(), 0)
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.realpath(f"{d}/strip.png")
+        pix.save(f)
+        r = subprocess.run([exe, f, "stdout", "--psm", "6", "tsv"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    labels = []
+    for line in r.stdout.splitlines()[1:]:
+        c = line.split("\t")
+        if len(c) < 12 or not c[11].strip():
+            continue
+        cx = (int(c[6]) + int(c[8]) / 2 - pad) / scale + x0
+        labels.append({"text": c[11].strip(), "x": _axis_val(cx, xfit), "x_pt": round(cx, 1)})
+    return labels
+
+
+def _outlined_panels(page):
+    """Fallback panel/data recovery for vector figures whose text is drawn as outlines (no PDF text layer):
+    detects dark vector plot frames and tick marks, reads tick labels via Tesseract on cropped renders, fits linear
+    or log10 axes (including shared grid axes and secondary right y2 axes), and calibrates vector polylines, Bezier
+    curves, outlined-stroke waveforms, markers and aligned header strips."""
+    exe = _tesseract()
+    if not exe:
+        return []
+    frames = _find_plot_frames(page)
+    if not frames:
+        return []
+    dpi = min(400, int(4500 * 72 / max(page.rect.width, page.rect.height, 1)))
+    dpi = max(200, dpi)
+    pix = page.get_pixmap(dpi=dpi)
+    sc = dpi / 72.0
+    arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].copy()
+    raw_fits = []
+    for fr in frames:
+        x0, y0, x1, y1 = fr["rect"]
+        has_below = any(o is not fr and o["rect"][0] < x1 and o["rect"][2] > x0 and 0 <= o["rect"][1] - y1 < 15 for o in frames)
+        has_left = any(o is not fr and o["rect"][1] < y1 and o["rect"][3] > y0 and 0 <= x0 - o["rect"][2] < 15 for o in frames)
+        has_right = any(o is not fr and o["rect"][1] < y1 and o["rect"][3] > y0 and 0 <= o["rect"][0] - x1 < 15 for o in frames)
+        y_cand = sorted(set(fr["yt"])) if not has_left else []
+        y2_cand = sorted(set(fr["y2t"] + [y1])) if not has_right else []
+        x_cand = sorted(set(fr["xt"])) if not has_below else []
+        y_pairs = [(v, ty) for ty in y_cand if (v := _read_tick_crop(exe, arr, sc, max(0, x0 - 38), ty - 6, x0 - 1.5, ty + 6, "left")) is not None]
+        y2_pairs = [(v, ty) for ty in y2_cand if (v := _read_tick_crop(exe, arr, sc, x1 + 1.5, ty - 6, min(page.rect.width, x1 + 24), ty + 6, "right")) is not None]
+        x_pairs = [(v, tx) for tx in x_cand if (v := _read_tick_crop(exe, arr, sc, tx - 14, y1 + 1.5, tx + 14, min(page.rect.height, y1 + 13), "bottom")) is not None]
+        raw_fits.append([fr, _fit_lin_or_log(x_pairs, "x"), _fit_lin_or_log(y_pairs, "y"), _fit_lin_or_log(y2_pairs, "y")])
+    # Propagate shared x-axes down/up a column and shared y-axes across a row
+    for entry in raw_fits:
+        x0, y0, x1, y1 = entry[0]["rect"]
+        if entry[1] is None:
+            cands = [o[1] for o in raw_fits if o[1] and abs(o[0]["rect"][0] - x0) < 2 and abs(o[0]["rect"][2] - x1) < 2]
+            if cands:
+                entry[1] = dict(max(cands, key=lambda c: len(c["ticks"])), shared=True)
+        if entry[2] is None:
+            cands = [o[2] for o in raw_fits if o[2] and abs(o[0]["rect"][1] - y0) < 2 and abs(o[0]["rect"][3] - y1) < 2]
+            if cands:
+                entry[2] = dict(max(cands, key=lambda c: len(c["ticks"])), shared=True)
+    if not any(e[1] or e[2] for e in raw_fits):
+        return []
+    drawings = page.get_drawings()
+    images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+    rnd = lambda c: [round(v, 3) for v in c] if c else None
+    out = []
+    for fr, xfit, yfit, y2fit in raw_fits:
+        if not (xfit or yfit):
+            continue
+        region = pymupdf.Rect(fr["rect"])
+        inner = region + (1.0, 1.0, -1.0, -1.0)
+        tx = lambda px, xf=xfit: _axis_val(px, xf)
+        ty = lambda py, yf=yfit: _axis_val(py, yf)
+        ty2 = lambda py, yf=y2fit: _axis_val(py, yf)
+        # Interior framed legend boxes (white fill inside plot area, smaller than plot)
+        leg_boxes = []
+        for d in drawings:
+            r = d["rect"]
+            if d["type"] in ("f", "fs") and d.get("fill") and min(d["fill"]) > 0.96 \
+                    and region.contains(r) and 15 <= r.width < 0.75 * region.width and 10 <= r.height < 0.65 * region.height:
+                leg_boxes.append(r)
+        in_leg = lambda cx, cy: any(lb.contains(pymupdf.Point(cx, cy)) for lb in leg_boxes)
+        markers, lines_ = [], []
+        for d in drawings:
+            r = d["rect"]
+            if (r & region).get_area() <= 0:
+                continue
+            cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+            kinds = "".join(it[0] for it in d["items"])
+            # Markers (excluding legend swatches inside interior legend boxes)
+            if 2 <= r.width < 15 and 2 <= r.height < 15 and abs(r.width - r.height) < 2.0 and not in_leg(cx, cy):
+                if d["type"] in ("f", "fs") and (set(kinds) == {"c"} or kinds in ("re", "qu", "llll", "lll")):
+                    if kinds == "lll":
+                        cx = sum(it[1].x for it in d["items"]) / 3
+                        cy = sum(it[1].y for it in d["items"]) / 3
+                    shape = "circle" if set(kinds) == {"c"} else {"re": "square", "qu": "square",
+                            "llll": "diamond_or_square", "lll": "triangle"}[kinds]
+                    if region.contains(pymupdf.Point(cx, cy)):
+                        markers.append({"shape": shape, "size_pt": round(max(r.width, r.height), 2),
+                                        "x": tx(cx), "y": ty(cy), "center_pt": [round(cx, 1), round(cy, 1)],
+                                        "fill": rnd(d.get("fill"))})
+                    continue
+                if d["type"] == "s" and set(kinds) == {"c"} and region.contains(pymupdf.Point(cx, cy)):
+                    markers.append({"shape": "open_circle", "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
+                                    "center_pt": [round(cx, 1), round(cy, 1)], "stroke": rnd(d.get("color"))})
+                    continue
+            # Stroked polylines and Bezier curves
+            if d["type"] == "s" and kinds and set(kinds) <= {"l", "c"}:
+                if set(kinds) == {"l"}:
+                    subs = _subpaths(d["items"])
+                else:
+                    pts = []
+                    for it in d["items"]:
+                        if it[0] == "l":
+                            pts += [it[1], it[2]]
+                        elif it[0] == "c":
+                            pts += _sample_bezier(it[1], it[2], it[3], it[4], 4)
+                    subs = [pts] if pts else []
+                for pts in subs:
+                    in_pts = [p for p in pts if region.x0 - 1 <= p.x <= region.x1 + 1 and region.y0 - 1 <= p.y <= region.y1 + 1]
+                    if len(in_pts) < 2:
+                        continue
+                    if all(abs(p.x - in_pts[0].x) < 0.5 for p in in_pts) or all(abs(p.y - in_pts[0].y) < 0.5 for p in in_pts):
+                        continue
+                    if max(p.x for p in in_pts) - min(p.x for p in in_pts) < 3 and max(p.y for p in in_pts) - min(p.y for p in in_pts) < 3:
+                        continue
+                    if all(in_leg(p.x, p.y) for p in in_pts):
+                        continue
+                    data_pts = [[tx(p.x), ty(p.y)] for p in in_pts]
+                    p_top = min(in_pts, key=lambda p: p.y)
+                    p_bot = max(in_pts, key=lambda p: p.y)
+                    ln = {"stroke": rnd(d.get("color")), "width": round(d.get("width") or 0, 2),
+                          "dashes": d.get("dashes"), "kind": "bezier" if "c" in kinds else "polyline",
+                          "start": data_pts[0], "end": data_pts[-1],
+                          "y_max": [tx(p_top.x), ty(p_top.y)], "y_min": [tx(p_bot.x), ty(p_bot.y)],
+                          "points": data_pts}
+                    if y2fit:
+                        data_y2 = [[tx(p.x), ty2(p.y)] for p in in_pts]
+                        ln["start_y2"], ln["end_y2"] = data_y2[0], data_y2[-1]
+                        ln["y2_max"] = [tx(p_top.x), ty2(p_top.y)]
+                        ln["y2_min"] = [tx(p_bot.x), ty2(p_bot.y)]
+                        ln["points_y2"] = data_y2
+                    lines_.append(ln)
+                continue
+            # Outlined-stroke curves (Illustrator "Outline Stroke": filled ribbons spanning >= 12% of panel width)
+            if d["type"] == "f" and d.get("fill") and len(d["items"]) >= 20 \
+                    and r.width >= 0.12 * region.width and r.height >= 2.0 and not in_leg(cx, cy):
+                fill = d["fill"]
+                sat = max(fill) - min(fill)
+                if min(fill) >= 0.85 or (sat < 0.12 and min(fill) > 0.30):
+                    continue   # skip white backgrounds, light grey gridlines and light/medium grey shaded bands
+                if sat < 0.12 and (r.height < 8.0 or r.width < 0.30 * region.width):
+                    continue   # skip dark outlined text annotations (e.g. "GW150914")
+                mid, p_top, p_bot = _outlined_curve_pts(d["items"], region)
+                if len(mid) >= 5:
+                    data_pts = [[tx(x), ty(y)] for x, y in mid]
+                    ln = {"fill": rnd(fill), "kind": "outlined_stroke",
+                          "start": data_pts[0], "end": data_pts[-1],
+                          "y_max": [tx(p_top[0]), ty(p_top[1])], "y_min": [tx(p_bot[0]), ty(p_bot[1])],
+                          "points": data_pts}
+                    if y2fit:
+                        data_y2 = [[tx(x), ty2(y)] for x, y in mid]
+                        ln["start_y2"], ln["end_y2"] = data_y2[0], data_y2[-1]
+                        ln["y2_max"] = [tx(p_top[0]), ty2(p_top[1])]
+                        ln["y2_min"] = [tx(p_bot[0]), ty2(p_bot[1])]
+                        ln["points_y2"] = data_y2
+                    lines_.append(ln)
+        # Aligned header strips directly above the panel (e.g. significance scale bars), outside any other panel
+        header_bars = []
+        if xfit:
+            other_rects = [pymupdf.Rect(o[0]["rect"]) for o in raw_fits if o[0] is not fr]
+            in_other = lambda r: any((r & o).get_area() > 0.1 * r.get_area() for o in other_rects)
+            strip_rects = [d for d in drawings if d["type"] in ("f", "fs") and d.get("fill") and min(d["fill"]) < 0.97
+                           and 4.0 <= d["rect"].height <= 20.0 and d["rect"].width >= 1.5
+                           and d["rect"].x0 >= region.x0 - 1.5 and d["rect"].x1 <= region.x1 + 1.5
+                           and max(0.0, region.y0 - 30.0) <= d["rect"].y0 and d["rect"].y1 <= region.y0 + 1.5
+                           and max(d["fill"]) > 0.30 and not in_other(d["rect"])]
+            rows = {}
+            for d in strip_rects:
+                r = d["rect"]
+                key = (round(r.y0, 1), round(r.y1, 1))
+                rows.setdefault(key, []).append(d)
+            for (sy0, sy1), ds in sorted(rows.items()):
+                ds.sort(key=lambda d: d["rect"].x0)
+                segs = [{"x0": tx(d["rect"].x0), "x1": tx(d["rect"].x1), "fill": rnd(d["fill"])} for d in ds]
+                labs = _header_strip_ocr(exe, arr, sc, region.x0, sy0, region.x1, sy1, xfit)
+                header_bars.append({"y_pt": [sy0, sy1], "segments": segs, "labels": labs})
+        under = [i for i in images if (i & region).get_area() > 0.25 * region.get_area()]
+        p = {"bbox_pt": [round(v, 1) for v in region], "x_axis": xfit, "y_axis": yfit,
+             "x_categorical": xfit is None, "title": None, "x_label": None, "y_label": None,
+             "markers": markers, "bars": [], "lines": lines_}
+        if y2fit:
+            p["y2_axis"] = y2fit
+        if header_bars:
+            p["header_bars"] = header_bars
+        if under and not (markers or lines_):
+            p["image_only"] = "the data is an embedded image; measure positions in figure points and convert with the fits"
+        out.append(p)
+    return out
+
 def analyse(path):
     page = pymupdf.open(path)[0]
     _vertical(page)
@@ -599,11 +1150,19 @@ def analyse(path):
                           "stroke": d.get("color"), "dashes": d.get("dashes")})
     marker_like = lambda d: 2 < d["rect"].width < 40 and abs(d["rect"].width - d["rect"].height) < 1.5
     pans = panels(page, words, H, V)
+    axis_cal = None
+    if not xfit and not yfit and not pans and len(nums) < 4:
+        pans = _outlined_panels(page)
+        if pans:
+            axis_cal = "ocr_vector"
     segments, boxes = segments_and_boxes(page, words, marker_like, [pymupdf.Rect(p["bbox_pt"]) for p in pans])
-    return {"file": path, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
-            "markers": markers, "paths": paths, "segments": segments, "filled_boxes": boxes,
-            "panels": pans,
-            "text_blocks": _text_blocks(page)}
+    res = {"file": path, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
+           "markers": markers, "paths": paths, "segments": segments, "filled_boxes": boxes,
+           "panels": pans,
+           "text_blocks": _text_blocks(page)}
+    if axis_cal:
+        res["axis_calibration"] = axis_cal
+    return res
 
 
 def drawn_region(page, number):
