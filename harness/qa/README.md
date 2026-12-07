@@ -71,13 +71,27 @@ answer scores 50/50, and all-"NOT FOUND" scores 0/50.
 
 An arrow marks a condition rerun after a fix; the rerun answers and results are in `<paper>/qa/rerun/` or `<paper>/qa/hard_rerun/`.
 
-### Eight-paper hard set vs. Firecrawl `/v2/parse` (320 questions, Claude Opus 5.5)
+### Eight-paper hard set: ablations and baselines (320 questions, Claude Opus 5.5)
 
-Archived in `<paper>/qa/hard_firecrawl/`:
+Archived in `<paper>/qa/hard/`, `<paper>/qa/hard_rerun/`, `<paper>/qa/hard_ablation/`, and `<paper>/qa/hard_firecrawl/`:
 
 | Condition | Chart (85) | Diagram (35) | Equation (51) | Table (46) | Multi-hop (55) | Caption (24) | Unanswerable (24) | Total (320) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| full | 85 | 35 | 51 | 46 | 55 | 24 | 24 | **320 (100.0%)** |
-| slim | 85 | 35 | 51 | 45 | 55 | 24 | 24 | **319 (99.7%)** |
+| full (post-fix; initial 311/320) | 85 | 35 | 51 | 46 | 55 | 24 | 24 | **320 (100.0%)** |
+| slim (post-fix; initial 310/320) | 85 | 35 | 51 | 45 | 55 | 24 | 24 | **319 (99.7%)** |
+| multimodal (`pdftotext` + 150 dpi page PNGs) | 82 | 34 | 51 | 45 | 55 | 24 | 24 | **315 (98.4%)** |
+| deterministic-only (no `agent/` notes) | 71 | 19 | 51 | 45 | 51 | 24 | 24 | **285 (89.1%)** |
 | Firecrawl `/v2/parse` | 44 | 20 | 49 | 43 | 46 | 23 | 24 | **249 (77.8%)** |
 | baseline (`pdftotext`) | 25 | 10 | 51 | 43 | 45 | 23 | 24 | **221 (69.1%)** |
+
+### Four-paper frozen one-shot held-out set (120 questions, zero fixes or reruns)
+
+Four previously untested papers (ResNet `1512.03385`, DPO `2305.18290`, Behavioral Sink `2611.32084`, SCATTER `2611.34798`), 30 hard questions each, run via `harness/qa/run_track_b.py` in isolated Claude Opus 5.5 sandboxes (`<paper>/qa/frozen_heldout/`):
+
+| Condition | Chart (32) | Diagram (16) | Equation (16) | Table (20) | Multi-hop (16) | Caption (8) | Unanswerable (12) | Total (120) | Wall s/paper | Turns/paper | List cost/paper |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | 32 | 16 | 16 | 20 | 16 | 8 | 12 | **120 (100.0%)** | 32.0 s | 9.5 | $0.66 |
+| slim | 32 | 16 | 16 | 20 | 16 | 8 | 12 | **120 (100.0%)** | 39.5 s | 21.0 | $0.73 |
+| multimodal (`pdftotext` + PNGs) | 32 | 16 | 16 | 20 | 16 | 8 | 12 | **120 (100.0%)** | 39.0 s | 13.0 | $0.68 |
+| deterministic-only (no `agent/`) | 26 | 6 | 16 | 20 | 15 | 8 | 12 | **103 (85.8%)** | 77.8 s | 22.5 | $0.98 |
+| baseline (`pdftotext`) | 7 | 5 | 15 | 20 | 15 | 8 | 12 | **82 (68.3%)** | 40.4 s | 6.0 | $0.49 |
