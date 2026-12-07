@@ -18,7 +18,7 @@ exe = shutil.which("claude") or str(pathlib.Path.home() / ".local/bin/claude")
 cmd = [exe, "-p", "--allowed-tools", "Read"]
 if model:
     cmd += ["--model", model]
-r = subprocess.run(cmd, input=prompt, capture_output=True, text=True)
+r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=300)
 if r.returncode != 0 or not r.stdout.strip():
     sys.stderr.write(r.stderr[-2000:] or r.stdout[-2000:])
     sys.exit(r.returncode or 1)

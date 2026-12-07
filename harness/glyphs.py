@@ -32,7 +32,10 @@ UNKNOWN = "\u2370"
 
 # ---------- ToUnicode CMaps ----------
 def _hex(h):
-    return bytes.fromhex(re.sub(r"\s", "", h))
+    s = re.sub(r"\s", "", h)
+    if len(s) % 2:
+        s = "0" + s
+    return bytes.fromhex(s)
 
 
 def parse_cmap(data):
@@ -257,9 +260,13 @@ def _misleading_cff(doc, xref, base):
     if not contradicted:
         return None
     gid = {g: i for i, g in enumerate(order)}
+    codes_of_gid = {}
+    for c, g in sorted(names.items()):
+        if g in gid:
+            codes_of_gid.setdefault(gid[g], []).append(c)
     return {"xref": xref, "base": base, "name": re.sub(r"^[A-Z]{6}\+", "", base), "cid": None, "nbytes": 1,
             "tu_xref": tu_xref, "tu": tu, "font": font, "order": order,
-            "code_of_gid": {gid[g]: c for c, g in names.items() if g in gid},
+            "codes_of_gid": codes_of_gid,
             "suspect": {c for c, s in own.items() if s < 0.2}, "contradicted": contradicted}
 
 def _candidates(doc):
@@ -298,20 +305,26 @@ def _candidates(doc):
                 continue
             order = tt.getGlyphOrder()
             if typ == "Type0":
-                code_of_gid = {i: i for i in range(len(order))}
+                codes_of_gid = {i: [i] for i in range(len(order))}
                 nbytes = 2
             else:
                 sub = next((t for t in tt["cmap"].tables if (t.platformID, t.platEncID) in ((3, 0), (1, 0))), None)
                 if sub is None:
                     continue
                 gid = {g: i for i, g in enumerate(order)}
-                code_of_gid = {gid[g]: (c & 0xFF if c >= 0xF000 else c) for c, g in sub.cmap.items() if g in gid}
+                codes_of_gid = {}
+                for c, g in sorted(sub.cmap.items()):
+                    if g in gid:
+                        code = c & 0xFF if c >= 0xF000 else c
+                        lst = codes_of_gid.setdefault(gid[g], [])
+                        if code not in lst:
+                            lst.append(code)
                 nbytes = 1
             tu_xref = _ref(doc, xref, "ToUnicode")
             tu = parse_cmap(doc.xref_stream(tu_xref))[0] if tu_xref else {}
             out[xref] = {"xref": xref, "base": base, "name": re.sub(r"^[A-Z]{6}\+", "", base), "cid": cid,
                          "nbytes": nbytes, "tu_xref": tu_xref, "tu": tu, "font": tt, "order": order,
-                         "code_of_gid": code_of_gid}
+                         "codes_of_gid": codes_of_gid}
     # a font with a single contradicted code is misleading only beside one that is clearly so (same producer)
     if any(f["contradicted"] >= 2 for f in cff.values()):
         out.update({x: f for x, f in cff.items()})
@@ -347,11 +360,17 @@ def fonts_with_gaps(doc, path, limit=3):
                 continue
             x = int(m.group(1))
             for ucs, gid, origin, bbox in sp["chars"]:
-                code = cands[x]["code_of_gid"].get(gid)
-                if code is None:
+                codes = cands[x]["codes_of_gid"].get(gid)
+                if not codes:
                     continue
-                drawn[x].setdefault(code, chr(ucs) if 0 <= ucs < 0x110000 else "")
-                where[x].setdefault(code, []).append((page.number + 1, round(origin[0], 1), round(origin[1], 1)))
+                ch = chr(ucs) if 0 <= ucs < 0x110000 else ""
+                if len(codes) > 1:
+                    matched = [c for c in codes if cands[x]["tu"].get(c) == ch]
+                    if matched:
+                        codes = matched
+                for code in codes:
+                    drawn[x].setdefault(code, ch)
+                    where[x].setdefault(code, []).append((page.number + 1, round(origin[0], 1), round(origin[1], 1)))
                 got = ctx[x].setdefault(code, [])
                 pos = at.get((round(origin[0], 1), round(origin[1], 1)))
                 if len(got) < limit and pos is not None:
@@ -373,7 +392,7 @@ def fonts_with_gaps(doc, path, limit=3):
             else:
                 unmapped.append(code)
         if unmapped:
-            gname = {c: f["order"][g] for g, c in f["code_of_gid"].items()}
+            gname = {c: f["order"][g] for g, cs in f["codes_of_gid"].items() for c in cs}
             out.append({"xref": x, "name": f["name"], "base": f["base"], "nbytes": f["nbytes"], "tu_xref": f["tu_xref"],
                         "tounicode": mapped, "font": f["font"], "glyph_of": {c: gname[c] for c in drawn[x]},
                         "unmapped": unmapped, "mapped": mapped, "raw_tu": tu, "suspect": f.get("suspect", set()),

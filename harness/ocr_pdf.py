@@ -2,9 +2,9 @@
 """Stage 1c (PDF route): detect scanned/image-only PDFs and inject a searchable OCR text layer.
 
 When a PDF has almost no embedded text (< 25 words/page on average) and at least half of its pages
-contain large raster scans (>= 35% of page area), this stage preserves the original PDF at
-raw/paper_scan.pdf, runs Tesseract OCR via PyMuPDF (`Pixmap.pdfocr_tobytes`) to produce a searchable
-PDF at raw/paper.pdf with matching page geometry and metadata, and writes work/ocr_prepass.json.
+contain large raster scans (>= 35% of page area), this stage leaves raw/paper.pdf untouched, runs
+Tesseract OCR via PyMuPDF (`Pixmap.pdfocr_tobytes`) to produce a searchable PDF at work/ocr.pdf with
+matching page geometry and metadata, and writes work/ocr_prepass.json.
 
 On born-digital PDFs with an embedded text layer, this stage is a fast no-op.
 usage: ocr_pdf.py <paper_dir> [--force] [--dpi 300] [--lang eng]
@@ -68,11 +68,9 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
             "but `tesseract` is not installed on PATH. Install tesseract (e.g. `brew install tesseract`) and re-run."
         )
 
-    scan_backup = P / "raw/paper_scan.pdf"
-    if not scan_backup.exists():
-        shutil.copy2(pdf, scan_backup)
-
-    src = pymupdf.open(str(scan_backup))
+    ocr_pdf = P / "work/ocr.pdf"
+    ocr_pdf.parent.mkdir(parents=True, exist_ok=True)
+    src = pymupdf.open(str(pdf))
     out = pymupdf.open()
     meta = dict(src.metadata or {})
     pages_ocred = 0
@@ -89,13 +87,13 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
         ocr_doc.close()
         pages_ocred += 1
     out.set_metadata(meta)
-    tmp_pdf = P / "raw/.paper_ocr_tmp.pdf"
+    tmp_pdf = P / "work/.ocr_tmp.pdf"
     out.save(str(tmp_pdf), deflate=True)
     out.close()
     src.close()
-    tmp_pdf.replace(pdf)
+    tmp_pdf.replace(ocr_pdf)
 
-    after = inspect_pdf(pdf)
+    after = inspect_pdf(ocr_pdf)
     info = {
         "ran": True,
         "engine": "pymupdf+tesseract",
@@ -105,7 +103,8 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
         "pages_ocred": pages_ocred,
         "words_before": diag["words"],
         "words_after": after["words"],
-        "original_scan": "raw/paper_scan.pdf",
+        "ocr_pdf": "work/ocr.pdf",
+        "original_scan": "raw/paper.pdf",
     }
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps(info, indent=1) + "\n")

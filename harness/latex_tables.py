@@ -59,8 +59,15 @@ NESTED = re.compile(r"\\begin\{tabular\}(?:\[[^\]]*\])?\{[^{}]*(?:\{[^{}]*\}[^{}
 def parse_tabular(body):
     body = re.sub(r"\\(small|centering|scriptsize|footnotesize)\b", "", body)
     body = re.sub(r"\\tabularnewline\b", r"\\\\", body)
-    # a tabular inside a cell (\tabincell-style stacked text) becomes one cell with its lines joined
-    body = NESTED.sub(lambda m: " ".join(x.strip() for x in split_top(m.group(1), "\\\\") if x.strip()), body)
+    # a tabular inside a cell (\tabincell-style stacked text) becomes one cell with its lines & columns joined
+    body = NESTED.sub(
+        lambda m: " ".join(
+            " ".join(c.strip() for c in split_top(row, "&") if c.strip())
+            for row in split_top(m.group(1), "\\\\")
+            if row.strip()
+        ),
+        body,
+    )
     raw_rows = split_top(body, "\\\\")
     # what follows a row break \\ may be its star and spacing argument (\\[0.5ex], \\*[-2mm]): not cell text
     raw_rows = raw_rows[:1] + [re.sub(r"^\*?\s*\[\s*-?[\d.]+\s*(?:ex|em|pt|mm|cm|in|bp|pc|sp|mu|\\[A-Za-z]+)\s*\]|^\*", "", r)
@@ -84,10 +91,15 @@ def parse_tabular(body):
     pending = {}
     for r in rows:
         for j, c in enumerate(r):
-            if j in pending and pending[j][1] > 0 and (c["text"] or "") == "":
-                c["text"] = pending[j][0]; c["filled"] = True
-                pending[j][1] -= 1
-            elif c["rows"] > 1:
+            has_text = (c["text"] or "") != ""
+            if j in pending and pending[j][1] > 0:
+                if not has_text:
+                    c["text"] = pending[j][0]; c["filled"] = True
+                    pending[j][1] -= 1
+                else:
+                    # A non-empty cell overrides any stale pending \multirow carry-down
+                    pending.pop(j, None)
+            if c["rows"] > 1:
                 pending[j] = [c["text"], c["rows"] - 1]
     # rows made only of filled-down \multirow copies and blanks repeat the row above, and all-blank rows are
     # spacing struts (&&&\\[-2ex]): drop them

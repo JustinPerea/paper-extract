@@ -63,15 +63,25 @@ def agent_file(rel):
     return None
 
 
+def _safe_fig_src(s):
+    """Resolve a manifest figure source path and confine it to raw/src or work/pages."""
+    cand = (P / "raw/src" / s).resolve()
+    allowed = ((P / "raw/src").resolve(), (P / "work/pages").resolve())
+    return cand if any(cand.is_relative_to(r) for r in allowed) else None
+
+
 def render_images(f):
     """Rasterize/copy each source image; figures drawn in TeX get the rendered PDF page instead."""
     fid, images = f["id"], []
     for k, s in enumerate(f.get("sources") or []):
-        src, name = P / "raw/src" / s, fid if k == 0 else f"{fid}_{k + 1}"
+        src = _safe_fig_src(s)
+        if src is None or not src.is_file():
+            continue
+        name = fid if k == 0 else f"{fid}_{k + 1}"
         if src.suffix.lower() == ".pdf":
             subprocess.run(["pdftoppm", "-png", "-r", "150", "-singlefile", str(src), str(O / f"figures/{name}")], check=True)
             images.append(f"figures/{name}.png")
-        elif src.suffix.lower() in (".png", ".jpg", ".jpeg") and src.exists():
+        elif src.suffix.lower() in (".png", ".jpg", ".jpeg"):
             shutil.copy2(src, O / f"figures/{name}{src.suffix.lower()}")
             images.append(f"figures/{name}{src.suffix.lower()}")
     crop = W / "figsrc" / f"{fid}.pdf"           # a figure drawn in the LaTeX, cropped from the PDF by chart_points

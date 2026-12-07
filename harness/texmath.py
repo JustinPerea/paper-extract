@@ -163,8 +163,24 @@ def tex_to_text(s):
                 b, i = _read_arg(s, i)
                 out.append(tex_to_text(b).strip() + ("_" if name == "underset" else "^") + _wrap_script(tex_to_text(a).strip()))
             elif name == "sqrt":
+                while i < len(s) and s[i] in " \t":
+                    i += 1
+                root = None
+                if i < len(s) and s[i] == "[":
+                    end_opt = s.find("]", i)
+                    if end_opt != -1:
+                        root = tex_to_text(s[i + 1:end_opt]).strip()
+                        i = end_opt + 1
                 a, i = _read_arg(s, i)
-                out.append(f"√({tex_to_text(a).strip()})")
+                body = tex_to_text(a).strip()
+                if root == "3":
+                    out.append(f"∛({body})")
+                elif root == "4":
+                    out.append(f"∜({body})")
+                elif root:
+                    out.append(f"^{_wrap_script(root)}√({body})")
+                else:
+                    out.append(f"√({body})")
             elif name in ("mathcal", "mathscr"):
                 a, i = _read_arg(s, i)
                 out.append("".join(SCRIPT.get(ch, ch) for ch in tex_to_text(a)))
@@ -286,7 +302,6 @@ def tex_to_text(s):
 def cell_to_text(s, bold_markdown=True):
     """Convert a LaTeX text-mode snippet (table cell, caption) to plain text with inline math converted."""
     s = re.sub(r"\\penalty-?\d+\s*|\\footnotemark(?:\[[^\]]*\])?", "", s)
-    s = s.replace("---", "—").replace("--", "–").replace("``", '"').replace("''", '"')
     res, i = [], 0
     while i < len(s):
         if s[i] == "$":
@@ -295,9 +310,11 @@ def cell_to_text(s, bold_markdown=True):
             while i - 1 - bs >= 0 and s[i - 1 - bs] == "\\":
                 bs += 1
             if bs % 2 == 0:
-                j = i + 1
+                is_disp = s.startswith("$$", i)
+                delim = "$$" if is_disp else "$"
+                j = i + len(delim)
                 while j < len(s):
-                    if s[j] == "$":
+                    if s.startswith(delim, j):
                         jbs = 0
                         while j - 1 - jbs >= 0 and s[j - 1 - jbs] == "\\":
                             jbs += 1
@@ -305,9 +322,15 @@ def cell_to_text(s, bold_markdown=True):
                             break
                     j += 1
                 if j < len(s):
-                    res.append(tex_to_text(s[i + 1:j]))
-                    i = j + 1
+                    res.append(tex_to_text(s[i + len(delim):j]))
+                    i = j + len(delim)
                     continue
+        if s.startswith("---", i):
+            res.append("—"); i += 3; continue
+        if s.startswith("--", i):
+            res.append("–"); i += 2; continue
+        if s.startswith("``", i) or s.startswith("''", i):
+            res.append('"'); i += 2; continue
         if s.startswith("\\boldmath", i):  # bold for the rest of the cell
             inner = cell_to_text(s[i + 9:], bold_markdown)
             res.append(f"**{inner}**" if bold_markdown and inner.strip() else inner)
@@ -350,13 +373,14 @@ def cell_to_text(s, bold_markdown=True):
             res.append(TEXT_LETTERS[let.group(1)])
             i += len(let.group(0))
             continue
-        cmd = re.match(r"\\([A-Za-z]+)\b\s*", s[i:])
-        if cmd and cmd.group(1) in DROP_ARGS:
+        cmd = re.match(r"\\([A-Za-z]+)(?:\*|\b)\s*", s[i:])
+        cname = cmd.group(1) if cmd else None
+        if cmd and cname in DROP_ARGS:
             i += len(cmd.group(0))
-            for _ in range(DROP_ARGS[cmd.group(1)]):
+            for _ in range(DROP_ARGS[cname]):
                 _, i = _read_arg(s, i)
             continue
-        if cmd and cmd.group(1) in DROP_NOARG:
+        if cmd and cname in DROP_NOARG:
             i += len(cmd.group(0))
             continue
         if s[i] == "\\":
@@ -371,6 +395,16 @@ def cell_to_text(s, bold_markdown=True):
             elif name in ("raggedright", "centering", "arraybackslash", "small", "footnotesize",
                           "scriptsize", "normalsize", "hfill", "noindent", "par", "relax"):
                 pass
+            elif name == "textcolor":
+                while i < len(s) and s[i] in " \t":
+                    i += 1
+                if i < len(s) and s[i] == "[":
+                    end_opt = s.find("]", i)
+                    if end_opt != -1:
+                        i = end_opt + 1
+                _, i = _read_arg(s, i)
+                a, i = _read_arg(s, i)
+                res.append(cell_to_text(a, bold_markdown))
             elif name in ("emph", "textit", "textsc", "textrm", "mbox", "shortstack", "makecell"):
                 if name in ("shortstack", "makecell"):
                     while i < len(s) and s[i] in " \t":
@@ -413,13 +447,17 @@ if __name__ == "__main__":
 def find_main(src):
     """Name of the top-level .tex file in an arXiv source directory."""
     import json, pathlib
-    src = pathlib.Path(src)
+    src = pathlib.Path(src).resolve()
     readme = src / "00README.json"
     if readme.exists():
         for s in json.loads(readme.read_text()).get("sources", []):
-            if s.get("usage", "toplevel") == "toplevel" and s["filename"].endswith(".tex"):
-                return s["filename"]
+            fn = s.get("filename") or ""
+            if s.get("usage", "toplevel") == "toplevel" and fn.endswith(".tex"):
+                cand = (src / fn).resolve()
+                if cand.is_relative_to(src) and cand.is_file():
+                    return cand.relative_to(src).as_posix()
     tops = [f for f in sorted(src.glob("*.tex"))
-            if re.search(r"^[^%\n]*\\documentclass", f.read_text(errors="ignore"), re.M)
+            if f.resolve().is_relative_to(src)
+            and re.search(r"^[^%\n]*\\documentclass", f.read_text(errors="ignore"), re.M)
             and "\\begin{document}" in f.read_text(errors="ignore")]
     return (tops[0] if tops else sorted(src.glob("*.tex"))[0]).name

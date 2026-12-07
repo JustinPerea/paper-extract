@@ -16,7 +16,7 @@ ROOT="$(cd "$ROOT" && pwd)"     # a relative root means relative to the caller, 
 PY="$HERE/../.venv/bin/python"
 # Resolve local relative PDF paths against the caller's cwd before cd'ing into harness/
 if [ -f "$SPEC" ]; then
-  SPEC="$(cd "$(dirname "$SPEC")" && pwd)/$(basename "$SPEC")"
+  SPEC="$(cd "$(dirname -- "$SPEC")" && pwd)/$(basename -- "$SPEC")"
 fi
 SLUG="$("$PY" "$HERE/fetch.py" --resolve-slug "$SPEC")"
 P="$ROOT/$SLUG"

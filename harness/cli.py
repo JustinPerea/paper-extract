@@ -155,6 +155,8 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False)
     env = dict(os.environ)
     if route == "pdf":
         env["PAPER_ROUTE"] = "pdf"
+    elif route == "tex":
+        env["PAPER_ROUTE"] = "tex"
 
     # Stage 1: fetch (skip if caller passed an already-populated paper_dir)
     if not (spec_path.is_dir() and (spec_path / "raw/paper.pdf").exists()):
@@ -447,10 +449,11 @@ def _build_builtin_worker(name, P, prompt_file, model=None):
 def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False):
     tpl = agent_cmd or os.environ.get("PAPER_EXTRACT_AGENT")
     if tpl:
+        tokens = shlex.split(tpl)
         if "{prompt_file}" in tpl or "{paper_dir}" in tpl:
-            cmd = shlex.split(tpl.format(prompt_file=str(prompt_file), paper_dir=str(P)))
+            cmd = [t.replace("{prompt_file}", str(prompt_file)).replace("{paper_dir}", str(P)) for t in tokens]
         else:
-            cmd = shlex.split(tpl) + [prompt_file.read_text()]
+            cmd = tokens + [prompt_file.read_text()]
         if not quiet:
             print(f"== agent worker: {' '.join(cmd[:6])} ...")
         cp = subprocess.run(cmd, cwd=str(P), stdout=sys.stderr if quiet else None)
@@ -661,9 +664,17 @@ def cmd_read(args):
         print((O / "paper.slim.md").read_text())
         return 0
 
+    def _confined(base, name):
+        if "/" in name or "\\" in name or ".." in name:
+            raise SystemExit(f"read: invalid identifier {name!r}")
+        p = (base / name).resolve()
+        if not p.is_relative_to(base.resolve()):
+            raise SystemExit(f"read: identifier escapes {base}: {name!r}")
+        return p
+
     if args.part:
         key = args.part.removesuffix(".md")
-        pf = O / "parts" / f"{key}.md"
+        pf = _confined(O / "parts", f"{key}.md")
         if not pf.exists():
             avail = sorted(p.stem for p in (O / "parts").glob("*.md"))
             raise SystemExit(f"part {args.part!r} not found. Available: {avail}")
@@ -672,10 +683,10 @@ def cmd_read(args):
 
     if args.figure:
         key = args.figure if args.figure.startswith("fig") else f"fig{args.figure}"
-        pf = O / "parts" / f"{key}.md"
+        pf = _confined(O / "parts", f"{key}.md")
         if pf.exists():
             print(pf.read_text())
-        jf = O / "figures" / f"{key}.json"
+        jf = _confined(O / "figures", f"{key}.json")
         if jf.exists():
             print(f"\n--- sidecar: {jf} ---\n" + jf.read_text())
         if not pf.exists() and not jf.exists():
@@ -684,13 +695,15 @@ def cmd_read(args):
 
     if args.table:
         raw_t = args.table
+        if "/" in raw_t or "\\" in raw_t or ".." in raw_t:
+            raise SystemExit(f"read: invalid table identifier {raw_t!r}")
         cands = [raw_t]
         if raw_t.isdigit():
             cands.append(f"table{int(raw_t):02d}")
         elif not raw_t.startswith("table"):
             cands += [f"table{raw_t}", f"table_{raw_t}"]
-        hit = next((O / "parts" / f"{c}.md" for c in cands if (O / "parts" / f"{c}.md").exists()), None)
-        csv_hit = next((O / "tables" / f"{c}.csv" for c in cands if (O / "tables" / f"{c}.csv").exists()), None)
+        hit = next((p for c in cands if (p := _confined(O / "parts", f"{c}.md")).exists()), None)
+        csv_hit = next((p for c in cands if (p := _confined(O / "tables", f"{c}.csv")).exists()), None)
         if hit:
             print(hit.read_text())
         if csv_hit:
@@ -719,7 +732,10 @@ def cmd_read(args):
         return 0
 
     if args.search:
-        rx = re.compile(args.search, re.I)
+        try:
+            rx = re.compile(args.search, re.I)
+        except re.error as ex:
+            raise SystemExit(f"read: invalid --search regex {args.search!r}: {ex}")
         lines = (O / "paper.md").read_text().splitlines()
         secs = idx.get("sections", [])
         hits = []

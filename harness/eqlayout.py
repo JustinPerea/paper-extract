@@ -58,8 +58,11 @@ def attach_accents(atoms):
         if a["t"] in ACCENTS:
             cx = _cx(a)
             ov = lambda b: min(a["x1"], b["x1"]) - max(a["x0"], b["x0"])
-            under = [b for b in atoms if b is not a and b["t"] not in ACCENTS and (ov(b) > 0 or b["x0"] - 1 <= cx <= b["x1"] + 1)
-                     and _cy(b) > _cy(a) - 1]
+            # Bound vertical gap so an accent or binary arrow ("→") never attaches to an unrelated glyph on another row
+            max_dy = 1.15 if a["t"] == "→" else 1.5
+            under = [b for b in atoms if b is not a and b["t"] not in ACCENTS
+                     and (ov(b) > 0 if a["t"] == "→" else (ov(b) > 0 or b["x0"] - 1 <= cx <= b["x1"] + 1))
+                     and (0 < _cy(b) - _cy(a) <= max_dy * b["size"] if a["t"] == "→" else -1 < _cy(b) - _cy(a) <= max_dy * b["size"])]
             if under:
                 b = min(under, key=lambda b: (-b["size"], -ov(b), _cy(b) - _cy(a)))
                 b.setdefault("accents", []).append(a["t"])
@@ -182,8 +185,11 @@ def _line(atoms, bs):
 
 
 def _is_script(a, line, bs):
-    if a.get("comp") or a["t"] in BIG_OPS or a["base"] is None or a["t"] in DELIMS and a["size"] >= 0.88 * bs:
+    if a["t"] in BIG_OPS or a["base"] is None or a["t"] in DELIMS and a["size"] >= 0.88 * bs:
         return False
+    if a.get("comp"):
+        # Composite atoms (e.g. a small stacked fraction in e^{1/2}) are scripts only when clearly smaller and raised/lowered
+        return a["size"] < 0.88 * bs and abs(_cy(a) - (line - 0.35 * bs)) > 0.28 * bs
     shift = abs(a["base"] - line)
     return (a["size"] < 0.88 * bs and shift > 0.1 * bs) or shift > 0.25 * a["size"]
 

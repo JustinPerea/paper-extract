@@ -17,6 +17,8 @@ def footnote_marks(doc):
             for l in b.get("lines", []):
                 for s in l["spans"]:
                     sizes[round(s["size"], 1)] += len(s["text"])
+    if not sizes:
+        return {}
     body = sizes.most_common(1)[0][0]
     small_start = lambda sp, s: (0.5 * body <= s["size"] <= 0.75 * body and len(sp) > 1
                                  and re.fullmatch(r"\d{1,3}", s["text"].strip()))

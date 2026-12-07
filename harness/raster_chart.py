@@ -683,10 +683,11 @@ def markers(mask, loose=False):
         if not m.any():
             return [], k
         comps = components(m)
-        if all(compact(c, loose) for c in comps):
-            sizes = sorted(len(c) for c in comps)
+        good = [c for c in comps if compact(c, loose)]
+        if good and (len(good) == len(comps) or (len(good) >= 3 and len(good) >= 0.7 * len(comps))):
+            sizes = sorted(len(c) for c in good)
             med = sizes[len(sizes) // 2]
-            keep = [c for c in comps if 0.4 * med <= len(c) <= 2.5 * med]
+            keep = [c for c in good if 0.4 * med <= len(c) <= 2.5 * med]
             return [(float(c[:, 1].mean()), float(c[:, 0].mean()), k) for c in keep], k
     return [], 0
 
@@ -906,12 +907,15 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
     for c in components(mask):
         ys_, xs_ = c[:, 0], c[:, 1]
         bw, bh = np.ptp(xs_) + 1, np.ptp(ys_) + 1
-        if bw >= 4 and bh >= 3 and len(c) >= 0.85 * bw * bh and abs(ys_.max() + 1 - base) <= 3:
+        on_pos = abs(ys_.max() + 1 - base) <= 3
+        on_neg = y0px is not None and 0 <= y0px <= b - t + 2 and abs(ys_.min() - base) <= 3 and not on_pos
+        if bw >= 4 and bh >= 3 and len(c) >= 0.85 * bw * bh and (on_pos or on_neg):
             gx0, gx1 = xs_.min() + l, xs_.max() + 1 + l
             bc, bw_ = (gx0 + gx1) / 2, gx1 - gx0
             near = [w for w in panel.get("below", []) if abs(w["cx"] - bc) < 1.5 * bw_ and re.search(r"\w", w["t"])]
             cat = min(near, key=lambda w: abs(w["cx"] - bc))["t"] if near else None
-            bars.append({"x": xval((gx0 + gx1) / 2), "category": cat, "top": rnd(fy(ys_.min() + t), uy),
+            tip_y = (ys_.max() + 1 + t) if on_neg else (ys_.min() + t)
+            bars.append({"x": xval((gx0 + gx1) / 2), "category": cat, "top": rnd(fy(tip_y), uy),
                          "px": [int(gx0), int(ys_.min() + t), int(gx1), int(ys_.max() + 1 + t)]})
             mask[ys_, xs_] = False
     bars.sort(key=lambda q: q["px"][0])
@@ -1085,7 +1089,7 @@ def split_at_crossings(tracks, step, near, gap, w):
                     s_tr = (y - prev[1]) / (c - prev[0])
                     s_ot = (yo - yn) / (end * step)
                     d = abs(y - yo)
-                    if d <= near + abs(s_tr - s_ot) * step and abs((y - yo) - end * step * (s_tr - s_ot)) < d:
+                    if d <= near + abs(s_tr - s_ot) * step and abs((y - yo) + end * step * (s_tr - s_ot)) < d:
                         hit.append(c)
             for c in hit:
                 meet.add(c)

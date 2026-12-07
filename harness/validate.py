@@ -17,7 +17,7 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import bisect, functools, json, operator, pathlib, re, sys, unicodedata
+import ast, bisect, functools, json, math, operator, pathlib, re, sys, unicodedata
 import pymupdf
 import meaning
 from pdftext import MATHFONT, footnote_marks, text_dict
@@ -134,7 +134,7 @@ for _tf in transcriptions:
 _h = evidence.find("\n## ")
 # affiliation marks in the header (Xu¹, ¹Shanghai) are dropped like the PDF's raised marks
 evidence = re.sub(r"(?<=\w)[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[¹²³⁴⁵⁶⁷⁸⁹⁰]+(?=\w)", "", evidence[:_h]) + evidence[_h:]
-evidence = re.sub(r"\*Explanation added during extraction \(not paper text\):\*\n(?:[ \t]*-.*\n|[ \t]+\S.*\n)*", "", evidence)
+evidence = re.sub(r"\*Explanation added during extraction \(not paper text\):\*\n+(?:[ \t]*-.*\n|[ \t]+\S.*\n)*", lambda m: "\n" * m.group(0).count("\n"), evidence)
 # "> **Extraction note:** ..." blockquotes (agent table notes, assembler notes) are extraction text too: a note that
 # quotes a footnote must not stand in for the footnote
 evidence = re.sub(r"(?m)^> \*\*Extraction note:\*\*.*\n(?:>.*\n)*", lambda m: "\n" * m.group(0).count("\n"), evidence)
@@ -217,16 +217,39 @@ def join_spans(spans):
     return out
 
 
-page_blocks = [[[join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ())])
-                 for li, l in enumerate(b["lines"]) if (pno, bi, li) not in RUNNING]
-                for bi, b in enumerate(text_dict(page)["blocks"]) if b["type"] == 0]
-               for pno, page in enumerate(_doc)]
+def _in_margin(page, bbox, frac=0.14):
+    w, h = page.rect.width, page.rect.height
+    return bbox[3] < frac * h or bbox[1] > (1 - frac) * h or bbox[2] < frac * w or bbox[0] > (1 - frac) * w
+
+
+page_blocks = []
+margin_text = {}   # 1-based page -> text printed in page margins (for independent furniture verification)
+for pno, page in enumerate(_doc):
+    blks, mlines = [], []
+    for bi, b in enumerate(text_dict(page)["blocks"]):
+        if b["type"] != 0:
+            continue
+        lines_out = []
+        for li, l in enumerate(b["lines"]):
+            if (pno, bi, li) in RUNNING:
+                continue
+            txt = join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ())])
+            if _in_margin(page, l["bbox"], frac=0.14):
+                mlines.append(txt)
+                # Strip standalone 1-3 digit page/line numbers ONLY in page margins (never in body/table text)
+                if re.fullmatch(r"\s*\d{1,3}\s*", txt):
+                    continue
+            lines_out.append(txt)
+        blks.append(lines_out)
+    page_blocks.append(blks)
+    margin_text[pno + 1] = " ".join(mlines)
 split_joins = join_split_words(page_blocks)
+_page_raw = {pno: "".join("\n".join(lines) + "\n" for lines in blocks) for pno, blocks in enumerate(page_blocks, 1)}
 
 
 def _url_join(m):
     """A URL broken across lines, unless the next line is something else (the next footnote's URL)."""
-    if re.match(r"https?:", m.group(2)):
+    if re.match(r"https?:", m.group(2)) or m.group(1).endswith("."):
         return m.group(0)
     # the word the join creates must be one of the output's words (the rest of the URL may break again later)
     a = re.search(r"[a-z0-9]+$", plain(m.group(1)).lower())
@@ -235,7 +258,7 @@ def _url_join(m):
 
 
 # PDF route: running headers/footers the layout model found, and table header rows printed again on a continuation
-# page (given once in paper.md), are excluded; each is listed in the report
+# page (given once in paper.md), are excluded only after independently verifying margin/repeat placement in the PDF
 FURNITURE = {"repeated table header": "table header row repeated on a continuation page (listed in the report)"}
 FURNITURE_DEFAULT = "page header/footer (layout model; listed in the report)"
 furniture_seen = []
@@ -243,17 +266,26 @@ pages, excluded = [], Counter()
 if running_words:
     excluded["running head/foot repeated in the page margin (listed in the report)"] = running_words
 for pno, blocks in enumerate(page_blocks, 1):
-    t = "".join("\n".join(lines) + "\n" for lines in blocks)
+    t = _page_raw[pno]
+    m_norm = " ".join(re.findall(r"[a-z0-9]+", plain(margin_text[pno]).lower()))
     for fu in (x for x in man.get("furniture", []) if x["page"] == pno):
-        rx = r"\s*".join(re.escape(w) for w in re.findall(r"\S", re.sub(r"\[\^[^\]]*\]:?\s*", "", fu["text"])))
+        clean_fu = re.sub(r"\[\^[^\]]*\]:?\s*", "", fu["text"])
+        rx = r"\s*".join(re.escape(w) for w in re.findall(r"\S", clean_fu))
+        # Independently verify furniture: headers/footers must sit in the page margin (or be a standalone page number);
+        # repeated table headers must actually appear on another page of the PDF.
+        fu_toks = re.findall(r"[a-z0-9]+", plain(clean_fu).lower())
+        if fu["kind"] == "repeated table header":
+            pat = r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])" if rx else ""
+            verified = bool(pat) and any(op != pno and re.search(pat, ot) for op, ot in _page_raw.items())
+        else:
+            verified = bool(re.fullmatch(r"\s*\d{1,4}\s*", clean_fu)) or (bool(fu_toks) and " ".join(fu_toks) in m_norm)
         # whole words only (a footer "7" is not the 7 in "37000"); footers are printed last, headers first
-        hits = list(re.finditer(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])", t)) if rx else []
+        hits = list(re.finditer(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])", t)) if (rx and verified) else []
         hit = (hits[-1] if fu["kind"] == "page-footer" else hits[0]) if hits else None
         if hit:
             excluded[FURNITURE.get(fu["kind"], FURNITURE_DEFAULT)] += len(re.findall(r"[a-z0-9]+", hit.group(0).lower()))
             t = t[:hit.start()] + " " + t[hit.end():]
         furniture_seen.append((pno, fu["kind"], fu["text"], bool(hit)))
-    t = re.sub(r"(?m)^\s*\d{1,3}\s*$", "", t)            # page numbers
     # URLs and DOIs broken over several lines, including right after "https:" (each pass joins one more line)
     while (t2 := re.sub(r"(https?:(?://)?\S*|\b10\.\d{4,9}/\S*)\n(\S+)", _url_join, t)) != t:
         t = t2
@@ -400,10 +432,11 @@ def math_glued(a, b):
         res.append(["".join(norm(strip_md(g))), "".join(norm(strip_md(sw))),
                     "".join(norm(re.sub(r"[_^{}]", "", cmex_uni(g))))]
                    + ["".join(norm(strip_md(g.replace(sym, gl)))) for sym, gls in CMEX_UNI.items() if sym in g for gl in gls.split()])
-    # adjacent token pairs in the window (narrow inter-word space before italic math: "uses K" → "usesk")
+    # adjacent token pairs in the window (narrow inter-word space before italic math: "uses K" → "usesk"):
+    # tagged as exact-join tuples ("join", a, b) so a substring inside a single word cannot falsely match
     lo, hi = max(0, a), min(len(mw), b)
     for k in range(lo, max(lo, hi - 1)):
-        res.append([mw[k] + mw[k + 1]])
+        res.append([("join", mw[k], mw[k + 1])])
     return res
 
 
@@ -789,19 +822,35 @@ for i, j in runs:
             left -= take
     # a math word glued or split differently from the window's inline math; each occurrence credits once, and the
     # run's words already credited use up their own occurrence first (ipvi credited leaves no "pv" inside it)
+    def _glued_match(w, v):
+        if isinstance(v, tuple):
+            _, lhs, rhs = v
+            if not lhs or not rhs:
+                return False
+            joined = lhs + rhs
+            # Must span the boundary between lhs and rhs (not sit wholly inside lhs or wholly inside rhs)
+            pos = joined.find(w)
+            return pos != -1 and pos < len(lhs) < pos + len(w)
+        return w in v
+
+    def _glued_consume(w, v):
+        if isinstance(v, tuple):
+            return ("join", "", "")
+        return v.replace(w, " ", 1)
+
     glued = [list(g) for g in win_glued.get((i, j), [])]
     for w, c in (need - left).items():
         for _ in range(c if len(w) >= 2 else 0):
-            k = next((n for n, g in enumerate(glued) if any(w in v for v in g)), None)
+            k = next((n for n, g in enumerate(glued) if any(_glued_match(w, v) for v in g)), None)
             if k is None:
                 break
-            glued[k] = [v.replace(w, " ", 1) for v in glued[k]]
+            glued[k] = [_glued_consume(w, v) for v in glued[k]]
     for w in list(left):
         while left[w] > 0 and len(w) >= 2 and not w.isdigit():
-            k = next((n for n, g in enumerate(glued) if any(w in v for v in g)), None)
+            k = next((n for n, g in enumerate(glued) if any(_glued_match(w, v) for v in g)), None)
             if k is None:
                 break
-            glued[k] = [v.replace(w, " ", 1) for v in glued[k]]
+            glued[k] = [_glued_consume(w, v) for v in glued[k]]
             credit["reordered"] += 1
             left[w] -= 1
     left = +left
@@ -891,6 +940,80 @@ for p, run, left, before, after, diag in unaccounted:
 if unaccounted:
     failures.append("unaccounted text")
 
+# ---------- 1b. symmetric body-prose precision (output -> PDF) ----------
+_BOILER_RE = re.compile(
+    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Merged cells|Code|Source|Table notes?):|"
+    r"\*?The transcription below was written during extraction|"
+    r"\*?\(verbatim from the paper\)|"
+    r"\*\*(?:Figure|Table|Eq\.|Unnumbered equation)\b)"
+)
+_NEG_WORDS = {"not", "never", "no", "none", "neither", "nor", "without", "cannot", "false", "incorrect", "untrue"}
+_prose_line = []
+_in_code = _in_refs = _past_hdr = False
+for _ln in md_lines:
+    _s = _ln.strip()
+    if _s.startswith("```"):
+        _in_code = not _in_code
+        _prose_line.append(False)
+        continue
+    if _s.startswith("## "):
+        _past_hdr = True
+        if re.match(r"^##\s+(?:References|Bibliography)\b", _s, re.I):
+            _in_refs = True
+        _prose_line.append(False)
+        continue
+    _prose_line.append(
+        _past_hdr and not _in_code and not _in_refs and bool(_s)
+        and not _s.startswith(("#", "|", ">", "![", "[^", "---"))
+        and not _BOILER_RE.match(_s)
+    )
+_pw_vocab = set(pw)
+_prose_toks = [k for k in range(len(mw)) if _prose_line[ml[k]]]
+_prose_exact = sum(1 for k in _prose_toks if md_cov[k])
+_prose_prec = (_prose_exact / len(_prose_toks)) if _prose_toks else 1.0
+inserted_runs = []
+_k = 0
+while _k < len(mw):
+    if md_cov[_k] or not _prose_line[ml[_k]]:
+        _k += 1
+        continue
+    _j = _k
+    while _j < len(mw) and not md_cov[_j] and _prose_line[ml[_j]] and ml[_j] == ml[_k]:
+        _j += 1
+    # Case 1: intra-paragraph extra words between bracketing exact 8-grams
+    if _k >= N and _j + N <= len(mw) and ml[_k - 1] == ml[_k] and ml[_j] == ml[_k]:
+        ls = [s + N for s in pdf_gram_pos.get(tuple(mw[_k - N:_k]), [])]
+        rs = pdf_gram_pos.get(tuple(mw[_j:_j + N]), [])
+        cap = 6 * (_j - _k) + 300
+        best = min(((r - l, l, r) for l in ls for r in rs if 0 <= r - l <= cap), default=None)
+        if best:
+            _, l, r = best
+            p_bag = Counter(pw[l:r])
+            m_bag = Counter(mw[_k:_j])
+            glued_p = "".join(pw[max(0, l - 2):min(len(pw), r + 2)])
+            extra = {w: c for w, c in (m_bag - p_bag).items() if w.isalpha() and len(w) >= 2 and w not in glued_p}
+            # Ignore pure author-year citation formatting differences when the window in PDF was empty (e.g. split cite)
+            has_neg = any(w in _NEG_WORDS for w in extra)
+            extra_words = [w for w in mw[_k:_j] if w in extra]
+            if has_neg or (len(extra_words) >= 3 and not (len(extra) <= 3 and "et" in extra and "al" in extra)):
+                inserted_runs.append((ml[_k] + 1, dict(extra), " ".join(mw[_k:_j])[:120]))
+    _k = _j
+# Case 2: whole inserted/hallucinated prose paragraphs (>= 8 alphabetic words with < 50% present in PDF)
+for _li, _ln in enumerate(md_lines):
+    if not _prose_line[_li]:
+        continue
+    _toks = [w for w in norm(strip_md(_ln)) if w.isalpha() and len(w) >= 3]
+    if len(_toks) >= 8:
+        _hit = sum(1 for w in _toks if w in _pw_vocab)
+        if _hit / len(_toks) < 0.5:
+            inserted_runs.append((_li + 1, {"ungrounded_paragraph": f"{_hit}/{len(_toks)} words in PDF"}, _ln.strip()[:120]))
+
+report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); ungrounded inserted runs: {len(inserted_runs)}"]
+for _lnno, _ex, _snip in inserted_runs[:20]:
+    report.append(f"  - L{_lnno}: `{_snip}` — extra: {_ex}")
+if inserted_runs:
+    failures.append("inserted/ungrounded text")
+
 # ---------- 2. numbers ----------
 report += ["", "## 2. Numbers", ""]
 pdf_n = unicodedata.normalize("NFKC", pdf)
@@ -899,12 +1022,32 @@ out_n = unicodedata.normalize("NFKC", md + sidecars)     # both sides: superscri
 _joined = re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_n)        # 10^{18} prints as 1018
 md_nums = set(re.findall(r"\d+(?:\.\d+)?", out_n)) | set(re.findall(r"\d+", out_n)) | set(re.findall(r"\d+", _joined))
 miss = sorted((n for n in pdf_nums if n not in md_nums), key=lambda s: (len(s), s))
-report.append(f"- distinct numeric tokens in PDF: {len(pdf_nums)}; missing from output: {len(miss)}")
+# Signed negative numbers: flipping -12.5 to +12.5 must be caught even though "12.5" is in md_nums
+_neg_rx = re.compile(r"(?:^|[\s(\[=<>≤≥≈~±,;:])([-−]\d+(?:\.\d+)?)")
+pdf_negs = {n for m in _neg_rx.finditer(pdf_n) if float(n := m.group(1).replace("−", "-")) != 0.0}
+out_neg_norm = re.sub(r"-\s+(\d)", r"-\1", out_n.replace("−", "-").replace("–", "-"))
+md_negs = set(re.findall(r"-\d+(?:\.\d+)?", out_neg_norm))
+miss_neg = sorted(n for n in pdf_negs if n not in md_negs)
+report.append(f"- distinct numeric tokens in PDF: {len(pdf_nums)}; missing from output: {len(miss)}; signed negatives: {len(pdf_negs)} (missing sign: {len(miss_neg)})")
 if miss:
     failures.append("missing numbers")
+if miss_neg:
+    failures.append("missing signed numbers")
 for n in miss:
     ctx = re.search(r".{0,50}(?<![\d.])" + re.escape(n) + r"(?![\d.]).{0,50}", pdf_n.replace("\n", " "))
     report.append(f"  - `{n}` — context: `{ctx.group(0).strip() if ctx else '?'}`")
+for n in miss_neg[:20]:
+    report.append(f"  - signed `{n}` missing minus sign in output")
+# Sidecar consistency: agent/data/fig*.json must match out/figures/fig*.json
+_sidecar_bad = []
+if (P / "agent/data").is_dir():
+    for _adf in sorted((P / "agent/data").glob("*.json")):
+        _odf = O / "figures" / _adf.name
+        if not _odf.exists() or _odf.read_text() != _adf.read_text():
+            _sidecar_bad.append(f"out/figures/{_adf.name} missing or out of sync with agent/data/{_adf.name}")
+if _sidecar_bad:
+    report += [f"- sidecar consistency: FAIL ({len(_sidecar_bad)})"] + [f"  - {b}" for b in _sidecar_bad]
+    failures.append("sidecar consistency")
 report += ["", "## 3. Structure", ""]
 eq_code = "\n".join(re.findall(r"```text\n(.*?)```", md, re.S))
 eq_numbers = {n for e in man["equations"] for n in (e.get("numbers") or ([e["number"]] if e["number"] else []))}
@@ -996,8 +1139,76 @@ failures += mfail
 
 report += ["", "## 4. Claim re-computation", ""]
 cf = P / "agent/claims.json"
-SAFE = {"abs": abs, "min": min, "max": max, "round": round, "sum": sum, "sqrt": __import__("math").sqrt,
-        "log": __import__("math").log, "exp": __import__("math").exp}
+SAFE = {"abs": abs, "min": min, "max": max, "round": round, "sum": sum, "sqrt": math.sqrt,
+        "log": math.log, "exp": math.exp, "len": len}
+_AST_BIN = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+}
+_AST_UN = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_AST_CMP = {
+    ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+    ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+}
+
+
+def _eval_claim_expr(expr):
+    """Evaluate a pure arithmetic/comparison claim expression via AST (no eval, attributes, or builtins)."""
+    tree = ast.parse(str(expr), mode="eval")
+
+    def _ev(node, env):
+        if isinstance(node, ast.Expression):
+            return _ev(node.body, env)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, bool)):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in env:
+                return env[node.id]
+            raise ValueError(f"unknown name {node.id!r}")
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _AST_UN:
+            return _AST_UN[type(node.op)](_ev(node.operand, env))
+        if isinstance(node, ast.BinOp):
+            left, right = _ev(node.left, env), _ev(node.right, env)
+            if isinstance(node.op, ast.Pow):
+                if abs(float(right)) > 1000:
+                    raise ValueError(f"exponent too large: {right}")
+                return left ** right
+            if type(node.op) in _AST_BIN:
+                return _AST_BIN[type(node.op)](left, right)
+        if isinstance(node, ast.Compare):
+            left = _ev(node.left, env)
+            for op, comp in zip(node.ops, node.comparators):
+                if type(op) not in _AST_CMP:
+                    raise ValueError(f"unsupported comparison: {type(op).__name__}")
+                right = _ev(comp, env)
+                if not _AST_CMP[type(op)](left, right):
+                    return False
+                left = right
+            return True
+        if isinstance(node, (ast.List, ast.Tuple)):
+            vals = [_ev(e, env) for e in node.elts]
+            return vals if isinstance(node, ast.List) else tuple(vals)
+        if isinstance(node, ast.ListComp) and len(node.generators) == 1:
+            gen = node.generators[0]
+            if not isinstance(gen.target, ast.Name):
+                raise ValueError("unsupported comprehension target")
+            seq = _ev(gen.iter, env)
+            if not isinstance(seq, (list, tuple)) or len(seq) > 10000:
+                raise ValueError("comprehension iterable must be a bounded list/tuple")
+            out = []
+            for item in seq:
+                sub = dict(env)
+                sub[gen.target.id] = item
+                if all(_ev(cond, sub) for cond in gen.ifs):
+                    out.append(_ev(node.elt, sub))
+            return out
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in SAFE and not node.keywords:
+            return SAFE[node.func.id](*(_ev(a, env) for a in node.args))
+        raise ValueError(f"unsupported syntax: {type(node).__name__}")
+
+    return _ev(tree, {})
+
+
 OPS_ = {"==": None, "<": float.__lt__, ">": float.__gt__, "<=": float.__le__, ">=": float.__ge__}
 if not cf.exists():
     report.append("- none (no `agent/claims.json`)")
@@ -1009,9 +1220,9 @@ else:
         stated = c["stated"] if many else [c["stated"]]
         try:
             if isinstance(c["expr"], list):
-                vals = [float(eval(e, {"__builtins__": {}}, dict(SAFE))) for e in c["expr"]]
+                vals = [float(_eval_claim_expr(e)) for e in c["expr"]]
             else:
-                v = eval(c["expr"], {"__builtins__": {}}, dict(SAFE))
+                v = _eval_claim_expr(c["expr"])
                 vals = [float(x) for x in v] if many and isinstance(v, (list, tuple)) else [float(v)]
             if len(vals) != len(stated):
                 raise ValueError(f"{len(vals)} recomputed values for {len(stated)} stated values")
@@ -1037,7 +1248,7 @@ if (P / "work/ocr_prepass.json").exists():
     if _ocd.get("ran"):
         warnings.insert(0, f"PDF had no embedded text layer ({_ocd.get('words_before', 0)} words across "
                            f"{_ocd.get('pages', 0)} pages); ran Tesseract OCR pre-pass ({_ocd.get('words_after', 0)} words; "
-                           f"original preserved at {_ocd.get('original_scan', 'raw/paper_scan.pdf')})")
+                           f"searchable copy at {_ocd.get('ocr_pdf', 'work/ocr.pdf')}, raw/paper.pdf untouched)")
 if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     _fbd = json.loads((P / "work/tex_fallback.json").read_text())
     warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "

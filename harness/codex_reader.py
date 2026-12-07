@@ -6,7 +6,7 @@ absolute path; they are attached with `codex exec -i`, so the model sees them as
 them. The model's last message is printed for crop_read.py to parse. Codex runs read-only and keeps no session.
 usage: PAPER_EXTRACT_READER_2='<python> harness/codex_reader.py [--model gpt-6.2-sol] [--effort medium]'
 """
-import os, re, subprocess, sys, tempfile
+import os, pathlib, re, subprocess, sys, tempfile
 
 args = sys.argv[1:]
 opt = {"--model": None, "--effort": None}
@@ -17,7 +17,12 @@ for k in opt:
         del args[i:i + 2]
 model = opt["--model"]
 prompt = args[-1]
-images = [p for p in dict.fromkeys(re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt)) if os.path.exists(p)]
+cwd_root = pathlib.Path.cwd().resolve()
+images = []
+for p in dict.fromkeys(re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt)):
+    rp = pathlib.Path(p).resolve()
+    if rp.is_file() and rp.is_relative_to(cwd_root):
+        images.append(str(rp))
 with tempfile.TemporaryDirectory() as d:
     last = os.path.join(d, "last.txt")
     cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
@@ -28,7 +33,7 @@ with tempfile.TemporaryDirectory() as d:
         cmd += ["-c", f"model_reasoning_effort={opt['--effort']}"]
     for p in images:
         cmd += ["-i", p]
-    r = subprocess.run(cmd + ["--", prompt], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    r = subprocess.run(cmd + ["--", prompt], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
     if r.returncode != 0 or not os.path.exists(last):
         sys.stderr.write(r.stderr[-2000:] or r.stdout[-2000:])
         sys.exit(r.returncode or 1)

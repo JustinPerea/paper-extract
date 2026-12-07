@@ -273,10 +273,51 @@ def test_mutations():
         assert not validate_ok(m3), "numeric deletion on PDF route was not caught"
         print("  ok  PDF-route numeric token deletion -> FAIL (caught)")
 
+        # Mutation 4: inserted negation in body prose (Section 1b symmetric precision check)
+        m4 = clone_paper("2611.34624", "mut_neg")
+        txt4 = (m4 / "out/paper.md").read_text()
+        anchor4 = target
+        # Insert before word four in the exact control line.
+        at4 = re.match(r"(?:\S+ ){3}", anchor4).end()
+        assert anchor4 in txt4
+        (m4 / "out/paper.md").write_text(txt4.replace(anchor4, anchor4[:at4] + "never " + anchor4[at4:], 1))
+        assert not validate_ok(m4), "inserted negation in body prose was not caught"
+        print("  ok  inserted negation in body prose -> FAIL (caught)")
+
+        # Mutation 5: fabricated body prose paragraph
+        m5 = clone_paper("2611.34624", "mut_fab")
+        txt5 = (m5 / "out/paper.md").read_text()
+        fab = "\n\nOur fabricated experiment demonstrates completely unrelated synthetic findings across twenty imaginary benchmarks with zero grounding in the source document.\n\n"
+        (m5 / "out/paper.md").write_text(txt5.replace(anchor4, fab + anchor4, 1))
+        assert not validate_ok(m5), "fabricated body paragraph was not caught"
+        print("  ok  fabricated body paragraph -> FAIL (caught)")
+
+        # Mutation 6: sign flip on a negative number (signed number check)
+        m6 = clone_paper("1602.03837", "mut_sign")
+        txt6 = (m6 / "out/paper.md").read_text()
+        assert "−0.07" in txt6
+        (m6 / "out/paper.md").write_text(txt6.replace("−0.07", "+0.07").replace("-0.07", "+0.07"))
+        assert not validate_ok(m6), "sign flip on negative number was not caught"
+        print("  ok  sign flip on negative number -> FAIL (caught)")
+
+        # Mutation 7: sidecar drift (agent/data/*.json diverges from out/figures/*.json)
+        m7 = clone_paper("1706.03762", "mut_sidecar")
+        sc = m7 / "agent/data/fig3.json"
+        if sc.exists():
+            sc.write_text(sc.read_text() + "\n")
+            sc_data = json.loads(sc.read_text())
+            if isinstance(sc_data, dict):
+                sc_data["_tampered"] = True
+            elif isinstance(sc_data, list):
+                sc_data.append({"_tampered": True})
+            sc.write_text(json.dumps(sc_data))
+            assert not validate_ok(m7), "sidecar mismatch was not caught"
+            print("  ok  sidecar agent/data vs out/figures mismatch -> FAIL (caught)")
+
 
 def test_all_17_papers():
-    section("7. Full 17-paper validate.py regression sweep")
     papers = sorted(p for p in (REPO / "papers").iterdir() if (p / "out/paper.md").exists())
+    section(f"7. Full {len(papers)}-paper validate.py regression sweep")
     bad = []
     for p in papers:
         cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(p)], capture_output=True, text=True)
@@ -596,7 +637,8 @@ def test_round28_8_remaining_gaps():
             res = json.loads(cp.stdout)
             P = pathlib.Path(res["paper_dir"])
             assert res["verdict"] == "PASS" and res["accounted"] == 100.0, res
-            assert (P / "raw/paper_scan.pdf").exists() and (P / "work/ocr_prepass.json").exists()
+            assert (P / "work/ocr.pdf").exists() and (P / "work/ocr_prepass.json").exists()
+            assert not (P / "raw/paper_scan.pdf").exists()
             assert any("OCR pre-pass" in w for w in res["warnings"]), res["warnings"]
             assert "94.2%" in (P / "out/paper.md").read_text()
         print("  ok  scanned image-only PDF OCR pre-pass E2E verified")
@@ -652,6 +694,189 @@ def test_round28_8_remaining_gaps():
     print("  ok  chart_points shaded uncertainty-band extraction verified")
 
 
+def test_track_a_hardening():
+    section("4f. Track A hardening (security, AST eval, extraction/chart/math, 4 core modules)")
+    sys.path.insert(0, str(HARNESS))
+    import io, tarfile
+    import numpy as np
+    import pymupdf
+    import ast, math, operator
+    import build_tex as bt_mod
+    import fetch as fetch_mod
+    import cli as cli_mod
+    import chart_points as cp_mod
+    import raster_chart as rc_mod
+    import texmath as tm_mod
+    import latex_tables as lt_mod
+    import eqlayout as eq_mod
+    import glyphs as gl_mod
+    import pdftext as pt_mod
+
+    # 1. Pure-AST claims evaluator (blocks code execution, attribute access, exponent bombs; runs safe math)
+    vsrc = (HARNESS / "validate.py").read_text()
+    vtree = ast.parse(vsrc)
+    ns = {"ast": ast, "math": math, "operator": operator, "abs": abs, "min": min, "max": max, "sum": sum, "len": len, "round": round}
+    for node in vtree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and (t.id == "SAFE" or t.id.startswith("_AST_")) for t in node.targets):
+            exec(compile(ast.Module([node], []), "<validate>", "exec"), ns)
+        elif isinstance(node, ast.FunctionDef) and node.name == "_eval_claim_expr":
+            exec(compile(ast.Module([node], []), "<validate>", "exec"), ns)
+    _eval_claim_expr = ns["_eval_claim_expr"]
+    assert _eval_claim_expr("round(sum([x * 2 for x in [1, 2, 3]]) / 3, 2)") == 4.0
+    assert _eval_claim_expr("abs(log(exp(2)) - 2.0) < 1e-9") is True
+    for bad_expr in ("__import__('os').system('echo pwn')", "(1).__class__.__mro__", "2 ** 5000", "open('/etc/passwd')"):
+        try:
+            _eval_claim_expr(bad_expr)
+            raise AssertionError(f"unsafe expr was not rejected: {bad_expr}")
+        except ValueError:
+            pass
+    # Also verify live validate.py rejects a malicious agent/claims.json without executing it
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td) / "p"
+        src = REPO / "papers/2611.34624"
+        for sub in ("work", "out", "agent"):
+            if (src / sub).exists():
+                shutil.copytree(src / sub, tp / sub)
+        (tp / "raw").symlink_to(src / "raw")
+        sentinel = tp / "pwned.txt"
+        (tp / "agent/claims.json").write_text(json.dumps([{"claim": "x", "stated": 1.0, "where": "test", "expr": f"__import__('pathlib').Path({str(sentinel)!r}).write_text('pwn')"}]))
+        cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(tp)], capture_output=True, text=True)
+        assert not sentinel.exists(), "RCE executed during validate.py!"
+        assert cp.returncode != 0 and "Verdict: FAIL" in cp.stdout, cp.stdout
+    print("  ok  pure-AST claims evaluator blocks RCE/attributes/exponent-bombs (unit + live validate.py)")
+
+    # 2. Sandboxed TeX env + SSRF URL validation + archive traversal blocking + CLI confinement
+    env = bt_mod._tex_env()
+    assert env["openin_any"] == "p" and env["openout_any"] == "p" and env["shell_escape"] == "f", env
+    for bad_url in ("file:///etc/passwd", "http://127.0.0.1/x.pdf", "http://169.254.169.254/latest", "http://localhost/a.pdf", "http://box.local/a.pdf"):
+        try:
+            fetch_mod._validate_public_url(bad_url)
+            raise AssertionError(f"unsafe URL not blocked: {bad_url}")
+        except ValueError:
+            pass
+    fetch_mod._validate_public_url("https://arxiv.org/abs/1706.03762")
+
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        # Tarball path traversal rejected atomically
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("../escape.txt")
+            data = b"evil"
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        try:
+            fetch_mod._extract_source_archive(buf.getvalue(), tp / "src")
+            raise AssertionError("tar path traversal was not rejected")
+        except (ValueError, tarfile.TarError):
+            pass
+        assert not (tp / "escape.txt").exists() and not (tp / "src").exists()
+
+        # CLI --part path confinement (via real cli.py read entry point)
+        (tp / "out/parts").mkdir(parents=True)
+        (tp / "out/paper.md").write_text("# Demo\n")
+        (tp / "secret.md").write_text("TOPSECRET")
+        cp_read = subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(tp), "--part", "../../secret"], capture_output=True, text=True)
+        assert cp_read.returncode != 0 and "TOPSECRET" not in cp_read.stdout, (cp_read.returncode, cp_read.stdout, cp_read.stderr)
+    print("  ok  TeX sandbox env, SSRF checks, archive confinement, and CLI path confinement verified")
+
+    # 3. chart_points: decimal log10 fit, asymmetric symlog continuity, white rounded legend box ignored
+    f_log = cp_mod.fit_axis([(0.01, 100), (0.1, 150), (1.0, 200), (10.0, 250), (100.0, 300)], [], "y")
+    assert f_log["scale"] == "log10" and abs(cp_mod._map_x(f_log, 150) - 0.1) < 1e-4, f_log
+    f_sym = {
+        "scale": "symlog", "linthresh": 1.0, "neg_thresh": 10.0, "pos_thresh": 1.0,
+        "zero_pos": 100.0, "neg_thresh_pos": 50.0, "pos_thresh_pos": 150.0,
+        "neg_slope": -0.02, "neg_intercept": 2.0, "pos_slope": 0.02, "pos_intercept": -3.0,
+    }
+    assert abs(cp_mod._map_x(f_sym, 50.0) - (-10.0)) < 1e-4 and abs(cp_mod._map_x(f_sym, 50.01) - (-9.998)) < 1e-2
+    with tempfile.TemporaryDirectory() as td:
+        pdf_path = pathlib.Path(td) / "white_legend.pdf"
+        doc = pymupdf.open()
+        pg = doc.new_page(width=400, height=300)
+        pg.draw_rect(pymupdf.Rect(60, 40, 360, 240), color=(0, 0, 0), width=1)
+        for xv in [0, 2, 4, 6]:
+            px = 60 + xv * 50
+            pg.draw_line((px, 240), (px, 244), color=(0, 0, 0), width=0.8)
+            pg.insert_text((px - 3, 255), str(xv), fontsize=8)
+        for yv in [0, 50, 100]:
+            py = 240 - yv * 2
+            pg.draw_line((56, py), (60, py), color=(0, 0, 0), width=0.8)
+            s = str(yv)
+            pg.insert_text((53 - pymupdf.get_text_length(s, fontsize=8), py + 3), s, fontsize=8)
+        # Draw a real data line + a semi-transparent white polygon simulating a Matplotlib rounded legend box
+        pg.draw_polyline([(110, 200), (210, 140), (310, 80)], color=(0.1, 0.3, 0.8), width=1.2)
+        leg = [(220, 60), (330, 60), (335, 65), (335, 110), (330, 115), (220, 115), (215, 110), (215, 65)]
+        sh = pg.new_shape(); sh.draw_polyline(leg)
+        sh.finish(fill=(1.0, 1.0, 1.0), fill_opacity=0.8, color=(0.8, 0.8, 0.8), closePath=True); sh.commit()
+        doc.save(str(pdf_path)); doc.close()
+        res = cp_mod.analyse(pdf_path)
+        assert len(res["panels"]) == 1 and not res["panels"][0].get("bands"), f"white legend box misclassified as band: {res['panels']}"
+    print("  ok  chart_points decimal log10, asymmetric symlog, and white-legend filter verified")
+
+    # 4. raster_chart: markers outlier resilience + split_at_crossings convergence sign + negative bars
+    m = np.zeros((40, 120), bool)
+    for cx in (20, 50, 80):
+        m[15:24, cx - 4:cx + 5] = True
+    m[2:35, 110:115] = True
+    pts, _ = rc_mod.markers(m)
+    assert len(pts) == 3, pts
+    a_conv = [(20, 27.0), (30, 25.0), (40, 23.0)]
+    b_flat = [(20, 19.0), (30, 19.0), (40, 19.0), (50, 19.0), (60, 19.0), (70, 19.0)]
+    _, meet_r, _ = rc_mod.split_at_crossings([a_conv, b_flat], step=10, near=3.0, gap=20, w=100)
+    assert 40 in meet_r, meet_r
+    a_div = [(20, 23.0), (30, 23.5), (40, 24.0)]
+    _, meet_d, _ = rc_mod.split_at_crossings([a_div, b_flat], step=10, near=3.0, gap=20, w=100)
+    assert 40 not in meet_d, meet_d
+    a_left = [(40, 23.0), (50, 25.0), (60, 27.0)]
+    _, meet_l, _ = rc_mod.split_at_crossings([a_left, b_flat], step=10, near=3.0, gap=20, w=100)
+    assert 40 in meet_l, meet_l
+    # Synthetic raster chart with one positive bar (+20) and one negative bar (-15) on y in [-30, 30]
+    img = np.full((120, 160, 3), 255, dtype=np.uint8)
+    # Plot box: t=10, b=110, l=20, r=140; y=0 is at row 60 (fy(y) = 30 - 0.6*(y - 10) = -0.6*y + 36)
+    img[27:60, 40:56] = (30, 90, 210)   # positive bar standing on y=0 (top row 27 -> +19.8)
+    img[60:85, 80:96] = (30, 90, 210)   # negative bar hanging from y=0 (bottom row 85 -> -15.0)
+    panel = {
+        "box": [20, 10, 140, 110],
+        "x": None,
+        "y": {"a": -0.6, "b": 36.0, "labels": [{"y0": 8, "y1": 14}, {"y0": 57, "y1": 63}, {"y0": 107, "y1": 113}]},
+        "below": [],
+    }
+    ser = rc_mod.measure(img, [], panel, (30, 90, 210), tol=24)
+    tops = sorted(b["top"] for b in ser["bars"])
+    assert len(tops) == 2 and tops[0] < -10 and tops[1] > 15, ser["bars"]
+    print("  ok  raster_chart markers, crossing convergence sign, and negative bars verified")
+
+    # 5. texmath, latex_tables, eqlayout, glyphs, pdftext
+    assert tm_mod.tex_to_text(r"\sqrt[3]{x+1}") == "∛(x+1)"
+    assert tm_mod.tex_to_text(r"\sqrt[n]{x}") == "^n√(x)"
+    assert tm_mod.cell_to_text(r"$f''(x)$") == "f''(x)"
+    assert tm_mod.cell_to_text(r"$$a+b$$") == "a+b"
+    assert tm_mod.cell_to_text(r"A\hspace*{1em}B") == "AB"
+    assert tm_mod.cell_to_text(r"\textcolor{red}{hello}") == "hello"
+
+    rows, _ = lt_mod.parse_tabular(r"A & \begin{tabular}{cc} x & y \\ z & w \end{tabular} \\ B & C")
+    assert len(rows[0]) == 2 and rows[0][1]["text"] == "x y z w", rows
+    rows2, _ = lt_mod.parse_tabular(r"\multirow{3}{*}{M} & 1 \\ X & 2 \\ & 3")
+    assert rows2[1][0]["text"] == "X" and rows2[2][0]["text"] == "", rows2
+
+    atoms = [
+        {"t": "x", "x0": 10, "x1": 16, "y0": 20, "y1": 30, "size": 10, "base": 28},
+        {"t": "→", "x0": 20, "x1": 30, "y0": 22, "y1": 28, "size": 10, "base": 28},
+        {"t": "y", "x0": 22, "x1": 28, "y0": 48, "y1": 58, "size": 10, "base": 56},
+    ]
+    assert len(eq_mod.attach_accents(atoms)) == 3
+    assert eq_mod._is_script({"t": "1/2", "x0": 20, "x1": 28, "y0": 14, "y1": 22, "size": 6.5, "base": 18, "comp": True}, 28, 10)
+
+    assert gl_mod._hex("123") == b"\x01\x23"
+    cm, _ = gl_mod.parse_cmap(b"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n1 beginbfchar\n<41> <041>\nendbfchar")
+    assert 0x41 in cm, cm
+
+    empty_doc = pymupdf.open(); empty_doc.new_page()
+    assert pt_mod.footnote_marks(empty_doc) == {}
+    empty_doc.close()
+    print("  ok  texmath, latex_tables, eqlayout, glyphs, and pdftext regressions verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -662,6 +887,7 @@ def main():
     test_round28_6_fixes()
     test_round28_7_gaps()
     test_round28_8_remaining_gaps()
+    test_track_a_hardening()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

@@ -131,6 +131,16 @@ def fit_axis(labels, line_pos, along):
     x = np.array([p[1] for p in pts]); v = np.array([p[0] for p in pts])
     m, c = np.polyfit(x, v, 1)
     resid = float(np.abs(m * x + c - v).max())
+    span = float(v.max() - v.min())
+    if len(pts) >= 3 and np.all(v > 0) and float(v.max() / v.min()) >= 10.0 and span > 0 and resid > 0.02 * span:
+        lv = np.log10(v)
+        lm, lc = np.polyfit(x, lv, 1)
+        lresid = float(np.abs(lm * x + lc - lv).max())
+        lspan = float(lv.max() - lv.min())
+        if lspan > 0 and lresid <= 0.02 * lspan:
+            return {"axis": along, "scale": "log10", "slope": float(lm), "intercept": float(lc),
+                    "max_residual": lresid, "snapped_to_lines": sum(p[2] for p in pts), "n_ticks": len(pts),
+                    "ticks": [{"value": p[0], "pos": round(p[1], 2)} for p in pts]}
     return {"axis": along, "slope": float(m), "intercept": float(c), "max_residual": resid,
             "snapped_to_lines": sum(p[2] for p in pts), "n_ticks": len(pts),
             "ticks": [{"value": p[0], "pos": round(p[1], 2)} for p in pts]}
@@ -175,7 +185,13 @@ def tick_runs(nums, axis, H, V):
             return True
         p = np.array([pos(n) for n in r]); v = np.array([n[0] for n in r])
         m, c = np.polyfit(p, v, 1)
-        return np.abs(m * p + c - v).max() <= 0.02 * (v.max() - v.min())
+        if np.abs(m * p + c - v).max() <= 0.02 * (v.max() - v.min()):
+            return True
+        if np.all(v > 0) and float(v.max() / v.min()) >= 10.0:
+            lv = np.log10(v)
+            lm, lc = np.polyfit(p, lv, 1)
+            return np.abs(lm * p + lc - lv).max() <= 0.02 * (lv.max() - lv.min())
+        return False
 
     def drawn(r):
         ws = [w for _, w in r]
@@ -332,6 +348,8 @@ def _fit_script_log_x(swords, region, V):
             res_r = float(max(abs(mr * t[1] + cr - t[0]) for t in r_outer))
             if max(res_l, res_r) <= 0.05 and ml < 0 and mr > 0:
                 linthresh = 10.0 ** e_lin
+                neg_thresh = 10.0 ** left[-1][0]
+                pos_thresh = 10.0 ** right_[0][0]
                 pos_neg = left[-1][1]
                 pos_pos = right_[0][1]
                 ticks = ([{"value": -(10.0 ** e), "pos": round(p, 2)} for e, p, _ in left]
@@ -339,6 +357,7 @@ def _fit_script_log_x(swords, region, V):
                          + [{"value": 10.0 ** e, "pos": round(p, 2)} for e, p, _ in right_])
                 return {
                     "axis": "x", "scale": "symlog", "linthresh": linthresh,
+                    "neg_thresh": neg_thresh, "pos_thresh": pos_thresh,
                     "zero_pos": round(zpos, 2), "neg_thresh_pos": round(pos_neg, 2), "pos_thresh_pos": round(pos_pos, 2),
                     "neg_slope": float(ml), "neg_intercept": float(cl),
                     "pos_slope": float(mr), "pos_intercept": float(cr),
@@ -369,15 +388,17 @@ def _map_x(fit, px):
     sc = fit.get("scale", "linear")
     if sc == "symlog":
         lt = fit["linthresh"]
+        nt = fit.get("neg_thresh", lt)
+        pt = fit.get("pos_thresh", lt)
         zp, pn, pp = fit["zero_pos"], fit["neg_thresh_pos"], fit["pos_thresh_pos"]
         if px >= pp:
             val = 10.0 ** (fit["pos_slope"] * px + fit["pos_intercept"])
         elif px <= pn:
             val = -(10.0 ** (fit["neg_slope"] * px + fit["neg_intercept"]))
         elif px >= zp:
-            val = lt * (px - zp) / max(pp - zp, 1e-9)
+            val = pt * (px - zp) / max(pp - zp, 1e-9)
         else:
-            val = -lt * (zp - px) / max(zp - pn, 1e-9)
+            val = -nt * (zp - px) / max(zp - pn, 1e-9)
         return float(f"{val:.6g}") if abs(val) >= 1e5 or (0 < abs(val) < 1e-3) else round(val, 6)
     if sc == "log10":
         val = 10.0 ** (fit["slope"] * px + fit["intercept"])
@@ -399,7 +420,7 @@ def _axes(page, ycols, xrows, H, V):
         cand = [r for r in xrows if bot - 6 <= min(w[1] for _, w in r) <= bot + 25
                 and xl - 15 <= (r[0][1][0] + r[0][1][2]) / 2 <= xl + 0.6 * page.rect.width]
         xr = min(cand, key=lambda r: (min(w[1] for _, w in r) - bot, (r[0][1][0] + r[0][1][2]) / 2 - xl), default=None)
-        base = [l for l in H if abs(l[0] - bot) < 3 and l[1] <= xl + 3]
+        base = [l for l in H if abs(l[0] - bot) < 3 and l[1] <= xl + 3 and l[2] > xl + 10]
         if base:
             right = max(l[2] for l in base)
         elif xr:
@@ -501,7 +522,7 @@ def panels(page, words, H, V):
         xfit = fit_axis([(v, (w[0] + w[2]) / 2) for v, w in xr], [l[0] for l in V if l[1] <= bot + 6 and l[2] >= bot - 6], "x") \
             if xr else _fit_script_log_x(swords, region, V)
         tx = (lambda px: _map_x(xfit, px)) if xfit else (lambda px: None)
-        ty = lambda py: round(yfit["slope"] * py + yfit["intercept"], 6)
+        ty = (lambda py: _map_x(yfit, py)) if yfit else (lambda py: None)
         markers, boxes, lines_, cloud, bands = [], [], [], [], []
         for d in drawings:
             r = d["rect"]
@@ -523,7 +544,7 @@ def panels(page, words, H, V):
                                 "lll": "triangle"}[kinds], "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
                                 "center_pt": [round(cx, 1), round(cy, 1)], "fill": d.get("fill")})
             elif d["type"] in ("f", "fs") and d.get("fill") is not None and r.width >= 15 and len(d["items"]) >= 5 \
-                    and set(kinds) <= {"l", "c"} and (not all(c > 0.98 for c in d["fill"]) or (d.get("fill_opacity") or 1.0) < 0.99):
+                    and set(kinds) <= {"l", "c"} and not all(c > 0.95 for c in d["fill"]):
                 # Shaded uncertainty band / CI ribbon (e.g. fill_between): collect vertices and pair upper/lower y at each x
                 vpts = []
                 for it in d["items"]:

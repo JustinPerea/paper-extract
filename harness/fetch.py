@@ -14,11 +14,13 @@ import gzip
 import hashlib
 import html as html_mod
 import io
+import ipaddress
 import json
 import os
 import pathlib
 import re
 import shutil
+import socket
 import sys
 import tarfile
 import urllib.error
@@ -27,6 +29,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 UA = {"User-Agent": "paper-extract-harness/0.2 (research use)"}
+MAX_FETCH_BYTES = 150 * 1024 * 1024        # 150 MiB cap for PDF / source archives
+MAX_META_BYTES = 15 * 1024 * 1024          # 15 MiB cap for HTML / JSON / XML
+MAX_TAR_MEMBERS = 5000
+MAX_TAR_TOTAL_BYTES = 512 * 1024 * 1024    # 512 MiB cap for unpacked source trees
+MAX_TAR_FILE_BYTES = 100 * 1024 * 1024
+MAX_GZIP_BYTES = 50 * 1024 * 1024
+MAX_REDIRECTS = 10
 
 ARXIV_ID_RE = re.compile(
     r"^(?:arXiv:|doi:10\.48550/arXiv\.)?(?P<id>(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)$",
@@ -43,10 +52,69 @@ ARXIV_URL_RE = re.compile(
 )
 
 
-def get(url):
+def _validate_public_url(url):
+    """Ensure url is http(s) and every resolved IP is globally routable (blocks file://, loopback, private, link-local)."""
+    u = urllib.parse.urlparse(url)
+    if u.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"disallowed URL scheme {u.scheme!r} in {url!r}")
+    host = u.hostname
+    if not host:
+        raise ValueError(f"URL missing host: {url!r}")
+    if host.lower() in ("localhost",) or host.lower().endswith((".local", ".internal")):
+        raise ValueError(f"disallowed local host {host!r}")
+    try:
+        ip_lit = ipaddress.ip_address(host)
+    except ValueError:
+        ip_lit = None
+    if ip_lit is not None:
+        if not ip_lit.is_global:
+            raise ValueError(f"disallowed non-public IP {ip_lit}")
+        return
+    try:
+        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+    except socket.gaierror as ex:
+        raise urllib.error.URLError(ex) from ex
+    if not infos:
+        raise ValueError(f"could not resolve host {host!r}")
+    for _, _, _, _, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if not ip.is_global:
+            raise ValueError(f"host {host!r} resolved to non-public IP {ip}")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+_SAFE_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPHandler(),
+    urllib.request.HTTPSHandler(),
+    _SafeRedirectHandler(),
+)
+
+
+def get(url, max_bytes=MAX_FETCH_BYTES, timeout=60):
+    _validate_public_url(url)
     req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.read(), r.headers.get("Content-Type", ""), r.geturl()
+    with _SAFE_OPENER.open(req, timeout=timeout) as r:
+        cl = r.headers.get("Content-Length")
+        if cl and cl.isdigit() and int(cl) > max_bytes:
+            raise ValueError(f"response from {url} exceeds {max_bytes} bytes ({cl})")
+        chunks, total = [], 0
+        while True:
+            chunk = r.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"response from {url} exceeded {max_bytes} byte limit")
+            chunks.append(chunk)
+        return b"".join(chunks), r.headers.get("Content-Type", ""), r.geturl()
 
 
 def slugify(text, fallback="paper"):
@@ -91,46 +159,46 @@ def resolve_input(spec):
 def _extract_pdf_metadata(pdf_path, slug, source_type, extra=None):
     import pymupdf
 
-    doc = pymupdf.open(pdf_path)
-    info = doc.metadata or {}
-    title = (info.get("title") or "").strip()
-    if not title or title.lower().endswith(".pdf") or title.lower() in ("untitled", "document"):
-        # Heuristic: largest-font lines in the top 45% of page 1
-        p0 = doc[0]
-        h = p0.rect.height
-        best_sz, cands = 0.0, []
-        for b in p0.get_text("dict").get("blocks", []):
-            if b.get("type") != 0 or b["bbox"][1] > 0.45 * h:
-                continue
-            for l in b.get("lines", []):
-                txt = " ".join("".join(sp["text"] for sp in l["spans"]).split())
-                if not txt or len(txt) < 4:
+    with pymupdf.open(pdf_path) as doc:
+        info = doc.metadata or {}
+        title = (info.get("title") or "").strip()
+        if (not title or title.lower().endswith(".pdf") or title.lower() in ("untitled", "document")) and len(doc) > 0:
+            # Heuristic: largest-font lines in the top 45% of page 1
+            p0 = doc[0]
+            h = p0.rect.height
+            best_sz, cands = 0.0, []
+            for b in p0.get_text("dict").get("blocks", []):
+                if b.get("type") != 0 or b["bbox"][1] > 0.45 * h:
                     continue
-                sz = max((sp.get("size", 0) for sp in l["spans"]), default=0)
-                if sz > best_sz + 0.5:
-                    best_sz, cands = sz, [txt]
-                elif abs(sz - best_sz) <= 0.8:
-                    cands.append(txt)
-        if cands:
-            title = " ".join(cands[:3]).strip()
-    if not title:
-        title = slug
-    raw_auth = (info.get("author") or "").strip()
-    authors = [a.strip() for a in re.split(r"\s*[,;]\s*|\s+and\s+", raw_auth) if a.strip()] if raw_auth else []
-    meta = {
-        "id": slug,
-        "source_type": source_type,
-        "title": title,
-        "authors": authors,
-        "published": "",
-        "updated": "",
-        "abstract": "",
-        "categories": [],
-        "comment": None,
-        "doi": None,
-        "pages": len(doc),
-        "links": {},
-    }
+                for l in b.get("lines", []):
+                    txt = " ".join("".join(sp["text"] for sp in l["spans"]).split())
+                    if not txt or len(txt) < 4:
+                        continue
+                    sz = max((sp.get("size", 0) for sp in l["spans"]), default=0)
+                    if sz > best_sz + 0.5:
+                        best_sz, cands = sz, [txt]
+                    elif abs(sz - best_sz) <= 0.8:
+                        cands.append(txt)
+            if cands:
+                title = " ".join(cands[:3]).strip()
+        if not title:
+            title = slug
+        raw_auth = (info.get("author") or "").strip()
+        authors = [a.strip() for a in re.split(r"\s*[,;]\s*|\s+and\s+", raw_auth) if a.strip()] if raw_auth else []
+        meta = {
+            "id": slug,
+            "source_type": source_type,
+            "title": title,
+            "authors": authors,
+            "published": "",
+            "updated": "",
+            "abstract": "",
+            "categories": [],
+            "comment": None,
+            "doi": None,
+            "pages": len(doc),
+            "links": {},
+        }
     if extra:
         for k, v in extra.items():
             if v:
@@ -150,7 +218,9 @@ def _parse_html_meta(html_text, base_url):
         if k == "citation_pdf_url" and not pdf_url:
             pdf_url = urllib.parse.urljoin(base_url, v)
         elif k == "citation_arxiv_id" and not arxiv_id:
-            arxiv_id = v
+            am_id = ARXIV_ID_RE.match(v)
+            if am_id:
+                arxiv_id = am_id.group("id")
         elif k == "citation_title" and not title:
             title = v
         elif k == "citation_author":
@@ -256,18 +326,59 @@ def _fetch_arxiv(info, raw):
             print("no TeX source on arXiv (PDF-only submission); using the PDF route")
         else:
             (raw / "source.tar.gz").write_bytes(data)
-            (raw / "src").mkdir()
-            try:
-                tarfile.open(fileobj=io.BytesIO(data)).extractall(raw / "src", filter="data")
-            except tarfile.ReadError:
-                (raw / "src/main.tex").write_bytes(gzip.decompress(data))
+            _extract_source_archive(data, raw / "src")
+
+
+def _extract_source_archive(data, dest):
+    """Safely and atomically unpack an arXiv tar/gzip source bundle into dest with size/member caps."""
+    tmp = dest.parent / f".{dest.name}_tmp_{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    try:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+                members = tf.getmembers()
+                if len(members) > MAX_TAR_MEMBERS:
+                    raise ValueError(f"source archive has {len(members)} members (limit {MAX_TAR_MEMBERS})")
+                total = 0
+                for m in members:
+                    if m.size < 0 or m.size > MAX_TAR_FILE_BYTES:
+                        raise ValueError(f"archive member {m.name!r} exceeds per-file limit ({m.size} bytes)")
+                    total += m.size
+                    if total > MAX_TAR_TOTAL_BYTES:
+                        raise ValueError(f"archive exceeds total unpacked limit ({MAX_TAR_TOTAL_BYTES} bytes)")
+                    if m.issym() or m.islnk() or m.isdev():
+                        raise ValueError(f"disallowed archive member type: {m.name!r}")
+                tf.extractall(tmp, filter="data")
+        except tarfile.ReadError:
+            # Single gzipped .tex file: stream-decompress with a hard byte cap
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+                chunks, total = [], 0
+                while True:
+                    chunk = gz.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_GZIP_BYTES:
+                        raise ValueError(f"gzipped source exceeds {MAX_GZIP_BYTES} byte limit")
+                    chunks.append(chunk)
+            (tmp / "main.tex").write_bytes(b"".join(chunks))
+        if dest.exists():
+            shutil.rmtree(dest)
+        tmp.rename(dest)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
 
 
 def _fetch_local(info, raw):
     src = pathlib.Path(info["path"])
     pdf_dest = raw / "paper.pdf"
     if not pdf_dest.exists():
-        if src.read_bytes()[:4] != b"%PDF":
+        with src.open("rb") as fh:
+            hdr = fh.read(4)
+        if hdr != b"%PDF":
             raise SystemExit(f"fetch.py: local file {src} is not a PDF")
         shutil.copy2(src, pdf_dest)
     if not (raw / "no_tex_source").exists():

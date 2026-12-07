@@ -56,18 +56,22 @@ def has_text_layer(pdf):
 
 src_pdf, text_pdf, ocr = R / "paper.pdf", "raw/paper.pdf", None
 if not has_text_layer(src_pdf):
-    exe = os.environ.get("PAPER_EXTRACT_OCRMYPDF") or shutil.which("ocrmypdf") or str(pathlib.Path.home() / "miniconda3/bin/ocrmypdf")
-    if not pathlib.Path(exe).exists():
-        sys.exit("scanned PDF (no text layer) and ocrmypdf not found: install it (brew install ocrmypdf / pip install "
-                 "ocrmypdf) or set PAPER_EXTRACT_OCRMYPDF")
     out = W / "ocr.pdf"
-    if not out.exists():
-        # ocrmypdf calls tesseract and ghostscript from PATH; keep its own bin directory on PATH too
-        env = dict(os.environ, PATH=f"{pathlib.Path(exe).parent}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '')}")
-        subprocess.run([exe, "--skip-text", "--output-type", "pdf", "--quiet", str(src_pdf), str(out)], check=True, env=env)
-    src_pdf, text_pdf = out, "work/ocr.pdf"
-    ver = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout.strip()
-    ocr = f"ocrmypdf {ver} (Tesseract) added the text layer; every word below is OCR output, not text the PDF stored"
+    if out.exists() and (W / "ocr_prepass.json").exists():
+        src_pdf, text_pdf = out, "work/ocr.pdf"
+        ocr = "PyMuPDF + Tesseract pre-pass (work/ocr.pdf) added the text layer; every word below is OCR output, not text the PDF stored"
+    else:
+        exe = os.environ.get("PAPER_EXTRACT_OCRMYPDF") or shutil.which("ocrmypdf") or str(pathlib.Path.home() / "miniconda3/bin/ocrmypdf")
+        if not pathlib.Path(exe).exists():
+            sys.exit("scanned PDF (no text layer) and ocrmypdf not found: install it (brew install ocrmypdf / pip install "
+                     "ocrmypdf) or set PAPER_EXTRACT_OCRMYPDF")
+        if not out.exists():
+            # ocrmypdf calls tesseract and ghostscript from PATH; keep its own bin directory on PATH too
+            env = dict(os.environ, PATH=f"{pathlib.Path(exe).parent}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '')}")
+            subprocess.run([exe, "--skip-text", "--output-type", "pdf", "--quiet", str(src_pdf), str(out)], check=True, env=env)
+        src_pdf, text_pdf = out, "work/ocr.pdf"
+        ver = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout.strip()
+        ocr = f"ocrmypdf {ver} (Tesseract) added the text layer; every word below is OCR output, not text the PDF stored"
 glyph_fix = {"unmapped": 0}
 if not ocr:      # glyphs the text layer maps to no character: work/text.pdf maps them (glyphs.py)
     fixed, glyph_fix = repair(src_pdf, P)

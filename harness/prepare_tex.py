@@ -22,9 +22,9 @@ stem = pathlib.Path(main_name).stem
 def strip_comments(tex):
     kept, comments, block, block_start = [], [], [], None
     for n, line in enumerate(tex.split("\n"), 1):
-        m = re.search(r"(?<!\\)%", line)
+        m = re.search(r"(?:^|[^\\])(?:\\\\)*(%)", line)
         if m:
-            body, com = line[:m.start()], line[m.start() + 1:]
+            body, com = line[:m.start(1)], line[m.start(1) + 1:]
             if body.strip() == "" and com.strip():
                 if block_start is None:
                     block_start = n
@@ -54,15 +54,26 @@ def strip_comments(tex):
 comments = []
 
 
+SRC_ROOT = SRC.resolve()
+
+
+def _safe_under(root, cand):
+    try:
+        r = cand.resolve()
+        return r if r.is_relative_to(root) else None
+    except OSError:
+        return None
+
+
 def load(name, depth=0):
-    f = SRC / name
-    if not f.is_file():
-        f = SRC / (name + ".tex")
-    if not f.is_file() or depth > 20:
-        print(f"WARNING missing input file {name}")
+    f = _safe_under(SRC_ROOT, SRC / name)
+    if not (f and f.is_file()):
+        f = _safe_under(SRC_ROOT, SRC / (name + ".tex"))
+    if not (f and f.is_file()) or depth > 20:
+        print(f"WARNING missing or unsafe input file {name}")
         return ""
     text, com = strip_comments(f.read_text(errors="ignore"))
-    rel = str(f.relative_to(SRC))
+    rel = str(f.relative_to(SRC_ROOT))
     comments.extend({"file": rel, **c} for c in com)
     return re.sub(r"\\(?:input|include)\s*\{([^}]+)\}", lambda m: load(m.group(1).strip(), depth + 1), text)
 
@@ -215,9 +226,7 @@ def expand_arg_macros(text):
             if len(args) < nargs:  # the definition itself, or a malformed use
                 pos = m.end()
                 continue
-            rep = body
-            for k, a in enumerate(args, 1):
-                rep = rep.replace(f"#{k}", a)
+            rep = re.sub(r"#([1-9])", lambda pm: args[int(pm.group(1)) - 1] if int(pm.group(1)) <= len(args) else pm.group(0), body)
             text = text[:m.start()] + rep + text[i:]
             pos = m.start()
     return text
@@ -738,8 +747,9 @@ def resolve_image(name):
     for d in graphics_dirs + [""]:
         base = SRC / d / name.strip()
         for c in ([base] if base.suffix.lower() in IMG_EXT else []) + [base.with_name(base.name + e) for e in IMG_EXT]:
-            if c.is_file():
-                return str(c.relative_to(SRC))
+            rc = _safe_under(SRC_ROOT, c)
+            if rc and rc.is_file():
+                return str(rc.relative_to(SRC_ROOT))
     return None
 
 
@@ -794,8 +804,12 @@ def image_source(im):
     every later stage (chart text, rendering, checks) sees the part that is printed, not the file's first page."""
     opt, name = im.group(1) or "", im.group(2)
     rel = resolve_image(name)
-    if not rel or not rel.lower().endswith(".pdf"):
-        return rel or name
+    if not rel:
+        # Never propagate an escaping or absolute path from TeX source into manifest.json
+        p = pathlib.Path(name.strip())
+        return None if (p.is_absolute() or ".." in p.parts) else name.strip()
+    if not rel.lower().endswith(".pdf"):
+        return rel
     pm = re.search(r"(?:^|,)\s*page\s*=\s*(\d+)", opt)
     tm = re.search(r"(?:^|,)\s*trim\s*=\s*\{?([^,}]+)\}?", opt) if re.search(r"(?:^|,)\s*clip\b", opt) else None
     page = int(pm.group(1)) if pm else 1
@@ -857,7 +871,7 @@ def float_notes(env, body):
 def subfigure_handler(body, subs):
     """A figure of subfigure environments: the figure (its caption and number) and one entry per subfigure with its
     own caption, number (2a from the .aux, or the figure's number and its letter) and images."""
-    imgs = [(im.start(), image_source(im)) for im in re.finditer(IMG_RX, body)]
+    imgs = [(im.start(), s) for im in re.finditer(IMG_RX, body) if (s := image_source(im))]
     inside = lambda pos: any(a <= pos < b for a, b in subs)
     caps = caption_label(body)
     top = [c for c in caps if not inside(c[2])]
@@ -945,7 +959,7 @@ def fig_handler(env, body):
 
 
 def plain_fig_handler(env, body):
-    imgs = [(im.start(), image_source(im)) for im in re.finditer(IMG_RX, body)]
+    imgs = [(im.start(), s) for im in re.finditer(IMG_RX, body) if (s := image_source(im))]
     caps = caption_label(body) or [(None, None, len(body))]
     plot = pgfplots(body) if "\\begin{tikzpicture}" in body else None
     ph = []
@@ -1156,21 +1170,21 @@ def extract_captionof_tables(d):
         lm = re.match(r"\s*\\label\{([^}]*)\}", d[cap_end:])
         c_end = cap_end + (lm.end() if lm else 0)
         # Prefer a tabular immediately before or immediately after the captionof
-        after_tabs = top_level_tabulars(d[c_end:c_end + 800])
-        before_win_start = max(0, cm.start() - 8000)
+        after_tabs = top_level_tabulars(d[c_end:c_end + 25000])
+        before_win_start = max(0, cm.start() - 25000)
         before_tabs = top_level_tabulars(d[before_win_start:cm.start()])
         picked = None
         if before_tabs:
             tm, te = before_tabs[-1]
             t_start = before_win_start + tm.start()
             t_end = before_win_start + te + len("\\end{" + tm.group(1) + "}")
-            if not re.search(r"\\(?:section|subsection|end\{)", d[t_end:cm.start()]):
+            if cm.start() - t_end <= 800 and not re.search(r"\\(?:section|subsection|end\{)", d[t_end:cm.start()]):
                 picked = (t_start, c_end)
         if not picked and after_tabs:
             tm, te = after_tabs[0]
             t_start = c_end + tm.start()
             t_end = c_end + te + len("\\end{" + tm.group(1) + "}")
-            if not re.search(r"\\(?:section|subsection)", d[c_end:t_start]):
+            if tm.start() <= 800 and not re.search(r"\\(?:section|subsection)", d[c_end:t_start]):
                 picked = (cm.start(), t_end)
         if not picked:
             break

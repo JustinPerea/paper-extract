@@ -23,7 +23,7 @@ from texmath import tex_to_text
 
 FUNCS = {"log", "exp", "max", "min", "Eval", "softmax", "argmax", "argmin", "sin", "cos", "lim", "ln", "tan", "det",
          "sup", "inf"}
-OPS = set("=+-/<>≤≥←→∈∉⊆⊂√Σ∏∑|·×…") - {"·", "…"}
+OPS = set("=+-/<>≤≥≠≈≡±∓¬∂∇∞←→↔⇒⇔∈∉⊆⊂⊃⊇∪∩∀∃∝√Σ∏∑|·×…") - {"·", "…"}
 WARNINGS = []     # findings that do not fail the run; validate.py lists them under the verdict
 CANON = {"−": "-", "′": "'", "∑": "Σ", "∼": "~", "\u2009": " ", "\u00a0": " "}
 
@@ -217,8 +217,26 @@ def _drawn_src(P, f):
     return None
 
 
+def _src_root(P, man):
+    sr = man.get("src_root", "raw/src")
+    p = Path(sr)
+    if p.is_absolute() or ".." in p.parts:
+        raise ValueError(f"unsafe manifest src_root: {sr!r}")
+    return P / p
+
+
+def _confine(roots, cand):
+    r = cand.resolve()
+    if not any(r.is_relative_to(root.resolve()) for root in roots):
+        raise ValueError(f"path escapes allowed directory: {cand}")
+    return r
+
+
 def _fig_pdf(P, man, src):
-    return P / src if src.startswith("work/figsrc/") and (P / src).exists() else P / man.get("src_root", "raw/src") / src
+    sroot = _src_root(P, man)
+    if src.startswith("work/figsrc/") and (P / src).exists():
+        return _confine((P / "work/figsrc",), P / src)
+    return _confine((sroot, P / "work/pages"), sroot / src)
 
 
 def _key(s):
@@ -411,14 +429,10 @@ def _check_points(P, man, n, fid, data, src, out_dir):
                     for k, m in enumerate(markers)), key=lambda t: t[1])
         claimed.add(k)
         dists.append((p["id"], round(d, 2), px, py))
-    # data values may be rounded to printed labels: allow half a unit of the coarser of the two printed precisions
-    if xa.get("scale") == "log10" or ya.get("scale") == "log10":
-        far = [(p["id"], d) for p, (_, d, _, _) in zip(data["points"], dists)
-               if d > max(_tol_pt(p[xkey], xa), _tol_pt(p[ykey], ya), 1.5)]
-        tol_pt = max((max(_tol_pt(p[xkey], xa), _tol_pt(p[ykey], ya), 1.5) for p in data["points"]), default=1.5)
-    else:
-        tol_pt = max(abs(0.5 * 10 ** -1 * 1e3 / xa["slope"]), abs(0.0005 / ya["slope"]), 0.5)
-        far = [(i, d) for i, d, _, _ in dists if d > tol_pt]
+    # data values may be rounded to printed labels: derive per-point tolerance from each value's own precision & axis slope
+    far = [(p["id"], d) for p, (_, d, _, _) in zip(data["points"], dists)
+           if d > max(_tol_pt(p[xkey], xa), _tol_pt(p[ykey], ya), 1.5)]
+    tol_pt = max((max(_tol_pt(p[xkey], xa), _tol_pt(p[ykey], ya), 1.5) for p in data["points"]), default=1.5)
     x_lo, x_hi = sorted(t["pos"] for t in xa["ticks"])[0] - 40, sorted(t["pos"] for t in xa["ticks"])[-1] + 40
     y_lo, y_hi = sorted(t["pos"] for t in ya["ticks"])[0] - 40, sorted(t["pos"] for t in ya["ticks"])[-1] + 40
     # every marker drawn in the same style as the data markers must be claimed by a data point
@@ -741,7 +755,8 @@ def _raster_image(P, man, f, vector=False):
         pymupdf.open(_fig_pdf(P, man, src))[0].get_pixmap(dpi=300).save(out)
         return out
     if f.get("source_file") and Path(f["source_file"]).suffix.lower() in (".png", ".jpg", ".jpeg"):
-        src = P / man.get("src_root", "raw/src") / f["source_file"]
+        sroot = _src_root(P, man)
+        src = _confine((sroot, P / "work/pages"), sroot / f["source_file"])
         return src if src.exists() else None
     if f.get("bbox") and f.get("page") and (P / "raw/paper.pdf").exists():
         doc = pymupdf.open(P / "raw/paper.pdf")
@@ -824,7 +839,7 @@ def check_figure_text(P, O, man):
             marked = re.search(r"read off the (?:[\w-]+ ){0,3}images?\b", body, re.I) is not None
             words = _ocr_words(img, cache)
             if words is not None and vocab is None:
-                pdf = P / ("work/text.pdf" if (P / "work/text.pdf").exists() else "raw/paper.pdf")
+                pdf = P / man.get("text_pdf", "work/text.pdf" if (P / "work/text.pdf").exists() else "raw/paper.pdf")
                 vocab = set(re.findall(r"[a-z]{4,}", norm(" ".join(p.get_text() for p in pymupdf.open(pdf)))))
             words = {w: c for w, c in words.items() if w in vocab} if words is not None else None
             have = set(re.findall(r"[a-z]{4,}", norm(body)))
@@ -888,7 +903,7 @@ def check_figure_text(P, O, man):
             if ocr is None:
                 break
             if vocab is None:
-                pdf = P / ("work/text.pdf" if (P / "work/text.pdf").exists() else "raw/paper.pdf")
+                pdf = P / man.get("text_pdf", "work/text.pdf" if (P / "work/text.pdf").exists() else "raw/paper.pdf")
                 vocab = set(re.findall(r"[a-z]{4,}", norm(" ".join(p.get_text() for p in pymupdf.open(pdf)))))
             layer = set(re.findall(r"[a-z]{4,}", norm(" ".join(printed))))
             have = set(re.findall(r"[a-z]{4,}", tr)) | set(re.findall(r"[a-z]{4,}", tr_j))
@@ -956,6 +971,12 @@ def _chart_extrema(ch):
                     px, py = fn(pts, key=key_fn)
                     vals.append((px, xspan, xa.get("scale")))
                     vals.append((py, yspan, ya.get("scale")))
+        for bnd in p.get("bands") or []:
+            for pt in bnd.get("points") or []:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 3:
+                    vals.append((pt[0], xspan, xa.get("scale")))
+                    vals.append((pt[1], yspan, ya.get("scale")))
+                    vals.append((pt[2], yspan, ya.get("scale")))
         for m in p.get("markers") or []:
             if isinstance(m.get("x"), (int, float)):
                 vals.append((m["x"], xspan, xa.get("scale")))
@@ -1012,15 +1033,14 @@ def check_figure_extrema(P, O, man):
             continue
         checked += len(claims)
         unmatched = [(snippet, v) for snippet, v in claims if not _extrema_match(v, ext)]
+        disputes = _disputes(P).get(fid, set())
+        unmatched = [(snippet, v) for snippet, v in unmatched if snippet not in disputes]
         if unmatched:
-            WARNINGS.append(
-                f"Figure {n or fid}: {len(unmatched)} peak/extremum value(s) in agent/figures/{fid}.md do not match "
-                f"any calibrated vector extremum in work/charts/: {[u[0] for u in unmatched[:4]]}"
-            )
             rep.append(
-                f"- Figure {n or fid}: WARNING; {len(claims) - len(unmatched)}/{len(claims)} peak/extremum claims "
+                f"- Figure {n or fid}: FAIL; {len(claims) - len(unmatched)}/{len(claims)} peak/extremum claims "
                 f"matched calibrated vector extrema; unmatched: {[u[0] for u in unmatched[:4]]}"
             )
+            fails.append(f"figure {n or fid} extrema")
         else:
             rep.append(f"- Figure {n or fid}: OK; {len(claims)}/{len(claims)} peak/extremum claims match calibrated vector extrema")
     if checked == 0:

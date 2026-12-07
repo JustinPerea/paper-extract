@@ -11,7 +11,20 @@ Copies raw/src to <paper_dir>/build, runs engine -> bibtex/biber -> engine x2, t
 the page count with raw/paper.pdf. Skips work if build/<stem>.aux already exists unless --force.
 usage: build_tex.py <paper_dir> [--force]
 """
-import json, pathlib, re, shutil, subprocess, sys
+import json, os, pathlib, re, shutil, subprocess, sys
+
+TEX_TIMEOUT = 120
+_SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
+
+
+def _tex_env():
+    """Scrubbed environment that disables shell-escape and confines TeX/BibTeX/Biber file I/O to cwd."""
+    env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
+    env["openin_any"] = "p"
+    env["openout_any"] = "p"
+    env["shell_escape"] = "f"
+    env["shell_escape_commands"] = ""
+    return env
 
 
 def detect_engine(main_src):
@@ -44,27 +57,54 @@ def main(paper_dir, force=False):
     from texmath import find_main
 
     main_name = find_main(SRC)
-    stem = pathlib.Path(main_name).stem
+    main_rel = pathlib.Path(main_name)
+    if main_rel.is_absolute() or ".." in main_rel.parts or main_name.startswith("-"):
+        sys.exit(f"unsafe main TeX path: {main_name!r}")
+    stem = main_rel.stem
 
     if (BUILD / f"{stem}.aux").exists() and not force:
         print(f"build exists ({BUILD}); use --force to rebuild")
         return 0
     if BUILD.exists():
         shutil.rmtree(BUILD)
-    shutil.copytree(SRC, BUILD)
+    shutil.copytree(SRC, BUILD, symlinks=True)
+    # Remove any symlink inside BUILD that points outside BUILD before invoking TeX
+    build_root = BUILD.resolve()
+    for p in list(BUILD.rglob("*")):
+        if p.is_symlink():
+            try:
+                if not p.resolve().is_relative_to(build_root):
+                    p.unlink()
+            except OSError:
+                p.unlink()
+    if not (BUILD / main_rel).resolve().is_relative_to(build_root):
+        sys.exit(f"main TeX file escapes build dir: {main_name!r}")
 
-    def run(cmd, log):
-        r = subprocess.run(cmd, cwd=BUILD, capture_output=True, text=True, errors="replace")
-        (BUILD / log).write_text(r.stdout + r.stderr)
-        return r.returncode
+    env = _tex_env()
 
-    main_src = (BUILD / main_name).read_text(errors="ignore")
+    def run(cmd, log, timeout=TEX_TIMEOUT):
+        try:
+            r = subprocess.run(cmd, cwd=BUILD, env=env, capture_output=True, text=True,
+                               errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+            (BUILD / log).write_text(r.stdout + r.stderr)
+            return r.returncode
+        except subprocess.TimeoutExpired as ex:
+            out = (ex.stdout or "") + (ex.stderr or "")
+            if isinstance(out, bytes):
+                out = out.decode("utf-8", "replace")
+            (BUILD / log).write_text(out + f"\n[TIMEOUT after {timeout}s]\n")
+            return 124
+
+    main_src = (BUILD / main_rel).read_text(errors="ignore")
     engine = detect_engine(main_src)
     is_biblatex = _uses_biblatex(main_src)
 
     bibs = [b.strip() for m in re.finditer(r"^[^%\n]*\\(?:bibliography|addbibresource)\{([^}]*)\}", main_src, re.M)
-            for b in m.group(1).split(",")]
-    have_bib = bool(bibs) and all((BUILD / (b if b.endswith(".bib") else b + ".bib")).exists() for b in bibs)
+            for b in m.group(1).split(",") if b.strip()]
+    def _bib_inside(b):
+        p = BUILD / (b if b.endswith(".bib") else b + ".bib")
+        return p.resolve().is_relative_to(build_root) and p.is_file()
+    have_bib = bool(bibs) and all(_bib_inside(b) for b in bibs)
 
     def _bbl_entries(f):
         t = f.read_text(errors="ignore")
@@ -77,7 +117,7 @@ def main(paper_dir, force=False):
         shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
 
     def compile_cmd(eng):
-        return [eng, "-interaction=nonstopmode", "-halt-on-error", main_name]
+        return [eng, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "--", main_name]
 
     codes = [run(compile_cmd(engine), "l1.log")]
     # If pdflatex failed because an included package/class requires XeTeX or LuaTeX, retry automatically
@@ -124,7 +164,7 @@ def main(paper_dir, force=False):
     def pages(path):
         if not path.exists():
             return None
-        out = subprocess.run(["pdfinfo", str(path)], capture_output=True, text=True).stdout
+        out = subprocess.run(["pdfinfo", "--", str(path)], capture_output=True, text=True, timeout=30).stdout
         m = re.search(r"Pages:\s+(\d+)", out)
         return int(m.group(1)) if m else None
 
