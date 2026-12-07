@@ -445,6 +445,125 @@ def test_round28_6_fixes():
     print("  ok  acmart (.bbl/numeric/acks/affiliation), prose \\text{}, \\captionof{table}, and \\begin{algorithm} verified")
 
 
+def test_round28_7_gaps():
+    print("\n=== 4d. Gaps 1-3 regressions (PDF vector crop, xelatex/biblatex/fallback, tables/meaning/decompose) ===")
+    sys.path.insert(0, str(HARNESS))
+    import build_tex, cli as cli_mod, meaning, pymupdf
+    from texmath import tex_to_text
+
+    # 1. Engine detection + real xelatex compile (when xelatex is installed)
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "raw/src").mkdir(parents=True)
+        (tp / "raw/src/main.tex").write_text(
+            "\\documentclass{article}\n\\usepackage{fontspec}\n"
+            "\\begin{document}\nXeLaTeX unicode check: α + β = γ.\n\\end{document}\n"
+        )
+        assert build_tex.detect_engine((tp / "raw/src/main.tex").read_text()) == "xelatex"
+        assert build_tex.detect_engine("%!TEX program = lualatex\n\\documentclass{article}\n\\begin{document}Hi\\end{document}\n") == "lualatex"
+        if shutil.which("xelatex") or pathlib.Path("/Library/TeX/texbin/xelatex").exists():
+            cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(tp)], capture_output=True, text=True)
+            assert cp.returncode == 0, f"xelatex build failed:\n{cp.stdout}\n{cp.stderr}"
+            info = json.loads(cp.stdout.strip().splitlines()[-1])
+            assert info["engine"] == "xelatex" and info["pages_built"] == 1, info
+    print("  ok  build_tex xelatex/lualatex detection + compile verified")
+
+    # 2. biblatex .bbl parsing + \parencite/\textcite/\printbibliography
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "raw/src").mkdir(parents=True); (tp / "build").mkdir(parents=True); (tp / "work").mkdir(parents=True)
+        (tp / "raw/src/main.tex").write_text(
+            "\\documentclass{article}\n\\usepackage[backend=biber,style=numeric]{biblatex}\n"
+            "\\addbibresource{refs.bib}\n\\title{Biblatex Check}\n\\author{Ada}\n\\begin{document}\n\\maketitle\n"
+            "See \\textcite{smith2024} and \\parencite{smith2024}.\n\\printbibliography\n\\end{document}\n"
+        )
+        (tp / "build/main.aux").write_text("\\abx@aux@cite{0}{smith2024}\n")
+        (tp / "build/main.bbl").write_text(
+            "\\entry{smith2024}{article}{}\n"
+            "  \\name{author}{1}{}{{{{hash=a}{family={Smith},given={Alice}}}{}}}\n"
+            "  \\field{title}{Verified Extraction}\n"
+            "  \\field{journaltitle}{Proc. Bench}\n"
+            "  \\field{year}{2024}\n"
+            "\\endentry\n"
+        )
+        cp = subprocess.run([PY, str(HARNESS / "prepare_tex.py"), str(tp)], capture_output=True, text=True)
+        assert cp.returncode == 0, f"biblatex prepare_tex failed:\n{cp.stdout}\n{cp.stderr}"
+        man = json.loads((tp / "work/manifest.json").read_text())
+        body = (tp / "work/body.tex").read_text()
+        assert len(man["bibliography"]) == 1 and "Verified Extraction" in man["bibliography"][0]["title"], man["bibliography"]
+        assert "[1]" in body and "ZZREFERENCESZZ" in body, body
+    print("  ok  biblatex .bbl parsing + parencite/textcite/printbibliography verified")
+
+    # 3. Automatic PDF-route fallback when TeX build fails + unnumbered PDF-route vector figure cropping
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td) / "fallback_paper"
+        (tp / "raw/src").mkdir(parents=True)
+        (tp / "raw/src/main.tex").write_text(
+            "\\documentclass{article}\n\\usepackage{nonexistent_pkg_xyz_test}\n\\begin{document}Hi\\end{document}\n"
+        )
+        doc = pymupdf.open()
+        pg = doc.new_page(width=612, height=792)
+        pg.insert_text((72, 72), "Fallback And Vector Crop Test", fontsize=16)
+        pg.insert_text((72, 98), "Alex Rivera and Sam Chen", fontsize=11)
+        pg.insert_textbox(pymupdf.Rect(72, 130, 540, 250),
+            "1. Introduction\n\nThis paper verifies automatic PDF fallback when TeX fails, and also "
+            "verifies that an unnumbered vector bar chart is cropped to work/figsrc for calibrated extraction.",
+            fontsize=10.5)
+        pg.draw_rect(pymupdf.Rect(110, 300, 420, 460), color=(0, 0, 0), width=1)
+        for yv, lab in [(460, "0"), (380, "50"), (300, "100")]:
+            pg.draw_line((105, yv), (110, yv), color=(0, 0, 0), width=1)
+            pg.insert_text((88, yv + 3), lab, fontsize=8)
+        for x0, h in [(150, 60), (240, 110), (330, 140)]:
+            pg.draw_rect(pymupdf.Rect(x0, 460 - h, x0 + 40, 460), color=(0.2, 0.4, 0.8), fill=(0.2, 0.4, 0.8))
+        doc.set_metadata({"title": "Fallback And Vector Crop Test", "author": "Alex Rivera, Sam Chen"})
+        doc.save(str(tp / "raw/paper.pdf"))
+        doc.close()
+        (tp / "raw/metadata.json").write_text(json.dumps({
+            "id": "fallback_paper", "title": "Fallback And Vector Crop Test",
+            "authors": ["Alex Rivera", "Sam Chen"], "source_type": "local_pdf",
+        }))
+        env = dict(os.environ, PAPER_EXTRACT_DOCLING="off")
+        cp_tex = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(tp), "--dir", str(tp), "--route", "tex", "--json"],
+                                capture_output=True, text=True, env=env)
+        assert cp_tex.returncode != 0, "expected --route tex to fail on broken TeX"
+        cp_auto = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(tp), "--dir", str(tp), "--route", "auto", "--json"],
+                                 capture_output=True, text=True, env=env)
+        assert cp_auto.returncode == 0, f"auto fallback failed:\n{cp_auto.stdout}\n{cp_auto.stderr}"
+        res = json.loads(cp_auto.stdout)
+        assert res["route"] == "pdf" and res["fallback_from_tex"] is True and res["verdict"] == "PASS" and res["accounted"] == 100.0, res
+        assert (tp / "work/figsrc/unnumbered1.pdf").exists(), "expected unnumbered vector figure crop in work/figsrc"
+        assert (tp / "work/charts/unnumbered1.json").exists(), "expected chart_points JSON for unnumbered vector figure"
+    print("  ok  auto PDF fallback (--route auto vs tex) + unnumbered PDF vector crop verified")
+
+    # 4. latex_tables \addlinespace[0.25em] + meaning.atoms Unicode superscripts & adjacent big ops + cli decompose prompt
+    import latex_tables
+    tex_tbl = (
+        "\\toprule\nA & B \\\\\n\\midrule\n1 & 2 \\\\\n"
+        "\\addlinespace[0.25em]\n\\multicolumn{2}{@{}l@{}}{\\small Note.} \\\\\n\\bottomrule\n"
+    )
+    rows, _ = latex_tables.parse_tabular(tex_tbl)
+    texts = [c["text"] for r in rows for c in r if c.get("text")]
+    assert any("Note." in t and "multicolumn" not in t and "0.25em" not in t for t in texts), texts
+    w_sum = meaning.atoms(tex_to_text(r"\sum_{n=1}^{N}\sum_{h=1}^{H}(\ell_{n,h}-m)^2"))
+    h_sum = meaning.atoms("Σ_{n=1}^N Σ_{h=1}^H (ℓ_{n,h} − m)²")
+    assert not {k: n - h_sum[k] for k, n in w_sum.items() if h_sum[k] < n}, f"double-sum/superscript mismatch: {w_sum - h_sum}"
+    w_inv = meaning.atoms(tex_to_text(r"N^{-1}\sum_{i=1}^{N}(y_i-\hat\mu_i)^2"))
+    h_inv = meaning.atoms("N⁻¹ Σ_{i=1}^N (y_i − μ̂_i)²")
+    assert not {k: n - h_inv[k] for k, n in w_inv.items() if h_inv[k] < n}, f"unicode N^-1 mismatch: {w_inv - h_inv}"
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "out").mkdir()
+        (tp / "out/validation_report.md").write_text(
+            "# Validation report\n\n**Verdict: FAIL**\n- p3: foo — missing: {'bar': 1}\n- Eq. (2): FAIL; missing {'=': 1}\n"
+        )
+        diags = cli_mod._report_diagnostics(tp)
+        assert len(diags) == 2 and any("missing:" in d for d in diags) and any("FAIL" in d for d in diags), diags
+        pf = cli_mod._write_decompose_prompt(tp, {"verdict": "FAIL", "accounted": 99.9, "failures": ["unaccounted text"], "warnings": [], "items": []}, 2)
+        ptxt = pf.read_text()
+        assert str(HARNESS / "README.md") in ptxt and "missing: {'bar': 1}" in ptxt, ptxt
+    print("  ok  latex_tables \\addlinespace[...], meaning.atoms (Unicode scripts & double-sum), and cli diagnostics verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -453,6 +572,7 @@ def main():
     test_meaning_figure_extrema()
     test_round28_fixes()
     test_round28_6_fixes()
+    test_round28_7_gaps()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

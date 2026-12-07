@@ -336,14 +336,65 @@ def cite_text(keys, cmd, notes):
     return "(" + (f"{pre} " if pre else "") + body + (f", {post}" if post else "") + ")"
 
 
+# If biblatex was used, .aux has \abx@aux@cite instead of \bibcite; pre-populate cites from biblatex .bbl entries
+_bbl_pre = (BUILD / f"{stem}.bbl").read_text(errors="ignore") if (BUILD / f"{stem}.bbl").exists() else ""
+_biblatex_entries = []
+if not cites and "\\entry{" in _bbl_pre:
+    _is_num_bl = bool(re.search(r"\\usepackage\[[^\]]*style=(?:numeric|ieee|nature|science)", tex))
+    _pos_bl = 0
+    while (em := re.search(r"\\entry\{([^}]*)\}\{([^}]*)\}", _bbl_pre[_pos_bl:])):
+        ekey = em.group(1)
+        ebody_start = _pos_bl + em.end()
+        ebody_end = _bbl_pre.find("\\endentry", ebody_start)
+        if ebody_end == -1:
+            break
+        ebody = _bbl_pre[ebody_start:ebody_end]
+        _pos_bl = ebody_end + len("\\endentry")
+        # Extract authors from \name{author}{N}{}{...} (family={X}, given={Y})
+        families = re.findall(r"family=\{((?:[^{}]|\{[^{}]*\})*)\}", ebody)
+        givens = re.findall(r"given=\{((?:[^{}]|\{[^{}]*\})*)\}", ebody)
+        def _bl_field(name):
+            fm = re.search(r"\\field\{" + name + r"\}\s*\{", ebody)
+            return cell_to_text(find_group(ebody, fm.end() - 1)[0], bold_markdown=False).strip() if fm else ""
+        def _bl_verb(name):
+            vm = re.search(r"\\verb\{" + name + r"\}\s*\n([^\n]+)", ebody)
+            return vm.group(1).strip() if vm else ""
+        title = _bl_field("title")
+        year = _bl_field("year") or _bl_field("date")[:4]
+        journal = _bl_field("journaltitle") or _bl_field("booktitle")
+        vol, num_f, pgs = _bl_field("volume"), _bl_field("number"), _bl_field("pages")
+        doi_v, url_v = _bl_verb("doi"), _bl_verb("url")
+        auth_pairs = [f"{cell_to_text(g, False)} {cell_to_text(f, False)}".strip() for f, g in zip(families, givens)] or [cell_to_text(f, False) for f in families]
+        authors = ", ".join(auth_pairs)
+        short = (cell_to_text(families[0], False) + (" et al." if len(families) > 2 else f" and {cell_to_text(families[1], False)}" if len(families) == 2 else "")) if families else ekey
+        n_idx = len(_biblatex_entries) + 1
+        cites[ekey] = {"n": n_idx, "year": year, "label": str(n_idx) if _is_num_bl else short,
+                       "style": "numeric" if _is_num_bl else "author-year"}
+        venue_parts = [p for p in (journal, f"{vol}({num_f})" if vol and num_f else vol, pgs, f"({year})" if year else "", f"doi:{doi_v}" if doi_v else "", url_v) if p]
+        printed = [p for p in (authors, title, " ".join(venue_parts)) if p]
+        _biblatex_entries.append({
+            "key": ekey, "label": str(n_idx) if _is_num_bl else f"{short}, {year}", "number": n_idx,
+            "authors": authors, "title": title, "venue": " ".join(venue_parts),
+            "urls": [u for u in (url_v, f"https://doi.org/{doi_v}" if doi_v else "") if u],
+            "printed": printed,
+        })
+    style = "numeric" if cites and all(c["style"] == "numeric" for c in cites.values()) else "author-year"
+
+
 def cite_sub(m):
-    cmd = {"": "p", "p": "p", "t": "t", "author": "author", "year": "year", "alp": "alp", "alt": "t",
-           "yearpar": "year"}.get(m.group(2), "p")
-    notes = [n for n in re.findall(r"\[([^\]]*)\]", m.group(3) or "")]
-    return (" " if m.group(1) else "") + cite_text(m.group(4), cmd, notes)
+    pre_cmd, post_cmd = m.group(2) or "", m.group(3) or ""
+    if pre_cmd in ("paren", "auto", "foot", "full"):
+        cmd = "p"
+    elif pre_cmd == "text":
+        cmd = "t"
+    else:
+        cmd = {"": "p", "p": "p", "t": "t", "author": "author", "year": "year", "alp": "alp", "alt": "t",
+               "yearpar": "year"}.get(post_cmd, "p")
+    notes = [n for n in re.findall(r"\[([^\]]*)\]", m.group(4) or "")]
+    return (" " if m.group(1) else "") + cite_text(m.group(5), cmd, notes)
 
 
-tex = re.sub(r"(~?)\\cite(p|t|author|year|alp|alt|yearpar|)\*?((?:\[[^\]]*\]){0,2})\{([^}]*)\}", cite_sub, tex)
+tex = re.sub(r"(~?)\\(paren|text|auto|foot|full|)cite(p|t|author|year|alp|alt|yearpar|)\*?((?:\[[^\]]*\]){0,2})\{([^}]*)\}", cite_sub, tex)
 KIND_NAMES = {"section": "Section", "subsection": "Section", "subsubsection": "Section", "appendix": "Appendix",
               "table": "Table", "figure": "Figure", "equation": "Equation", "theorem": "Theorem", "lemma": "Lemma",
               "proposition": "Proposition", "corollary": "Corollary", "definition": "Definition", "algorithm": "Algorithm"}
@@ -455,6 +506,8 @@ for m in re.finditer(r"\\bibitem(?:\[([^\]]*)\])?\s*\{([^}]*)\}(.*?)(?=\\bibitem
                 "authors": blocks[0].rstrip("."), "title": blocks[1].rstrip(".") if len(blocks) > 1 else "",
                 "venue": " ".join(blocks[2:]), "urls": [u.rstrip(".,") for u in urls],
                 "printed": printed})
+if not bib and _biblatex_entries:
+    bib = _biblatex_entries
 
 # ---------- document body ----------
 FNSYMBOL = ["∗", "†", "‡", "§", "¶", "‖", "∗∗", "††", "‡‡"]   # LaTeX \fnsymbol, used for title-block notes
@@ -622,7 +675,7 @@ doc = re.sub(r"\\listoftables(?:\{\})?", lambda m: contents_list("lot", "List of
 doc = re.sub(r"\\appendixpage\b", "\n\n\\\\section*{Appendices}\n\n", doc)
 doc = re.sub(r"\\addappheadtotoc\b", "", doc)
 doc = re.sub(r"\\maketitle|\\bibliographystyle\{[^}]*\}|\\setlength\{[^}]*\}\{[^}]*\}", "", doc)
-doc = re.sub(r"\\bibliography\{[^}]*\}", "\n\nZZREFERENCESZZ\n\n", doc)
+doc = re.sub(r"\\bibliography\{[^}]*\}|\\printbibliography(?:\[[^\]]*\])?", "\n\nZZREFERENCESZZ\n\n", doc)
 doc = re.sub(r"\\begin\{thebibliography\}.*?\\end\{thebibliography\}", "\n\nZZREFERENCESZZ\n\n", doc, flags=re.S)
 
 manifest = {"main_tex": main_name, "citation_style": style, "natbib_options": natbib_opts, "title_block": front, "labels": labels, "citations": cites,

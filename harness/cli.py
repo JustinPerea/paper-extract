@@ -159,28 +159,31 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False)
         if rc != 0:
             raise SystemExit(f"fetch failed (exit {rc})")
 
-    use_pdf_route = (not (P / "raw/src").exists()) or (env.get("PAPER_ROUTE") == "pdf")
-    if use_pdf_route:
-        stages = [
-            ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),
-            ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
-            ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
-            ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
-            ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
-        ]
-    else:
-        stages = [
-            ("1b build TeX", [PY, str(HARNESS / "build_tex.py"), str(P)]),
-            ("2 prepare TeX", [PY, str(HARNESS / "prepare_tex.py"), str(P)]),
-            ("3 tables", [PY, str(HARNESS / "latex_tables.py"), str(P)]),
-            ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
-            ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
-            ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
-            ("5 assemble", [PY, str(HARNESS / "assemble.py"), str(P)]),
-            ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
-        ]
+    pdf_stages = [
+        ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),
+        ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
+        ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
+        ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
+        ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
+    ]
+    tex_stages = [
+        ("1b build TeX", [PY, str(HARNESS / "build_tex.py"), str(P)]),
+        ("2 prepare TeX", [PY, str(HARNESS / "prepare_tex.py"), str(P)]),
+        ("3 tables", [PY, str(HARNESS / "latex_tables.py"), str(P)]),
+        ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
+        ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
+        ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
+        ("5 assemble", [PY, str(HARNESS / "assemble.py"), str(P)]),
+        ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
+    ]
 
+    use_pdf_route = (not (P / "raw/src").exists()) or (env.get("PAPER_ROUTE") == "pdf")
+    fb_file = P / "work/tex_fallback.json"
+    if not use_pdf_route and fb_file.exists():
+        fb_file.unlink()
+    fallback_from_tex = False
     val_rc = 0
+    stages = pdf_stages if use_pdf_route else tex_stages
     for label, cmd in stages:
         if not quiet:
             print(f"== {label}")
@@ -188,6 +191,22 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False)
         if label == "6 validate":
             val_rc = rc
         elif rc != 0:
+            if not use_pdf_route and route == "auto" and label in ("1b build TeX", "2 prepare TeX"):
+                fallback_from_tex = True
+                use_pdf_route = True
+                fb_file.parent.mkdir(parents=True, exist_ok=True)
+                fb_file.write_text(json.dumps({"stage": label, "exit_code": rc, "log": "build/l1.log"}, indent=1))
+                if not quiet:
+                    print(f"WARNING: TeX stage {label!r} failed (exit {rc}); falling back automatically to the PDF route")
+                for plabel, pcmd in pdf_stages:
+                    if not quiet:
+                        print(f"== {plabel}")
+                    prc, _ = _run_stage(pcmd, HARNESS, env, quiet=quiet)
+                    if plabel == "6 validate":
+                        val_rc = prc
+                    elif prc != 0:
+                        raise SystemExit(f"fallback stage {plabel!r} failed (exit {prc})")
+                break
             raise SystemExit(f"stage {label!r} failed (exit {rc})")
 
     rep = _parse_report(P)
@@ -199,6 +218,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False)
     summary = {
         "paper_dir": str(P),
         "route": "pdf" if use_pdf_route else "tex",
+        "fallback_from_tex": fallback_from_tex,
         "exit_code": val_rc,
         **rep,
         "tokens": tokens,
@@ -317,22 +337,41 @@ def build_worklist(P):
     }
 
 
+def _report_diagnostics(P):
+    """Extract failing/warning detail lines from out/validation_report.md for round 2+ prompts."""
+    rpt = P / "out/validation_report.md"
+    if not rpt.exists():
+        return []
+    out = []
+    for ln in rpt.read_text().splitlines():
+        s = ln.strip()
+        if any(k in s for k in ("FAIL", "missing words", "missing symbols", "missing:", "peak/endpoint", "mismatch", "exceeds")):
+            if not s.startswith("**Verdict") and s not in out:
+                out.append(s)
+    return out[:25]
+
+
 def _write_decompose_prompt(P, wl, round_num):
+    readme = HARNESS / "README.md"
     lines = [
         f"You are completing the agent-authored extraction files for the paper bundle at `{P}` (round {round_num}).",
         "",
         "## Hard rules",
         f"- Write ONLY inside `{P}/agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
-        "- Read `harness/README.md` only if you need format reminders; every required evidence file is listed below.",
-        "- For every vector chart with a `work/charts/*.json` file, report exact calibrated values from that JSON (do not eyeball from the PNG).",
+        f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
+        "- For every vector chart with a `work/charts/*.json` file, transcribe ALL printed text labels verbatim from its `texts` array AND report exact calibrated axis ranges, series trends, and peak/endpoint values from its `series` data (do not eyeball from the PNG).",
         "- For every figure whose text has no text layer (raster or outlined vector text), explicitly state that labels were `read off the image` and include all printed words so OCR checks pass.",
+        "- For every `agent/equations/eqN.md`, keep every symbol from `out/equations.json` in the fenced Unicode equation block and define each symbol under `Explanation added during extraction (not paper text)`.",
         "- Mark all interpretation clearly (e.g. `Explanation added during extraction (not paper text)`).",
         "",
         f"## Current status: Verdict = {wl['verdict']} (accounted = {wl['accounted']}%)",
     ]
     if wl["failures"]:
         lines += ["", "### Validation failures to fix", *[f"- {f}" for f in wl["failures"]]]
+    diags = _report_diagnostics(P)
+    if diags:
+        lines += ["", "### Detailed diagnostics from validation_report.md", *[f"- {d}" for d in diags]]
     if wl["warnings"]:
         lines += ["", "### Validation warnings to inspect", *[f"- {w}" for w in wl["warnings"][:15]]]
     if wl["items"]:
@@ -345,7 +384,7 @@ def _write_decompose_prompt(P, wl, round_num):
                 lines.append("  - Evidence: " + ", ".join(f"`{e}`" for e in it["evidence"]))
     lines += [
         "",
-        f"When finished writing the files in `{P}/agent/`, summarize which files you created or updated.",
+        f"When finished writing all files in `{P}/agent/`, summarize which files you created or updated.",
     ]
     pf = P / "work/decompose_prompt.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
@@ -353,28 +392,82 @@ def _write_decompose_prompt(P, wl, round_num):
     return pf
 
 
-def _run_agent_worker(P, prompt_file, agent_cmd=None, model=None, quiet=False):
+def _build_builtin_worker(name, P, prompt_file, model=None):
+    """Return (cmd, stdin_text) for a built-in headless CLI worker, or None if unavailable."""
+    m = model or os.environ.get("PAPER_EXTRACT_AGENT_MODEL")
+    if name == "droid":
+        exe = shutil.which("droid") or str(pathlib.Path.home() / ".local/bin/droid")
+        if not pathlib.Path(exe).exists():
+            return None
+        cmd = [exe, "exec", "--auto", "medium", "--cwd", str(P), "-f", str(prompt_file)]
+        if m:
+            cmd += ["-m", m]
+        return cmd, None
+    if name == "claude":
+        exe = shutil.which("claude") or str(pathlib.Path.home() / ".local/bin/claude")
+        if not pathlib.Path(exe).exists():
+            return None
+        cmd = [
+            exe, "-p", "--permission-mode", "acceptEdits",
+            "--allowed-tools", "Read", "Write", "Edit", "Glob", "Grep",
+        ]
+        if m:
+            cmd += ["--model", m]
+        return cmd, prompt_file.read_text()
+    if name == "codex":
+        exe = shutil.which("codex")
+        if not exe:
+            return None
+        cmd = [exe, "exec", "--full-auto", "--skip-git-repo-check", "-C", str(P), "-"]
+        if m:
+            cmd += ["-m", m]
+        return cmd, prompt_file.read_text()
+    return None
+
+
+def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False):
     tpl = agent_cmd or os.environ.get("PAPER_EXTRACT_AGENT")
     if tpl:
         if "{prompt_file}" in tpl or "{paper_dir}" in tpl:
             cmd = shlex.split(tpl.format(prompt_file=str(prompt_file), paper_dir=str(P)))
         else:
             cmd = shlex.split(tpl) + [prompt_file.read_text()]
-    else:
-        droid = shutil.which("droid") or str(pathlib.Path.home() / ".local/bin/droid")
-        if not pathlib.Path(droid).exists():
-            raise SystemExit(
-                "decompose: `droid` not found on PATH. Set PAPER_EXTRACT_AGENT or pass --agent-cmd "
-                "(e.g. --agent-cmd 'claude -p --cwd {paper_dir} ...')."
-            )
-        cmd = [droid, "exec", "--auto", "medium", "--cwd", str(P), "-f", str(prompt_file)]
-        m = model or os.environ.get("PAPER_EXTRACT_AGENT_MODEL")
-        if m:
-            cmd += ["-m", m]
-    if not quiet:
-        print(f"== agent worker: {' '.join(cmd[:6])} ...")
-    cp = subprocess.run(cmd, cwd=str(P), stdout=sys.stderr if quiet else None)
-    return cp.returncode
+        if not quiet:
+            print(f"== agent worker: {' '.join(cmd[:6])} ...")
+        cp = subprocess.run(cmd, cwd=str(P), stdout=sys.stderr if quiet else None)
+        return cp.returncode
+
+    order = ["droid", "claude", "codex"] if agent == "auto" else [agent]
+    candidates = []
+    for name in order:
+        spec = _build_builtin_worker(name, P, prompt_file, model=model)
+        if spec:
+            candidates.append((name, spec[0], spec[1]))
+    if not candidates:
+        raise SystemExit(
+            f"decompose: no headless agent CLI found for --agent {agent} (checked: {', '.join(order)}). "
+            "Set PAPER_EXTRACT_AGENT or pass --agent-cmd."
+        )
+
+    last_rc = 1
+    for i, (name, cmd, stdin_text) in enumerate(candidates):
+        before = _agent_snapshot(P)
+        if not quiet:
+            print(f"== agent worker ({name}): {' '.join(cmd[:6])} ...")
+        cp = subprocess.run(
+            cmd,
+            cwd=str(P),
+            input=stdin_text,
+            text=stdin_text is not None,
+            stdout=sys.stderr if quiet else None,
+        )
+        last_rc = cp.returncode
+        after = _agent_snapshot(P)
+        if last_rc == 0 or after != before:
+            return last_rc
+        if i + 1 < len(candidates) and not quiet:
+            print(f"warning: `{name}` exited {last_rc} without writing to agent/; trying `{candidates[i + 1][0]}`")
+    return last_rc
 
 
 def cmd_run(args):
@@ -436,7 +529,7 @@ def cmd_decompose(args):
             )
         pf = _write_decompose_prompt(P, wl, rounds)
         before = _agent_snapshot(P)
-        rc = _run_agent_worker(P, pf, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json)
+        rc = _run_agent_worker(P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json)
         after = _agent_snapshot(P)
         if rc != 0 and before == after:
             worker_error = (
@@ -609,7 +702,7 @@ def main(argv=None):
     p_run.add_argument("input", help="arXiv ID, arXiv URL, direct PDF URL, local PDF path, or paper dir")
     p_run.add_argument("--out", help="Papers root directory (default: ./papers)")
     p_run.add_argument("--dir", help="Explicit output paper directory")
-    p_run.add_argument("--route", choices=("auto", "pdf"), default="auto")
+    p_run.add_argument("--route", choices=("auto", "pdf", "tex"), default="auto")
     p_run.add_argument("--json", action="store_true", help="Print machine-readable JSON summary")
     p_run.set_defaults(func=cmd_run)
 
@@ -622,10 +715,12 @@ def main(argv=None):
     p_dec.add_argument("input", help="arXiv ID, arXiv URL, direct PDF URL, local PDF path, or paper dir")
     p_dec.add_argument("--out", help="Papers root directory (default: ./papers)")
     p_dec.add_argument("--dir", help="Explicit output paper directory")
-    p_dec.add_argument("--route", choices=("auto", "pdf"), default="auto")
+    p_dec.add_argument("--route", choices=("auto", "pdf", "tex"), default="auto")
     p_dec.add_argument("--max-rounds", type=int, default=3, help="Max agent authoring/fix rounds (default: 3)")
+    p_dec.add_argument("--agent", choices=("auto", "droid", "claude", "codex"), default="auto",
+                       help="Headless agent CLI to use (default: auto: tries droid, claude, codex)")
     p_dec.add_argument("--agent-cmd", help="Override headless agent command (supports {prompt_file}, {paper_dir})")
-    p_dec.add_argument("--model", help="Optional model ID passed to droid exec -m")
+    p_dec.add_argument("--model", help="Optional model ID passed to the headless agent CLI")
     p_dec.add_argument("--skip-agent", action="store_true", help="Run deterministic stages only")
     p_dec.add_argument("--json", action="store_true")
     p_dec.set_defaults(func=cmd_decompose)

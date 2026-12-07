@@ -34,12 +34,20 @@ def _canon(s):
     return s
 
 
+_SUP_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_SUB_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+-")
+
+
 def atoms(text):
     """Atoms of a Unicode math string: base symbol + scripts, numbers, operators, function names, words."""
     s = _canon(unicodedata.normalize("NFC", text))   # "β" + combining bar and precomposed letters tokenise alike
+    s = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+", lambda m: "^" + m.group(0).translate(_SUP_MAP), s)
+    s = re.sub(r"[₀₁₂₃₄₅₆₇₈₉₊₋]+", lambda m: "_" + m.group(0).translate(_SUB_MAP), s)
     s = re.sub(r"\s*\(\d+\)\s*$", "", s.strip())              # equation number tag
     s = re.sub(r"(?m)(?:^|\s+)\(\d+[a-z]?\)[ \t]*$", "", s)      # per-row tags of a multi-number display
     s = re.sub(r"\$([^$]*)\$", r"\1", s)
+    # separate adjacent big operators so Σ_{n=1}^NΣ_{h=1}^H does not swallow the second Σ into ^N
+    s = re.sub(r"(?<=[^\s{_(])(?=[ΣΠ∫])", " ", s)
     # "Σ_j ρ" and "Σ_jρ" are the same sum; a following word such as "exp" stays separate
     s = re.sub(r"([ΣΠ](?:[_^](?:\{[^{}]*\}|\w))+)\s+(?=[^\W\d_](?![^\W\d_]))", r"\1", s)
     script = r"(?:[_^](?:\{[^{}]*\}|\([^()]*\)|[\w'∗*]+))"

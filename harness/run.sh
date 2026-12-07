@@ -32,7 +32,24 @@ if [ ! -d "$P/raw/src" ] || [ "${PAPER_ROUTE:-}" = "pdf" ]; then
   echo "report: $P/out/validation_report.md"
   exit 0
 fi
-echo "== 1b build TeX";   "$PY" build_tex.py "$P"
+rm -f "$P/work/tex_fallback.json"
+echo "== 1b build TeX"
+if ! "$PY" build_tex.py "$P"; then
+  if [ "${PAPER_ROUTE:-auto}" = "tex" ]; then
+    echo "TeX build failed and PAPER_ROUTE=tex was requested; aborting." >&2
+    exit 1
+  fi
+  echo "WARNING: TeX build failed; falling back automatically to the PDF route (see $P/build/l1.log)" >&2
+  mkdir -p "$P/work"
+  printf '{"stage":"1b build TeX","log":"build/l1.log"}\n' > "$P/work/tex_fallback.json"
+  echo "== 2 PDF route";    "$PY" assemble_pdf.py "$P"
+  echo "== 4 chart points"; "$PY" chart_points.py --paper "$P"
+  echo "== 4b raster charts"; "$PY" raster_chart.py --paper "$P"
+  echo "== 4c chart readings"; "$PY" crop_read.py --paper "$P"
+  echo "== 6 validate";     "$PY" validate.py "$P"
+  echo "report: $P/out/validation_report.md"
+  exit 0
+fi
 echo "== 2 prepare TeX";  "$PY" prepare_tex.py "$P"
 echo "== 3 tables";       "$PY" latex_tables.py "$P" >/dev/null
 echo "== 4 chart points"

@@ -597,7 +597,7 @@ for f in man["figures"]:
         cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
         if cj.exists():
             ct = " ".join(b["text"] + " " + b.get("text_marked", "") for b in json.loads(cj.read_text())["text_blocks"])
-            src += Counter(norm(ct)) | Counter(norm(split_alnum(ct)))
+            src += Counter(norm(ct)) | Counter(norm(ct, vocab=True)) | Counter(norm(split_alnum(ct)))
     if f.get("pgfplots"):
         pj = json.dumps(f["pgfplots"], ensure_ascii=False)
         src += tex_tokens(pj) | Counter(norm(pj))
@@ -843,7 +843,12 @@ for key, lab in labels_:
 for name, n in excluded.items():
     report.append(f"| excluded: {name} | {n} | {n / tot:.2%} |")
 if man.get("route") == "pdf":
-    why = "no TeX source" if (P / "raw/no_tex_source").exists() else "PAPER_ROUTE=pdf"
+    _fb = P / "work/tex_fallback.json"
+    if _fb.exists():
+        _fbd = json.loads(_fb.read_text())
+        why = f"automatic PDF-route fallback after {_fbd.get('stage', 'TeX build')} failed (see {_fbd.get('log', 'build/l1.log')})"
+    else:
+        why = "no TeX source" if (P / "raw/no_tex_source").exists() else "PAPER_ROUTE=pdf"
     head = [f"Route: PDF text layer ({why}). {('Text layer: ' + man['ocr'] + '. ') if man.get('ocr') else ''}"
             f"Equation LaTeX engine: {man.get('equation_engine')}."]
     gr = man.get("glyph_repair") or {}
@@ -1027,6 +1032,10 @@ else:
             failures.append("claims")
 report += mrep
 warnings = list(meaning.WARNINGS)
+if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
+    _fbd = json.loads((P / "work/tex_fallback.json").read_text())
+    warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "
+                       f"(see {_fbd.get('log', 'build/l1.log')})")
 mf = P / "work/missing_agent_files.json"
 if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "

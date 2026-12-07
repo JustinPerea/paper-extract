@@ -597,9 +597,25 @@ def figure_block(cap, objs):
         inner = clip_lines(page, region, unreadable := [0])
         drawn = sum(1 for d in page.get_drawings() if inside(d["rect"], region, 0.5))
         if (inner and not ocr) or drawn >= 10:     # vector figure: a cropped PDF for chart_points.py (OCR text inside a scanned picture does not make it vector)
+            # Gently pad the vector crop by up to 4 pt (avoiding caption/body text) so edge tick labels aren't clipped
+            vreg = (region + (-4, -4, 4, 4)) & page.rect
+            for blk in items:
+                if blk["page"] == cap["page"] and (blk is cap or (not blk.get("owned") and blk["cls"] in ("text", "section-header", "title"))):
+                    br = blk["rect"]
+                    if not (vreg & br).is_empty:
+                        if br.y0 >= region.y1 - 1:
+                            vreg.y1 = min(vreg.y1, max(region.y1, br.y0 - 0.5))
+                        elif br.y1 <= region.y0 + 1:
+                            vreg.y0 = max(vreg.y0, min(region.y0, br.y1 + 0.5))
+                        elif br.x0 >= region.x1 - 1:
+                            vreg.x1 = min(vreg.x1, max(region.x1, br.x0 - 0.5))
+                        elif br.x1 <= region.x0 + 1:
+                            vreg.x0 = max(vreg.x0, min(region.x0, br.x1 + 0.5))
+            if vreg.is_empty:
+                vreg = region
             sub = pymupdf.open()
-            sp = sub.new_page(width=region.width, height=region.height)
-            sp.show_pdf_page(sp.rect, doc, page.number, clip=region)
+            sp = sub.new_page(width=vreg.width, height=vreg.height)
+            sp.show_pdf_page(sp.rect, doc, page.number, clip=vreg)
             sub.save(W / "figsrc" / f"{fid}.pdf")
             source = f"{fid}.pdf"
     else:
@@ -1170,9 +1186,22 @@ for it in items:
         name = f"unnumbered{k}"
         page.get_pixmap(dpi=150, clip=it["rect"]).save(O / "figures" / f"{name}.png")
         inner = clip_lines(page, it["rect"])
+        unnum_src = None
+        if cls == "picture":
+            (W / "figures_hires").mkdir(exist_ok=True)
+            page.get_pixmap(dpi=300, clip=it["rect"]).save(W / "figures_hires" / f"{name}.png")
+            drawn = sum(1 for d in page.get_drawings() if inside(d["rect"], it["rect"], 0.5))
+            if (inner and not ocr) or drawn >= 10:
+                sub = pymupdf.open()
+                sp = sub.new_page(width=it["rect"].width, height=it["rect"].height)
+                sp.show_pdf_page(sp.rect, doc, page.number, clip=it["rect"])
+                sub.save(W / "figsrc" / f"{name}.pdf")
+                unnum_src = f"{name}.pdf"
         what = "Figure" if cls == "picture" else "Table"
         (man["figures"] if cls == "picture" else man["tables"]).append(
-            {"id": name, "number": None, "caption": "", "page": str(it["page"]), "source_file": None, "sources": [],
+            {"id": name, "number": None, "caption": "", "page": str(it["page"]),
+             "bbox": [round(v, 1) for v in it["rect"]],
+             "source_file": unnum_src, "sources": [unnum_src] if unnum_src else [],
              "source_text": "\n".join(inner)})
         out.append(f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
                    f"no caption found).*" + ("\n\n" + "\n".join(f"- {l}" for l in inner) if inner else ""))
