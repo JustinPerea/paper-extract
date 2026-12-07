@@ -72,18 +72,20 @@ def _build_bundle(pid: str, cond: str, dst: pathlib.Path, questions: list[dict])
     ]
     (dst / "questions.json").write_text(json.dumps(stripped, indent=1, ensure_ascii=False) + "\n")
 
+    _no_images = shutil.ignore_patterns("*.png", "*.PNG", "*.jpg", "*.JPG", "*.jpeg", "*.JPEG", "*.webp", "*.WEBP")
+
     if cond == "full":
         shutil.copy2(src / "out/paper.md", dst / "paper.md")
         for sub in ("tables", "figures"):
             if (src / "out" / sub).exists():
-                shutil.copytree(src / "out" / sub, dst / sub)
+                shutil.copytree(src / "out" / sub, dst / sub, ignore=_no_images)
         return "Start at `paper.md` (with sidecar CSV/JSON data in `tables/` and `figures/`)."
 
     if cond == "slim":
         shutil.copy2(src / "out/paper.slim.md", dst / "paper.slim.md")
         for sub in ("parts", "tables", "figures"):
             if (src / "out" / sub).exists():
-                shutil.copytree(src / "out" / sub, dst / sub)
+                shutil.copytree(src / "out" / sub, dst / sub, ignore=_no_images)
         if (src / "out/index.json").exists():
             shutil.copy2(src / "out/index.json", dst / "index.json")
         return "Start at `paper.slim.md` and `index.json`, and open files in `parts/`, `tables/`, and `figures/` as needed."

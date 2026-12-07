@@ -95,3 +95,66 @@ Four previously untested papers (ResNet `1512.03385`, DPO `2305.18290`, Behavior
 | multimodal (`pdftotext` + PNGs) | 32 | 16 | 16 | 20 | 16 | 8 | 12 | **120 (100.0%)** | 39.0 s | 13.0 | $0.68 |
 | deterministic-only (no `agent/`) | 26 | 6 | 16 | 20 | 15 | 8 | 12 | **103 (85.8%)** | 77.8 s | 22.5 | $0.98 |
 | baseline (`pdftotext`) | 7 | 5 | 15 | 20 | 15 | 8 | 12 | **82 (68.3%)** | 40.4 s | 6.0 | $0.49 |
+
+### Track D follow-up: cross-family readers and open-source parsers (complete)
+
+Uses the exact same 120 frozen questions (`papers/<id>/qa/frozen_heldout/questions.json`).
+Question JSON identity, one-to-one answer coverage, and grade freshness were verified
+by a separate analysis script with zero unresolved hand-review items. All 12 conditions
+ran through the same directory-confined OpenRouter tool-calling loop at medium
+reasoning effort (`read_image` enabled only in `multimodal`).
+
+| Reader | Input | Chart (32) | Diag. (16) | Eq. (16) | Table (20) | M-hop (16) | Capt. (8) | Unans. (12) | Total (120) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| GPT-5.4 | Full bundle | 30 | 16 | 16 | 20 | 16 | 8 | 10 | **116/120 (96.7%)** |
+| GPT-5.4 | Slim view | 30 | 16 | 16 | 20 | 16 | 8 | 11 | **117/120 (97.5%)** |
+| GPT-5.4 | Text + page PNGs | 32 | 16 | 16 | 20 | 16 | 8 | 11 | **119/120 (99.2%)** |
+| GPT-5.4 | Deterministic-only | 26 | 7 | 16 | 20 | 15 | 8 | 10 | **102/120 (85.0%)** |
+| GPT-5.4 | Plain `pdftotext` | 8 | 7 | 15 | 20 | 16 | 8 | 10 | **84/120 (70.0%)** |
+| Gemini 3.1 Pro | Full bundle | 31 | 16 | 16 | 20 | 16 | 8 | 12 | **119/120 (99.2%)** |
+| Gemini 3.1 Pro | Slim view | 31 | 16 | 16 | 20 | 16 | 8 | 12 | **119/120 (99.2%)** |
+| Gemini 3.1 Pro | Text + page PNGs | 17 | 15 | 16 | 20 | 16 | 8 | 12 | **104/120 (86.7%)** |
+| Gemini 3.1 Pro | Deterministic-only | 20 | 5 | 16 | 20 | 15 | 8 | 12 | **96/120 (80.0%)** |
+| Gemini 3.1 Pro | Plain `pdftotext` | 11 | 7 | 15 | 17 | 16 | 8 | 12 | **86/120 (71.7%)** |
+| Claude Opus 5.5 | `pymupdf4llm` Markdown | 14 | 14 | 16 | 20 | 16 | 8 | 12 | **100/120 (83.3%)** |
+| Claude Opus 5.5 | Docling 2.55.1 Markdown | 5 | 7 | 13 | 20 | 16 | 8 | 12 | **81/120 (67.5%)** |
+
+Archives: `papers/<id>/qa/frozen_heldout_gpt/`, `papers/<id>/qa/frozen_heldout_gemini/`,
+and `papers/<id>/qa/frozen_heldout_claude_or/`; parser Markdown is in
+`qa/frozen_heldout/parsers/`. Local Docling version: 2.55.1. Marker produced no
+QA input: all four local runs segfaulted, including retries with multiprocessing
+disabled and a CPU-device attempt. This is a local execution failure, not a
+Marker accuracy result.
+
+**Comparability limits:** Track B used the Claude CLI; all 12 Track D rows use
+the OpenRouter tool loop. Differences between Track B and Track D confound runner
+and model/parser effects. No Firecrawl result exists on this held-out set. These
+four papers were already processed by the extraction harness (held out from the
+earlier hard-QA set, not unseen ingestion tests), and question authorship remains
+Claude-family.
+
+**Failures exposed (frozen artifacts left untouched):**
+1. *Track B PNG staging leak:* `run_track_b.py` copied `out/figures/` without
+   filtering `*.png`, so Track B Claude Opus 5.5 opened `figures/fig3.png` and
+   `figures/fig6.png` on `2611.34798` to read `h3` (0.0088) and `h4` (0.44) by
+   eye (the other three papers had zero image reads and scored 30/30 text-only
+   for Gemini). Fixed in `run_track_b.py` with a regression test in `test_track_d.py`.
+2. *Bundle visual coverage gap:* SCATTER (`2611.34798`) figure-3 and figure-6
+   transcriptions explicitly omit plotted values, leaving HIF1A (~0.44, `h4`)
+   and the CD8 T-cell peak (~0.0088, `h3`) absent from text. GPT-5.4 abstained
+   on both; Gemini missed `h4` (giving top y-tick `0.4`) and guessed the top
+   y-tick `0.009` on `h3`.
+3. *Abstention / provenance leakage:* On `2611.32084` unanswerable questions,
+   GPT-5.4 computed an unreported R² itself (`h28`: ~0.90 across full, slim,
+   and multimodal) and quoted an extraction-added slope (`h29`: `1.64` in full)
+   despite the question asking for a paper-reported value.
+
+**Telemetry limits:** Wall times include HTTP retry waits and are not clean
+inference timings. Archived completed-session costs total $9.688 (GPT-5.4),
+$7.499 (Gemini 3.1 Pro), and $3.244 (Claude Opus 5.5 parsers). Failed sessions
+may have incurred unrecorded usage; these sums are not the complete experiment bill.
+
+Offline runner checks:
+`python -m unittest discover -s harness/qa -p test_track_d.py -v`.
+They verify that failed batches do not exit successfully and that subset retries
+retain all saved conditions in the grading output.
