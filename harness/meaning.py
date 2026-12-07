@@ -820,6 +820,26 @@ def _ocr_verdict(words, have, excused):
     weak = sorted(w for w, c in miss.items() if c < OCR_FAIL and w not in excused)
     return strong, weak, sorted(w for w in miss if w in excused)
 
+_OMITTED_PLOT_RE = re.compile(
+    r"(?:plotted\s+(?:values|points|data|bars|curves)|curves,\s*points|data\s+points|individual\s+(?:scores|values|points)|map\s+colou?rs|violin\s+shapes)"
+    r"[^.\n]{0,80}\bnot\s+(?:transcribed|digitized|extracted|converted\s+to\s+numbers)\b"
+    r"|\b(?:omits?|does\s+not\s+(?:transcribe|digitize|convert|include))\s+(?:individual\s+|the\s+)?(?:plotted\s+)?(?:values|points|numbers|data)\b",
+    re.I,
+)
+
+
+def _check_omitted_plot_values(P, f, fid, n, body):
+    """Warn when a figure transcription explicitly states plotted values were omitted and no calibrated data sidecar exists."""
+    has_data = bool(_data_files(P, fid) or f.get("pgfplots") or (P / "work/charts" / f"{fid}_reading.json").exists())
+    if not has_data and _OMITTED_PLOT_RE.search(body):
+        WARNINGS.append(
+            f"Figure {n or fid}: transcription states plotted values were omitted/not digitized "
+            f"(visual coverage gap for quantitative chart queries)"
+        )
+        return True
+    return False
+
+
 def check_figure_text(P, O, man):
     rep, fails = ["### Figure text (every printed line appears verbatim in the transcription)", ""], []
     norm = lambda s: re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip().lower()
@@ -842,6 +862,7 @@ def check_figure_text(P, O, man):
                 rep.append(f"- Figure {n or fid}: skipped (no image found for this figure)")
                 continue
             body = tf.read_text()
+            omitted_vals = _check_omitted_plot_values(P, f, fid, n, body)
             marked = re.search(r"read off the (?:[\w-]+ ){0,3}images?\b", body, re.I) is not None
             words = _ocr_words(img, cache)
             if words is not None and vocab is None:
@@ -858,7 +879,7 @@ def check_figure_text(P, O, man):
                    + (f"; excused as misreads by agent/ocr_misreads.json: {excused}" if excused else ""))
             rep.append(f"- Figure {n or fid}: {'vector figure with no text layer' if cf and cf.exists() else 'raster image'}; "
                        f"{'labels marked as read off the image' if marked else 'FAIL: the transcription does not say its labels were read off the image'}; "
-                       f"{ocr}")
+                       f"{ocr}" + ("; WARNING: plotted values omitted/not digitized" if omitted_vals else ""))
             if not marked:
                 fails.append(f"figure {n or fid} raster label")
             if strong:
@@ -867,7 +888,9 @@ def check_figure_text(P, O, man):
                 WARNINGS.append(f"Figure {n or fid}: OCR reads {weak[:8]} in the image (confidence under {OCR_FAIL}), "
                                 f"not in the transcription (check the image; OCR can misread)")
             continue
-        tr = norm(tf.read_text().replace("**", "").replace("`", ""))
+        raw_tf = tf.read_text()
+        _check_omitted_plot_values(P, f, fid, n, raw_tf)
+        tr = norm(raw_tf.replace("**", "").replace("`", ""))
         # a script written in TeX notation (BERT_{BASE}) prints joined to its base (BERTBASE)
         tr_j = re.sub(r"(?<=\w)[_^](\w)", r"\1", re.sub(r"(?<=\w)[_^]\{([^{}]*)\}", r"\1", tr))
         flat = re.sub(r"\s+", "", tr) + "\n" + re.sub(r"\s+", "", tr_j)

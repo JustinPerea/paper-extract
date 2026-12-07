@@ -573,6 +573,50 @@ def cmd_xfamily_eval(args):
         raise RuntimeError(f"Incomplete evaluation; failed tasks: {', '.join(failures)}")
 
 
+def cmd_parse_marker(args):
+    """Run Marker single-process CPU-pinned on frozen held-out PDFs to avoid Apple Silicon OpenMP/MPS segfaults."""
+    papers = args.papers or HELDOUT4
+    marker_bin = shutil.which("marker_single") or str(pathlib.Path.home() / "miniconda3/bin/marker_single")
+    if not pathlib.Path(marker_bin).exists():
+        raise FileNotFoundError(f"marker_single not found at {marker_bin}")
+    env = {
+        **os.environ,
+        "TORCH_DEVICE": "cpu",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "VECLIB_MAXIMUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+    }
+    for pid in papers:
+        out_dir = REPO / "papers" / pid / "qa/frozen_heldout/parsers/marker"
+        if (out_dir / "paper.md").exists() and (out_dir / "paper.md").stat().st_size > 0 and not args.force:
+            print(f"SKIP {pid} (already exists)", flush=True)
+            continue
+        print(f"=== MARKER {pid} ===", flush=True)
+        t0 = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix=f"marker_{pid}_") as td:
+            subprocess.run(
+                [
+                    marker_bin,
+                    str(REPO / "papers" / pid / "raw/paper.pdf"),
+                    "--disable_multiprocessing",
+                    "--disable_image_extraction",
+                    "--disable_tqdm",
+                    "--output_dir",
+                    td,
+                ],
+                env=env,
+                check=True,
+            )
+            out_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(pathlib.Path(td) / "paper/paper.md"), str(out_dir / "paper.md"))
+            meta = pathlib.Path(td) / "paper/paper_meta.json"
+            if meta.exists():
+                shutil.move(str(meta), str(out_dir / "paper_meta.json"))
+        sz = (out_dir / "paper.md").stat().st_size
+        print(f"DONE {pid} bytes={sz} elapsed={time.monotonic() - t0:.1f}s", flush=True)
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -593,11 +637,17 @@ def main():
     sp2.add_argument("--workers", type=int, default=4)
     sp2.add_argument("--force", action="store_true")
 
+    sp3 = sub.add_parser("parse-marker")
+    sp3.add_argument("--papers", nargs="*")
+    sp3.add_argument("--force", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "parsers-eval":
         cmd_parsers_eval(args)
     elif args.cmd == "xfamily-eval":
         cmd_xfamily_eval(args)
+    elif args.cmd == "parse-marker":
+        cmd_parse_marker(args)
 
 
 if __name__ == "__main__":

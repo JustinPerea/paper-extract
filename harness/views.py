@@ -27,9 +27,23 @@ class Views:
         self.parts[key] = (text, pointer)
         return f"ZZPART{key}ZZ"
 
+    PROVENANCE_NOTE = (
+        "> **Extraction note:** Sections labelled \"(written during extraction, not paper text)\", "
+        "\"*Explanation added during extraction*\", figure transcriptions, and `> **Extraction note:**` "
+        "callouts are extractor-generated aids or measurements, not statements by the paper's authors. "
+        "Do not cite extractor-computed values as results reported by the paper."
+    )
+
     def write(self, doc):
         """paper.md (full), paper.slim.md (pointers) and index.json (line/byte ranges, token counts)."""
         O, parts, man, meta = self.O, self.parts, self.man, self.meta
+        if self.PROVENANCE_NOTE not in doc:
+            # Place directly after the first H1 title line (or at the top) so both full and slim views carry it
+            m_h1 = re.match(r"(# [^\n]+\n+)", doc)
+            if m_h1:
+                doc = doc[:m_h1.end()] + self.PROVENANCE_NOTE + "\n\n" + doc[m_h1.end():]
+            else:
+                doc = self.PROVENANCE_NOTE + "\n\n" + doc
         rx = re.compile(r"ZZPART(\w+)ZZ")
         full, spans, pos = [], {}, 0
         for m in rx.finditer(doc):

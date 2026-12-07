@@ -315,7 +315,7 @@ def test_mutations():
             print("  ok  sidecar agent/data vs out/figures mismatch -> FAIL (caught)")
 
 
-def test_all_17_papers():
+def test_all_papers():
     papers = sorted(p for p in (REPO / "papers").iterdir() if (p / "out/paper.md").exists())
     section(f"7. Full {len(papers)}-paper validate.py regression sweep")
     bad = []
@@ -1037,7 +1037,35 @@ Always verify before reporting.
         # \newtcolorbox numbered title expanded
         assert "Harbor Rule A.1: Rule Zero" in body, body
 
-    print("  ok  general fixes (arrayrulecolor, pipe captions, multi-axis pgfplots, cleveref, longtable, tcolorbox, bbl %20, natbib compress) verified")
+    # 5. Omitted plotted-values warning (meaning.py) + provenance banner (views.py)
+    import views as vw_mod
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "agent/figures").mkdir(parents=True)
+        (tp / "work/charts").mkdir(parents=True)
+        (tp / "out").mkdir(parents=True)
+        # Positive case: omitted plotted values without sidecar -> warning
+        mn_mod.WARNINGS.clear()
+        omitted = mn_mod._check_omitted_plot_values(
+            tp, {"id": "fig3", "number": "3"}, "fig3", "3",
+            "Plotted points, bars and cell colours were not transcribed; values are not read by eye.",
+        )
+        assert omitted and any("omitted/not digitized" in w for w in mn_mod.WARNINGS), mn_mod.WARNINGS
+        # Negative case: vector-measured values ("Values were measured from the vector drawing, not read by eye.") -> no warning
+        mn_mod.WARNINGS.clear()
+        not_omitted = mn_mod._check_omitted_plot_values(
+            tp, {"id": "fig1", "number": "1"}, "fig1", "1",
+            "Values were measured from the vector drawing, not read by eye.",
+        )
+        assert not not_omitted and not mn_mod.WARNINGS, mn_mod.WARNINGS
+        # Views.write injects provenance banner into both paper.md and paper.slim.md idempotently
+        v = vw_mod.Views(tp / "out", {"title": "Demo Paper", "id": "demo"}, {"figures": [], "tables": [], "equations": []})
+        full_md, slim_md = v.write("# Demo Paper\n\n## Abstract\n\nHello world.\n")
+        assert vw_mod.Views.PROVENANCE_NOTE in full_md and vw_mod.Views.PROVENANCE_NOTE in slim_md
+        full_md2, _ = v.write(full_md)
+        assert full_md2.count(vw_mod.Views.PROVENANCE_NOTE) == 1
+
+    print("  ok  general fixes (arrayrulecolor, pipe captions, multi-axis pgfplots, cleveref, longtable, tcolorbox, bbl %20, natbib compress, omitted-plot warning, provenance banner) verified")
 
 def main():
     fast = "--fast" in sys.argv[1:]
@@ -1054,7 +1082,7 @@ def main():
     test_local_pdf_e2e()
     test_mutations()
     if not fast:
-        test_all_17_papers()
+        test_all_papers()
     print("\nALL TESTS PASSED")
 
 

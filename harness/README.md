@@ -14,7 +14,7 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
   equations; found on `PATH`, at `~/miniconda3/bin/docling`, or via `PAPER_EXTRACT_DOCLING=<path>`;
   `PAPER_EXTRACT_DOCLING=off` disables it). Without it, equations are printed as the PDF's glyphs plus a crop.
 - Optional: `tesseract` (`brew install tesseract`) enables three features: (1) automatic OCR pre-pass on scanned
-  image-only PDFs (`ocr_pdf.py` via PyMuPDF + Tesseract, preserving the original scan at `raw/paper_scan.pdf`),
+  image-only PDFs (`ocr_pdf.py` via PyMuPDF + Tesseract, writing `work/ocr.pdf` while leaving `raw/paper.pdf` untouched),
   (2) OCR verification of raster/outlined figure text in `meaning.py`, and (3) tick-label OCR in `raster_chart.py`
   and `chart_points.py`.
 - Optional: multimodal chart readers for Stage 4c (`crop_read.py`). `harness/claude_reader.py` (Claude Code CLI)
@@ -41,7 +41,7 @@ PAPER_ROUTE=pdf harness/run.sh <input>   # force the PDF route on a paper that h
 PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of falling back to PDF route)
 
 # Unified regression & unit test suite
-.venv/bin/python harness/tests/run_all.py          # full suite incl. 18-paper validate.py sweep
+.venv/bin/python harness/tests/run_all.py          # full suite incl. 19-paper validate.py sweep
 .venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
 ```
 
@@ -91,7 +91,7 @@ the `failures: [...]` list.
 |---|---|---|---|
 | 1 | `fetch.py <spec> <paper_dir>` | arXiv API/URL, DOI, PDF/landing URL (with OpenAlex/Crossref/arXiv mirror fallback), or local PDF | `raw/` |
 | 1b | `build_tex.py <paper_dir>` | `raw/src` (auto-detects `pdflatex`/`xelatex`/`lualatex` and `bibtex`/`biber`) | `build/` (.aux, .bbl, .pdf) |
-| 1c | `ocr_pdf.py <paper_dir>` | `raw/paper.pdf` (PDF route; no-op on born-digital PDFs; Tesseract OCR pre-pass on scans) | `raw/paper_scan.pdf`, searchable `raw/paper.pdf`, `work/ocr_prepass.json` |
+| 1c | `ocr_pdf.py <paper_dir>` | `raw/paper.pdf` (PDF route; no-op on born-digital PDFs; Tesseract OCR pre-pass on scans) | searchable `work/ocr.pdf`, `work/ocr_prepass.json` (`raw/paper.pdf` untouched) |
 | 2 | `prepare_tex.py <paper_dir>` | `raw/src`, `build/` | `work/body.tex`, `work/manifest.json` |
 | 3 | `latex_tables.py <paper_dir>` | manifest, `agent/table_overrides.json` | `out/tables/` (rebuilt from scratch) |
 | 4 | `chart_points.py --paper <paper_dir>` (or `<fig.pdf> --out f.json`) | vector figure PDFs listed in the manifest | `work/charts/`: axis fit, markers, paths, text blocks (`text` as stored; `text_marked` with scripts marked, `10^{−8}` for a stored "108" and a drawn minus), `panels` (one axis pair each) |

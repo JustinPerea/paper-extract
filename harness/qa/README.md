@@ -100,12 +100,21 @@ Four previously untested papers (ResNet `1512.03385`, DPO `2305.18290`, Behavior
 
 Uses the exact same 120 frozen questions (`papers/<id>/qa/frozen_heldout/questions.json`).
 Question JSON identity, one-to-one answer coverage, and grade freshness were verified
-by a separate analysis script with zero unresolved hand-review items. All 12 conditions
+by a separate analysis script with zero unresolved hand-review items. All 18 conditions
 ran through the same directory-confined OpenRouter tool-calling loop at medium
-reasoning effort (`read_image` enabled only in `multimodal`).
+reasoning effort (`read_image` enabled only in `multimodal`, zero figure PNGs in
+text-only bundles).
 
 | Reader | Input | Chart (32) | Diag. (16) | Eq. (16) | Table (20) | M-hop (16) | Capt. (8) | Unans. (12) | Total (120) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Claude Opus 5.5 | Full bundle | 30 | 16 | 16 | 20 | 16 | 8 | 12 | **118/120 (98.3%)** |
+| Claude Opus 5.5 | Slim view | 31 | 16 | 16 | 20 | 16 | 8 | 12 | **119/120 (99.2%)** |
+| Claude Opus 5.5 | Text + page PNGs | 32 | 16 | 15 | 20 | 16 | 8 | 12 | **119/120 (99.2%)** |
+| Claude Opus 5.5 | Deterministic-only | 25 | 6 | 16 | 20 | 16 | 8 | 12 | **103/120 (85.8%)** |
+| Claude Opus 5.5 | Plain `pdftotext` | 12 | 12 | 15 | 19 | 16 | 8 | 12 | **94/120 (78.3%)** |
+| Claude Opus 5.5 | `pymupdf4llm` Markdown | 14 | 14 | 16 | 20 | 16 | 8 | 12 | **100/120 (83.3%)** |
+| Claude Opus 5.5 | Marker (CPU) Markdown | 5 | 8 | 15 | 20 | 15 | 8 | 12 | **83/120 (69.2%)** |
+| Claude Opus 5.5 | Docling 2.55.1 Markdown | 5 | 7 | 13 | 20 | 16 | 8 | 12 | **81/120 (67.5%)** |
 | GPT-5.4 | Full bundle | 30 | 16 | 16 | 20 | 16 | 8 | 10 | **116/120 (96.7%)** |
 | GPT-5.4 | Slim view | 30 | 16 | 16 | 20 | 16 | 8 | 11 | **117/120 (97.5%)** |
 | GPT-5.4 | Text + page PNGs | 32 | 16 | 16 | 20 | 16 | 8 | 11 | **119/120 (99.2%)** |
@@ -116,22 +125,19 @@ reasoning effort (`read_image` enabled only in `multimodal`).
 | Gemini 3.1 Pro | Text + page PNGs | 17 | 15 | 16 | 20 | 16 | 8 | 12 | **104/120 (86.7%)** |
 | Gemini 3.1 Pro | Deterministic-only | 20 | 5 | 16 | 20 | 15 | 8 | 12 | **96/120 (80.0%)** |
 | Gemini 3.1 Pro | Plain `pdftotext` | 11 | 7 | 15 | 17 | 16 | 8 | 12 | **86/120 (71.7%)** |
-| Claude Opus 5.5 | `pymupdf4llm` Markdown | 14 | 14 | 16 | 20 | 16 | 8 | 12 | **100/120 (83.3%)** |
-| Claude Opus 5.5 | Docling 2.55.1 Markdown | 5 | 7 | 13 | 20 | 16 | 8 | 12 | **81/120 (67.5%)** |
 
-Archives: `papers/<id>/qa/frozen_heldout_gpt/`, `papers/<id>/qa/frozen_heldout_gemini/`,
-and `papers/<id>/qa/frozen_heldout_claude_or/`; parser Markdown is in
-`qa/frozen_heldout/parsers/`. Local Docling version: 2.55.1. Marker produced no
-QA input: all four local runs segfaulted, including retries with multiprocessing
-disabled and a CPU-device attempt. This is a local execution failure, not a
-Marker accuracy result.
+Archives: `papers/<id>/qa/frozen_heldout_claude_or/`, `papers/<id>/qa/frozen_heldout_gpt/`,
+and `papers/<id>/qa/frozen_heldout_gemini/`; parser Markdown is in
+`qa/frozen_heldout/parsers/`. Local Docling version: 2.55.1. Marker initially segfaulted
+on Apple Silicon MPS/multi-threaded CPU and succeeded on all four PDFs once pinned to
+single-threaded CPU (`TORCH_DEVICE=cpu`, `OMP/MKL/OPENBLAS=1`, `--disable_multiprocessing`,
+via `run_track_d.py parse-marker`).
 
-**Comparability limits:** Track B used the Claude CLI; all 12 Track D rows use
-the OpenRouter tool loop. Differences between Track B and Track D confound runner
-and model/parser effects. No Firecrawl result exists on this held-out set. These
-four papers were already processed by the extraction harness (held out from the
-earlier hard-QA set, not unseen ingestion tests), and question authorship remains
-Claude-family.
+**Comparability limits:** Track B used the Claude CLI (and had the two-PNG staging leak on
+`2611.34798`); all 18 Track D rows use one matched, strictly text-only OpenRouter tool loop.
+No Firecrawl result exists on this held-out set. These four papers were already processed
+by the extraction harness (held out from the earlier hard-QA set, not unseen ingestion tests),
+and question authorship remains Claude-family.
 
 **Failures exposed (frozen artifacts left untouched):**
 1. *Track B PNG staging leak:* `run_track_b.py` copied `out/figures/` without
@@ -150,8 +156,8 @@ Claude-family.
    despite the question asking for a paper-reported value.
 
 **Telemetry limits:** Wall times include HTTP retry waits and are not clean
-inference timings. Archived completed-session costs total $9.688 (GPT-5.4),
-$7.499 (Gemini 3.1 Pro), and $3.244 (Claude Opus 5.5 parsers). Failed sessions
+inference timings. Archived completed-session costs total $42.505 (Claude Opus 5.5 across all 8 rows: $2.709 full, $5.214 slim, $5.189 multimodal, $21.630 det_only, $2.634 pdftotext, $1.574 pymupdf4llm, $1.885 marker, $1.670 docling),
+$9.688 (GPT-5.4 across 5 rows: $1.074 full, $1.263 slim, $2.050 multimodal), and $7.499 (Gemini 3.1 Pro across 5 rows: $0.260 full, $0.756 slim, $1.591 multimodal). Failed sessions
 may have incurred unrecorded usage; these sums are not the complete experiment bill.
 
 Offline runner checks:

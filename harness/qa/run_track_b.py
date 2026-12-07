@@ -21,8 +21,6 @@ import sys
 import tempfile
 import time
 
-import pymupdf
-
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PY = str(REPO / ".venv/bin/python")
 HARNESS = REPO / "harness"
@@ -48,6 +46,18 @@ HELDOUT4 = [
 
 def _render_pages(pdf_path: pathlib.Path, out_dir: pathlib.Path, dpi: int = 150) -> list[str]:
     out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        import pymupdf
+    except ImportError:
+        code = (
+            "import json, pathlib, sys, pymupdf; "
+            "doc = pymupdf.open(sys.argv[1]); out = pathlib.Path(sys.argv[2]); dpi = int(sys.argv[3]); "
+            "names = []; "
+            "[((n := f'page-{i:02d}.png'), p.get_pixmap(dpi=dpi).save(str(out / n)), names.append(n)) for i, p in enumerate(doc, 1)]; "
+            "doc.close(); print(json.dumps(names))"
+        )
+        cp = subprocess.run([PY, "-c", code, str(pdf_path), str(out_dir), str(dpi)], check=True, capture_output=True, text=True)
+        return json.loads(cp.stdout)
     doc = pymupdf.open(str(pdf_path))
     names = []
     try:
