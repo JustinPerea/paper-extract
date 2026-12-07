@@ -502,7 +502,7 @@ def panels(page, words, H, V):
             if xr else _fit_script_log_x(swords, region, V)
         tx = (lambda px: _map_x(xfit, px)) if xfit else (lambda px: None)
         ty = lambda py: round(yfit["slope"] * py + yfit["intercept"], 6)
-        markers, boxes, lines_, cloud = [], [], [], []
+        markers, boxes, lines_, cloud, bands = [], [], [], [], []
         for d in drawings:
             r = d["rect"]
             cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
@@ -522,6 +522,33 @@ def panels(page, words, H, V):
                 markers.append({"shape": "circle" if set(kinds) == {"c"} else {"llll": "diamond_or_square", "qu": "square",
                                 "lll": "triangle"}[kinds], "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
                                 "center_pt": [round(cx, 1), round(cy, 1)], "fill": d.get("fill")})
+            elif d["type"] in ("f", "fs") and d.get("fill") is not None and r.width >= 15 and len(d["items"]) >= 5 \
+                    and set(kinds) <= {"l", "c"} and (not all(c > 0.98 for c in d["fill"]) or (d.get("fill_opacity") or 1.0) < 0.99):
+                # Shaded uncertainty band / CI ribbon (e.g. fill_between): collect vertices and pair upper/lower y at each x
+                vpts = []
+                for it in d["items"]:
+                    if it[0] == "l":
+                        vpts.extend([it[1], it[2]])
+                    elif it[0] == "c":
+                        vpts.extend([it[1], it[4]])
+                # Cluster vertices by x within 0.5 pt
+                vpts.sort(key=lambda p: p.x)
+                cols = []
+                for p in vpts:
+                    if cols and abs(p.x - cols[-1][0]) <= 0.5:
+                        cols[-1][1].append(p.y)
+                    else:
+                        cols.append([p.x, [p.y]])
+                env = []
+                for px, pys in cols:
+                    if len(pys) >= 2 and (max(pys) - min(pys)) >= 0.3:
+                        env.append({"x": tx(px), "lo": ty(max(pys)), "hi": ty(min(pys))})
+                if len(env) >= 3:
+                    bands.append({
+                        "fill": [round(c, 3) for c in d["fill"]],
+                        "fill_opacity": round(d.get("fill_opacity") if d.get("fill_opacity") is not None else 1.0, 3),
+                        "points": env,
+                    })
             elif 2 <= r.width < 15 and abs(r.width - r.height) < 1.5 and d["type"] == "s" and set(kinds) == {"c"}:
                 markers.append({"shape": "open_circle", "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
                                 "center_pt": [round(cx, 1), round(cy, 1)], "stroke": d.get("color")})
@@ -631,13 +658,19 @@ def panels(page, words, H, V):
                 b["series"] = legend.get(tuple(b["fill"]))
                 del b["_x"]
         under = [i for i in images if (i & region).get_area() > 0.25 * region.get_area()]
-        if not (markers or bars or lines_ or cloud or (xfit and under)):
+        for bd in bands:
+            sw = [s for s in swatches if s[2] == tuple(bd["fill"])]
+            sw.sort(key=lambda s: not region.contains(pymupdf.Point(s[0], s[1])))
+            bd["series"] = sw[0][4] if sw else legend.get(tuple(bd["fill"]))
+        if not (markers or bars or lines_ or cloud or bands or (xfit and under)):
             continue                                  # a colour bar or a tick column with nothing to its right
         p = {"bbox_pt": [round(v, 1) for v in region], "x_axis": xfit, "y_axis": yfit, "x_categorical": xfit is None,
              "title": _line_text(mine("title")), "x_label": _line_text(mine("x_label")),
              "y_label": _line_text(_words_in([w for w in plain if not inside_other(w)], yx0 - 30, region.y0, yx0 - 1,
                                              region.y1)),
              "markers": markers, "bars": bars, "lines": lines_}
+        if bands:
+            p["bands"] = bands
         if cloud:
             xs, ys2 = [c[0] for c in cloud], [c[1] for c in cloud]
             g5 = lambda v: float(f"{v:.5g}") if v is not None else None

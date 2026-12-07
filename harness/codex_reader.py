@@ -9,7 +9,7 @@ usage: PAPER_EXTRACT_READER_2='<python> harness/codex_reader.py [--model gpt-6.2
 import os, re, subprocess, sys, tempfile
 
 args = sys.argv[1:]
-opt = {"--model": "gpt-6.2-sol", "--effort": None}
+opt = {"--model": None, "--effort": None}
 for k in opt:
     if k in args:
         i = args.index(k)
@@ -20,8 +20,10 @@ prompt = args[-1]
 images = [p for p in dict.fromkeys(re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt)) if os.path.exists(p)]
 with tempfile.TemporaryDirectory() as d:
     last = os.path.join(d, "last.txt")
-    cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-m", model,
+    cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
            "--color", "never", "-o", last]
+    if model:
+        cmd += ["-m", model]
     if opt["--effort"]:
         cmd += ["-c", f"model_reasoning_effort={opt['--effort']}"]
     for p in images:

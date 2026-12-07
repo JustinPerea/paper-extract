@@ -22,7 +22,11 @@ import sys
 HARNESS = pathlib.Path(__file__).resolve().parent
 REPO = HARNESS.parent
 DEFAULT_PAPERS = REPO / "papers"
-PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
+try:
+    import pymupdf as _pymupdf  # noqa: F401
+    PY = sys.executable
+except ImportError:
+    PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 
 sys.path.insert(0, str(HARNESS))
 import fetch as fetch_mod  # noqa: E402
@@ -93,6 +97,8 @@ def _find_missing_agent_files(P):
     man = json.loads(man_path.read_text())
     A = P / "agent"
     missing = []
+    if not (A / "header.md").exists():
+        missing.append("agent/header.md")
     if not (A / "overview.md").exists():
         missing.append("agent/overview.md")
     for f in man.get("figures", []):
@@ -160,6 +166,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False)
             raise SystemExit(f"fetch failed (exit {rc})")
 
     pdf_stages = [
+        ("1c OCR check", [PY, str(HARNESS / "ocr_pdf.py"), str(P)]),
         ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),
         ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
         ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
@@ -239,6 +246,18 @@ def build_worklist(P):
     man = json.loads((P / "work/manifest.json").read_text()) if (P / "work/manifest.json").exists() else {}
     A = P / "agent"
     items = []
+
+    if not (A / "header.md").exists():
+        ev_h = [str(p) for p in (P / "raw/metadata.json", P / "out/paper.md") if p.exists()]
+        items.append({
+            "target": "agent/header.md",
+            "kind": "header",
+            "evidence": ev_h,
+            "instructions": (
+                "Write the canonical title-block header (title, authors, affiliations, contact emails as printed, "
+                "arXiv/venue metadata, code URL, and license) matching the title page."
+            ),
+        })
 
     if not (A / "overview.md").exists():
         items.append({
@@ -507,6 +526,44 @@ def _agent_snapshot(P):
     return {str(f.relative_to(A)): (f.stat().st_size, f.stat().st_mtime_ns) for f in A.rglob("*") if f.is_file()}
 
 
+def _auto_reader_env(base_env=None):
+    """Build env with PAPER_EXTRACT_READER(_2) auto-populated from installed vision-capable CLIs."""
+    env = dict(base_env or os.environ)
+    if env.get("PAPER_EXTRACT_READER"):
+        return env
+    readers = []
+    if shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists():
+        readers.append(f"{shlex.quote(PY)} {shlex.quote(str(HARNESS / 'claude_reader.py'))}")
+    if shutil.which("codex"):
+        readers.append(f"{shlex.quote(PY)} {shlex.quote(str(HARNESS / 'codex_reader.py'))}")
+    if readers:
+        env["PAPER_EXTRACT_READER"] = readers[0]
+        if len(readers) >= 2 and not env.get("PAPER_EXTRACT_READER_2"):
+            env["PAPER_EXTRACT_READER_2"] = readers[1]
+    return env
+
+
+def _maybe_run_auto_readers(P, quiet=False):
+    """When raster charts exist without *_reading.json, run dual-model crop_read.py --tiebreak automatically."""
+    charts_dir = P / "work/charts"
+    if not charts_dir.is_dir():
+        return False
+    pending = [
+        f for f in sorted(charts_dir.glob("*_raster.json"))
+        if not (charts_dir / (f.name[:-len("_raster.json")] + "_reading.json")).exists()
+    ]
+    if not pending:
+        return False
+    env = _auto_reader_env()
+    if not env.get("PAPER_EXTRACT_READER"):
+        return False
+    if not quiet:
+        r2 = " + reader2" if env.get("PAPER_EXTRACT_READER_2") else ""
+        print(f"\n== 4c auto raster readers ({len(pending)} chart(s); reader1{r2}, tiebreak enabled)")
+    rc, _ = _run_stage([PY, str(HARNESS / "crop_read.py"), "--paper", str(P), "--tiebreak"], HARNESS, env, quiet=quiet)
+    return rc == 0
+
+
 def cmd_decompose(args):
     res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, quiet=args.json)
     P = pathlib.Path(res["paper_dir"])
@@ -514,6 +571,8 @@ def cmd_decompose(args):
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res["verdict"] == "PASS" else 1
+    if not getattr(args, "no_auto_readers", False):
+        _maybe_run_auto_readers(P, quiet=args.json)
 
     rounds = 0
     worker_error = None
@@ -721,6 +780,7 @@ def main(argv=None):
                        help="Headless agent CLI to use (default: auto: tries droid, claude, codex)")
     p_dec.add_argument("--agent-cmd", help="Override headless agent command (supports {prompt_file}, {paper_dir})")
     p_dec.add_argument("--model", help="Optional model ID passed to the headless agent CLI")
+    p_dec.add_argument("--no-auto-readers", action="store_true", help="Do not auto-run dual-model raster chart readers before authoring")
     p_dec.add_argument("--skip-agent", action="store_true", help="Run deterministic stages only")
     p_dec.add_argument("--json", action="store_true")
     p_dec.set_defaults(func=cmd_decompose)

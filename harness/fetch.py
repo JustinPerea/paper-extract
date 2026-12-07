@@ -73,6 +73,9 @@ def resolve_input(spec):
         h = hashlib.sha1(str(rp).encode()).hexdigest()[:6]
         slug = slugify(rp.stem, fallback=f"local-{h}")
         return {"kind": "local", "path": str(rp), "slug": slug}
+    if re.match(r"^doi:\s*10\.\d{4,9}/\S+$", s, re.I):
+        doi = re.sub(r"^doi:\s*", "", s, flags=re.I).strip()
+        return {"kind": "url", "url": f"https://doi.org/{doi}", "slug": slugify(doi)}
     if re.match(r"^https?://", s, re.I):
         u = urllib.parse.urlparse(s)
         stem = pathlib.Path(urllib.parse.unquote(u.path)).stem
@@ -287,9 +290,186 @@ BOT_CHALLENGE_RE = re.compile(
 )
 
 
+DOI_IN_URL_RE = re.compile(r"(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)")
+
+
 def _is_bot_challenge(html_text, final_url):
     u = final_url.lower()
     return "/challenge?" in u or "/cdn-cgi/challenge" in u or bool(BOT_CHALLENGE_RE.search(html_text[:8192]))
+
+
+def _extract_doi_from_url(url):
+    u = urllib.parse.unquote(url)
+    m = DOI_IN_URL_RE.search(u)
+    if not m:
+        return None
+    doi = re.sub(r"[).,;]+$", "", m.group(1))
+    doi = re.sub(r"/(?:pdf|full|abstract|epdf|html)$", "", doi, flags=re.I)
+    return doi
+
+
+def _extract_openalex_mirrors(work):
+    """Return (arxiv_id, oa_pdf_url, title, authors) from an OpenAlex work JSON object."""
+    arxiv_id, pdf_url = None, None
+    title = (work.get("display_name") or work.get("title") or "").strip() or None
+    authors = [
+        a["author"]["display_name"]
+        for a in (work.get("authorships") or [])
+        if (a.get("author") or {}).get("display_name")
+    ]
+    cand_urls = []
+    for loc in [work.get("best_oa_location"), work.get("primary_location"), *(work.get("locations") or [])]:
+        if not isinstance(loc, dict):
+            continue
+        for k in ("pdf_url", "landing_page_url"):
+            if loc.get(k):
+                cand_urls.append((k, loc[k]))
+    oa_url = (work.get("open_access") or {}).get("oa_url")
+    if oa_url:
+        cand_urls.append(("oa_url", oa_url))
+    for k, u in cand_urls:
+        am = ARXIV_URL_RE.match(str(u).strip())
+        if am and not arxiv_id:
+            arxiv_id = am.group("id")
+        if k == "pdf_url" and not pdf_url and str(u).startswith("http"):
+            pdf_url = str(u).strip()
+    if not arxiv_id:
+        for v in (work.get("ids") or {}).values():
+            am = ARXIV_URL_RE.match(str(v or "").strip())
+            if am:
+                arxiv_id = am.group("id")
+                break
+    return arxiv_id, pdf_url, title, authors
+
+
+def _resolve_open_mirror(url, doi_hint=None, title_hint=None):
+    """Query public OpenReview/OpenAlex APIs for an arXiv ID or open-access PDF mirror."""
+    title = title_hint
+    doi = doi_hint or _extract_doi_from_url(url)
+
+    # 1. OpenReview public API (often accessible even when web /forum or /pdf is behind /challenge)
+    if "openreview.net" in url.lower():
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        or_id = (qs.get("id") or [None])[0]
+        if or_id:
+            for api in ("https://api2.openreview.net/notes?id=", "https://api.openreview.net/notes?id="):
+                try:
+                    raw_j, _, _ = get(api + urllib.parse.quote(or_id))
+                    notes = json.loads(raw_j.decode("utf-8", "replace")).get("notes") or []
+                    if notes:
+                        c = notes[0].get("content") or {}
+                        tv = c.get("title")
+                        t = tv.get("value") if isinstance(tv, dict) else tv
+                        if t:
+                            title = str(t).strip()
+                            break
+                except Exception:
+                    continue
+
+    # 2. OpenAlex lookup by DOI (exact) or title (high-overlap match)
+    works = []
+    if doi:
+        try:
+            raw_j, _, _ = get("https://api.openalex.org/works/https://doi.org/" + urllib.parse.quote(doi, safe="/"))
+            w = json.loads(raw_j.decode("utf-8", "replace"))
+            if isinstance(w, dict) and w.get("id"):
+                works.append(w)
+        except Exception:
+            pass
+    if not works and title:
+        try:
+            q = urllib.parse.urlencode({"search": title, "per-page": "3"})
+            raw_j, _, _ = get(f"https://api.openalex.org/works?{q}")
+            tw = set(re.findall(r"[a-z0-9]+", title.lower()))
+            for w in json.loads(raw_j.decode("utf-8", "replace")).get("results") or []:
+                ww = set(re.findall(r"[a-z0-9]+", (w.get("display_name") or "").lower()))
+                if tw and ww and len(tw & ww) / max(len(tw), len(ww)) >= 0.75:
+                    works.append(w)
+                    break
+        except Exception:
+            pass
+    oa_title, oa_authors = title, []
+    for w in works:
+        arx, pdf_u, wt, wa = _extract_openalex_mirrors(w)
+        if wt and not oa_title:
+            oa_title = wt
+        if wa and not oa_authors:
+            oa_authors = wa
+        if arx or pdf_u:
+            return {"arxiv_id": arx, "pdf_url": pdf_u, "title": wt or title, "authors": wa, "doi": doi}
+
+    # 3. Crossref DOI -> title fallback when OpenAlex lacked a match
+    if doi and not oa_title:
+        try:
+            raw_j, _, _ = get("https://api.crossref.org/works/" + urllib.parse.quote(doi, safe="/"))
+            msg = json.loads(raw_j.decode("utf-8", "replace")).get("message") or {}
+            tl = msg.get("title") or []
+            if tl:
+                oa_title = str(tl[0]).strip()
+        except Exception:
+            pass
+
+    # 4. arXiv exact-title API search fallback (high token overlap >= 0.85)
+    if oa_title:
+        try:
+            q_title = re.sub(r'["\n\r]+', " ", oa_title).strip()
+            q = urllib.parse.urlencode({"search_query": f'ti:"{q_title}"', "max_results": "3"})
+            xml, _, _ = get(f"https://export.arxiv.org/api/query?{q}")
+            ns = {"a": "http://www.w3.org/2005/Atom"}
+            tw = set(re.findall(r"[a-z0-9]+", oa_title.lower()))
+            for e in ET.fromstring(xml).findall("a:entry", ns):
+                et = " ".join((e.findtext("a:title", "", ns) or "").split())
+                ew = set(re.findall(r"[a-z0-9]+", et.lower()))
+                eid_url = (e.findtext("a:id", "", ns) or "").strip()
+                am = ARXIV_URL_RE.match(eid_url)
+                if am and tw and ew and len(tw & ew) / max(len(tw), len(ew)) >= 0.85:
+                    return {
+                        "arxiv_id": am.group("id"),
+                        "pdf_url": None,
+                        "title": et,
+                        "authors": [a.findtext("a:name", "", ns) for a in e.findall("a:author", ns)] or oa_authors,
+                        "doi": doi,
+                    }
+        except Exception:
+            pass
+    return None
+
+
+def _try_mirror_fallback(url, raw, info, doi_hint=None, title_hint=None):
+    """Attempt open-mirror resolution via OpenAlex/OpenReview; returns True if fetched into raw/."""
+    mirror = _resolve_open_mirror(url, doi_hint=doi_hint, title_hint=title_hint)
+    if not mirror:
+        return False
+    if mirror.get("arxiv_id"):
+        arx_info = resolve_input(mirror["arxiv_id"])
+        print(f"resolved open mirror via OpenAlex/API -> arXiv {arx_info['id']}; fetching arXiv PDF + TeX source")
+        _fetch_arxiv(arx_info, raw)
+        return True
+    if mirror.get("pdf_url"):
+        try:
+            data, _, final_u = get(mirror["pdf_url"])
+            if data[:4] == b"%PDF":
+                print(f"resolved open-access PDF mirror -> {final_u}")
+                (raw / "paper.pdf").write_bytes(data)
+                if not (raw / "no_tex_source").exists():
+                    (raw / "no_tex_source").write_text(f"open-access PDF mirror ({final_u}): using the PDF route\n")
+                meta = _extract_pdf_metadata(
+                    raw / "paper.pdf",
+                    info["slug"],
+                    "url_pdf",
+                    extra={
+                        "source_url": url,
+                        "title": mirror.get("title"),
+                        "authors": mirror.get("authors"),
+                        "doi": mirror.get("doi"),
+                        "links": {"landing": url, "pdf": final_u},
+                    },
+                )
+                (raw / "metadata.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _fetch_url(info, raw):
@@ -301,8 +481,10 @@ def _fetch_url(info, raw):
             data, ctype, final_url = get(url)
         except urllib.error.HTTPError as e:
             if e.code in (403, 429):
+                if _try_mirror_fallback(url, raw, info):
+                    return
                 raise SystemExit(
-                    f"fetch.py: {url} returned HTTP {e.code} (likely bot/access protection); "
+                    f"fetch.py: {url} returned HTTP {e.code} (likely bot/access protection) and no open mirror was found; "
                     f"download the PDF in a browser and pass the local .pdf path (or pass an arXiv ID/URL)"
                 ) from e
             raise
@@ -310,8 +492,10 @@ def _fetch_url(info, raw):
             if "html" in ctype.lower() or b"<html" in data[:4096].lower() or b"<!doctype html" in data[:4096].lower():
                 html_text = data.decode("utf-8", "replace")
                 if _is_bot_challenge(html_text, final_url):
+                    if _try_mirror_fallback(url, raw, info):
+                        return
                     raise SystemExit(
-                        f"fetch.py: {url} is behind a browser/bot challenge ({final_url}); "
+                        f"fetch.py: {url} is behind a browser/bot challenge ({final_url}) and no open mirror was found; "
                         f"download the PDF in a browser and pass the local .pdf path (or pass an arXiv ID/URL)"
                     )
                 pdf_url, arxiv_id, title, authors = _parse_html_meta(html_text, final_url)
@@ -321,6 +505,8 @@ def _fetch_url(info, raw):
                     _fetch_arxiv(arx_info, raw)
                     return
                 if not pdf_url:
+                    if _try_mirror_fallback(url, raw, info, title_hint=title):
+                        return
                     raise SystemExit(
                         f"fetch.py: URL {url} returned HTML with no citation_pdf_url, arXiv link, or PDF link"
                     )
@@ -333,6 +519,8 @@ def _fetch_url(info, raw):
                     data, _, final_url = get(pdf_url)
                 except urllib.error.HTTPError as e:
                     if e.code in (403, 429):
+                        if _try_mirror_fallback(url, raw, info, title_hint=title):
+                            return
                         raise SystemExit(
                             f"fetch.py: discovered PDF URL {pdf_url} returned HTTP {e.code} (likely bot/access protection); "
                             f"download the PDF in a browser and pass the local .pdf path (or pass an arXiv ID/URL)"
@@ -340,6 +528,8 @@ def _fetch_url(info, raw):
                     raise
                 if data[:4] != b"%PDF":
                     if _is_bot_challenge(data.decode("utf-8", "replace"), final_url):
+                        if _try_mirror_fallback(url, raw, info, title_hint=title):
+                            return
                         raise SystemExit(
                             f"fetch.py: discovered PDF URL {pdf_url} is behind a browser/bot challenge; "
                             f"download the PDF in a browser and pass the local .pdf path"

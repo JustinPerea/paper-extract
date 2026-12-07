@@ -1032,6 +1032,12 @@ else:
             failures.append("claims")
 report += mrep
 warnings = list(meaning.WARNINGS)
+if (P / "work/ocr_prepass.json").exists():
+    _ocd = json.loads((P / "work/ocr_prepass.json").read_text())
+    if _ocd.get("ran"):
+        warnings.insert(0, f"PDF had no embedded text layer ({_ocd.get('words_before', 0)} words across "
+                           f"{_ocd.get('pages', 0)} pages); ran Tesseract OCR pre-pass ({_ocd.get('words_after', 0)} words; "
+                           f"original preserved at {_ocd.get('original_scan', 'raw/paper_scan.pdf')})")
 if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     _fbd = json.loads((P / "work/tex_fallback.json").read_text())
     warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "

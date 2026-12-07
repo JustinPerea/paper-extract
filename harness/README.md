@@ -6,50 +6,51 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 
 ## Requirements
 
-- `pandoc`, `pdflatex`, `bibtex`, poppler (`pdftotext`, `pdftoppm`, `pdfinfo`)
-- Python venv at `../.venv` with `pymupdf pymupdf4llm bibtexparser pylatexenc numpy tiktoken fonttools`
-  (`uv venv ../.venv && uv pip install --python ../.venv pymupdf pymupdf4llm bibtexparser pylatexenc numpy tiktoken fonttools`)
+- `pandoc`, TeX Live (`pdflatex`, `xelatex`/`lualatex`, `bibtex`/`biber`), poppler (`pdftotext`, `pdftoppm`, `pdfinfo`)
+- Python 3.11+ via `pyproject.toml`: `uv pip install -e . --python .venv/bin/python` (or `pip install -e .`),
+  which installs the `paper-extract` console script and runtime dependencies (`pymupdf`, `numpy`, `bibtexparser`,
+  `pylatexenc`, `tiktoken`, `fonttools`, `pyyaml`, `requests`, `tabulate`).
 - PDF route only, optional: [Docling](https://github.com/docling-project/docling) (proposes LaTeX for display
   equations; found on `PATH`, at `~/miniconda3/bin/docling`, or via `PAPER_EXTRACT_DOCLING=<path>`;
   `PAPER_EXTRACT_DOCLING=off` disables it). Without it, equations are printed as the PDF's glyphs plus a crop.
-- Optional: `tesseract` (comes with `ocrmypdf`) lets the validator check a raster figure's transcription against the
-  words OCR reads in the image, and `raster_chart.py` read the tick labels of raster charts; without it both are
-  skipped.
-- Optional: a command that runs a multimodal model on a prompt naming image files, in `PAPER_EXTRACT_READER` (for
-  example `droid exec -m MODEL --enabled-tools Read`). Stage 4c then has the model read each
-  raster chart twice; without it the stage only writes the reading packets for an agent to hand out. Set
-  `PAPER_EXTRACT_READER_2` to a second model's command to have it give the even runs: two runs of one model
-  share its mistakes. A model from another vendor is best: `harness/codex_reader.py` runs the
-  Codex CLI (`codex login` first; read-only sandbox, images attached), for example
-  `PAPER_EXTRACT_READER_2='<repo>/.venv/bin/python <repo>/harness/codex_reader.py --effort medium'`
-  (`--model` to choose one). Its transcript, including any command it ran to measure pixels, is kept in each
-  run's `meta.json`.
-- Scanned PDFs only: `ocrmypdf` with Tesseract and Ghostscript (`brew install ocrmypdf`; or
-  `PAPER_EXTRACT_OCRMYPDF=<path>`). The run stops with an install hint if a scan arrives without it.
+- Optional: `tesseract` (`brew install tesseract`) enables three features: (1) automatic OCR pre-pass on scanned
+  image-only PDFs (`ocr_pdf.py` via PyMuPDF + Tesseract, preserving the original scan at `raw/paper_scan.pdf`),
+  (2) OCR verification of raster/outlined figure text in `meaning.py`, and (3) tick-label OCR in `raster_chart.py`
+  and `chart_points.py`.
+- Optional: multimodal chart readers for Stage 4c (`crop_read.py`). `harness/claude_reader.py` (Claude Code CLI)
+  and `harness/codex_reader.py` (Codex CLI) are included and auto-wired during `paper-extract decompose` whenever
+  raster charts exist without `*_reading.json`, running dual-model cross-checks plus targeted 3rd-reader
+  tiebreaking (`--tiebreak`). Override manually with `PAPER_EXTRACT_READER`, `PAPER_EXTRACT_READER_2`, and
+  `PAPER_EXTRACT_READER_3`.
 
 ## Run
 
 ```bash
-# Turnkey CLI (accepts arXiv ID, arXiv URL, direct PDF URL, or local .pdf path)
-.venv/bin/paper-extract run <arxiv_id | url | local.pdf> [--out papers_dir] [--route auto|pdf] [--json]
+# Install editable (exposes `paper-extract` inside .venv/bin/)
+uv pip install -e . --python .venv/bin/python
+
+# Turnkey CLI (accepts arXiv ID/URL, DOI, landing-page/PDF URL, or local .pdf path)
+.venv/bin/paper-extract run <input> [--out papers_dir] [--route auto|pdf|tex] [--json]
 .venv/bin/paper-extract worklist <paper_dir> [--json]
-.venv/bin/paper-extract decompose <arxiv_id | url | local.pdf> [--max-rounds 3] [--agent-cmd CMD] [--model MODEL]
+.venv/bin/paper-extract decompose <input> [--route auto|pdf|tex] [--max-rounds 3] [--agent auto|droid|claude|codex] [--agent-cmd CMD] [--model MODEL] [--no-auto-readers]
 .venv/bin/paper-extract read <paper_dir> [--status | --index | --slim | --part ID | --section QUERY | --figure ID | --table ID | --equation ID | --search PATTERN]
 
-# Legacy shell wrapper (also accepts arXiv ID, URL, or local PDF)
-harness/run.sh <arxiv_id | url | local.pdf> [papers_root]
-PAPER_ROUTE=pdf harness/run.sh <arxiv_id>   # force the PDF route on a paper that has TeX source (for testing)
+# Legacy shell wrapper (also accepts arXiv ID, DOI, URL, or local PDF)
+harness/run.sh <input> [papers_root]
+PAPER_ROUTE=pdf harness/run.sh <input>   # force the PDF route on a paper that has TeX source
+PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of falling back to PDF route)
 
 # Unified regression & unit test suite
-.venv/bin/python harness/tests/run_all.py          # full suite incl. 17-paper validate.py sweep
+.venv/bin/python harness/tests/run_all.py          # full suite incl. 18-paper validate.py sweep
 .venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
 ```
 
-`paper-extract decompose` defaults to `droid exec --auto medium --cwd <paper_dir> -f <prompt_file>` for authoring
-missing `agent/` files (requires login or `FACTORY_API_KEY`); override via `PAPER_EXTRACT_AGENT` (supports
-`{prompt_file}` and `{paper_dir}` placeholders) or `--agent-cmd`. For raster charts, setting
-`PAPER_EXTRACT_READER_3` (or passing `--tiebreak` to `crop_read.py`) runs a targeted 3rd-reader pass only on panels
-that still have `check` points and resolves 2-of-3 majorities.
+Under `--route auto` (default), if TeX compilation or preparation fails (missing exotic class/package), the pipeline
+automatically falls back to the PDF route, writes `work/tex_fallback.json`, and records a warning in
+`out/validation_report.md`. Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs
+(`droid`, `claude`, `codex`) in order, falling through automatically if a CLI fails authentication without writing to
+`agent/`, and embeds exact validation diagnostics into round 2+ prompts. When a publisher URL hits HTTP 403/429 or a
+browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API for an open-access or arXiv mirror.
 
 Every stage is idempotent: fetch and build skip work that is already done (`build_tex.py --force` rebuilds).
 `fetch.py` records a paper without TeX source in `raw/no_tex_source`, and `run.sh` then takes the PDF route.
@@ -88,8 +89,9 @@ the `failures: [...]` list.
 
 | # | Script | Reads | Writes |
 |---|---|---|---|
-| 1 | `fetch.py <id> <paper_dir>` | arXiv API, /pdf, /src | `raw/` |
-| 1b | `build_tex.py <paper_dir>` | `raw/src` | `build/` (.aux, .bbl, .pdf) |
+| 1 | `fetch.py <spec> <paper_dir>` | arXiv API/URL, DOI, PDF/landing URL (with OpenAlex/Crossref/arXiv mirror fallback), or local PDF | `raw/` |
+| 1b | `build_tex.py <paper_dir>` | `raw/src` (auto-detects `pdflatex`/`xelatex`/`lualatex` and `bibtex`/`biber`) | `build/` (.aux, .bbl, .pdf) |
+| 1c | `ocr_pdf.py <paper_dir>` | `raw/paper.pdf` (PDF route; no-op on born-digital PDFs; Tesseract OCR pre-pass on scans) | `raw/paper_scan.pdf`, searchable `raw/paper.pdf`, `work/ocr_prepass.json` |
 | 2 | `prepare_tex.py <paper_dir>` | `raw/src`, `build/` | `work/body.tex`, `work/manifest.json` |
 | 3 | `latex_tables.py <paper_dir>` | manifest, `agent/table_overrides.json` | `out/tables/` (rebuilt from scratch) |
 | 4 | `chart_points.py --paper <paper_dir>` (or `<fig.pdf> --out f.json`) | vector figure PDFs listed in the manifest | `work/charts/`: axis fit, markers, paths, text blocks (`text` as stored; `text_marked` with scripts marked, `10^{−8}` for a stored "108" and a drawn minus), `panels` (one axis pair each) |

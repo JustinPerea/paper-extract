@@ -24,6 +24,7 @@ cd "$HERE"
 
 echo "== 1 fetch";        "$PY" fetch.py "$SPEC" "$P" >/dev/null
 if [ ! -d "$P/raw/src" ] || [ "${PAPER_ROUTE:-}" = "pdf" ]; then
+  echo "== 1c OCR check";   "$PY" ocr_pdf.py "$P"
   echo "== 2 PDF route";    "$PY" assemble_pdf.py "$P"
   echo "== 4 chart points"; "$PY" chart_points.py --paper "$P"
   echo "== 4b raster charts"; "$PY" raster_chart.py --paper "$P"
@@ -42,6 +43,7 @@ if ! "$PY" build_tex.py "$P"; then
   echo "WARNING: TeX build failed; falling back automatically to the PDF route (see $P/build/l1.log)" >&2
   mkdir -p "$P/work"
   printf '{"stage":"1b build TeX","log":"build/l1.log"}\n' > "$P/work/tex_fallback.json"
+  echo "== 1c OCR check";   "$PY" ocr_pdf.py "$P"
   echo "== 2 PDF route";    "$PY" assemble_pdf.py "$P"
   echo "== 4 chart points"; "$PY" chart_points.py --paper "$P"
   echo "== 4b raster charts"; "$PY" raster_chart.py --paper "$P"

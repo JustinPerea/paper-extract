@@ -179,6 +179,7 @@ def test_local_pdf_e2e():
             "import json, pathlib, sys\n"
             "P = pathlib.Path(sys.argv[1])\n"
             "(P / 'agent/figures').mkdir(parents=True, exist_ok=True)\n"
+            "(P / 'agent/header.md').write_text('# Synthetic Benchmark Note on Verified Extraction\\n\\n**Authors:** Alex Rivera and Morgan Chen\\n')\n"
             "(P / 'agent/overview.md').write_text('Overview of the synthetic benchmark note.\\n')\n"
             "(P / 'agent/figures/fig1.md').write_text("
             "'Bar chart read off the image showing baseline (68.4%), neural (81.5%), and verified (99.2%) methods.\\n')\n"
@@ -564,6 +565,93 @@ def test_round28_7_gaps():
     print("  ok  latex_tables \\addlinespace[...], meaning.atoms (Unicode scripts & double-sum), and cli diagnostics verified")
 
 
+def test_round28_8_remaining_gaps():
+    print("\n=== 4e. regressions (scanned-PDF OCR, auto-readers/header.md, DOI/OpenAlex mirrors, shaded bands) ===")
+    sys.path.insert(0, str(HARNESS))
+    import chart_points, cli as cli_mod, fetch, pymupdf
+
+    # 1. Scanned / image-only PDF OCR pre-pass E2E (when tesseract is installed)
+    if shutil.which("tesseract") or pathlib.Path("/opt/homebrew/bin/tesseract").exists():
+        with tempfile.TemporaryDirectory() as td:
+            td = pathlib.Path(td)
+            src = pymupdf.open()
+            p1 = src.new_page(width=612, height=792)
+            p1.insert_text((72, 84), "Scanned Historical Benchmark Paper", fontsize=16)
+            p1.insert_text((72, 112), "Jordan Lee and Casey Kim", fontsize=11)
+            p1.insert_textbox(pymupdf.Rect(72, 145, 540, 340),
+                "1. Introduction\n\nThis scanned report has no embedded text layer. "
+                "Accuracy improves from 71.4% to 94.2% after OCR pre-processing.", fontsize=11)
+            scan = pymupdf.open()
+            pix = p1.get_pixmap(dpi=250)
+            sp = scan.new_page(width=p1.rect.width, height=p1.rect.height)
+            sp.insert_image(sp.rect, pixmap=pix)
+            src.close()
+            scan_pdf = td / "scan_only.pdf"
+            scan.save(str(scan_pdf))
+            scan.close()
+            env = dict(os.environ, PAPER_EXTRACT_DOCLING="off")
+            cp = subprocess.run([PY, CLI, "run", str(scan_pdf), "--out", str(td / "papers"), "--json"],
+                                capture_output=True, text=True, env=env)
+            assert cp.returncode == 0, f"scanned PDF run failed:\n{cp.stdout}\n{cp.stderr}"
+            res = json.loads(cp.stdout)
+            P = pathlib.Path(res["paper_dir"])
+            assert res["verdict"] == "PASS" and res["accounted"] == 100.0, res
+            assert (P / "raw/paper_scan.pdf").exists() and (P / "work/ocr_prepass.json").exists()
+            assert any("OCR pre-pass" in w for w in res["warnings"]), res["warnings"]
+            assert "94.2%" in (P / "out/paper.md").read_text()
+        print("  ok  scanned image-only PDF OCR pre-pass E2E verified")
+
+    # 2. Auto reader env + header.md in worklist & missing_agent_files
+    env_r = cli_mod._auto_reader_env({})
+    if shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists():
+        assert "claude_reader.py" in env_r.get("PAPER_EXTRACT_READER", ""), env_r
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "work").mkdir()
+        (tp / "work/manifest.json").write_text(json.dumps({"route": "tex", "figures": [], "equations": []}))
+        miss = cli_mod._find_missing_agent_files(tp)
+        wl = cli_mod.build_worklist(tp)
+        assert "agent/header.md" in miss and any(it["target"] == "agent/header.md" for it in wl["items"]), (miss, wl)
+    print("  ok  _auto_reader_env and header.md worklist alignment verified")
+
+    # 3. DOI input + OpenAlex mirror extraction (offline deterministic)
+    assert fetch.resolve_input("doi:10.1145/3613904.3642000")["url"] == "https://doi.org/10.1145/3613904.3642000"
+    assert fetch._extract_doi_from_url("https://dl.acm.org/doi/pdf/10.1145/3613904.3642000") == "10.1145/3613904.3642000"
+    arx, pdf_u, title, authors = fetch._extract_openalex_mirrors({
+        "display_name": "Demo Paper",
+        "authorships": [{"author": {"display_name": "Ada Lovelace"}}],
+        "locations": [{"landing_page_url": "https://arxiv.org/abs/2611.34624", "pdf_url": "https://arxiv.org/pdf/2611.34624"}],
+    })
+    assert arx == "2611.34624" and pdf_u == "https://arxiv.org/pdf/2611.34624" and title == "Demo Paper" and authors == ["Ada Lovelace"]
+    print("  ok  DOI resolution and OpenAlex mirror parser verified")
+
+    # 4. Shaded uncertainty band / CI ribbon extraction in chart_points.py
+    with tempfile.TemporaryDirectory() as td:
+        pdf_path = pathlib.Path(td) / "band.pdf"
+        doc = pymupdf.open()
+        pg = doc.new_page(width=400, height=300)
+        pg.draw_rect(pymupdf.Rect(60, 40, 360, 240), color=(0, 0, 0), width=1)
+        for xv in [0, 2, 4, 6]:
+            px = 60 + xv * 50
+            pg.draw_line((px, 240), (px, 244), color=(0, 0, 0), width=0.8)
+            pg.insert_text((px - 3, 255), str(xv), fontsize=8)
+        for yv in [0, 25, 50, 75, 100]:
+            py = 240 - yv * 2
+            pg.draw_line((56, py), (60, py), color=(0, 0, 0), width=0.8)
+            s = str(yv)
+            pg.insert_text((53 - pymupdf.get_text_length(s, fontsize=8), py + 3), s, fontsize=8)
+        xs, lo, hi = [1, 2, 3, 4, 5], [20, 30, 40, 45, 50], [40, 55, 70, 75, 85]
+        poly = [(60 + x * 50, 240 - y * 2) for x, y in zip(xs, hi)] + \
+               [(60 + x * 50, 240 - y * 2) for x, y in zip(reversed(xs), reversed(lo))]
+        sh = pg.new_shape(); sh.draw_polyline(poly)
+        sh.finish(fill=(0.2, 0.4, 0.8), fill_opacity=0.25, color=None, closePath=True); sh.commit()
+        doc.save(str(pdf_path)); doc.close()
+        res = chart_points.analyse(pdf_path)
+        pts = res["panels"][0]["bands"][0]["points"]
+        assert len(pts) == 5 and abs(pts[2]["lo"] - 40.0) < 0.05 and abs(pts[2]["hi"] - 70.0) < 0.05, pts
+    print("  ok  chart_points shaded uncertainty-band extraction verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -573,6 +661,7 @@ def main():
     test_round28_fixes()
     test_round28_6_fixes()
     test_round28_7_gaps()
+    test_round28_8_remaining_gaps()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:
