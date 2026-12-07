@@ -129,8 +129,10 @@ def pgfplots_in_transcription(f, body):
 def vector_text_block(f):
     """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order."""
     out, srcs = [], f.get("sources") or []
-    for k, s in enumerate(srcs):
-        cj = W / "charts" / f"{pathlib.Path(s).stem}.json"
+    paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
+    if not paths:
+        paths = [(0, f["id"], W / "charts" / f"{f['id']}.json")]
+    for k, s, cj in paths:
         if cj.exists():
             blocks = [b.get("text_marked", b["text"]).replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"]
                       if b["text"].strip()]
@@ -166,6 +168,9 @@ def fig_block(m):
                                   else f" · data: `figures/{fid}.json`")
     elif f.get("pgfplots"):
         body = part(fid, pgfplots_block(f), "figure data", f" · data: `figures/{fid}.json`")
+        auto = vector_text_block(f)
+        if auto:
+            body += "\n\n" + part(f"{fid}_text", auto, "figure text")
     else:
         auto = vector_text_block(f)
         note = "> **Extraction note:** no transcription written for this figure yet."

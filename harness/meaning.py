@@ -395,16 +395,22 @@ def check_charts(P, O, man, out_dir):
                     fails.append(f"figure {n} raster bars")
         # the coordinates typed in a pgfplots source must be the lines the PDF draws
         if f.get("pgfplots") and _drawn_src(P, f):
-            pg = {"panels": [{"panel": 0, "series": [
-                {"name": s.get("legend") or "", "points": [[float(x), float(y)] for x, y in s["points"]]}
-                for s in f["pgfplots"]["series"]]}]}
-            try:
-                line, ok = _check_lines(P, n, fid, pg, _drawn_src(P, f), tr_text if tr_text else None)
-            except ValueError as e:
-                line, ok = f"- Figure {n}: FAIL; pgfplots coordinates are not numbers ({e})", False
-            rep.append(line.replace(f"- Figure {n}:", f"- Figure {n} (pgfplots source vs `{_drawn_src(P, f)}`):", 1))
-            if not ok:
-                fails.append(f"figure {n} pgfplots")
+            pgf = f["pgfplots"]
+            if pgf.get("n_axes", 1) > 1 or pgf.get("stacked"):
+                rep.append(f"- Figure {n} (pgfplots source vs `{_drawn_src(P, f)}`): "
+                           f"multi-axis or stacked pgfplots ({pgf.get('n_axes', 1)} axes, {len(pgf['series'])} series); "
+                           f"single-panel polyline check skipped")
+            else:
+                try:
+                    pg = {"panels": [{"panel": 0, "series": [
+                        {"name": s.get("legend") or "", "points": [[float(x), float(y)] for x, y in s["points"]]}
+                        for s in pgf["series"]]}]}
+                    line, ok = _check_lines(P, n, fid, pg, _drawn_src(P, f), tr_text if tr_text else None)
+                except ValueError as e:
+                    line, ok = f"- Figure {n}: FAIL; pgfplots coordinates are not numbers ({e})", False
+                rep.append(line.replace(f"- Figure {n}:", f"- Figure {n} (pgfplots source vs `{_drawn_src(P, f)}`):", 1))
+                if not ok:
+                    fails.append(f"figure {n} pgfplots")
     return rep, fails
 
 

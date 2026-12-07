@@ -1324,7 +1324,7 @@ def drawn_region(page, number):
     text lines above the "Figure N:" line, in the caption's column, up to the first line of body text or a gap."""
     lines_ = [(l, b) for b in page.get_text("dict")["blocks"] if b["type"] == 0 for l in b["lines"]]
     txt = lambda l: "".join(s["text"] for s in l["spans"]).strip()
-    hit = next(((l, b) for l, b in lines_ if re.match(rf"Figure\s+{re.escape(str(number))}\s*[:.]", txt(l))), None)
+    hit = next(((l, b) for l, b in lines_ if re.match(rf"Figure\s+{re.escape(str(number))}\s*[:.|]", txt(l))), None)
     if hit is None:
         return None
     cap, block = pymupdf.Rect(hit[0]["bbox"]), pymupdf.Rect(hit[1]["bbox"])

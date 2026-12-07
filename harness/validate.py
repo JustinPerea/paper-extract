@@ -493,8 +493,22 @@ def split_window(i, j):
     if any(0 <= r - l <= cap for l in lefts for r in rights) or not (lefts or rights):
         return None
     k = (j - i) + 20
-    halves_l = [free_bag(l, l + k, i, j) | math_variants(l, min(l + k, len(mw))) for l in lefts] or [Counter()]
-    halves_r = [free_bag(r - k, r, i, j) | math_variants(max(0, r - k), r) for r in rights] or [Counter()]
+    halves_l = []
+    for l in lefts:
+        b = free_bag(l, l + k, i, j) | math_variants(l, min(l + k, len(mw)))
+        if l > 0 and CAPTION_LINE.match(md_lines[ml[l - 1]]):
+            s = ml.index(ml[l - 1])
+            b |= free_bag(s - k, s, i, j)
+        halves_l.append(b)
+    halves_l = halves_l or [Counter()]
+    halves_r = []
+    for r in rights:
+        b = free_bag(r - k, r, i, j) | math_variants(max(0, r - k), r)
+        if r < len(mw) and CAPTION_LINE.match(md_lines[ml[r]]):
+            e = len(ml) - ml[::-1].index(ml[r])
+            b |= free_bag(e, e + k, i, j)
+        halves_r.append(b)
+    halves_r = halves_r or [Counter()]
     need = Counter(pw[i:j])
     return min((a + b for a in halves_l for b in halves_r), key=lambda bag: sum((need - bag).values()))
 
@@ -853,6 +867,22 @@ for i, j in runs:
             glued[k] = [_glued_consume(w, v) for v in glued[k]]
             credit["reordered"] += 1
             left[w] -= 1
+    # PDF font kerning can split one CamelCase/compound word into two adjacent tokens (e.g. "ProofWidgets" -> "Proof Widgets")
+    if win is not None and left:
+        win_rem = Counter(win)
+        k_idx = i
+        while k_idx + 1 < j:
+            a, b = pw[k_idx], pw[k_idx + 1]
+            if left[a] > 0 and left[b] > 0 and len(a) >= 2 and len(b) >= 2 and not a.isdigit() and not b.isdigit():
+                joined_ab = a + b
+                if win_rem[joined_ab] > 0:
+                    win_rem[joined_ab] -= 1
+                    left[a] -= 1
+                    left[b] -= 1
+                    credit["reordered"] += 2
+                    k_idx += 2
+                    continue
+            k_idx += 1
     left = +left
     # assign statuses token by token, in the order the credits were earned
     pool = [k for k, n in credit.items() for _ in range(n)]

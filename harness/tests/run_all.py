@@ -877,6 +877,168 @@ def test_track_a_hardening():
     print("  ok  texmath, latex_tables, eqlayout, glyphs, and pdftext regressions verified")
 
 
+def test_round32_general_fixes():
+    section("4g. general harness fixes (DeepMind cls, cleveref, longtable, tcolorbox, pgfplots, kerning)")
+    sys.path.insert(0, str(HARNESS))
+    import pymupdf
+    import latex_tables as lt_mod
+    import chart_points as cp_mod
+    import meaning as mn_mod
+
+    # 1. latex_tables: \arrayrulecolor stripped cleanly
+    rows, _ = lt_mod.parse_tabular(r"\arrayrulecolor{gray!40}\hline A & B \\ \arrayrulecolor[HTML]{CCCCCC}\hline 1 & 2")
+    assert [[c["text"] for c in r] for r in rows] == [["A", "B"], ["1", "2"]], rows
+
+    # 2. chart_points: drawn_region recognizes "Figure N | ..." caption separator
+    with tempfile.TemporaryDirectory() as td:
+        pdf_path = pathlib.Path(td) / "pipe_cap.pdf"
+        doc = pymupdf.open()
+        pg = doc.new_page(width=400, height=500)
+        pg.draw_rect(pymupdf.Rect(50, 80, 350, 272), color=(0, 0, 0), width=1)
+        pg.insert_text((50, 290), "Figure 2 | Results across experimental governance arms and baseline runs.", fontsize=9)
+        doc.save(str(pdf_path))
+        doc.close()
+        doc = pymupdf.open(str(pdf_path))
+        reg = cp_mod.drawn_region(doc[0], "2")
+        doc.close()
+        assert reg is not None and reg.y1 <= 290, reg
+
+    # 3. meaning.check_charts: multi-axis/stacked pgfplots cleanly skips single-panel polyline check
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "work/figsrc").mkdir(parents=True)
+        (tp / "work/figsrc/fig2.pdf").write_bytes(b"%PDF-1.4\n")
+        (tp / "work/charts").mkdir(parents=True)
+        (tp / "work/charts/fig2.json").write_text("{}")
+        man = {"figures": [{
+            "id": "fig2", "number": "2", "drawn_in_tex": True,
+            "pgfplots": {
+                "n_axes": 3, "stacked": True,
+                "series": [{"points": [["A", "10"], ["B", "20"]]}],
+            },
+        }]}
+        rep, fails = mn_mod.check_charts(tp, tp / "out", man, tp / "work/charts")
+        assert not fails and any("single-panel polyline check skipped" in line for line in rep), (rep, fails)
+
+    # 4. End-to-end prepare_tex.py on synthetic paper exercising:
+    #    .bbl %20 URL, \providecolor/\mbox in figure, pgfplots \closedcycle + multi-axis,
+    #    cleveref (@cref + \crefname + subappendix + multi-key), \newtcolorbox numbered titles,
+    #    standalone longtable + sidewaystable, natbib sort&compress, title-page footnote after \maketitle
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "raw/src").mkdir(parents=True)
+        (tp / "build").mkdir(parents=True)
+        (tp / "work").mkdir(parents=True)
+        tex = r"""
+\documentclass{article}
+\usepackage[sort&compress]{natbib}
+\usepackage[capitalize,noabbrev]{cleveref}
+\crefname{subappendix}{Appendix}{Appendices}
+\Crefname{subappendix}{Appendix}{Appendices}
+\newtcolorbox[auto counter, number within=section]{mybox}[2][]{title={Harbor Rule \thetcbcounter: #2}, #1}
+\title{Synthetic Governance Paper}
+\author{Alice Smith}
+\begin{document}
+\maketitle
+\let\thefootnote\relax\footnotetext{Correspondence to alice@example.com.}
+
+\section{Introduction}\label{sec:harbor}
+As shown in \cref{sec:harbor}, \cref{app:details}, and \cref{tab:big,tab:side}, prior work \citep{dm2026a,dm2026b} matters.
+
+\begin{figure}[t]
+\providecolor{mycol}{HTML}{112233}
+\mbox{\begin{tikzpicture}
+\begin{axis}[ybar stacked]
+\addplot coordinates {(0,1) (1,2)} \closedcycle;
+\end{axis}
+\begin{axis}
+\addplot coordinates {(0,3) (1,4)};
+\end{axis}
+\end{tikzpicture}}
+\caption{Dual-panel stacked plot.}
+\label{fig:dual}
+\end{figure}
+
+\begin{longtable}{ll}
+\caption{Master summary table.}\label{tab:big}\\
+Arm & Score \\
+\endfirsthead
+Arm & Score \\
+\endhead
+Base & 99.1 \\
+Full & 100.0 \\
+\end{longtable}
+
+\begin{sidewaystable}
+\caption{Rotated metrics.}\label{tab:side}
+\begin{tabular}{ll}
+Metric & Val \\
+Acc & 0.95 \\
+\end{tabular}
+\end{sidewaystable}
+
+\appendix
+\section{Details}\label{app:details}
+\begin{mybox}[label={box:rule0}]{Rule Zero}
+Always verify before reporting.
+\end{mybox}
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
+"""
+        aux = "\n".join([
+            r"\newlabel{sec:harbor}{{1}{1}{}{section.1}{}}",
+            r"\newlabel{sec:harbor@cref}{{[section][1][]1}{[1][1][]1}}",
+            r"\newlabel{app:details}{{A.1}{2}{}{subsection.A.1}{}}",
+            r"\newlabel{app:details@cref}{{[subappendix][1][A]A.1}{[1][2][]2}}",
+            r"\newlabel{fig:dual}{{1}{1}{}{figure.1}{}}",
+            r"\newlabel{tab:big}{{1}{1}{}{table.1}{}}",
+            r"\newlabel{tab:big@cref}{{[table][1][]1}{[1][1][]1}}",
+            r"\newlabel{tab:side}{{2}{1}{}{table.2}{}}",
+            r"\newlabel{tab:side@cref}{{[table][2][]2}{[1][1][]1}}",
+            r"\newlabel{box:rule0}{{A.1}{2}{}{}{}}",
+            r"\bibcite{dm2026a}{{1}{2026a}{{DeepMind}}{{}}}",
+            r"\bibcite{dm2026b}{{2}{2026b}{{DeepMind}}{{}}}",
+        ]) + "\n"
+        bbl = "\n".join([
+            r"\begin{thebibliography}{2}",
+            r"\bibitem[DeepMind(2026a)]{dm2026a} DeepMind. Paper One. \url{https://example.com/a%20b.pdf}, 2026.",
+            r"\bibitem[DeepMind(2026b)]{dm2026b} DeepMind. Paper Two, 2026.",
+            r"\end{thebibliography}",
+        ]) + "\n"
+        (tp / "raw/src/main.tex").write_text(tex)
+        (tp / "build/main.aux").write_text(aux)
+        (tp / "build/main.bbl").write_text(bbl)
+        (tp / "work/build.json").write_text(json.dumps({"main": "main.tex"}))
+        cp = subprocess.run([PY, str(HARNESS / "prepare_tex.py"), str(tp)], capture_output=True, text=True)
+        assert cp.returncode == 0, (cp.returncode, cp.stdout, cp.stderr)
+        man = json.loads((tp / "work/manifest.json").read_text())
+        body = (tp / "work/body.tex").read_text()
+
+        # .bbl %20 URL preserved intact
+        bib_dump = json.dumps(man["bibliography"])
+        assert "https://example.com/a%20b.pdf" in bib_dump, bib_dump
+        # title-page footnote after \maketitle extracted
+        assert any("Correspondence to alice@example.com." in s for s in man["title_block"]["thanks"]), man["title_block"]
+        # cleveref: Section 1, Appendix A.1, Tables 1 and 2
+        assert "Section 1" in body and "Appendix A.1" in body and "Tables 1 and 2" in body, body
+        # natbib sort&compress: (DeepMind, 2026a,b)
+        assert "(DeepMind, 2026a,b)" in body, body
+        # \providecolor stripped from float notes / body
+        assert r"\providecolor" not in body, body
+        # pgfplots \closedcycle + multi-axis + stacked
+        fig1 = man["figures"][0]
+        assert fig1["pgfplots"]["n_axes"] == 2 and fig1["pgfplots"]["stacked"] is True, fig1
+        assert len(fig1["pgfplots"]["series"]) == 2 and fig1["pgfplots"]["series"][0]["points"] == [["0", "1"], ["1", "2"]], fig1
+        # standalone longtable + sidewaystable both captured
+        assert len(man["tables"]) == 2, man["tables"]
+        assert any("99.1" in t["tabular"] for t in man["tables"]) and any("0.95" in t["tabular"] for t in man["tables"]), man["tables"]
+        # \newtcolorbox numbered title expanded
+        assert "Harbor Rule A.1: Rule Zero" in body, body
+
+    print("  ok  general fixes (arrayrulecolor, pipe captions, multi-axis pgfplots, cleveref, longtable, tcolorbox, bbl %20, natbib compress) verified")
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -888,6 +1050,7 @@ def main():
     test_round28_7_gaps()
     test_round28_8_remaining_gaps()
     test_track_a_hardening()
+    test_round32_general_fixes()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

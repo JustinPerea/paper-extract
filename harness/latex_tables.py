@@ -12,7 +12,7 @@ import csv, json, re, shutil, sys, pathlib
 from texmath import find_group, cell_to_text
 
 RULES = re.compile(r"\\(hline|toprule|midrule|bottomrule|addlinespace)\b(?:\s*\[[^\]]*\])?|\\cline\{[^}]*\}|\\cmidrule(\([^)]*\))?\{[^}]*\}"
-                   r"|\\specialrule\{[^}]*\}\{[^}]*\}\{[^}]*\}")
+                   r"|\\specialrule\{[^}]*\}\{[^}]*\}\{[^}]*\}|\\arrayrulecolor(?:\[[^\]]*\])?\{[^}]*\}")
 
 
 def split_top(s, sep):

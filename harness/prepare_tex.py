@@ -254,13 +254,17 @@ try:
     _dests = pymupdf.open(BUILD / f"{stem}.pdf").resolve_names()
 except Exception:
     _dests = {}
-for m in re.finditer(r"\\newlabel\{([^}]*)\}.*\{(([A-Za-z]+)\.[^{}]*)\}\{[^{}]*\}\}\s*$", aux, re.M):
+for m in re.finditer(r"\\newlabel\{([^}]*)\}.*\{(([A-Za-z@]+)\.[^{}]*)\}\{[^{}]*\}\}\s*$", aux, re.M):
     if m.group(1) in labels:
         lab = labels[m.group(1)]
         lab["kind"] = m.group(3)
         lab["printed_page"] = lab["page"]
         if m.group(2) in _dests:
             lab["page"] = str(_dests[m.group(2)]["page"] + 1)
+# cleveref writes \newlabel{key@cref}{{[type][...]...}...}, giving the exact counter type for custom boxes/theorems
+for m in re.finditer(r"\\newlabel\{([^}]*)@cref\}\{\{\[([^\]]+)\]", aux):
+    if m.group(1) in labels:
+        labels[m.group(1)]["cref_type"] = m.group(2)
 cites = {}
 for m in re.finditer(r"\\bibcite\{([^}]*)\}\{", aux):
     key = m.group(1)
@@ -328,17 +332,37 @@ def cite_text(keys, cmd, notes):
                     runs.append([n])
             nums = [f"{r[0]}–{r[-1]}" if len(r) >= 3 else ", ".join(map(str, r)) for r in runs]
         return "[" + (f"{pre} " if pre else "") + ", ".join(map(str, nums)) + (f", {post}" if post else "") + "]"
-    parts = []
-    for k in ks:
-        c = cites.get(k)
-        if not c:
-            parts.append(f"[UNRESOLVED CITATION {k}]")
-        elif cmd in ("t", "author"):
-            parts.append(c["label"] + ("" if cmd == "author" else f" ({c['year']})"))
-        elif cmd == "year":
-            parts.append(c["year"])
-        else:
-            parts.append(f"{c['label']}, {c['year']}")
+    if sort_cites and len(ks) > 1 and all(k in cites and isinstance(cites[k].get("n"), int) for k in ks):
+        ks = sorted(ks, key=lambda k: cites[k]["n"])
+    if compress_cites and cmd not in ("t", "author", "year") and len(ks) > 1 and all(k in cites for k in ks):
+        grouped = []
+        for k in ks:
+            c = cites[k]
+            if grouped and grouped[-1][0] == c["label"]:
+                grouped[-1][1].append(c["year"])
+            else:
+                grouped.append((c["label"], [c["year"]]))
+        parts = []
+        for lab, yrs in grouped:
+            y_out = []
+            for y in yrs:
+                if y_out and len(y) == 5 and len(y_out[-1]) >= 5 and y[:4] == y_out[-1][:4] and y[4].isalpha():
+                    y_out[-1] = f"{y_out[-1]},{y[4]}"
+                else:
+                    y_out.append(y)
+            parts.append(f"{lab}, {', '.join(y_out)}")
+    else:
+        parts = []
+        for k in ks:
+            c = cites.get(k)
+            if not c:
+                parts.append(f"[UNRESOLVED CITATION {k}]")
+            elif cmd in ("t", "author"):
+                parts.append(c["label"] + ("" if cmd == "author" else f" ({c['year']})"))
+            elif cmd == "year":
+                parts.append(c["year"])
+            else:
+                parts.append(f"{c['label']}, {c['year']}")
     body = ("; " if cmd != "author" else ", ").join(parts)
     if cmd in ("t", "author", "year", "alp"):
         return body + (f", {post}" if post and cmd == "alp" else "")
@@ -408,10 +432,74 @@ KIND_NAMES = {"section": "Section", "subsection": "Section", "subsubsection": "S
               "table": "Table", "figure": "Figure", "equation": "Equation", "theorem": "Theorem", "lemma": "Lemma",
               "proposition": "Proposition", "corollary": "Corollary", "definition": "Definition", "algorithm": "Algorithm"}
 
+# cleveref defaults + preamble \crefname/\Crefname overrides
+_pre_cref = tex.split("\\begin{document}", 1)[0] if "\\begin{document}" in tex else ""
+_cref_opts = set(re.findall(r"[A-Za-z]+", " ".join(re.findall(r"\\usepackage\s*\[([^\]]*)\]\s*\{cleveref\}", _pre_cref))))
+_cref_noabbrev = "noabbrev" in _cref_opts
+_cref_cap = ("capitalize" in _cref_opts) or ("capitalise" in _cref_opts)
+CREF_LOWER = {
+    "section": ("section", "sections"), "subsection": ("section", "sections"), "subsubsection": ("section", "sections"),
+    "appendix": ("section", "sections"), "subappendix": ("section", "sections"), "subsubappendix": ("section", "sections"),
+    "table": ("table", "tables"),
+    "figure": ("figure", "figures") if _cref_noabbrev else ("fig.", "figs."),
+    "equation": ("equation", "equations") if _cref_noabbrev else ("eq.", "eqs."),
+    "theorem": ("theorem", "theorems"), "lemma": ("lemma", "lemmas"),
+    "proposition": ("proposition", "propositions"), "corollary": ("corollary", "corollaries"),
+    "definition": ("definition", "definitions"), "algorithm": ("algorithm", "algorithms"),
+}
+CREF_UPPER = {
+    "section": ("Section", "Sections"), "subsection": ("Section", "Sections"), "subsubsection": ("Section", "Sections"),
+    "appendix": ("Section", "Sections"), "subappendix": ("Section", "Sections"), "subsubappendix": ("Section", "Sections"),
+    "table": ("Table", "Tables"),
+    "figure": ("Figure", "Figures"), "equation": ("Equation", "Equations"),
+    "theorem": ("Theorem", "Theorems"), "lemma": ("Lemma", "Lemmas"),
+    "proposition": ("Proposition", "Propositions"), "corollary": ("Corollary", "Corollaries"),
+    "definition": ("Definition", "Definitions"), "algorithm": ("Algorithm", "Algorithms"),
+}
+if _cref_cap:
+    CREF_LOWER = {k: (s[0].upper() + s[1:], p[0].upper() + p[1:]) for k, (s, p) in CREF_LOWER.items()}
+for _cm in re.finditer(r"\\(crefname|Crefname)\{([^}]*)\}\{([^}]*)\}\{([^}]*)\}", _pre_cref):
+    (CREF_UPPER if _cm.group(1) == "Crefname" else CREF_LOWER)[_cm.group(2).strip()] = (
+        cell_to_text(_cm.group(3), bold_markdown=False).strip(),
+        cell_to_text(_cm.group(4), bold_markdown=False).strip(),
+    )
+
+
+def _join_and(items):
+    if len(items) <= 1:
+        return "".join(items)
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
 
 def ref_sub(m):
-    cmd, out = m.group(1), []
-    for k in [k.strip() for k in m.group(2).split(",")]:
+    cmd = m.group(1)
+    keys = [k.strip() for k in m.group(2).split(",")]
+    if cmd in ("cref", "Cref"):
+        table = CREF_UPPER if cmd == "Cref" else CREF_LOWER
+        groups = []
+        for k in keys:
+            lab = labels.get(k)
+            if not lab:
+                groups.append((None, ["??"]))
+                continue
+            ctype = lab.get("cref_type") or lab.get("kind")
+            num = f"({lab['number']})" if ctype == "equation" else lab["number"]
+            if groups and groups[-1][0] == ctype:
+                groups[-1][1].append(num)
+            else:
+                groups.append((ctype, [num]))
+        parts = []
+        for ctype, nums in groups:
+            if ctype in table:
+                sing, plur = table[ctype]
+                parts.append(f"{plur if len(nums) > 1 else sing} {_join_and(nums)}")
+            else:
+                parts.append(_join_and(nums))
+        return _join_and(parts)
+    out = []
+    for k in keys:
         lab = labels.get(k)
         if not lab:
             out.append("??")
@@ -419,7 +507,7 @@ def ref_sub(m):
         v = lab.get("printed_page", lab["page"]) if cmd == "pageref" else lab["number"]
         if cmd == "eqref":
             v = f"({v})"
-        elif cmd in ("autoref", "cref", "Cref") and lab.get("kind") in KIND_NAMES:
+        elif cmd == "autoref" and lab.get("kind") in KIND_NAMES:
             v = f"{KIND_NAMES[lab['kind']]} {v}"
         out.append(v)
     return ", ".join(out)
@@ -454,8 +542,14 @@ def _expand_bbl_cmd(s, cmd, nargs=1, keep=1):
 
 bbl_f = BUILD / f"{stem}.bbl"
 bbl = bbl_f.read_text(errors="ignore") if bbl_f.exists() else ""
-# Strip TeX % line-continuation comments (ACM-Reference-Format.bst puts %\n between \bibitem[...] and {key})
-bbl = re.sub(r"(?<!\\)%[^\n]*\n[ \t]*", "", bbl)
+# Strip BibTeX %\n line-wrap continuations (including inside wrapped \url{...}),
+# then strip TeX % comments outside \url/\nolinkurl/\href so percent-encoded URLs (%20) survive.
+bbl = re.sub(r"(?<!\\)%\r?\n[ \t]*", "", bbl)
+bbl = re.sub(
+    r"(\\(?:url|nolinkurl|href)\s*\{[^{}]*\})|(?<!\\)%[^\n]*\n[ \t]*",
+    lambda m: m.group(1) if m.group(1) is not None else "",
+    bbl,
+)
 # econ.bst / harvard: \harvarditem[short]{long}{year}{key} starts an entry as \bibitem{key} does
 bbl = re.sub(r"\\harvarditem\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{[^{}]*\}\s*\{([^{}]*)\}", r"\\bibitem{\1}", bbl)
 bbl = re.sub(r"\\bysame\b\s*", "——— ", bbl)
@@ -596,6 +690,15 @@ def title_block(t):
             key_out = "institute" if cmd == "affiliations" else cmd
             if val and not out.get(key_out):
                 out[key_out] = val
+    # unnumbered title-page footnote right after \maketitle (remove_definitions strips \let\thefootnote\relax)
+    if (mk := re.search(r"\\maketitle\b", t)):
+        after_mk = t[mk.end():mk.end() + 400]
+        after_mk = re.split(r"\\(?:section|chapter|begin\{abstract\})", after_mk, maxsplit=1)[0]
+        if (fnm := re.search(r"(?:\\let\s*\\thefootnote\s*\\relax\s*)?\\footnotetext\s*(?:\[[^\]]*\])?\s*\{", after_mk)):
+            fn_raw, _ = find_group(after_mk, fnm.end() - 1)
+            fn_txt = cell_to_text(_title_tex(fn_raw), bold_markdown=False).strip()
+            if fn_txt:
+                thanks.append(fn_txt)
     if has_corresponding:
         thanks.append("∗ Corresponding author.")
     out["thanks"] = thanks
@@ -617,6 +720,96 @@ for _env, (_b, _e) in user_envs.items():
     if _env not in ("figure", "table", "abstract", "proof"):
         doc = doc.replace("\\begin{" + _env + "}", _b + " ").replace("\\end{" + _env + "}", " " + _e)
 preamble = expand_arg_macros(tex.split("\\begin{document}", 1)[0])
+
+
+def _expand_tcolorboxes(code, pre):
+    """Expand custom \\newtcolorbox environments that define a title={...} so pandoc preserves printed box titles."""
+    defs = {}
+    pos = 0
+    pat = re.compile(r"\\newtcolorbox(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}\s*(?:\[(\d+)\])?\s*(?:\[([^\]]*)\])?\s*\{")
+    while (m := pat.search(pre, pos)):
+        name = m.group(1).strip()
+        nargs = int(m.group(2)) if m.group(2) else 0
+        has_opt = m.group(3) is not None
+        opts_body, end = find_group(pre, m.end() - 1)
+        pos = end
+        tm = re.search(r"title\s*=\s*\{", opts_body)
+        if tm:
+            title_tpl, _ = find_group(opts_body, tm.end() - 1)
+            defs[name] = (nargs, has_opt, title_tpl)
+    if not defs:
+        return code
+    counters = Counter()
+    for name, (nargs, has_opt, title_tpl) in defs.items():
+        bpat = re.compile(r"\\begin\{" + re.escape(name) + r"\}")
+        out, p = [], 0
+        while (m := bpat.search(code, p)):
+            out.append(code[p:m.start()])
+            cur = m.end()
+            while cur < len(code) and code[cur] in " \t\n":
+                cur += 1
+            opt_val = ""
+            if has_opt and cur < len(code) and code[cur] == "[":
+                # bracket-balanced optional argument (may contain nested braces like label={box:foo})
+                depth, bdepth, j = 0, 0, cur + 1
+                while j < len(code):
+                    if code[j] == "\\":
+                        j += 2
+                        continue
+                    if code[j] == "{":
+                        bdepth += 1
+                    elif code[j] == "}":
+                        bdepth = max(0, bdepth - 1)
+                    elif bdepth == 0:
+                        if code[j] == "[":
+                            depth += 1
+                        elif code[j] == "]":
+                            if depth == 0:
+                                break
+                            depth -= 1
+                    j += 1
+                opt_val = code[cur + 1:j]
+                cur = j + 1
+            req_n = max(0, nargs - (1 if has_opt else 0))
+            args = [opt_val] if has_opt else []
+            for _ in range(req_n):
+                while cur < len(code) and code[cur] in " \t\n":
+                    cur += 1
+                if cur < len(code) and code[cur] == "{":
+                    g, cur = find_group(code, cur)
+                    args.append(g)
+                else:
+                    args.append("")
+            depth_e, ep = 1, re.compile(r"\\(begin|end)\{" + re.escape(name) + r"\}")
+            end_i = None
+            for em in ep.finditer(code, cur):
+                depth_e += 1 if em.group(1) == "begin" else -1
+                if depth_e == 0:
+                    end_i = em.start()
+                    break
+            if end_i is None:
+                out.append(code[m.start():])
+                p = len(code)
+                break
+            inner = code[cur:end_i]
+            # resolve \thetcbcounter from label={...} in optional arg (or \label{...} inside), else sequential counter
+            lm = re.search(r"label\s*=\s*(?:\{([^}]*)\}|([^,\]]+))", opt_val)
+            lkey = (lm.group(1) or lm.group(2)).strip() if lm else None
+            if not lkey and (lm2 := re.search(r"\\label\{([^}]*)\}", inner)):
+                lkey = lm2.group(1).strip()
+            counters[name] += 1
+            num = labels[lkey]["number"] if (lkey and lkey in labels and not labels[lkey].get("duplicate")) else str(counters[name])
+            title = re.sub(r"\\thetcbcounter\b", num, title_tpl)
+            for idx, aval in enumerate(args, 1):
+                title = title.replace(f"#{idx}", aval)
+            out.append(f"\n\n\\noindent\\textbf{{{title.strip()}}}\n\n{inner.strip()}\n\n")
+            p = end_i + len(f"\\end{{{name}}}")
+        out.append(code[p:])
+        code = "".join(out)
+    return code
+
+
+doc = _expand_tcolorboxes(doc, preamble)
 front = title_block(preamble + doc)
 doc = re.sub(r"\\fontsize\{[^}]*\}\{[^}]*\}\s*(\\selectfont\b)?\s*|\\selectfont\b\s*", "", doc)
 abstract = ""
@@ -761,12 +954,20 @@ def pgfplots(body):
         if am:
             axis[key] = cell_to_text(am.group(1).strip().strip("{}").strip(), bold_markdown=False)
     series = []
-    for sm in re.finditer(r"\\addplot\+?(?:\[[^\]]*\])?\s*(?:plot\s*)?coordinates\s*\{(.*?)\}\s*;(.*?)(?=\\addplot|\\end\{axis\})", body, re.S):
+    for sm in re.finditer(r"\\addplot\+?(?:\[[^\]]*\])?\s*(?:plot\s*)?coordinates\s*\{([^{}]*)\}\s*(?:\\closedcycle\s*)?;(.*?)(?=\\addplot|\\end\{axis\})", body, re.S):
         pts = [[a.strip(), b.strip()] for a, b in re.findall(r"\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", sm.group(1))]
         lm = re.search(r"\\addlegendentry\{", sm.group(2))
         legend = cell_to_text(find_group(sm.group(2), lm.end() - 1)[0], bold_markdown=False) if lm else None
         series.append({"legend": legend, "points": pts})
-    return {"axis": axis, "series": series} if series else None
+    if not series:
+        return None
+    out = {"axis": axis, "series": series}
+    n_axes = len(re.findall(r"\\begin\{axis\}", body))
+    if n_axes > 1:
+        out["n_axes"] = n_axes
+    if re.search(r"stack\s+plots\s*=|[xy]bar\s+stacked\b", body):
+        out["stacked"] = True
+    return out
 
 
 unnumbered = {"fig": 0, "table": 0}
@@ -857,7 +1058,9 @@ def float_notes(env, body):
     t = re.sub(r"\\caption\*\s*\{", "{", t)                    # an unnumbered caption is printed text
     t = re.sub(IMG_RX + r"|\\label\{[^}]*\}|\\(?:[vh]space|vskip|hskip)\*?\s*(?:\{[^}]*\}|-?[\d.]+\s*[a-z]{2})", " ", t)
     t = re.sub(r"\\(?:resizebox\*?\s*\{[^{}]*\}\s*\{[^{}]*\}|scalebox\s*\{[^{}]*\}|adjustbox\s*\{[^{}]*\}|setlength\s*\{[^{}]*\}\s*\{[^{}]*\}"
-               r"|renewcommand\s*\{?\\arraystretch\}?\s*\{[^{}]*\}|captionsetup\s*(?:\[[^\]]*\])?\s*\{[^{}]*\})", " ", t)
+               r"|renewcommand\s*\{?\\arraystretch\}?\s*\{[^{}]*\}|captionsetup\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}"
+               r"|(?:provide|define)color\s*(?:\[[^\]]*\])?\{[^{}]*\}\s*\{[^{}]*\}\s*\{[^{}]*\}|colorlet\s*\{[^{}]*\}\s*\{[^{}]*\}"
+               r"|mbox(?![A-Za-z]))", " ", t)
     t = re.sub(r"\\(?:begin|end)\{(?:center|flushleft|flushright|minipage|threeparttable|tablenotes|adjustbox|footnotesize|small)\}"
                r"(?:\s*\[[^\]]*\]|\s*\{[^{}]*\})*", " ", t)
     t = re.sub(r"\\item\s*\[([^\]]*)\]", r"\n\n\1 ", t)
@@ -1292,7 +1495,48 @@ def algorithm_handler(env, body):
 
 
 doc = replace_env(doc, ["figure*", "figure", "wrapfigure"], fig_handler)
-doc = replace_env(doc, ["table*", "table", "wraptable"], table_handler)
+def longtable_handler(env, body):
+    """Standalone \\begin{longtable}[pos]{colspec}...\\end{longtable} (not wrapped in \\begin{table})."""
+    i = 0
+    while body[i:].lstrip().startswith("["):
+        i = body.index("]", i) + 1
+    spec, i = find_group(body, body.index("{", i))
+    tab = body[i:]
+    # drop continuation header (\endfirsthead ... \endhead) and repeated footers (\endfoot ... \endlastfoot)
+    first_head = None
+    if "\\endfirsthead" in tab and "\\endhead" in tab:
+        a = tab.index("\\endfirsthead")
+        b = tab.index("\\endhead", a) + len("\\endhead")
+        first_head, tab = tab[:a], tab[:a] + "\n" + tab[b:]
+    elif "\\endhead" in tab:
+        tab = tab.replace("\\endhead", "")
+    if "\\endfoot" in tab and "\\endlastfoot" in tab:
+        a = tab.index("\\endfoot")
+        b = tab.index("\\endlastfoot", a) + len("\\endlastfoot")
+        tab = tab[:a] + "\n" + tab[b:]
+    else:
+        tab = tab.replace("\\endfoot", "").replace("\\endlastfoot", "")
+    # extract caption and label from the longtable header (usually before \toprule)
+    caps = caption_label(first_head if first_head is not None else tab)
+    cap, lab = (caps[0][0], caps[0][1]) if caps else (None, None)
+    # strip \caption[...]{...}, \label{...}, and the trailing \\ on the caption row from the tabular rows
+    def _strip_lt_caption(s):
+        while (cm := re.search(r"\\caption\*?\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{", s)):
+            _, end_c = find_group(s, cm.end() - 1)
+            tail = re.match(r"\s*(?:\\label\{[^}]*\}\s*)*(?:\\\\(?:\*?\s*\[[^\]]*\])?)?", s[end_c:])
+            s = s[:cm.start()] + "\n" + s[end_c + (tail.end() if tail else 0):]
+        return re.sub(r"\\label\{[^}]*\}", "", s)
+    tab = _strip_lt_caption(tab)
+    num = float_number("table", cap, lab)
+    tid = float_id("table", num)
+    manifest["tables"].append({"id": tid, "number": num, "part": None, "label": lab,
+                               "caption": cell_to_text(cap) if cap else "", "col_spec": spec,
+                               "tabular": tab, "page": labels.get(lab, {}).get("page") if lab else None})
+    return f"\n\nZZTABLE{tid}ZZ\n\n"
+
+
+doc = replace_env(doc, ["table*", "table", "wraptable", "sidewaystable*", "sidewaystable"], table_handler)
+doc = replace_env(doc, ["longtable"], longtable_handler)
 doc = extract_captionof_tables(doc)
 doc = replace_env(doc, ["algorithm*", "algorithm"], algorithm_handler)
 
