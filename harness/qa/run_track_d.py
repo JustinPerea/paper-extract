@@ -104,7 +104,16 @@ def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
         req = urllib.request.Request(OPENROUTER_URL, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=240) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                data = json.loads(resp.read().decode("utf-8"))
+            err_obj = data.get("error") if isinstance(data, dict) else None
+            if err_obj and not data.get("choices"):
+                code = int(err_obj.get("code") or 0) if str(err_obj.get("code") or "").isdigit() else 0
+                last_err = RuntimeError(f"OpenRouter JSON error {code}: {str(err_obj)[:300]}")
+                if code in (429, 500, 502, 503, 504) or "timeout" in str(err_obj).lower():
+                    time.sleep(min(2.0 * (attempt + 1), 30.0))
+                    continue
+                raise last_err
+            return data
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:500]
             last_err = RuntimeError(f"HTTP {e.code}: {err_body}")

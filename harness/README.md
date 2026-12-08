@@ -41,7 +41,7 @@ PAPER_ROUTE=pdf harness/run.sh <input>   # force the PDF route on a paper that h
 PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of falling back to PDF route)
 
 # Unified regression & unit test suite
-.venv/bin/python harness/tests/run_all.py          # full suite incl. 19-paper validate.py sweep
+.venv/bin/python harness/tests/run_all.py          # full suite incl. 20-paper validate.py sweep
 .venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
 ```
 

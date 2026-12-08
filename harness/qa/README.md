@@ -164,3 +164,25 @@ Offline runner checks:
 `python -m unittest discover -s harness/qa -p test_track_d.py -v`.
 They verify that failed batches do not exit successfully and that subset retries
 retain all saved conditions in the grading output.
+
+### Track E: single-query RAG and token-cost evaluation (840 isolated sessions)
+
+Answers each of the exact same 120 frozen held-out questions in its own fresh, isolated
+OpenRouter tool-calling session (`harness/qa/run_single_query.py`, `reasoning.effort = "low"`,
+zero shared cross-question context, zero figure PNGs in text-only bundles, `read_images`
+enabled only in `multimodal`), with 0 unresolved review items across all 840 sessions.
+Full breakdown and per-paper metrics live in a separate QA record, and the
+reproducible LaTeX table/macros are built by a separate script for the manuscript.
+
+| Reader | Input | Correct (120) | Chart (32) | Mean in tok | Median in tok | Cost/q | Total cost | Turns/q | Wall/q | Imgs/q |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Claude Haiku 5.5 | Full bundle | **118/120 (98.3%)** | 30/32 | 70,522 | 59,062 | $0.00750 | $0.900 | 5.62 | 6.8s | 0.00 |
+| Claude Haiku 5.5 | Slim view | **118/120 (98.3%)** | 30/32 | 37,503 | 8,150 | $0.00407 | $0.488 | 3.84 | 5.0s | 0.00 |
+| Claude Haiku 5.5 | Text + page PNGs | **114/120 (95.0%)** | 28/32 | 82,876 | 64,416 | $0.00888 | $1.065 | 7.17 | 14.8s | 1.59 |
+| Claude Haiku 5.5 | Plain `pdftotext` | **82/120 (68.3%)** | 7/32 | 83,599 | 66,370 | $0.00908 | $1.090 | 7.03 | 10.5s | 0.00 |
+| Gemini 3.8 Flash | Full bundle | **119/120 (99.2%)** | 31/32 | 57,404 | 31,276 | $0.02259 | $2.710 | 6.91 | 18.8s | 0.00 |
+| Gemini 3.8 Flash | Slim view | **118/120 (98.3%)** | 31/32 | 52,595 | 24,138 | $0.02112 | $2.534 | 6.36 | 18.8s | 0.00 |
+| Gemini 3.8 Flash | Text + page PNGs | **108/120 (90.0%)** | 22/32 | 58,582 | 33,803 | $0.02556 | $3.068 | 8.60 | 28.9s | 2.79 |
+
+Archives: `papers/<id>/qa/single_query_haiku55/` and `papers/<id>/qa/single_query_gemini38f/`.
+Offline checks: `.venv/bin/python -m unittest discover -s harness/qa -p test_single_query.py -v`.
