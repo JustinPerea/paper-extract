@@ -90,28 +90,121 @@ def panel_crop(arr, box):
     return arr[max(0, int(t - 0.33 * h)):min(H, int(b + 0.22 * h)), max(0, int(l - 0.3 * w)):min(W, int(r + 0.06 * w))]
 
 
+def _find_figure(man, name):
+    """Locate the manifest figure dict for a figure id or chart stem."""
+    figs = man.get("figures") or []
+    for f in figs:
+        fid = f.get("id") or f"fig{f.get('number')}"
+        if fid == name:
+            return f
+    base = re.sub(r"-\d+$", "", name)
+    for f in figs:
+        fid = f.get("id") or f"fig{f.get('number')}"
+        if fid == base:
+            return f
+    return None
+
+
+def _figure_image_array(P, man, fig, name):
+    """Return an RGB numpy array for a figure even when no work/charts/<name>_raster.json exists."""
+    fid = fig.get("id") or f"fig{fig.get('number')}"
+    pdf_path = P / "raw/paper.pdf"
+    doc = pymupdf.open(pdf_path) if pdf_path.exists() else None
+    try:
+        if doc is not None:
+            srcs = raster_chart.figure_sources(P, man, fig, doc)
+            src = next((s for s in srcs if s[0] == name), None)
+            if src is None and srcs and name == fid:
+                src = srcs[0]
+            if src is not None:
+                return src[1]
+        for cand in (P / "work/figures_hires" / f"{fid}.png", P / "out/figures" / f"{fid}.png"):
+            if cand.exists():
+                return raster_chart.image_file(cand)
+        vpdf = P / "work/figsrc" / f"{fid}.pdf"
+        if vpdf.exists():
+            return raster_chart._render_pdf(vpdf, 300)
+        if doc is not None and fig.get("page") and fig.get("bbox"):
+            pg = doc[int(fig["page"]) - 1]
+            clip = pymupdf.Rect(fig["bbox"])
+            scale = min(300 / 72.0, 2400 / max(clip.width, clip.height, 1.0))
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(scale, scale), clip=clip)
+            return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].copy()
+    finally:
+        if doc is not None:
+            doc.close()
+    return None
+
+
+def _fallback_raster_spec(P, name, man):
+    """Build a synthetic panel/region spec for an uncalibrated figure lacking *_raster.json."""
+    fig = _find_figure(man, name)
+    if fig is None:
+        return None, None, None
+    arr = _figure_image_array(P, man, fig, name)
+    if arr is None:
+        return None, None, None
+    unread = []
+    try:
+        words = raster_chart.ocr_words(arr)
+        letters = raster_chart.panel_letters(arr, words, [])
+        regions = raster_chart.letter_regions(arr, letters, [])
+        unread = [{"letter": g["letter"], "box_px": g["box"]} for g in regions]
+    except Exception:
+        unread = []
+    fid = fig.get("id") or f"fig{fig.get('number')}"
+    spec = {"figure": fid, "panels": [], "unread_regions": unread, "fallback": "uncalibrated_figure"}
+    return spec, fig, arr
+
+
+def find_omitted_plot_figures(P, man):
+    """Return sorted figure IDs whose transcription states plotted values were omitted and lack readings/data."""
+    import meaning as meaning_mod  # local import to keep startup light
+    out = []
+    for f in man.get("figures") or []:
+        fid = f.get("id") or f"fig{f.get('number')}"
+        tf = P / "agent/figures" / f"{fid}.md"
+        if not tf.exists():
+            continue
+        if f.get("pgfplots") or (P / "work/charts" / f"{fid}_reading.json").exists():
+            continue
+        if meaning_mod._data_files(P, fid):
+            continue
+        if meaning_mod._OMITTED_PLOT_RE.search(tf.read_text()):
+            out.append(fid)
+    return sorted(set(out))
+
+
 def packets(P, name, man):
     """Write work/reading/<name>/ and return [(panel number, prompt)]."""
-    rj = json.loads((P / f"work/charts/{name}_raster.json").read_text())
-    fid = rj["figure"]
-    fig = next(f for f in man["figures"] if f.get("id") == fid)
-    doc = pymupdf.open(P / "raw/paper.pdf")
-    src = next((s for s in raster_chart.figure_sources(P, man, fig, doc) if s[0] == name), None)
-    if src is None:
-        return []
-    arr = src[1]
+    rj_path = P / f"work/charts/{name}_raster.json"
+    if rj_path.exists():
+        rj = json.loads(rj_path.read_text())
+        fid = rj["figure"]
+        fig = next(f for f in man["figures"] if f.get("id") == fid)
+        arr = _figure_image_array(P, man, fig, name)
+        if arr is None:
+            return []
+    else:
+        rj, fig, arr = _fallback_raster_spec(P, name, man)
+        if rj is None or arr is None:
+            return []
+        fid = rj["figure"]
     D = P / "work/reading" / name
     D.mkdir(parents=True, exist_ok=True)
+    if not rj_path.exists():
+        (D / "spec.json").write_text(json.dumps(rj, indent=1, ensure_ascii=False) + "\n")
     save_png(arr, D / "figure.png")
     caption = re.sub(r"\s+", " ", fig.get("caption") or "").replace('"', "'")
     out = []
     H, W = arr.shape[:2]
     part = lambda b: (b[2] - b[0]) * (b[3] - b[1]) < 0.5 * W * H
-    if not rj["panels"] or (len(rj["panels"]) == 1 and not part(rj["panels"][0]["plot_box_px"])):
+    is_fallback_regions = bool(rj.get("fallback") == "uncalibrated_figure" and rj.get("unread_regions"))
+    if not is_fallback_regions and (not rj["panels"] or (len(rj["panels"]) == 1 and not part(rj["panels"][0]["plot_box_px"]))):
         k = rj["panels"][0]["panel"] if rj["panels"] else 1
         out.append((k, PROMPT.format(number=fig.get("number") or fid, caption=caption,
                                      images=f"Image: {D / 'figure.png'}", target="this chart")))
-    else:
+    elif not is_fallback_regions:
         for p in rj["panels"]:
             k = p["panel"]
             save_png(panel_crop(arr, p["plot_box_px"]), D / f"{stem(k)}.png")
@@ -501,11 +594,22 @@ def _to_tick_units(answer, panel):
 
 
 def compare(P, name):
-    rj = json.loads((P / f"work/charts/{name}_raster.json").read_text())
     D = P / "work/reading" / name
+    rj_path = P / f"work/charts/{name}_raster.json"
+    spec_path = D / "spec.json"
+    if rj_path.exists():
+        rj = json.loads(rj_path.read_text())
+    elif spec_path.exists():
+        rj = json.loads(spec_path.read_text())
+    else:
+        rj = {"figure": name, "panels": [], "unread_regions": [], "fallback": "uncalibrated_figure"}
     panels, counts, problems = [], {}, []
     regions = [{"panel": g["letter"], "series": [], "region_px": g["box_px"]} for g in rj.get("unread_regions") or []]
-    for p in (rj["panels"] or [{"panel": 1, "series": []}]) + regions:
+    if rj.get("fallback") == "uncalibrated_figure" and regions:
+        targets = regions
+    else:
+        targets = (rj["panels"] or [{"panel": 1, "series": []}]) + regions
+    for p in targets:
         k = p["panel"]
         answers, rescaled = [], []
         pf = D / f"{stem(k)}.prompt.txt"
@@ -560,6 +664,7 @@ def compare(P, name):
     if not panels:
         return None
     out = {"figure": rj["figure"], "name": name,
+           **({"fallback": rj["fallback"]} if rj.get("fallback") else {}),
            "method": "a multimodal model read a crop of the chart (prompt in work/reading/); each run is a proposal. "
                      f"Statuses: confirmed = runs agree and the pixel measurement agrees, each within {AGREE:.1%} of the "
                      "y-axis span (at least 2 pixels); runs agree = no pixel measurement at that x; one run = only one "
@@ -567,7 +672,9 @@ def compare(P, name):
            "readers": sorted({" ".join(json.loads(m.read_text()).get("command") or []) for m in D.glob("*.run*.meta.json")})
                       or ["saved answers"],
            "counts": counts, "problems": problems, "panels": panels}
-    (P / f"work/charts/{name}_reading.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    charts_dir = P / "work/charts"
+    charts_dir.mkdir(parents=True, exist_ok=True)
+    (charts_dir / f"{name}_reading.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
     return out
 
 
@@ -576,15 +683,24 @@ def main():
     runs = int(args[args.index("--runs") + 1]) if "--runs" in args else 2
     force = "--force" in args
     tiebreak = "--tiebreak" in args or bool(os.environ.get("PAPER_EXTRACT_READER_3"))
-    args = [a for i, a in enumerate(args) if a not in ("--force", "--runs", "--tiebreak") and (i == 0 or args[i - 1] != "--runs")]
+    include_omitted = "--omitted" in args
+    args = [a for i, a in enumerate(args)
+            if a not in ("--force", "--runs", "--tiebreak", "--omitted") and (i == 0 or args[i - 1] != "--runs")]
     only_compare = args[0] == "--compare"
     if args[0] in ("--paper", "--compare"):
         P = pathlib.Path(args[1]).resolve()
-        names = args[2:] or sorted(f.name[:-len("_raster.json")] for f in (P / "work/charts").glob("*_raster.json"))
+        man = json.loads((P / "work/manifest.json").read_text())
+        if args[2:]:
+            names = args[2:]
+        else:
+            charts_dir = P / "work/charts"
+            raster_names = sorted(f.name[:-len("_raster.json")] for f in charts_dir.glob("*_raster.json")) if charts_dir.is_dir() else []
+            omitted_names = find_omitted_plot_figures(P, man) if include_omitted else []
+            names = sorted(set(raster_names) | set(omitted_names))
     else:
         P = pathlib.Path(args[0]).resolve()
+        man = json.loads((P / "work/manifest.json").read_text())
         names = args[1:2]
-    man = json.loads((P / "work/manifest.json").read_text())
     cmd = shlex.split(os.environ.get("PAPER_EXTRACT_READER", ""))
     cmds = [cmd] + ([shlex.split(os.environ["PAPER_EXTRACT_READER_2"])] if cmd and os.environ.get("PAPER_EXTRACT_READER_2") else [])
     cmd3 = shlex.split(os.environ.get("PAPER_EXTRACT_READER_3", "")) or (cmds[-1] if cmds else [])

@@ -10,6 +10,7 @@ Subcommands:
                                   --figure ID | --table ID | --equation ID | --search PATTERN] [--json]
 """
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -65,16 +66,27 @@ def _parse_report(P):
 
     warnings = []
     in_warn = False
+    seen_warn_item = False
     for line in txt.splitlines():
         if line.startswith("## ") or line.startswith("### "):
             in_warn = "warning" in line.lower()
+            seen_warn_item = False
             continue
         if line.startswith("**Warnings**"):
             in_warn = True
+            seen_warn_item = False
             continue
-        if in_warn and line.startswith("- "):
-            warnings.append(line[2:].strip())
-        elif line.startswith("- Warning:") or line.startswith("> **Warning"):
+        if in_warn:
+            if line.startswith("- "):
+                warnings.append(line[2:].strip())
+                seen_warn_item = True
+                continue
+            if line.strip() == "":
+                if seen_warn_item:
+                    in_warn = False
+                continue
+            in_warn = False
+        if line.startswith("- Warning:") or line.startswith("> **Warning"):
             warnings.append(line.strip())
 
     missing_agent = _find_missing_agent_files(P)
@@ -347,6 +359,7 @@ def build_worklist(P):
                 "instructions": "Label each unmapped glyph ID from the contact sheet PNGs.",
             })
 
+    omitted_figs = _omitted_plot_figures(P, man, rep["warnings"])
     return {
         "paper_dir": str(P),
         "verdict": rep["verdict"],
@@ -355,21 +368,99 @@ def build_worklist(P):
         "warnings": rep["warnings"],
         "missing_count": len(items),
         "items": items,
+        "omitted_plot_figures": omitted_figs,
     }
 
 
+def _omitted_plot_figures(P, man, warnings):
+    """Return figures flagged by omitted-plot warnings along with any generated crop_read evidence."""
+    figs = man.get("figures") or []
+    by_num = {str(f.get("number")): f for f in figs if f.get("number") is not None}
+    by_id = {(f.get("id") or f"fig{f.get('number')}"): f for f in figs}
+    out, seen = [], set()
+    for w in warnings or []:
+        m = re.match(r"^Figure\s+([^:]+):\s+transcription states plotted values were omitted", w)
+        if not m:
+            continue
+        key = m.group(1).strip()
+        f = by_num.get(key) or by_id.get(key) or by_id.get(f"fig{key}")
+        fid = (f.get("id") or f"fig{f.get('number')}") if f else (key if key.startswith("fig") else f"fig{key}")
+        if fid in seen:
+            continue
+        seen.add(fid)
+        ev = []
+        for cand in (
+            P / f"work/charts/{fid}_reading.json",
+            P / f"work/reading/{fid}",
+            P / f"work/figures_hires/{fid}.png",
+            P / f"out/figures/{fid}.png",
+        ):
+            if cand.exists():
+                ev.append(str(cand))
+        out.append({
+            "figure_id": fid,
+            "number": f.get("number") if f else key,
+            "target": f"agent/figures/{fid}.md",
+            "evidence": ev,
+        })
+    return out
+
+
 def _report_diagnostics(P):
-    """Extract failing/warning detail lines from out/validation_report.md for round 2+ prompts."""
+    """Extract structured failing and warning detail lines from out/validation_report.md for round 2+ prompts."""
     rpt = P / "out/validation_report.md"
     if not rpt.exists():
         return []
     out = []
+    def add(line):
+        if line and not line.startswith("**Verdict") and line not in out:
+            out.append(line)
+
+    section = ""
+    capture_bullets = False
+    unaccounted_budget = 0
     for ln in rpt.read_text().splitlines():
         s = ln.strip()
-        if any(k in s for k in ("FAIL", "missing words", "missing symbols", "missing:", "peak/endpoint", "mismatch", "exceeds")):
-            if not s.startswith("**Verdict") and s not in out:
-                out.append(s)
-    return out[:25]
+        if s.startswith("## ") or s.startswith("### "):
+            section = s.lower()
+            capture_bullets = False
+            unaccounted_budget = 0
+            continue
+        if s.startswith("**Warnings**"):
+            capture_bullets = True
+            continue
+        m_unacc = re.match(r"^Unaccounted runs \((\d+)\):$", s)
+        if m_unacc:
+            unaccounted_budget = min(int(m_unacc.group(1)), 10)
+            continue
+        if unaccounted_budget > 0:
+            if s.startswith("- "):
+                add(s)
+                unaccounted_budget -= 1
+                continue
+            elif s:
+                unaccounted_budget = 0
+        if capture_bullets:
+            if s.startswith("- "):
+                add(s)
+                continue
+            elif s:
+                capture_bullets = False
+        if "1b." in section or "precision" in section:
+            if s.startswith("- ") and any(k in s.lower() for k in ("fail", "inserted", "unmatched", "negation", "precision")):
+                add(s)
+                continue
+        if "2." in section and "number" in section:
+            if s.startswith("- ") and any(k in s.lower() for k in ("missing", "sign", "fail")):
+                add(s)
+                continue
+        if any(k in s for k in (
+            "FAIL", "MISMATCH", "ERROR", "unsafe", "sidecar", "glyph label error:",
+            "missing words", "missing symbols", "missing:", "peak/endpoint",
+            "mismatch", "exceeds", "omitted/not digitized",
+        )):
+            add(s)
+    return out[:40]
 
 
 def _write_decompose_prompt(P, wl, round_num):
@@ -383,6 +474,7 @@ def _write_decompose_prompt(P, wl, round_num):
         f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
         "- For every vector chart with a `work/charts/*.json` file, transcribe ALL printed text labels verbatim from its `texts` array AND report exact calibrated axis ranges, series trends, and peak/endpoint values from its `series` data (do not eyeball from the PNG).",
         "- For every figure whose text has no text layer (raster or outlined vector text), explicitly state that labels were `read off the image` and include all printed words so OCR checks pass.",
+        "- Do NOT omit plotted values for quantitative charts: use `work/charts/*_reading.json` or panel crops in `work/reading/` when available, or carefully transcribe key series/bar/peak values from the high-res image.",
         "- For every `agent/equations/eqN.md`, keep every symbol from `out/equations.json` in the fenced Unicode equation block and define each symbol under `Explanation added during extraction (not paper text)`.",
         "- Mark all interpretation clearly (e.g. `Explanation added during extraction (not paper text)`).",
         "",
@@ -395,6 +487,14 @@ def _write_decompose_prompt(P, wl, round_num):
         lines += ["", "### Detailed diagnostics from validation_report.md", *[f"- {d}" for d in diags]]
     if wl["warnings"]:
         lines += ["", "### Validation warnings to inspect", *[f"- {w}" for w in wl["warnings"][:15]]]
+    if wl.get("omitted_plot_figures"):
+        lines += ["", f"### Omitted-plot figures to digitize ({len(wl['omitted_plot_figures'])})"]
+        for of in wl["omitted_plot_figures"]:
+            ev_s = ", ".join(f"`{e}`" for e in of["evidence"]) if of.get("evidence") else "(see figure image)"
+            lines.append(
+                f"- **`{of['target']}`** (Figure {of['number']}): replace omitted-value placeholders with digitized "
+                f"series/panel values (using `*_reading.json` if present, otherwise panel crops). Evidence: {ev_s}"
+            )
     if wl["items"]:
         lines += ["", f"### Missing agent files ({len(wl['items'])})"]
         for it in wl["items"]:
@@ -529,6 +629,44 @@ def _agent_snapshot(P):
     return {str(f.relative_to(A)): (f.stat().st_size, f.stat().st_mtime_ns) for f in A.rglob("*") if f.is_file()}
 
 
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _protected_snapshot(P):
+    """Snapshot read-only directories (raw/, work/, out/) excluding work/decompose_prompt.md."""
+    snap = {}
+    for top in ("raw", "work", "out"):
+        root = P / top
+        if not root.exists():
+            continue
+        for f in root.rglob("*"):
+            if not f.is_file():
+                continue
+            rel = str(f.relative_to(P))
+            if rel == "work/decompose_prompt.md":
+                continue
+            snap[rel] = (f.stat().st_size, _file_sha256(f))
+    return snap
+
+
+def _diff_protected_snapshots(before, after):
+    """Return sorted violation strings when a worker created, modified, or deleted protected files."""
+    violations = []
+    for k in sorted(set(before) | set(after)):
+        if k not in before:
+            violations.append(f"added: {k}")
+        elif k not in after:
+            violations.append(f"deleted: {k}")
+        elif before[k] != after[k]:
+            violations.append(f"modified: {k}")
+    return violations
+
+
 def _auto_reader_env(base_env=None):
     """Build env with PAPER_EXTRACT_READER(_2) auto-populated from installed vision-capable CLIs."""
     env = dict(base_env or os.environ)
@@ -546,25 +684,40 @@ def _auto_reader_env(base_env=None):
     return env
 
 
-def _maybe_run_auto_readers(P, quiet=False):
-    """When raster charts exist without *_reading.json, run dual-model crop_read.py --tiebreak automatically."""
+def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
+    """Run dual-model crop_read.py --tiebreak on pending raster charts (and omitted-plot figures when requested)."""
     charts_dir = P / "work/charts"
-    if not charts_dir.is_dir():
-        return False
-    pending = [
-        f for f in sorted(charts_dir.glob("*_raster.json"))
-        if not (charts_dir / (f.name[:-len("_raster.json")] + "_reading.json")).exists()
-    ]
+    pending_raster = (
+        [
+            f.name[:-len("_raster.json")]
+            for f in sorted(charts_dir.glob("*_raster.json"))
+            if not (charts_dir / (f.name[:-len("_raster.json")] + "_reading.json")).exists()
+        ]
+        if charts_dir.is_dir()
+        else []
+    )
+    pending_omitted = []
+    if include_omitted and (P / "work/manifest.json").exists():
+        import crop_read as crop_read_mod  # local import
+        man = json.loads((P / "work/manifest.json").read_text())
+        pending_omitted = crop_read_mod.find_omitted_plot_figures(P, man)
+    pending = sorted(set(pending_raster) | set(pending_omitted))
     if not pending:
         return False
     env = _auto_reader_env()
     if not env.get("PAPER_EXTRACT_READER"):
         return False
+    before_readings = {f.name for f in charts_dir.glob("*_reading.json")} if charts_dir.is_dir() else set()
     if not quiet:
         r2 = " + reader2" if env.get("PAPER_EXTRACT_READER_2") else ""
-        print(f"\n== 4c auto raster readers ({len(pending)} chart(s); reader1{r2}, tiebreak enabled)")
-    rc, _ = _run_stage([PY, str(HARNESS / "crop_read.py"), "--paper", str(P), "--tiebreak"], HARNESS, env, quiet=quiet)
-    return rc == 0
+        extra = " + omitted-plot fallback" if pending_omitted else ""
+        print(f"\n== 4c auto chart readers ({len(pending)} chart(s); reader1{r2}{extra}, tiebreak enabled)")
+    cmd = [PY, str(HARNESS / "crop_read.py"), "--paper", str(P), "--tiebreak"]
+    if pending_omitted:
+        cmd.append("--omitted")
+    rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
+    after_readings = {f.name for f in charts_dir.glob("*_reading.json")} if charts_dir.is_dir() else set()
+    return rc == 0 and bool(after_readings - before_readings)
 
 
 def cmd_decompose(args):
@@ -575,14 +728,17 @@ def cmd_decompose(args):
             print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res["verdict"] == "PASS" else 1
     if not getattr(args, "no_auto_readers", False):
-        _maybe_run_auto_readers(P, quiet=args.json)
+        _maybe_run_auto_readers(P, quiet=args.json, include_omitted=True)
 
     rounds = 0
     worker_error = None
+    integrity_violations = []
+    new_readings_pending = False
     while rounds < args.max_rounds:
         wl = build_worklist(P)
-        if wl["verdict"] == "PASS" and wl["missing_count"] == 0 and not wl["failures"]:
+        if wl["verdict"] == "PASS" and wl["missing_count"] == 0 and not wl["failures"] and not new_readings_pending:
             break
+        new_readings_pending = False
         rounds += 1
         if not args.json:
             print(
@@ -591,8 +747,21 @@ def cmd_decompose(args):
             )
         pf = _write_decompose_prompt(P, wl, rounds)
         before = _agent_snapshot(P)
+        prot_before = _protected_snapshot(P)
         rc = _run_agent_worker(P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json)
         after = _agent_snapshot(P)
+        prot_after = _protected_snapshot(P)
+        violations = _diff_protected_snapshots(prot_before, prot_after)
+        if violations:
+            integrity_violations = violations
+            worker_error = (
+                f"agent worker modified protected files outside {P / 'agent'}: "
+                + ", ".join(violations[:10])
+                + (f" (+{len(violations) - 10} more)" if len(violations) > 10 else "")
+            )
+            if not args.json:
+                print(f"error: {worker_error}", file=sys.stderr)
+            break
         if rc != 0 and before == after:
             worker_error = (
                 f"agent worker exited {rc} without writing to {P / 'agent'}. "
@@ -604,10 +773,14 @@ def cmd_decompose(args):
         if rc != 0 and not args.json:
             print(f"warning: agent worker exited with code {rc}; re-validating bundle anyway")
         res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+        if not getattr(args, "no_auto_readers", False) and rounds < args.max_rounds:
+            new_readings_pending = _maybe_run_auto_readers(P, quiet=args.json, include_omitted=True)
 
     res["decompose_rounds"] = rounds
     if worker_error:
         res["worker_error"] = worker_error
+    if integrity_violations:
+        res["integrity_violations"] = integrity_violations
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:

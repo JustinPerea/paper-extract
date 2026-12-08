@@ -1067,6 +1067,166 @@ Always verify before reporting.
 
     print("  ok  general fixes (arrayrulecolor, pipe captions, multi-axis pgfplots, cleveref, longtable, tcolorbox, bbl %20, natbib compress, omitted-plot warning, provenance banner) verified")
 
+
+def test_round34_crop_fallback_and_cli_guards():
+    section("4h. crop_read fallback for uncalibrated figures and cli decompose guards")
+    sys.path.insert(0, str(HARNESS))
+    import numpy as np
+    import pymupdf
+    import crop_read as cr_mod
+    import cli as cli_mod
+
+    # 1. crop_read fallback on an uncalibrated figure lacking *_raster.json
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "work/figures_hires").mkdir(parents=True)
+        (tp / "agent/figures").mkdir(parents=True)
+        (tp / "out").mkdir(parents=True)
+        # Render a crisp synthetic PNG figure with no *_raster.json
+        arr = np.full((300, 400, 3), 255, dtype=np.uint8)
+        arr[40:260, 60:360] = 230
+        pix = pymupdf.Pixmap(pymupdf.csRGB, 400, 300, arr.tobytes(), 0)
+        pix.save(str(tp / "work/figures_hires/fig3.png"))
+        man = {"figures": [{"id": "fig3", "number": "3", "caption": "Synthetic multi-panel chart."}]}
+        (tp / "work/manifest.json").write_text(json.dumps(man))
+        (tp / "agent/figures/fig3.md").write_text(
+            "Labels were read off the image. Plotted values were not digitized for this figure.\n"
+        )
+        # find_omitted_plot_figures detects fig3 before *_reading.json exists
+        omitted = cr_mod.find_omitted_plot_figures(tp, man)
+        assert omitted == ["fig3"], omitted
+        # packets() works without work/charts/fig3_raster.json and writes spec.json + figure.png + prompt
+        pkts = cr_mod.packets(tp, "fig3", man)
+        assert pkts and (tp / "work/reading/fig3/spec.json").exists(), pkts
+        assert (tp / "work/reading/fig3/figure.png").exists()
+        k0 = pkts[0][0]
+        # Save two agreeing mock reader runs and run compare() without *_raster.json
+        ans_obj = {
+            "x_axis": {"label": "x", "ticks": [0, 1, 2]},
+            "y_axis": {"label": "y", "ticks": [0.0, 0.2, 0.4, 0.5]},
+            "series": [{"name": "HIF1A", "colour": "blue", "style": "bars", "points": [["HIF1A", 0.44]]}],
+            "notes": "",
+        }
+        for rnum in (1, 2):
+            (tp / "work/reading/fig3" / f"{cr_mod.stem(k0)}.run{rnum}.txt").write_text(json.dumps(ans_obj))
+        out = cr_mod.compare(tp, "fig3")
+        assert out is not None and out.get("fallback") == "uncalibrated_figure", out
+        assert out["counts"].get("runs agree") == 1, out["counts"]
+        assert (tp / "work/charts/fig3_reading.json").exists()
+        # Once fig3_reading.json exists, find_omitted_plot_figures no longer flags fig3
+        assert cr_mod.find_omitted_plot_figures(tp, man) == []
+
+    # 2. Read-only check against real frozen SCATTER (2611.34798) omitted-plot warnings
+    scatter = REPO / "papers/2611.34798"
+    if (scatter / "out/validation_report.md").exists():
+        rep_s = cli_mod._parse_report(scatter)
+        assert len(rep_s["warnings"]) == 5, rep_s["warnings"]
+        assert not any("glyph" in w.lower() for w in rep_s["warnings"]), rep_s["warnings"]
+        wl_s = cli_mod.build_worklist(scatter)
+        fids = [x["figure_id"] for x in wl_s["omitted_plot_figures"]]
+        assert fids == ["fig2", "fig3", "fig6", "figS1", "figS2"], fids
+
+    # 3. _parse_report warning boundary + structured _report_diagnostics coverage
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "out").mkdir()
+        (tp / "out/validation_report.md").write_text("\n".join([
+            "# Validation report",
+            "",
+            "**Verdict: FAIL** (failures: body-prose precision, sidecar consistency)",
+            "",
+            "**Warnings** (do not fail the run):",
+            "",
+            "- Figure 3: transcription states plotted values were omitted/not digitized (visual coverage gap)",
+            "",
+            "Route: PDF text layer.",
+            "- checked equation proposals read 10 glyphs (not a warning)",
+            "",
+            "## 1. Text accounting",
+            "- PDF words: 100",
+            "- Exact 8-gram coverage (strictest view): **98.00%**",
+            "- Accounted for: **99.00%**",
+            "",
+            "Unaccounted runs (1):",
+            "- p1: **`missing phrase here`** — missing: phrase",
+            "",
+            "## 1b. Body-prose precision (output -> PDF)",
+            "- FAIL: inserted negation word 'not' in paragraph 2",
+            "",
+            "## 2. Numbers",
+            "- Missing numbers: -42.5",
+            "",
+            "## 5. Meaning checks",
+            "- Figure 1: FAIL sidecar drift between agent/data/fig1.json and out/figures/fig1.json",
+        ]) + "\n")
+        rep = cli_mod._parse_report(tp)
+        assert rep["warnings"] == [
+            "Figure 3: transcription states plotted values were omitted/not digitized (visual coverage gap)"
+        ], rep["warnings"]
+        diags = cli_mod._report_diagnostics(tp)
+        joined = "\n".join(diags)
+        for needle in ("omitted/not digitized", "missing phrase here", "inserted negation", "-42.5", "sidecar drift"):
+            assert needle in joined, (needle, diags)
+
+    # 4. Protected snapshot + live cmd_decompose integrity guard catches rogue worker editing out/
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "raw").mkdir()
+        (tp / "work").mkdir()
+        (tp / "out").mkdir()
+        (tp / "agent").mkdir()
+        (tp / "raw/paper.pdf").write_bytes(b"%PDF-1.4\n%stub\n")
+        (tp / "out/paper.md").write_text("# Demo\n\nOriginal text.\n")
+        (tp / "out/paper.slim.md").write_text("# Demo\n\nOriginal text.\n")
+        (tp / "out/index.json").write_text(json.dumps({"files": {"paper.md": {"tokens": 5}}}))
+        (tp / "out/validation_report.md").write_text(
+            "**Verdict: FAIL** (failures: unaccounted text)\n\n- Accounted for: **90.00%**\n"
+        )
+        (tp / "work/manifest.json").write_text(json.dumps({"route": "pdf", "figures": [], "equations": []}))
+        snap0 = cli_mod._protected_snapshot(tp)
+        (tp / "out/paper.md").write_text("# Demo\n\nTampered by worker.\n")
+        snap1 = cli_mod._protected_snapshot(tp)
+        assert cli_mod._diff_protected_snapshots(snap0, snap1) == ["modified: out/paper.md"]
+        # Restore and run cmd_decompose via a rogue worker script that modifies out/paper.md
+        (tp / "out/paper.md").write_text("# Demo\n\nOriginal text.\n")
+        rogue = tp / "rogue_worker.py"
+        rogue.write_text(
+            "import pathlib, sys\n"
+            "p = pathlib.Path(sys.argv[1])\n"
+            "(p / 'agent/overview.md').write_text('# Overview\\n')\n"
+            "(p / 'out/paper.md').write_text('# Tampered\\n')\n"
+        )
+        # Monkeypatch run_pipeline inside cli_mod to avoid re-running full PDF stage on stub PDF
+        orig_rp = cli_mod.run_pipeline
+        try:
+            cli_mod.run_pipeline = lambda *a, **kw: {
+                "paper_dir": str(tp), "route": "pdf", "fallback_from_tex": False, "exit_code": 1,
+                **cli_mod._parse_report(tp), "tokens": {},
+                "bundle": {
+                    "paper_slim": str(tp / "out/paper.slim.md"), "paper_full": str(tp / "out/paper.md"),
+                    "index": str(tp / "out/index.json"), "validation_report": str(tp / "out/validation_report.md"),
+                },
+            }
+            ns = type("Args", (), {
+                "input": str(tp), "out": None, "dir": str(tp), "route": "pdf",
+                "skip_agent": False, "no_auto_readers": True, "max_rounds": 2,
+                "agent": "auto", "agent_cmd": f"{PY} {rogue} {{paper_dir}}", "model": None, "json": True,
+            })()
+            import io, contextlib
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_mod.cmd_decompose(ns)
+            assert rc == 1, rc
+            payload = json.loads(buf.getvalue())
+            assert payload.get("integrity_violations") == ["modified: out/paper.md"], payload
+            assert "modified protected files" in (payload.get("worker_error") or ""), payload
+            assert payload.get("decompose_rounds") == 1, payload
+        finally:
+            cli_mod.run_pipeline = orig_rp
+
+    print("  ok  crop_read fallback (uncalibrated/omitted figures) and cli decompose diagnostics + integrity guard verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -1079,6 +1239,7 @@ def main():
     test_round28_8_remaining_gaps()
     test_track_a_hardening()
     test_round32_general_fixes()
+    test_round34_crop_fallback_and_cli_guards()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:
