@@ -151,7 +151,7 @@ def _run_stage(cmd, cwd, env, quiet=False):
     return 0, (cp.stdout or "")
 
 
-def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False):
+def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False):
     """Run all deterministic stages for <spec> (arXiv ID, URL, local PDF, or existing paper dir)."""
     spec_path = pathlib.Path(spec).expanduser()
     if paper_dir:
@@ -179,8 +179,8 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", quiet=False)
         if rc != 0:
             raise SystemExit(f"fetch failed (exit {rc})")
 
-    pdf_stages = [
-        ("1c OCR check", [PY, str(HARNESS / "ocr_pdf.py"), str(P)]),
+    ocr_cmd = [PY, str(HARNESS / "ocr_pdf.py"), str(P)] + (["--force"] if ocr == "force" else [])
+    pdf_stages = ([] if ocr == "off" else [("1c OCR check", ocr_cmd)]) + [
         ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),
         ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
         ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
@@ -593,7 +593,7 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
 
 
 def cmd_run(args):
-    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, quiet=args.json)
+    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=getattr(args, "ocr", "auto"), quiet=args.json)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
@@ -721,7 +721,8 @@ def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
 
 
 def cmd_decompose(args):
-    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, quiet=args.json)
+    ocr_mode = getattr(args, "ocr", "auto")
+    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=ocr_mode, quiet=args.json)
     P = pathlib.Path(res["paper_dir"])
     if args.skip_agent:
         if args.json:
@@ -951,6 +952,8 @@ def main(argv=None):
     p_run.add_argument("--out", help="Papers root directory (default: ./papers)")
     p_run.add_argument("--dir", help="Explicit output paper directory")
     p_run.add_argument("--route", choices=("auto", "pdf", "tex"), default="auto")
+    p_run.add_argument("--ocr", choices=("auto", "force", "off"), default="auto",
+                       help="OCR pre-pass mode (auto: image-only scans; force: re-OCR scan images; off: skip)")
     p_run.add_argument("--json", action="store_true", help="Print machine-readable JSON summary")
     p_run.set_defaults(func=cmd_run)
 
@@ -964,6 +967,8 @@ def main(argv=None):
     p_dec.add_argument("--out", help="Papers root directory (default: ./papers)")
     p_dec.add_argument("--dir", help="Explicit output paper directory")
     p_dec.add_argument("--route", choices=("auto", "pdf", "tex"), default="auto")
+    p_dec.add_argument("--ocr", choices=("auto", "force", "off"), default="auto",
+                       help="OCR pre-pass mode (auto: image-only scans; force: re-OCR scan images; off: skip)")
     p_dec.add_argument("--max-rounds", type=int, default=3, help="Max agent authoring/fix rounds (default: 3)")
     p_dec.add_argument("--agent", choices=("auto", "droid", "claude", "codex"), default="auto",
                        help="Headless agent CLI to use (default: auto: tries droid, claude, codex)")

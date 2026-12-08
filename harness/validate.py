@@ -281,6 +281,13 @@ for pno, blocks in enumerate(page_blocks, 1):
             verified = bool(re.fullmatch(r"\s*\d{1,4}\s*", clean_fu)) or (bool(fu_toks) and " ".join(fu_toks) in m_norm)
         # whole words only (a footer "7" is not the 7 in "37000"); footers are printed last, headers first
         hits = list(re.finditer(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])", t)) if (rx and verified) else []
+        # A margin page number on its own PyMuPDF line was already stripped above while Docling may merge it
+        # into the same page-header/footer text; retry the already margin-verified text without leading/trailing 1-3 digit page number.
+        if not hits and verified and fu["kind"] != "repeated table header":
+            trimmed = re.sub(r"^(?:\d{1,3}\s+)|(?:\s+\d{1,3})$", "", clean_fu.strip()).strip()
+            if trimmed and trimmed != clean_fu.strip() and re.search(r"[A-Za-z]", trimmed):
+                rx2 = r"\s*".join(re.escape(w) for w in re.findall(r"\S", trimmed))
+                hits = list(re.finditer(r"(?<![A-Za-z0-9])" + rx2 + r"(?![A-Za-z0-9])", t))
         hit = (hits[-1] if fu["kind"] == "page-footer" else hits[0]) if hits else None
         if hit:
             excluded[FURNITURE.get(fu["kind"], FURNITURE_DEFAULT)] += len(re.findall(r"[a-z0-9]+", hit.group(0).lower()))
@@ -974,6 +981,7 @@ if unaccounted:
 _BOILER_RE = re.compile(
     r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Merged cells|Code|Source|Table notes?):|"
     r"\*?The transcription below was written during extraction|"
+    r"Text printed inside the figure, machine-extracted|"
     r"\*?\(verbatim from the paper\)|"
     r"\*\*(?:Figure|Table|Eq\.|Unnumbered equation)\b)"
 )
@@ -1276,8 +1284,11 @@ warnings = list(meaning.WARNINGS)
 if (P / "work/ocr_prepass.json").exists():
     _ocd = json.loads((P / "work/ocr_prepass.json").read_text())
     if _ocd.get("ran"):
-        warnings.insert(0, f"PDF had no embedded text layer ({_ocd.get('words_before', 0)} words across "
-                           f"{_ocd.get('pages', 0)} pages); ran Tesseract OCR pre-pass ({_ocd.get('words_after', 0)} words; "
+        _wb = _ocd.get("words_before", 0)
+        _prefix = (f"PDF was re-OCRed from scan images ({_wb} embedded words across {_ocd.get('pages', 0)} pages)"
+                   if _wb >= 25 * max(1, _ocd.get("pages", 1))
+                   else f"PDF had no embedded text layer ({_wb} words across {_ocd.get('pages', 0)} pages)")
+        warnings.insert(0, f"{_prefix}; ran Tesseract OCR pre-pass ({_ocd.get('words_after', 0)} words; "
                            f"searchable copy at {_ocd.get('ocr_pdf', 'work/ocr.pdf')}, raw/paper.pdf untouched)")
 if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     _fbd = json.loads((P / "work/tex_fallback.json").read_text())

@@ -68,7 +68,18 @@ def figure_image(doc, page, bbox):
         if (m.width, m.height) == (pix.width, pix.height):
             a = np.frombuffer(m.samples, np.uint8).reshape(m.height, m.width, m.n)[:, :, 0:1] / 255.0
             arr = arr * a + 255 * (1 - a)
-    return arr.astype(np.uint8), xref, best["bbox"]
+    br = pymupdf.Rect(best["bbox"])
+    place = best["bbox"]
+    if br.get_area() > 1.5 * max(1.0, r.get_area()) and br.width > 0 and br.height > 0:
+        inter = br & r
+        H, W = arr.shape[:2]
+        x0 = max(0, min(W - 1, int(round((inter.x0 - br.x0) / br.width * W))))
+        x1 = max(x0 + 1, min(W, int(round((inter.x1 - br.x0) / br.width * W))))
+        y0 = max(0, min(H - 1, int(round((inter.y0 - br.y0) / br.height * H))))
+        y1 = max(y0 + 1, min(H, int(round((inter.y1 - br.y0) / br.height * H))))
+        arr = arr[y0:y1, x0:x1].copy()
+        place = (inter.x0, inter.y0, inter.x1, inter.y1)
+    return arr.astype(np.uint8), xref, place
 
 
 def ocr_words(arr, scale=2):

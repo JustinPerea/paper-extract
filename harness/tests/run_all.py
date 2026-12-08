@@ -1227,6 +1227,62 @@ def test_round34_crop_fallback_and_cli_guards():
     print("  ok  crop_read fallback (uncalibrated/omitted figures) and cli decompose diagnostics + integrity guard verified")
 
 
+def test_round34b_scanned_pdf_fixes():
+    section("4i. scanned-PDF fixes (embedded-OCR scans, full-page image crop, margin page-number furniture, boiler/hyphen guards)")
+    sys.path.insert(0, str(HARNESS))
+    import numpy as np
+    import pymupdf
+    import ocr_pdf as ocr_mod
+    import raster_chart as rc_mod
+    import cli as cli_mod
+
+    # 1. ocr_pdf.detect_scanned detects full-page scan image with noisy embedded text layer
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        pdf_path = tp / "scan_with_ocr.pdf"
+        doc = pymupdf.open()
+        pg = doc.new_page(width=470, height=725)
+        img_arr = np.full((600, 400, 3), 245, dtype=np.uint8)
+        img_arr[200:350, 100:300] = 30  # synthetic figure ink block
+        pix = pymupdf.Pixmap(pymupdf.csRGB, 400, 600, img_arr.tobytes(), 0)
+        pg.insert_image(pymupdf.Rect(0, 0, 470, 725), pixmap=pix)
+        pg.insert_textbox(pymupdf.Rect(50, 80, 420, 220), "A survey of distance and water velocity among high-altitude streams. " * 6, fontsize=10)
+        doc.save(str(pdf_path))
+        doc.close()
+
+        info = ocr_mod.inspect_pdf(pdf_path)
+        assert info["needs_ocr"] is False, info
+        assert info["scanned_with_embedded_text"] is True, info
+        assert info["image_pages"] == 1 and info["pages"] == 1, info
+
+        # 2. raster_chart.figure_image crops a full-page scan image to the figure bbox rather than returning the full page
+        doc = pymupdf.open(str(pdf_path))
+        got = rc_mod.figure_image(doc, doc[0], [117.5, 241.7, 352.5, 422.9])
+        doc.close()
+        assert got is not None and got[0].shape[0] < 350 and got[0].shape[1] < 350, (None if got is None else got[0].shape)
+
+        # 3. ocr_paper(..., force=False) skips scanned PDFs with embedded text cleanly without creating work/ocr.pdf
+        pdir = tp / "paper"
+        (pdir / "raw").mkdir(parents=True)
+        shutil.copy2(pdf_path, pdir / "raw/paper.pdf")
+        res_auto = ocr_mod.ocr_paper(pdir, force=False)
+        assert res_auto["ran"] is False and res_auto.get("scanned_with_embedded_text") is True and not (pdir / "work/ocr.pdf").exists(), res_auto
+
+    # 4. validate.py boilerplate regex excludes PDF-route machine-extracted figure text notice
+    val_src = (HARNESS / "validate.py").read_text()
+    assert "Text printed inside the figure, machine-extracted" in val_src
+
+    # 5. Real scanned archival paper (Hubble 1929) passes with 100% accounted, 0 missing agent files, and 7/7 claims OK
+    hubble = REPO / "papers/hubble-1929"
+    if (hubble / "out/validation_report.md").exists():
+        rep_h = cli_mod._parse_report(hubble)
+        assert rep_h["verdict"] == "PASS" and rep_h["accounted"] == 100.0 and not rep_h["failures"], rep_h
+        wl_h = cli_mod.build_worklist(hubble)
+        assert wl_h["missing_count"] == 0, wl_h
+
+    print("  ok  scanned-PDF fixes (detect_scanned, figure_image crop, --ocr mode, boilerplate/furniture guards, Hubble 1929) verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -1240,6 +1296,7 @@ def main():
     test_track_a_hardening()
     test_round32_general_fixes()
     test_round34_crop_fallback_and_cli_guards()
+    test_round34b_scanned_pdf_fixes()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

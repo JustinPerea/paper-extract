@@ -19,6 +19,7 @@ def inspect_pdf(pdf_path):
     pages = len(doc)
     total_words = 0
     scan_pages = 0
+    image_pages = 0
     page_stats = []
     for pg in doc:
         words = len(re.findall(r"[A-Za-z0-9]{2,}", pg.get_text("text")))
@@ -29,6 +30,8 @@ def inspect_pdf(pdf_path):
             for r in pg.get_image_rects(img[0]):
                 img_area += max(0.0, r.width * r.height)
         img_cov = min(1.0, img_area / area)
+        if img_cov >= 0.35:
+            image_pages += 1
         is_scan = words < 15 and img_cov >= 0.35
         if is_scan:
             scan_pages += 1
@@ -36,12 +39,15 @@ def inspect_pdf(pdf_path):
     doc.close()
     avg_words = total_words / max(1, pages)
     needs_ocr = pages > 0 and avg_words < 25.0 and (scan_pages / pages) >= 0.5
+    scanned_with_text = pages > 0 and not needs_ocr and (image_pages / pages) >= 0.5
     return {
         "pages": pages,
         "words": total_words,
         "avg_words_per_page": round(avg_words, 2),
         "scan_pages": scan_pages,
+        "image_pages": image_pages,
         "needs_ocr": needs_ocr,
+        "scanned_with_embedded_text": scanned_with_text,
     }
 
 
@@ -58,7 +64,14 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
 
     diag = inspect_pdf(pdf)
     if not diag["needs_ocr"] and not force:
-        print(f"ocr_pdf: born-digital text layer present ({diag['words']} words across {diag['pages']} pages); skipped")
+        if diag.get("scanned_with_embedded_text"):
+            print(
+                f"ocr_pdf: scanned PDF with pre-existing embedded text layer ({diag['words']} words across "
+                f"{diag['pages']} pages, {diag['image_pages']}/{diag['pages']} full-image pages); skipped "
+                f"(pass --ocr force to re-OCR from scan images)"
+            )
+        else:
+            print(f"ocr_pdf: born-digital text layer present ({diag['words']} words across {diag['pages']} pages); skipped")
         return {"ran": False, **diag}
 
     tess = shutil.which("tesseract") or ("/opt/homebrew/bin/tesseract" if pathlib.Path("/opt/homebrew/bin/tesseract").exists() else None)
@@ -92,6 +105,8 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
     out.close()
     src.close()
     tmp_pdf.replace(ocr_pdf)
+    # Invalidate stale Docling layout cache from any prior pre-OCR run
+    shutil.rmtree(P / "work/docling", ignore_errors=True)
 
     after = inspect_pdf(ocr_pdf)
     info = {

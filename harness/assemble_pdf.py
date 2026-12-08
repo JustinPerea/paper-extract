@@ -55,12 +55,13 @@ def has_text_layer(pdf):
 
 
 src_pdf, text_pdf, ocr = R / "paper.pdf", "raw/paper.pdf", None
-if not has_text_layer(src_pdf):
+_ocr_out, _ocr_meta = W / "ocr.pdf", W / "ocr_prepass.json"
+if _ocr_out.exists() and _ocr_meta.exists() and json.loads(_ocr_meta.read_text()).get("ran"):
+    src_pdf, text_pdf = _ocr_out, "work/ocr.pdf"
+    ocr = "PyMuPDF + Tesseract pre-pass (work/ocr.pdf) generated the text layer; every word below is OCR output, not text the PDF stored"
+elif not has_text_layer(src_pdf):
     out = W / "ocr.pdf"
-    if out.exists() and (W / "ocr_prepass.json").exists():
-        src_pdf, text_pdf = out, "work/ocr.pdf"
-        ocr = "PyMuPDF + Tesseract pre-pass (work/ocr.pdf) added the text layer; every word below is OCR output, not text the PDF stored"
-    else:
+    if True:
         exe = os.environ.get("PAPER_EXTRACT_OCRMYPDF") or shutil.which("ocrmypdf") or str(pathlib.Path.home() / "miniconda3/bin/ocrmypdf")
         if not pathlib.Path(exe).exists():
             sys.exit("scanned PDF (no text layer) and ocrmypdf not found: install it (brew install ocrmypdf / pip install "
@@ -600,7 +601,11 @@ def figure_block(cap, objs):
         images.append(f"figures/{fid}.png")
         inner = clip_lines(page, region, unreadable := [0])
         drawn = sum(1 for d in page.get_drawings() if inside(d["rect"], region, 0.5))
-        if (inner and not ocr) or drawn >= 10:     # vector figure: a cropped PDF for chart_points.py (OCR text inside a scanned picture does not make it vector)
+        is_scanned_page = drawn < 10 and any(
+            (pymupdf.Rect(im["bbox"]) & page.rect).get_area() >= 0.35 * max(1.0, page.rect.get_area())
+            for im in page.get_image_info(xrefs=True) if im.get("xref")
+        )
+        if (inner and not ocr and not is_scanned_page) or drawn >= 10:     # vector figure: a cropped PDF for chart_points.py (OCR text inside a scanned picture does not make it vector)
             # Gently pad the vector crop by up to 4 pt (avoiding caption/body text) so edge tick labels aren't clipped
             vreg = (region + (-4, -4, 4, 4)) & page.rect
             for blk in items:
@@ -1246,7 +1251,8 @@ for it in items:
         continue
     # a paragraph broken by a column or page change continues when the next box starts in lower case
     if para is not None and re.match(r"^[a-z(]", text) and not re.search(r"[.!?:]$", para):
-        para = para[:-1] + text if para.endswith("-") and all_words[(re.search(r"(\w+)-$", para).group(1) + re.match(r"\w+", text).group(0)).lower()] > 0 \
+        _m1, _m2 = re.search(r"(\w+)-$", para), re.match(r"\w+", text)
+        para = para[:-1] + text if _m1 and _m2 and all_words[(_m1.group(1) + _m2.group(0)).lower()] > 0 \
             else para + " " + text
         continue
     flush()
