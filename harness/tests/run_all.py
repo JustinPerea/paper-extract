@@ -1291,6 +1291,164 @@ def test_round34b_scanned_pdf_fixes():
     print("  ok  scanned-PDF fixes (detect_scanned, figure_image crop, --ocr mode, boilerplate/furniture guards, Hubble 1929) verified")
 
 
+def test_round36_independent_audit_passes():
+    section("4j. focused independent reviewer passes (--audit / --audit-focus) + integrity guards")
+    sys.path.insert(0, str(HARNESS))
+    import argparse
+    import contextlib
+    import io
+    import shlex
+    import cli as cli_mod
+
+    # 1. Focus parsing and validation
+    assert cli_mod._parse_audit_focuses(False, None) == []
+    assert cli_mod._parse_audit_focuses(True, None) == ["figures", "tables", "claims"]
+    assert cli_mod._parse_audit_focuses(False, "figures,claims,figures") == ["figures", "claims"]
+    assert cli_mod._parse_audit_focuses(False, "all") == ["figures", "tables", "claims"]
+    try:
+        cli_mod._parse_audit_focuses(True, "figures,bogus")
+        raise AssertionError("invalid --audit-focus should fail")
+    except SystemExit as ex:
+        assert "invalid --audit-focus" in str(ex), str(ex)
+
+    # 2. End-to-end mocked audit passes: clean pass, edit+revalidate pass, and integrity violation halt
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        for sub in ("raw", "work/charts", "out/tables", "out/figures", "agent/figures", "agent/equations"):
+            (tp / sub).mkdir(parents=True, exist_ok=True)
+        (tp / "raw/paper.pdf").write_bytes(b"%PDF-1.4\n")
+        (tp / "work/manifest.json").write_text(json.dumps({"figures": [{"id": "fig1", "number": 1}], "equations": []}))
+        (tp / "work/charts/fig1.json").write_text(json.dumps({"texts": ["Accuracy"], "series": []}))
+        (tp / "out/tables/table01.csv").write_text("model,delta\nA,-1.2\n")
+        (tp / "out/equations.json").write_text("[]")
+        (tp / "out/paper.md").write_text("# Paper\nOriginal verified text.\n")
+        (tp / "out/paper.slim.md").write_text("# Paper\nSlim verified text.\n")
+        (tp / "out/index.json").write_text(json.dumps({"paper": "Test", "sections": [], "objects": []}))
+        (tp / "out/validation_report.md").write_text(
+            "**Verdict: PASS**\nAccounted for: **100.00%**\nExact 8-gram coverage: **99.00%**\nPDF words: 120\n"
+        )
+        (tp / "agent/header.md").write_text("# Test Paper\n")
+        (tp / "agent/overview.md").write_text("## Overview\nDelta is -1.2 (Table 1).\n")
+        (tp / "agent/figures/fig1.md").write_text("Figure 1 transcription.\n")
+
+        # Prompt generation checks distinct checklists & evidence
+        wl0 = cli_mod.build_worklist(tp)
+        for foc, marker in (
+            ("figures", "Figure & Chart Coverage Audit"),
+            ("tables", "Tables, Equations & Sign-Convention Audit"),
+            ("claims", "Claims, Header & Provenance Audit"),
+        ):
+            pf = cli_mod._write_audit_prompt(tp, foc, wl0)
+            ptxt = pf.read_text()
+            assert marker in ptxt and "INDEPENDENT REVIEWER" in ptxt and "AUDIT_OK" in ptxt, (foc, ptxt[:200])
+            # Audit prompt files must be excluded from protected snapshots
+            assert f"work/audit_prompt_{foc}.md" not in cli_mod._protected_snapshot(tp)
+
+        pipeline_calls = []
+
+        def fake_run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False):
+            pipeline_calls.append(str(spec))
+            rep = cli_mod._parse_report(tp)
+            return {
+                "paper_dir": str(tp),
+                "route": "pdf",
+                "fallback_from_tex": False,
+                "exit_code": 0,
+                **rep,
+                "tokens": {},
+                "bundle": {
+                    "paper_slim": str(tp / "out/paper.slim.md"),
+                    "paper_full": str(tp / "out/paper.md"),
+                    "index": str(tp / "out/index.json"),
+                    "validation_report": str(tp / "out/validation_report.md"),
+                },
+            }
+
+        orig_rp = cli_mod.run_pipeline
+        try:
+            cli_mod.run_pipeline = fake_run_pipeline
+
+            # Case A: Clean reviewer pass makes no edits -> 0 extra re-validations, all 3 focuses clean
+            pipeline_calls.clear()
+            clean_cmd = f"{shlex.quote(sys.executable)} -c \"import sys; print('AUDIT_OK')\" {{prompt_file}}"
+            ns_clean = argparse.Namespace(
+                input=str(tp), out=None, dir=str(tp), route="pdf", ocr="off",
+                max_rounds=2, agent="auto", agent_cmd=clean_cmd, model=None,
+                no_auto_readers=True, skip_agent=False, audit=True, audit_focus=None,
+                audit_agent=None, audit_model=None, json=True,
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_mod.cmd_decompose(ns_clean)
+            assert rc == 0, rc
+            pl = json.loads(buf.getvalue())
+            assert pl["decompose_rounds"] == 0 and len(pipeline_calls) == 1, (pl, pipeline_calls)
+            assert [p["focus"] for p in pl["audit_passes"]] == ["figures", "tables", "claims"], pl["audit_passes"]
+            assert all(p["status"] == "clean" for p in pl["audit_passes"]), pl["audit_passes"]
+
+            # Case B: Focused reviewer edits agent/figures/fig1.md -> triggers re-validation and updated_pass
+            pipeline_calls.clear()
+            edit_script = (
+                "import pathlib, sys\n"
+                "pf = pathlib.Path(sys.argv[1])\n"
+                "p = pathlib.Path(sys.argv[2])\n"
+                "if 'audit_prompt_figures' in pf.name:\n"
+                "    (p / 'agent/figures/fig1.md').write_text('Figure 1 transcription with calibrated peak 0.91.\\n')\n"
+            )
+            edit_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(edit_script)} {{prompt_file}} {{paper_dir}}"
+            ns_edit = argparse.Namespace(
+                input=str(tp), out=None, dir=str(tp), route="pdf", ocr="off",
+                max_rounds=2, agent="auto", agent_cmd=edit_cmd, model=None,
+                no_auto_readers=True, skip_agent=False, audit=False, audit_focus="figures,tables",
+                audit_agent=None, audit_model=None, json=True,
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_mod.cmd_decompose(ns_edit)
+            assert rc == 0, rc
+            pl = json.loads(buf.getvalue())
+            assert len(pipeline_calls) == 2, pipeline_calls
+            assert pl["audit_passes"][0]["status"] == "updated_pass", pl["audit_passes"]
+            assert pl["audit_passes"][0]["changed_files"] == ["figures/fig1.md"], pl["audit_passes"]
+            assert pl["audit_passes"][1]["status"] == "clean", pl["audit_passes"]
+
+            # Case C: Reviewer tampers with protected out/paper.md -> SHA-256 guard halts immediately
+            tamper_script = (
+                "import pathlib, sys; "
+                "(pathlib.Path(sys.argv[1]) / 'out/paper.md').write_text('tampered by reviewer\\n')"
+            )
+            tamper_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(tamper_script)} {{paper_dir}}"
+            ns_tamper = argparse.Namespace(
+                input=str(tp), out=None, dir=str(tp), route="pdf", ocr="off",
+                max_rounds=2, agent="auto", agent_cmd=tamper_cmd, model=None,
+                no_auto_readers=True, skip_agent=False, audit=True, audit_focus="figures,tables",
+                audit_agent=None, audit_model=None, json=True,
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_mod.cmd_decompose(ns_tamper)
+            assert rc == 1, rc
+            pl = json.loads(buf.getvalue())
+            assert pl.get("integrity_violations") == ["modified: out/paper.md"], pl
+            assert len(pl.get("audit_passes", [])) == 1 and pl["audit_passes"][0]["status"] == "integrity_violation", pl
+        finally:
+            cli_mod.run_pipeline = orig_rp
+
+    print("  ok  focused independent reviewer passes (--audit / --audit-focus) + integrity guards verified")
+
+
+def test_round36_extract_table():
+    section("4k. multi-paper schema extraction (extract_table.py + verbatim quote verifier)")
+    cp = subprocess.run(
+        [sys.executable, "-m", "unittest", "harness/tests/test_extract_table.py"],
+        cwd=str(REPO),
+        capture_output=True,
+        text=True,
+    )
+    assert cp.returncode == 0, (cp.stdout + "\n" + cp.stderr)
+    print("  ok  extract_table.py schema loading, verbatim/normalized quote verification, retry self-correction, and CSV/JSON/HTML outputs verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -1305,6 +1463,8 @@ def main():
     test_round32_general_fixes()
     test_round34_crop_fallback_and_cli_guards()
     test_round34b_scanned_pdf_fixes()
+    test_round36_independent_audit_passes()
+    test_round36_extract_table()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

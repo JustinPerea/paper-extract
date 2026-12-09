@@ -5,9 +5,12 @@ Subcommands:
   paper-extract run <arxiv_id | url | local.pdf> [--out DIR] [--dir DIR] [--route auto|pdf] [--json]
   paper-extract worklist <paper_dir> [--json]
   paper-extract decompose <arxiv_id | url | local.pdf> [--out DIR] [--dir DIR] [--route auto|pdf]
-                          [--max-rounds 3] [--agent-cmd CMD] [--model MODEL] [--skip-agent] [--json]
+                          [--max-rounds 3] [--agent-cmd CMD] [--model MODEL] [--skip-agent]
+                          [--audit] [--audit-focus figures,tables,claims] [--audit-agent NAME] [--audit-model MODEL] [--json]
   paper-extract read <paper_dir> [--status | --index | --slim | --part ID | --section QUERY |
                                   --figure ID | --table ID | --equation ID | --search PATTERN] [--json]
+  paper-extract extract <paper_dir> [...] (--schema FILE | --cols "Name:Desc") [--out-dir DIR]
+                        [--model MODEL] [--bundle slim|full] [--strict] [--json]
 """
 import argparse
 import hashlib
@@ -513,6 +516,131 @@ def _write_decompose_prompt(P, wl, round_num):
     return pf
 
 
+AUDIT_FOCUSES = ("figures", "tables", "claims")
+
+AUDIT_SPECS = {
+    "figures": {
+        "title": "Figure & Chart Coverage Audit",
+        "checklist": [
+            "Compare every `agent/figures/*.md` against `work/manifest.json`, `work/charts/*.json` / `*_raster.json` / `*_reading.json`, and `out/figures/*.png`.",
+            "Confirm every printed label (axis titles, tick labels, legend series, panel headers, in-plot annotations) is transcribed verbatim.",
+            "Confirm no quantitative chart leaves placeholder text ('omitted', 'not digitized', 'shown visually'): calibrated values from `work/charts/*.json` or `*_reading.json` must match reported extrema, endpoints, and trends (never eyeballed when calibrated JSON exists).",
+            "Confirm raster or outlined-text figures with no text layer explicitly state labels were `read off the image`.",
+            "Confirm no figure transcription contradicts its caption or nearby prose in `out/paper.md`.",
+        ],
+    },
+    "tables": {
+        "title": "Tables, Equations & Sign-Convention Audit",
+        "checklist": [
+            "Cross-check every table reference and numeric comparison in `agent/overview.md` and `agent/figures/*.md` against `out/tables/*.csv` and `out/parts/table*.md`.",
+            "Verify sign conventions (`-` / `−`, negative deltas/gains/losses, error bars, confidence intervals, bold/best markers) match the source tables verbatim with no dropped minus signs or column shifts.",
+            "Verify units and scale multipliers (`×10^-3`, `%`, `log10`, `ms` vs `s`) are preserved accurately everywhere.",
+            "Verify every `agent/equations/*.md` retains all symbols from `out/equations.json` in its fenced Unicode equation block and defines each symbol under `Explanation added during extraction (not paper text)`.",
+        ],
+    },
+    "claims": {
+        "title": "Claims, Header & Provenance Audit",
+        "checklist": [
+            "Verify `agent/header.md` matches the title page verbatim: title, full author list, affiliations, contact emails as printed, arXiv/venue/DOI metadata, code/data URLs, and license.",
+            "Verify every headline number in `agent/overview.md` (summary and key numbers table) cites an exact verifiable location (section, table, figure, or equation) and matches `out/paper.md` verbatim.",
+            "Verify every agent-added explanation or interpretation is explicitly tagged (`Explanation added during extraction (not paper text)` or similar provenance label) so prose precision and human readers distinguish paper text from agent notes.",
+            "If `agent/claims.json` exists, audit every formula, source reference, and expected value against the bundle; if absent and the paper reports derived ratios/totals from tables, consider adding pure-arithmetic checks in `agent/claims.json`.",
+        ],
+    },
+}
+
+
+def _parse_audit_focuses(audit=False, audit_focus=None):
+    """Resolve --audit / --audit-focus into an ordered list of validated focus names (empty if disabled)."""
+    if not audit and not audit_focus:
+        return []
+    if not audit_focus or str(audit_focus).strip().lower() == "all":
+        return list(AUDIT_FOCUSES)
+    raw = [tok.strip().lower() for tok in str(audit_focus).split(",") if tok.strip()]
+    if "all" in raw:
+        return list(AUDIT_FOCUSES)
+    invalid = [tok for tok in raw if tok not in AUDIT_SPECS]
+    if invalid:
+        raise SystemExit(
+            f"decompose: invalid --audit-focus {invalid!r}; valid values are: all, {', '.join(AUDIT_FOCUSES)}"
+        )
+    out = []
+    for tok in raw:
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _audit_evidence_files(P, focus):
+    """Collect concrete existing evidence paths relevant to a focused audit pass."""
+    ev = []
+    def add(p):
+        if p.exists():
+            s = str(p)
+            if s not in ev:
+                ev.append(s)
+
+    if focus == "figures":
+        add(P / "work/manifest.json")
+        add(P / "out/validation_report.md")
+        for pat in ("agent/figures/*.md", "work/charts/*.json", "out/figures/*.png"):
+            for p in sorted(P.glob(pat))[:30]:
+                add(p)
+    elif focus == "tables":
+        add(P / "agent/overview.md")
+        add(P / "out/equations.json")
+        add(P / "out/validation_report.md")
+        for pat in ("out/tables/*.csv", "out/parts/table*.md", "agent/equations/*.md"):
+            for p in sorted(P.glob(pat))[:30]:
+                add(p)
+    elif focus == "claims":
+        for rel in (
+            "agent/header.md",
+            "agent/overview.md",
+            "agent/claims.json",
+            "raw/metadata.json",
+            "out/index.json",
+            "out/validation_report.md",
+            "out/paper.slim.md",
+        ):
+            add(P / rel)
+    return ev
+
+
+def _write_audit_prompt(P, focus, wl):
+    """Write a narrow, independent reviewer prompt for one audit focus."""
+    spec = AUDIT_SPECS[focus]
+    ev = _audit_evidence_files(P, focus)
+    lines = [
+        f"You are an INDEPENDENT REVIEWER running a focused audit pass (`focus={focus}`: {spec['title']}) "
+        f"on the verified paper bundle at `{P}`.",
+        "",
+        "## Hard rules",
+        f"- Write ONLY inside `{P}/agent/` if you find a genuine defect.",
+        "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
+        "- Stay strictly within this focus checklist. Do not rewrite stylistic phrasing that is already accurate.",
+        "- If every item on the checklist below is already accurate and complete, make NO file edits and reply with `AUDIT_OK`.",
+        "- If you fix a defect, keep every edit grounded in the source bundle and mark any added commentary as `Explanation added during extraction (not paper text)`.",
+        "",
+        f"## Current bundle status: Verdict = {wl['verdict']} (accounted = {wl['accounted']}%)",
+        "",
+        f"## Focused checklist ({spec['title']})",
+        *[f"- {item}" for item in spec["checklist"]],
+    ]
+    if wl.get("warnings"):
+        lines += ["", "### Current validation warnings", *[f"- {w}" for w in wl["warnings"][:15]]]
+    if ev:
+        lines += ["", f"### Evidence files for `{focus}` audit ({len(ev)})", *[f"- `{p}`" for p in ev]]
+    lines += [
+        "",
+        "When finished, summarize either `AUDIT_OK` (no defects found) or the exact `agent/` files updated and defects fixed.",
+    ]
+    pf = P / f"work/audit_prompt_{focus}.md"
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text("\n".join(lines) + "\n")
+    return pf
+
+
 def _build_builtin_worker(name, P, prompt_file, model=None):
     """Return (cmd, stdin_text) for a built-in headless CLI worker, or None if unavailable."""
     m = model or os.environ.get("PAPER_EXTRACT_AGENT_MODEL")
@@ -626,7 +754,7 @@ def _agent_snapshot(P):
     A = P / "agent"
     if not A.exists():
         return {}
-    return {str(f.relative_to(A)): (f.stat().st_size, f.stat().st_mtime_ns) for f in A.rglob("*") if f.is_file()}
+    return {str(f.relative_to(A)): (f.stat().st_size, _file_sha256(f)) for f in A.rglob("*") if f.is_file()}
 
 
 def _file_sha256(path):
@@ -638,7 +766,7 @@ def _file_sha256(path):
 
 
 def _protected_snapshot(P):
-    """Snapshot read-only directories (raw/, work/, out/) excluding work/decompose_prompt.md."""
+    """Snapshot read-only directories (raw/, work/, out/) excluding CLI-generated prompt files."""
     snap = {}
     for top in ("raw", "work", "out"):
         root = P / top
@@ -648,7 +776,7 @@ def _protected_snapshot(P):
             if not f.is_file():
                 continue
             rel = str(f.relative_to(P))
-            if rel == "work/decompose_prompt.md":
+            if rel == "work/decompose_prompt.md" or (rel.startswith("work/audit_prompt_") and rel.endswith(".md")):
                 continue
             snap[rel] = (f.stat().st_size, _file_sha256(f))
     return snap
@@ -721,6 +849,10 @@ def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
 
 
 def cmd_decompose(args):
+    audit_focuses = _parse_audit_focuses(
+        audit=getattr(args, "audit", False),
+        audit_focus=getattr(args, "audit_focus", None),
+    )
     ocr_mode = getattr(args, "ocr", "auto")
     res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=ocr_mode, quiet=args.json)
     P = pathlib.Path(res["paper_dir"])
@@ -777,7 +909,75 @@ def cmd_decompose(args):
         if not getattr(args, "no_auto_readers", False) and rounds < args.max_rounds:
             new_readings_pending = _maybe_run_auto_readers(P, quiet=args.json, include_omitted=True)
 
+    audit_passes = []
+    if audit_focuses and res["verdict"] == "PASS" and not res["missing_agent_files"] and not worker_error:
+        audit_agent = getattr(args, "audit_agent", None) or args.agent
+        audit_model = getattr(args, "audit_model", None) or args.model
+        for focus in audit_focuses:
+            wl_a = build_worklist(P)
+            if not args.json:
+                print(f"\n== independent audit pass ({focus}: {AUDIT_SPECS[focus]['title']})")
+            pf = _write_audit_prompt(P, focus, wl_a)
+            before = _agent_snapshot(P)
+            prot_before = _protected_snapshot(P)
+            rc = _run_agent_worker(
+                P, pf, agent=audit_agent, agent_cmd=args.agent_cmd, model=audit_model, quiet=args.json
+            )
+            after = _agent_snapshot(P)
+            prot_after = _protected_snapshot(P)
+            violations = _diff_protected_snapshots(prot_before, prot_after)
+            if violations:
+                integrity_violations = violations
+                worker_error = (
+                    f"audit reviewer ({focus}) modified protected files outside {P / 'agent'}: "
+                    + ", ".join(violations[:10])
+                    + (f" (+{len(violations) - 10} more)" if len(violations) > 10 else "")
+                )
+                audit_passes.append({
+                    "focus": focus,
+                    "status": "integrity_violation",
+                    "changed_files": [],
+                    "integrity_violations": violations,
+                })
+                if not args.json:
+                    print(f"error: {worker_error}", file=sys.stderr)
+                break
+            changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+            if rc != 0 and not changed:
+                worker_error = (
+                    f"audit reviewer ({focus}) exited {rc} without writing to {P / 'agent'}. "
+                    f"Prompt saved at {pf}."
+                )
+                audit_passes.append({"focus": focus, "status": "worker_error", "changed_files": []})
+                if not args.json:
+                    print(f"error: {worker_error}", file=sys.stderr)
+                break
+            if changed:
+                if rc != 0 and not args.json:
+                    print(f"warning: audit reviewer ({focus}) exited {rc}; re-validating updated bundle")
+                res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+                st = "updated_pass" if res["verdict"] == "PASS" else "updated_fail"
+                audit_passes.append({
+                    "focus": focus,
+                    "status": st,
+                    "changed_files": changed,
+                    "verdict_after": res["verdict"],
+                    "accounted_after": res["accounted"],
+                })
+                if res["verdict"] != "PASS":
+                    break
+            else:
+                audit_passes.append({
+                    "focus": focus,
+                    "status": "clean",
+                    "changed_files": [],
+                    "verdict_after": res["verdict"],
+                    "accounted_after": res["accounted"],
+                })
+
     res["decompose_rounds"] = rounds
+    if audit_passes:
+        res["audit_passes"] = audit_passes
     if worker_error:
         res["worker_error"] = worker_error
     if integrity_violations:
@@ -785,8 +985,9 @@ def cmd_decompose(args):
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
+        aud_s = f", {len(audit_passes)} audit pass(es)" if audit_passes else ""
         print(
-            f"\nDecompose finished ({rounds} agent round(s)): {res['verdict']} | "
+            f"\nDecompose finished ({rounds} agent round(s){aud_s}): {res['verdict']} | "
             f"accounted={res['accounted']}% | missing_agent_files={len(res['missing_agent_files'])} | "
             f"slim={res['bundle']['paper_slim']}"
         )
@@ -976,6 +1177,14 @@ def main(argv=None):
     p_dec.add_argument("--model", help="Optional model ID passed to the headless agent CLI")
     p_dec.add_argument("--no-auto-readers", action="store_true", help="Do not auto-run dual-model raster chart readers before authoring")
     p_dec.add_argument("--skip-agent", action="store_true", help="Run deterministic stages only")
+    p_dec.add_argument("--audit", action="store_true",
+                       help="Run focused independent reviewer passes (figures, tables, claims) after PASS")
+    p_dec.add_argument("--audit-focus", default=None,
+                       help="Comma-separated subset of audit focuses (figures,tables,claims or all); implies --audit")
+    p_dec.add_argument("--audit-agent", choices=("auto", "droid", "claude", "codex"), default=None,
+                       help="Optional independent headless agent CLI for audit passes (defaults to --agent)")
+    p_dec.add_argument("--audit-model", default=None,
+                       help="Optional model ID for audit passes (defaults to --model)")
     p_dec.add_argument("--json", action="store_true")
     p_dec.set_defaults(func=cmd_decompose)
 
@@ -992,6 +1201,14 @@ def main(argv=None):
     p_rd.add_argument("--search", help="Regex search across paper.md with section labels")
     p_rd.add_argument("--json", action="store_true")
     p_rd.set_defaults(func=cmd_read)
+
+    import extract_table as extract_table_mod  # noqa: E402
+    p_ext = sub.add_parser(
+        "extract",
+        help="Multi-paper schema extraction over verified bundles with deterministic verbatim-quote verification",
+    )
+    extract_table_mod.add_extract_args(p_ext)
+    p_ext.set_defaults(func=extract_table_mod.run_cli)
 
     args = ap.parse_args(argv)
     raise SystemExit(args.func(args))
