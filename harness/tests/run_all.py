@@ -1272,13 +1272,21 @@ def test_round34b_scanned_pdf_fixes():
     val_src = (HARNESS / "validate.py").read_text()
     assert "Text printed inside the figure, machine-extracted" in val_src
 
-    # 5. Real scanned archival paper (Hubble 1929) passes with 100% accounted, 0 missing agent files, and 7/7 claims OK
+    # 5. Real scanned archival paper (Hubble 1929) passes with 100% accounted, 0 missing agent files, 7/7 claims OK,
+    # and unnumbered figure agent transcriptions (agent/figures/unnumbered2.md) spliced into out/paper.md + out/parts/
     hubble = REPO / "papers/hubble-1929"
     if (hubble / "out/validation_report.md").exists():
         rep_h = cli_mod._parse_report(hubble)
         assert rep_h["verdict"] == "PASS" and rep_h["accounted"] == 100.0 and not rep_h["failures"], rep_h
         wl_h = cli_mod.build_worklist(hubble)
         assert wl_h["missing_count"] == 0, wl_h
+        assert (hubble / "out/parts/unnumbered2.md").exists(), "unnumbered figure part not written"
+        paper_h = (hubble / "out/paper.md").read_text()
+        transcription = (hubble / "agent/figures/unnumbered2.md").read_text()
+        assert transcription.strip(), "empty figure transcription"
+        assert "Transcription of Figure 1" in paper_h
+        assert transcription in paper_h, "incomplete figure transcription in out/paper.md"
+        assert (hubble / "out/parts/unnumbered2.md").read_text() == transcription, "incomplete figure part"
 
     print("  ok  scanned-PDF fixes (detect_scanned, figure_image crop, --ocr mode, boilerplate/furniture guards, Hubble 1929) verified")
 

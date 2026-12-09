@@ -1212,8 +1212,17 @@ for it in items:
              "bbox": [round(v, 1) for v in it["rect"]],
              "source_file": unnum_src, "sources": [unnum_src] if unnum_src else [],
              "source_text": "\n".join(inner)})
-        out.append(f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
-                   f"no caption found).*" + ("\n\n" + "\n".join(f"- {l}" for l in inner) if inner else ""))
+        body = agent_file(f"figures/{name}.md") if cls == "picture" else None
+        if body:
+            files = ([A / "data" / f"{name}.json"] if (A / "data" / f"{name}.json").exists() else []) + sorted(
+                (A / "data").glob(f"{name}_*.json"))
+            data = "".join(f" · data: `figures/{p.name}`" for p in files)
+            body = V.part(name, body, "figure transcription", data)
+            out.append(f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
+                       f"no caption found). The transcription below was written during extraction; it is not text from the paper.*\n\n{body}")
+        else:
+            out.append(f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
+                       f"no caption found).*" + ("\n\n" + "\n".join(f"- {l}" for l in inner) if inner else ""))
         continue
     text = join_lines(lines)
     if cls == "footnote" or re.match(r"^\[\^\d+\]:", text):
