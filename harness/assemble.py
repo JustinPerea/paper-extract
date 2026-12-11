@@ -24,7 +24,8 @@ man = json.loads((W / "manifest.json").read_text())
 meta = json.loads((P / "raw/metadata.json").read_text())
 tables = latex_tables.main(P)
 
-subprocess.run(["pandoc", str(W / "body.tex"), "-f", "latex", "-t", "gfm", "--wrap=none",
+# --sandbox: body.tex is untrusted; pandoc may read only the files named on this command line
+subprocess.run(["pandoc", "--sandbox", str(W / "body.tex"), "-f", "latex", "-t", "gfm", "--wrap=none",
                 "--shift-heading-level-by=1", "-o", str(W / "pandoc.md")], check=True)
 md = (W / "pandoc.md").read_text()
 md = re.sub(r"\$`(.+?)`\$", lambda m: tex_to_text(m.group(1).replace("\n", " ")), md, flags=re.S)

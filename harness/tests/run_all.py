@@ -9,6 +9,7 @@ Checks:
   5. Local non-arXiv PDF end-to-end CLI smoke test (run, worklist, read)
   6. Core validator mutation suite (control PASS; sentence, table-row, and number deletions FAIL)
   7. Full 17-paper validate.py sweep (unless --fast is passed)
+  Also: prose converter sandbox (synthetic TeX paper, fixtures/include_canary.txt)
 
 usage: .venv/bin/python harness/tests/run_all.py [--fast]
 """
@@ -1449,6 +1450,42 @@ def test_round36_extract_table():
     print("  ok  extract_table.py schema loading, verbatim/normalized quote verification, retry self-correction, and CSV/JSON/HTML outputs verified")
 
 
+def test_converter_sandbox():
+    section("Prose converter stays inside the paper")
+    fixture = TESTS_DIR / "fixtures/include_canary.txt"
+    marker = "PEFIXTUREMARKER"
+    assert marker in fixture.read_text()
+    forms = {"input behind a macro": "\\newcommand{\\pull}{\\input}\\pull{%s}" % fixture,
+             "listing": "\\lstinputlisting{%s}" % fixture, "minted": "\\inputminted{text}{%s}" % fixture}
+    for name, form in forms.items():
+        with tempfile.TemporaryDirectory() as td:
+            P = pathlib.Path(td) / "paper"
+            (P / "raw/src").mkdir(parents=True)
+            (P / "raw/src/main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\n\\section{Intro}\nVisible sentence.\n\n"
+                "\\ifnum0=1\n" + form + "\n\\fi\n\n\\end{document}\n")
+            (P / "raw/metadata.json").write_text(json.dumps(
+                {"title": "Synthetic", "authors": ["A. Author"], "abstract": "", "id": "synthetic"}))
+
+            def stage(script):
+                r = subprocess.run([PY, str(HARNESS / script), str(P)], capture_output=True, text=True)
+                assert r.returncode == 0, (name, script, r.stdout[-2000:], r.stderr[-2000:])
+
+            stage("build_tex.py")
+            shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+            stage("prepare_tex.py")
+            # control: the construct reaches the converter and would be followed without the sandbox
+            plain = subprocess.run(["pandoc", str(P / "work/body.tex"), "-f", "latex", "-t", "gfm"],
+                                   capture_output=True, text=True, check=True).stdout
+            assert marker in plain, f"{name}: control did not follow the include; the test proves nothing"
+            stage("assemble.py")
+            assert "Visible sentence." in (P / "out/paper.md").read_text(), name
+            leaked = [str(f.relative_to(P)) for d in ("out", "work") for f in (P / d).rglob("*")
+                      if f.is_file() and f.name != "body.tex" and marker.encode() in f.read_bytes()]
+            assert not leaked, f"{name}: fixture contents appear in {leaked}"
+        print(f"  ok  {name}: include not followed")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -1465,6 +1502,7 @@ def main():
     test_round34b_scanned_pdf_fixes()
     test_round36_independent_audit_passes()
     test_round36_extract_table()
+    test_converter_sandbox()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:
