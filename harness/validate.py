@@ -17,7 +17,7 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import ast, bisect, functools, json, math, operator, pathlib, re, sys, unicodedata
+import ast, bisect, csv, functools, json, math, operator, pathlib, re, sys, unicodedata
 import pymupdf
 import meaning
 from pdftext import MATHFONT, footnote_marks, text_dict
@@ -979,13 +979,27 @@ if unaccounted:
 
 # ---------- 1b. symmetric body-prose precision (output -> PDF) ----------
 _BOILER_RE = re.compile(
-    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Merged cells|Code|Source|Table notes?):|"
+    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Merged cells|Code|Source|Table notes?)(?:\s*\([^)]*\))?:|"
     r"\*?The transcription below was written during extraction|"
+    r"\*?Data points copied exactly from the figure's pgfplots source|"
     r"Text printed inside the figure, machine-extracted|"
     r"\*?\(verbatim from the paper\)|"
     r"\*\*(?:Figure|Table|Eq\.|Unnumbered equation)\b)"
 )
-_NEG_WORDS = {"not", "never", "no", "none", "neither", "nor", "without", "cannot", "false", "incorrect", "untrue"}
+_POLARITY_WORDS = {
+    "not", "never", "no", "none", "neither", "nor", "without", "cannot", "false", "incorrect", "untrue",
+    "increase", "increases", "increased", "increasing", "decrease", "decreases", "decreased", "decreasing",
+    "higher", "lower", "more", "less", "above", "below", "faster", "slower", "better", "worse",
+    "outperform", "outperforms", "outperformed", "underperform", "underperforms", "underperformed",
+    "significant", "insignificant", "positive", "negative", "larger", "smaller", "greater", "fewer",
+}
+_agent_md_lines = set()
+if (P / "agent").is_dir():
+    for _af in (P / "agent").rglob("*.md"):
+        for _al in _af.read_text(errors="ignore").splitlines():
+            _as = _al.strip()
+            if _as:
+                _agent_md_lines.add(_as)
 _prose_line = []
 _in_code = _in_refs = _past_hdr = False
 for _ln in md_lines:
@@ -1004,8 +1018,11 @@ for _ln in md_lines:
         _past_hdr and not _in_code and not _in_refs and bool(_s)
         and not _s.startswith(("#", "|", ">", "![", "[^", "---"))
         and not _BOILER_RE.match(_s)
+        and _s not in _agent_md_lines
     )
 _pw_vocab = set(pw)
+_pw_alpha = [w for w in pw if w.isalpha()]
+_pw_bigrams = {(_pw_alpha[i], _pw_alpha[i + 1]) for i in range(max(0, len(_pw_alpha) - 1))}
 _prose_toks = [k for k in range(len(mw)) if _prose_line[ml[k]]]
 _prose_exact = sum(1 for k in _prose_toks if md_cov[k])
 _prose_prec = (_prose_exact / len(_prose_toks)) if _prose_toks else 1.0
@@ -1031,12 +1048,13 @@ while _k < len(mw):
             glued_p = "".join(pw[max(0, l - 2):min(len(pw), r + 2)])
             extra = {w: c for w, c in (m_bag - p_bag).items() if w.isalpha() and len(w) >= 2 and w not in glued_p}
             # Ignore pure author-year citation formatting differences when the window in PDF was empty (e.g. split cite)
-            has_neg = any(w in _NEG_WORDS for w in extra)
+            has_pol = any(w in _POLARITY_WORDS for w in extra)
             extra_words = [w for w in mw[_k:_j] if w in extra]
-            if has_neg or (len(extra_words) >= 3 and not (len(extra) <= 3 and "et" in extra and "al" in extra)):
+            is_etal_cite = len(extra) <= 3 and ("et" in extra or "al" in extra) and ("et" in mw[_k:_j] and "al" in mw[_k:_j])
+            if has_pol or (len(extra_words) >= 2 and not is_etal_cite):
                 inserted_runs.append((ml[_k] + 1, dict(extra), " ".join(mw[_k:_j])[:120]))
     _k = _j
-# Case 2: whole inserted/hallucinated prose paragraphs (>= 8 alphabetic words with < 50% present in PDF)
+# Case 2: whole inserted/hallucinated prose paragraphs (vocab < 50%, or domain-vocab bigram overlap < 25%)
 for _li, _ln in enumerate(md_lines):
     if not _prose_line[_li]:
         continue
@@ -1045,6 +1063,16 @@ for _li, _ln in enumerate(md_lines):
         _hit = sum(1 for w in _toks if w in _pw_vocab)
         if _hit / len(_toks) < 0.5:
             inserted_runs.append((_li + 1, {"ungrounded_paragraph": f"{_hit}/{len(_toks)} words in PDF"}, _ln.strip()[:120]))
+            continue
+    _atoks = [w for w in norm(strip_md(_ln)) if w.isalpha()]
+    if len(_atoks) >= 12:
+        _bhit = sum(1 for i in range(len(_atoks) - 1) if (_atoks[i], _atoks[i + 1]) in _pw_bigrams)
+        if _bhit / (len(_atoks) - 1) < 0.25:
+            inserted_runs.append((
+                _li + 1,
+                {"ungrounded_bigrams": f"{_bhit}/{len(_atoks) - 1} bigrams in PDF"},
+                _ln.strip()[:120],
+            ))
 
 report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); ungrounded inserted runs: {len(inserted_runs)}"]
 for _lnno, _ex, _snip in inserted_runs[:20]:
@@ -1086,6 +1114,33 @@ if (P / "agent/data").is_dir():
 if _sidecar_bad:
     report += [f"- sidecar consistency: FAIL ({len(_sidecar_bad)})"] + [f"  - {b}" for b in _sidecar_bad]
     failures.append("sidecar consistency")
+
+# Table CSV <-> Markdown numeric and signed-negative multiplicity parity (catches dropped duplicates and per-cell sign flips)
+_tbl_mult_bad = []
+if (O / "tables").is_dir() and (O / "parts").is_dir():
+    for _tcsv in sorted((O / "tables").glob("*.csv")):
+        _tpart = O / "parts" / f"{_tcsv.stem}.md"
+        if not _tpart.exists():
+            continue
+        _cnorm = unicodedata.normalize("NFKC", _tcsv.read_text(errors="ignore")).replace("−", "-")
+        _pnorm = unicodedata.normalize("NFKC", _tpart.read_text(errors="ignore")).replace("−", "-")
+        _c_nums = Counter(re.findall(r"\d+(?:\.\d+)?", _cnorm))
+        _p_nums = Counter(re.findall(r"\d+(?:\.\d+)?", _pnorm))
+        _c_negs = Counter(re.findall(r"-\d+(?:\.\d+)?", re.sub(r"-\s+(\d)", r"-\1", _cnorm)))
+        _p_negs = Counter(re.findall(r"-\d+(?:\.\d+)?", re.sub(r"-\s+(\d)", r"-\1", _pnorm)))
+        _miss_cnt = {k: v - _p_nums[k] for k, v in _c_nums.items() if _p_nums[k] < v}
+        _miss_ncnt = {k: v - _p_negs[k] for k, v in _c_negs.items() if _p_negs[k] < v}
+        if _miss_cnt or _miss_ncnt:
+            _tbl_mult_bad.append(
+                f"{_tcsv.name} vs parts/{_tpart.name}: missing counts={dict(list(_miss_cnt.items())[:6])}"
+                + (f", missing signed counts={dict(list(_miss_ncnt.items())[:6])}" if _miss_ncnt else "")
+            )
+if _tbl_mult_bad:
+    report += [f"- table CSV/Markdown number multiplicity: FAIL ({len(_tbl_mult_bad)})"] + [f"  - {b}" for b in _tbl_mult_bad[:20]]
+    failures.append("table number multiplicity")
+else:
+    report.append("- table CSV/Markdown number multiplicity: OK")
+
 report += ["", "## 3. Structure", ""]
 eq_code = "\n".join(re.findall(r"```text\n(.*?)```", md, re.S))
 eq_numbers = {n for e in man["equations"] for n in (e.get("numbers") or ([e["number"]] if e["number"] else []))}
@@ -1177,6 +1232,98 @@ failures += mfail
 
 report += ["", "## 4. Claim re-computation", ""]
 cf = P / "agent/claims.json"
+
+
+def _resolve_table_csv(table_spec):
+    tdir = (O / "tables").resolve()
+    if not tdir.is_dir():
+        raise ValueError("no out/tables directory")
+    if isinstance(table_spec, int):
+        cands = [f"table{table_spec:02d}.csv", f"table{table_spec}.csv"]
+    else:
+        s = str(table_spec).strip()
+        if "/" in s or "\\" in s or ".." in s:
+            raise ValueError(f"unsafe table identifier {s!r}")
+        cands = [s if s.endswith(".csv") else f"{s}.csv"]
+        if not s.startswith("table") and s.isdigit():
+            cands.append(f"table{int(s):02d}.csv")
+    for name in cands:
+        p = (tdir / name).resolve()
+        if p.is_relative_to(tdir) and p.is_file():
+            return p
+    raise ValueError(f"table CSV not found for {table_spec!r}")
+
+
+def _parse_cell_float(raw):
+    s = unicodedata.normalize("NFKC", str(raw)).replace("−", "-").replace("–", "-")
+    s = re.sub(r"[*_`]", "", s).strip()
+    # Strip trailing ± uncertainty before extracting primary number
+    s = re.split(r"±|\+/-", s)[0].strip()
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", s)
+    if not m:
+        raise ValueError(f"no numeric value in cell {raw!r}")
+    return float(m.group(0).replace(",", ""))
+
+
+def _load_table_rows(table_spec):
+    p = _resolve_table_csv(table_spec)
+    with open(p, encoding="utf-8", newline="") as fh:
+        rows = list(csv.reader(fh))
+    if not rows:
+        raise ValueError(f"empty CSV {p.name}")
+    return rows
+
+
+def _col_index(headers, col_spec):
+    if isinstance(col_spec, int):
+        if col_spec < 1 or col_spec > len(headers):
+            raise ValueError(f"column index {col_spec} out of range 1..{len(headers)}")
+        return col_spec - 1
+    q = str(col_spec).strip().lower()
+    for i, h in enumerate(headers):
+        if h.strip().lower() == q:
+            return i
+    for i, h in enumerate(headers):
+        if q in h.strip().lower():
+            return i
+    raise ValueError(f"column {col_spec!r} not found in headers {headers}")
+
+
+def _claim_cell(table_spec, row_spec, col_spec):
+    """Read one numeric cell from out/tables/<table_spec>.csv (1-based row/col or label/header match)."""
+    rows = _load_table_rows(table_spec)
+    headers, body = rows[0], rows[1:]
+    ci = _col_index(headers, col_spec)
+    if isinstance(row_spec, int):
+        if row_spec < 1 or row_spec > len(body):
+            raise ValueError(f"row index {row_spec} out of range 1..{len(body)}")
+        return _parse_cell_float(body[row_spec - 1][ci])
+    rq = str(row_spec).strip().lower()
+    for r in body:
+        if r and r[0].strip().lower() == rq:
+            return _parse_cell_float(r[ci])
+    for r in body:
+        if r and rq in r[0].strip().lower():
+            return _parse_cell_float(r[ci])
+    raise ValueError(f"row {row_spec!r} not found in {table_spec!r}")
+
+
+def _claim_col(table_spec, col_spec):
+    """Read all numeric values from one column of out/tables/<table_spec>.csv."""
+    rows = _load_table_rows(table_spec)
+    headers, body = rows[0], rows[1:]
+    ci = _col_index(headers, col_spec)
+    vals = []
+    for r in body:
+        if ci < len(r):
+            try:
+                vals.append(_parse_cell_float(r[ci]))
+            except ValueError:
+                continue
+    return vals
+
+
+_TABLE_FNS = {"cell": _claim_cell, "col": _claim_col}
 SAFE = {"abs": abs, "min": min, "max": max, "round": round, "sum": sum, "sqrt": math.sqrt,
         "log": math.log, "exp": math.exp, "len": len}
 _AST_BIN = {
@@ -1190,15 +1337,20 @@ _AST_CMP = {
 }
 
 
-def _eval_claim_expr(expr):
-    """Evaluate a pure arithmetic/comparison claim expression via AST (no eval, attributes, or builtins)."""
+def _eval_claim_expr(expr, table_fns=None):
+    """Evaluate a pure arithmetic/comparison claim expression via AST (with optional confined live table cell()/col() reads)."""
     tree = ast.parse(str(expr), mode="eval")
+    tfns = table_fns or {}
 
-    def _ev(node, env):
+    def _ev(node, env, allow_str=False):
         if isinstance(node, ast.Expression):
             return _ev(node.body, env)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, bool)):
-            return node.value
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float, bool)):
+                return node.value
+            if allow_str and isinstance(node.value, str):
+                return node.value
+            raise ValueError(f"unsupported constant type: {type(node.value).__name__}")
         if isinstance(node, ast.Name):
             if node.id in env:
                 return env[node.id]
@@ -1240,33 +1392,49 @@ def _eval_claim_expr(expr):
                 if all(_ev(cond, sub) for cond in gen.ifs):
                     out.append(_ev(node.elt, sub))
             return out
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in SAFE and not node.keywords:
-            return SAFE[node.func.id](*(_ev(a, env) for a in node.args))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            if node.func.id in SAFE:
+                return SAFE[node.func.id](*(_ev(a, env) for a in node.args))
+            if node.func.id in tfns:
+                return tfns[node.func.id](*(_ev(a, env, allow_str=True) for a in node.args))
         raise ValueError(f"unsupported syntax: {type(node).__name__}")
 
     return _ev(tree, {})
 
 
 OPS_ = {"==": None, "<": float.__lt__, ">": float.__gt__, "<=": float.__le__, ">=": float.__ge__}
+_claim_recomputed_vals = []
+_live_cell_claims = 0
+_total_claims = 0
 if not cf.exists():
-    report.append("- none (no `agent/claims.json`)")
+    if man.get("tables") and (P / "agent/overview.md").exists():
+        report.append("- FAIL: paper has extracted tables but `agent/claims.json` is missing")
+        failures.append("missing claims.json")
+    else:
+        report.append("- none (no `agent/claims.json`)")
 else:
     for c in json.loads(cf.read_text()):
+        _total_claims += 1
+        _expr_s = " ".join(c["expr"]) if isinstance(c["expr"], list) else str(c["expr"])
+        if re.search(r"\b(?:cell|col)\s*\(", _expr_s):
+            _live_cell_claims += 1
         # a claim may state several values ("27.6 vs 25.1"): stated is then a list, paired with a list of expressions
         # (or one expression returning a list); op and tol are one value or one per stated value
         many = isinstance(c["stated"], list)
         stated = c["stated"] if many else [c["stated"]]
         try:
             if isinstance(c["expr"], list):
-                vals = [float(_eval_claim_expr(e)) for e in c["expr"]]
+                vals = [float(_eval_claim_expr(e, _TABLE_FNS)) for e in c["expr"]]
             else:
-                v = _eval_claim_expr(c["expr"])
+                v = _eval_claim_expr(c["expr"], _TABLE_FNS)
                 vals = [float(x) for x in v] if many and isinstance(v, (list, tuple)) else [float(v)]
             if len(vals) != len(stated):
                 raise ValueError(f"{len(vals)} recomputed values for {len(stated)} stated values")
         except Exception as ex:
             report.append(f"- ERROR {c['claim']} — `{c['expr']}`: {type(ex).__name__}: {ex}")
             failures.append("claims"); continue
+        _claim_recomputed_vals.extend(vals)
+        _claim_recomputed_vals.extend(float(s) for s in stated)
         each = lambda key, dflt: (c[key] if isinstance(c.get(key), list) else [c.get(key, dflt)] * len(stated))
         ops, tols = each("op", "=="), each("tol", 0.005)
         holds = all(abs(v - float(s)) <= t if o == "==" else OPS_[o](v, float(s)) for v, s, o, t in zip(vals, stated, ops, tols))
@@ -1279,8 +1447,82 @@ else:
         report.append(f"- {tag} {c['claim']} — stated {f'[{st}]' if many else st}, recomputed {f'[{rc}]' if many else rc} ({c['where']})")
         if tag in ("DIFF", "STALE"):
             failures.append("claims")
+    if _total_claims:
+        report.append(f"- live table-cell claims (`cell()`/`col()`): {_live_cell_claims}/{_total_claims}")
+
+# ---------- 4b. Agent-authored overview numeric grounding ----------
+_ov_ungrounded = []
+_ov_f = P / "agent/overview.md"
+if _ov_f.exists():
+    _chart_txt = ""
+    if (P / "work/charts").is_dir():
+        for _cj in (P / "work/charts").glob("*.json"):
+            _chart_txt += "\n" + _cj.read_text(errors="ignore")
+    _ground_pool = unicodedata.normalize("NFKC", pdf_n + "\n" + sidecars + "\n" + _chart_txt)
+    _ground_pool = re.sub(r"[-−–—]\s*(\d)", r"-\1", _ground_pool)
+    _ground_strs = set(re.findall(r"-?\d+(?:\.\d+)?", _ground_pool))
+    _ground_floats = []
+    for _gs in _ground_strs:
+        try:
+            _ground_floats.append(float(_gs))
+        except ValueError:
+            pass
+    _ground_floats.extend(_claim_recomputed_vals)
+    _ground_floats = sorted(set(_ground_floats))
+
+    def _is_grounded_num(tok_str, is_pct=False):
+        if tok_str in _ground_strs:
+            return True
+        if is_pct and tok_str.startswith("-") and tok_str[1:] in _ground_strs:
+            return True
+        try:
+            v = float(tok_str)
+        except ValueError:
+            return True
+        dp = len(tok_str.split(".")[1]) if "." in tok_str else 0
+        tol = 0.5 * (10.0 ** (-dp)) + 1e-9
+        vals_to_try = [v, v / 100.0, v * 100.0]
+        if is_pct and v < 0:
+            vals_to_try += [-v, -v / 100.0]
+        for cand in vals_to_try:
+            scale = abs(cand / v) if v else 1.0
+            ctol = tol * scale
+            i = bisect.bisect_left(_ground_floats, cand - ctol)
+            if i < len(_ground_floats) and abs(_ground_floats[i] - cand) <= ctol:
+                return True
+        return False
+
+    _ov_raw = unicodedata.normalize("NFKC", _ov_f.read_text(errors="ignore")).replace("−", "-").replace("–", "-")
+    _ov_clean = re.sub(
+        r"https?://\S+|`[^`]+`|\b(?:arXiv:)?\d{4}\.\d{4,5}(?:v\d+)?\b"
+        r"|\b(?:Section|Sec\.|Fig\.|Figure|Table|Eq\.|Equation|Appendix|Part|Stage|Round)\s+\d+(?:\.\d+)*\b",
+        " ",
+        _ov_raw,
+        flags=re.I,
+    )
+    _ov_matches = {}
+    for _m in re.finditer(r"(?<![A-Za-z0-9.])(-?\d+\.\d+|-\d+)(%)?(?![A-Za-z0-9.])", _ov_clean):
+        _tok = _m.group(1)
+        _pct = bool(_m.group(2))
+        _ov_matches[_tok] = _ov_matches.get(_tok, False) or _pct
+    _ov_cands = sorted(_ov_matches)
+    for _oc in _ov_cands:
+        if not _is_grounded_num(_oc, is_pct=_ov_matches[_oc]):
+            _ov_ungrounded.append(_oc)
+    report += ["", "## 4b. Agent overview numeric grounding", ""]
+    report.append(
+        f"- decimals and signed negatives in `agent/overview.md`: {len(_ov_cands)}; "
+        f"ungrounded against PDF/sidecars/claims: {len(_ov_ungrounded)}"
+        + (f" ({_ov_ungrounded[:12]})" if _ov_ungrounded else "")
+    )
+
 report += mrep
 warnings = list(meaning.WARNINGS)
+if _ov_ungrounded:
+    warnings.append(
+        f"`agent/overview.md` contains {len(_ov_ungrounded)} decimal/negative number(s) not grounded in the PDF, "
+        f"calibrated sidecars, or `agent/claims.json`: {_ov_ungrounded[:10]}"
+    )
 if (P / "work/ocr_prepass.json").exists():
     _ocd = json.loads((P / "work/ocr_prepass.json").read_text())
     if _ocd.get("ran"):

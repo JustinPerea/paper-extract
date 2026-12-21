@@ -13,6 +13,7 @@ usage: fetch.py <arxiv_id | url | local.pdf> <paper_dir>
 import gzip
 import hashlib
 import html as html_mod
+import http.client
 import io
 import ipaddress
 import json
@@ -21,6 +22,7 @@ import pathlib
 import re
 import shutil
 import socket
+import ssl
 import sys
 import tarfile
 import urllib.error
@@ -52,6 +54,43 @@ ARXIV_URL_RE = re.compile(
 )
 
 
+def _is_public_ip(ip_obj) -> bool:
+    return bool(ip_obj.is_global and not ip_obj.is_multicast and not ip_obj.is_reserved and not ip_obj.is_unspecified)
+
+
+def _resolve_public_ips(host: str, port: int) -> list[str]:
+    """Resolve `host` once and ensure every returned address is globally routable (prevents SSRF/DNS rebinding)."""
+    if not host:
+        raise ValueError("URL missing host")
+    if host.lower() in ("localhost",) or host.lower().endswith((".local", ".internal")):
+        raise ValueError(f"disallowed local host {host!r}")
+    try:
+        ip_lit = ipaddress.ip_address(host)
+    except ValueError:
+        ip_lit = None
+    if ip_lit is not None:
+        if not _is_public_ip(ip_lit):
+            raise ValueError(f"disallowed non-public IP {ip_lit}")
+        return [str(ip_lit)]
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as ex:
+        raise urllib.error.URLError(ex) from ex
+    if not infos:
+        raise ValueError(f"could not resolve host {host!r}")
+    ips = []
+    seen = set()
+    for _, _, _, _, sockaddr in infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if not _is_public_ip(ip):
+            raise ValueError(f"host {host!r} resolved to non-public IP {ip}")
+        s = str(ip)
+        if s not in seen:
+            seen.add(s)
+            ips.append(s)
+    return ips
+
+
 def _validate_public_url(url):
     """Ensure url is http(s) and every resolved IP is globally routable (blocks file://, loopback, private, link-local)."""
     u = urllib.parse.urlparse(url)
@@ -60,26 +99,59 @@ def _validate_public_url(url):
     host = u.hostname
     if not host:
         raise ValueError(f"URL missing host: {url!r}")
-    if host.lower() in ("localhost",) or host.lower().endswith((".local", ".internal")):
-        raise ValueError(f"disallowed local host {host!r}")
-    try:
-        ip_lit = ipaddress.ip_address(host)
-    except ValueError:
-        ip_lit = None
-    if ip_lit is not None:
-        if not ip_lit.is_global:
-            raise ValueError(f"disallowed non-public IP {ip_lit}")
-        return
-    try:
-        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
-    except socket.gaierror as ex:
-        raise urllib.error.URLError(ex) from ex
-    if not infos:
-        raise ValueError(f"could not resolve host {host!r}")
-    for _, _, _, _, sockaddr in infos:
-        ip = ipaddress.ip_address(sockaddr[0])
-        if not ip.is_global:
-            raise ValueError(f"host {host!r} resolved to non-public IP {ip}")
+    port = u.port or (443 if u.scheme.lower() == "https" else 80)
+    return _resolve_public_ips(host, port)
+
+
+def _connect_pinned(host: str, port: int, timeout, source_address):
+    """Resolve once, validate every IP is public, and connect directly to a validated IP (eliminates DNS-rebinding TOCTOU)."""
+    ips = _resolve_public_ips(host, port)
+    last_err = None
+    for ip in ips:
+        try:
+            sock = socket.create_connection((ip, port), timeout, source_address)
+            peer = ipaddress.ip_address(sock.getpeername()[0])
+            if not _is_public_ip(peer):
+                sock.close()
+                raise ValueError(f"connected peer IP {peer} is not globally routable")
+            return sock
+        except OSError as ex:
+            last_err = ex
+    if last_err is not None:
+        raise last_err
+    raise ValueError(f"could not connect to public IP for {host!r}")
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = _connect_pinned(self.host, self.port, self.timeout, self.source_address)
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        sock = _connect_pinned(self.host, self.port, self.timeout, self.source_address)
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+            server_hostname = self._tunnel_host
+        else:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context=None):
+        super().__init__(context=context or ssl.create_default_context())
+
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -92,8 +164,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _SAFE_OPENER = urllib.request.build_opener(
-    urllib.request.HTTPHandler(),
-    urllib.request.HTTPSHandler(),
+    _PinnedHTTPHandler(),
+    _PinnedHTTPSHandler(),
     _SafeRedirectHandler(),
 )
 

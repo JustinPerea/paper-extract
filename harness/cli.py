@@ -287,6 +287,18 @@ def build_worklist(P):
             ),
         })
 
+    if man.get("tables") and not (A / "claims.json").exists():
+        tbl_ev = [str(p) for p in sorted((P / "out/tables").glob("*.csv"))[:8]]
+        items.append({
+            "target": "agent/claims.json",
+            "kind": "claims",
+            "evidence": [str(P / "out/paper.md")] + tbl_ev,
+            "instructions": (
+                "Write arithmetic claim checks against live CSV cells using `cell('table01', row, col)` / "
+                "`col('table01', col)` so key reported deltas, averages, and ratios are recomputed from extracted tables."
+            ),
+        })
+
     for f in man.get("figures", []):
         fid = f.get("id") or f"fig{f.get('number')}"
         target = f"agent/figures/{fid}.md"
@@ -674,7 +686,9 @@ def _build_builtin_worker(name, P, prompt_file, model=None):
     return None
 
 
-def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False):
+def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False, sandbox="auto"):
+    import sandbox as sb_mod  # local import
+
     tpl = agent_cmd or os.environ.get("PAPER_EXTRACT_AGENT")
     if tpl:
         tokens = shlex.split(tpl)
@@ -682,10 +696,19 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
             cmd = [t.replace("{prompt_file}", str(prompt_file)).replace("{paper_dir}", str(P)) for t in tokens]
         else:
             cmd = tokens + [prompt_file.read_text()]
-        if not quiet:
-            print(f"== agent worker: {' '.join(cmd[:6])} ...")
-        cp = subprocess.run(cmd, cwd=str(P), stdout=sys.stderr if quiet else None)
-        return cp.returncode
+        with sb_mod.make_sandbox_tmpdir("pe_worker_") as td:
+            wrapped, active_sb = sb_mod.wrap_command(
+                cmd,
+                mode="worker",
+                requested=sandbox,
+                paper_dir=P,
+                tmp_dir=pathlib.Path(td),
+            )
+            env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
+            if not quiet:
+                print(f"== agent worker [sandbox={active_sb}]: {' '.join(cmd[:6])} ...")
+            cp = subprocess.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
+            return cp.returncode
 
     order = ["droid", "claude", "codex"] if agent == "auto" else [agent]
     candidates = []
@@ -702,15 +725,26 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
     last_rc = 1
     for i, (name, cmd, stdin_text) in enumerate(candidates):
         before = _agent_snapshot(P)
-        if not quiet:
-            print(f"== agent worker ({name}): {' '.join(cmd[:6])} ...")
-        cp = subprocess.run(
-            cmd,
-            cwd=str(P),
-            input=stdin_text,
-            text=stdin_text is not None,
-            stdout=sys.stderr if quiet else None,
-        )
+        with sb_mod.make_sandbox_tmpdir(f"pe_worker_{name}_") as td:
+            wrapped, active_sb = sb_mod.wrap_command(
+                cmd,
+                mode="worker",
+                requested=sandbox,
+                paper_dir=P,
+                tmp_dir=pathlib.Path(td),
+                cli_name=name,
+            )
+            env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
+            if not quiet:
+                print(f"== agent worker ({name}, sandbox={active_sb}): {' '.join(cmd[:6])} ...")
+            cp = subprocess.run(
+                wrapped,
+                cwd=str(P),
+                env=env,
+                input=stdin_text,
+                text=stdin_text is not None,
+                stdout=sys.stderr if quiet else None,
+            )
         last_rc = cp.returncode
         after = _agent_snapshot(P)
         if last_rc == 0 or after != before:
@@ -881,7 +915,10 @@ def cmd_decompose(args):
         pf = _write_decompose_prompt(P, wl, rounds)
         before = _agent_snapshot(P)
         prot_before = _protected_snapshot(P)
-        rc = _run_agent_worker(P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json)
+        sb_mode = getattr(args, "sandbox", "auto")
+        rc = _run_agent_worker(
+            P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json, sandbox=sb_mode
+        )
         after = _agent_snapshot(P)
         prot_after = _protected_snapshot(P)
         violations = _diff_protected_snapshots(prot_before, prot_after)
@@ -920,8 +957,9 @@ def cmd_decompose(args):
             pf = _write_audit_prompt(P, focus, wl_a)
             before = _agent_snapshot(P)
             prot_before = _protected_snapshot(P)
+            sb_mode = getattr(args, "sandbox", "auto")
             rc = _run_agent_worker(
-                P, pf, agent=audit_agent, agent_cmd=args.agent_cmd, model=audit_model, quiet=args.json
+                P, pf, agent=audit_agent, agent_cmd=args.agent_cmd, model=audit_model, quiet=args.json, sandbox=sb_mode
             )
             after = _agent_snapshot(P)
             prot_after = _protected_snapshot(P)
@@ -1144,6 +1182,147 @@ def cmd_read(args):
     return 0
 
 
+def run_doctor():
+    """Probe local Python deps, system binaries, TeX engines, OS sandbox, agent CLIs, and API key presence."""
+    import importlib
+    import importlib.metadata
+    import sandbox as sb_mod  # local import
+
+    checks = []
+
+    def add(category, name, status, required, detail):
+        checks.append({
+            "category": category,
+            "name": name,
+            "status": status,
+            "required": required,
+            "detail": detail,
+        })
+
+    def probe_version(exe, args=("--version",), timeout=8):
+        try:
+            cp = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+            lines = [ln.strip() for ln in (cp.stdout or "").splitlines() if ln.strip()]
+            if not lines:
+                lines = [ln.strip() for ln in (cp.stderr or "").splitlines() if ln.strip()]
+            ver_line = lines[0] if lines else f"exit {cp.returncode}"
+            return cp.returncode == 0, ver_line[:120]
+        except Exception as ex:
+            return False, str(ex)
+
+    # 1. Python runtime and core packages
+    py_ok = sys.version_info >= (3, 11)
+    add("python", "python>=3.11", "ok" if py_ok else "fail", True, f"{sys.version.split()[0]} ({sys.executable})")
+    for pkg, mod in (
+        ("pymupdf", "pymupdf"),
+        ("numpy", "numpy"),
+        ("bibtexparser", "bibtexparser"),
+        ("pylatexenc", "pylatexenc"),
+        ("tiktoken", "tiktoken"),
+        ("fonttools", "fontTools"),
+        ("pyyaml", "yaml"),
+        ("requests", "requests"),
+        ("tabulate", "tabulate"),
+    ):
+        try:
+            m = importlib.import_module(mod)
+            try:
+                ver = importlib.metadata.version(pkg)
+            except Exception:
+                ver = getattr(m, "__version__", "")
+            add("python", pkg, "ok", True, str(ver)[:60] if ver else "installed")
+        except Exception as ex:
+            add("python", pkg, "fail", True, f"missing ({ex})")
+
+    # 2. Core system binaries
+    pandoc = shutil.which("pandoc")
+    if pandoc:
+        ok_sb, ver = probe_version(pandoc, ("--sandbox", "--version"))
+        add("core", "pandoc --sandbox", "ok" if ok_sb else "fail", True, f"{pandoc} ({ver})")
+    else:
+        add("core", "pandoc --sandbox", "fail", True, "not found on PATH")
+
+    for exe, args in (("pdftotext", ("-v",)), ("pdftoppm", ("-v",)), ("pdfinfo", ("-v",))):
+        p = shutil.which(exe)
+        if p:
+            _, ver = probe_version(p, args)
+            add("core", exe, "ok", True, f"{p} ({ver})")
+        else:
+            add("core", exe, "fail", True, "not found on PATH (install poppler)")
+
+    # 3. TeX engines and bibliography tools (pdflatex/bibtex required for TeX route; xelatex/lualatex/biber optional)
+    for exe, req in (("pdflatex", True), ("bibtex", True), ("xelatex", False), ("lualatex", False), ("biber", False)):
+        p = shutil.which(exe)
+        if p:
+            _, ver = probe_version(p, ("--version",))
+            add("tex", exe, "ok", req, f"{p} ({ver})")
+        else:
+            add("tex", exe, "fail" if req else "warn", req, "not found on PATH")
+
+    # 4. Optional OCR and PDF-layout extras
+    tess = shutil.which("tesseract")
+    if tess:
+        _, ver = probe_version(tess, ("--version",))
+        add("optional", "tesseract", "ok", False, f"{tess} ({ver})")
+    else:
+        add("optional", "tesseract", "warn", False, "not found (scanned-PDF OCR and raster text verification disabled)")
+
+    docling_env = os.environ.get("PAPER_EXTRACT_DOCLING", "")
+    docling_path = None
+    if docling_env.lower() == "off":
+        add("optional", "docling", "warn", False, "disabled via PAPER_EXTRACT_DOCLING=off")
+    else:
+        for cand in (docling_env, shutil.which("docling"), str(pathlib.Path.home() / "miniconda3/bin/docling")):
+            if cand and pathlib.Path(cand).exists():
+                docling_path = cand
+                break
+        if docling_path:
+            add("optional", "docling", "ok", False, docling_path)
+        else:
+            add("optional", "docling", "warn", False, "not found (optional PDF-route display-equation LaTeX; pip install -e '.[pdf-layout]')")
+
+    # 5. OS sandbox backend
+    active_sb = sb_mod.resolve_backend("auto")
+    sb_detail = f"auto -> {active_sb} (platform={sys.platform}, sandbox-exec={'yes' if shutil.which('sandbox-exec') else 'no'}, docker={'yes' if shutil.which('docker') else 'no'})"
+    add("sandbox", "os-sandbox", "ok" if active_sb != "none" else "warn", False, sb_detail)
+
+    # 6. Headless agent CLIs (for decompose / --audit / raster readers)
+    found_agents = []
+    for name in ("droid", "claude", "codex"):
+        p = shutil.which(name) or (str(pathlib.Path.home() / f".local/bin/{name}") if (pathlib.Path.home() / f".local/bin/{name}").exists() else None)
+        if p:
+            found_agents.append(f"{name}={p}")
+    custom_agent = os.environ.get("PAPER_EXTRACT_AGENT")
+    if custom_agent:
+        found_agents.append("PAPER_EXTRACT_AGENT=set")
+    add("agents", "headless-agent-cli", "ok" if found_agents else "warn", False, ", ".join(found_agents) if found_agents else "none found (droid/claude/codex; needed for decompose)")
+
+    # 7. API credentials (presence only; never read or echo secret values)
+    or_set = bool(os.environ.get("OPENROUTER_API_KEY"))
+    add("credentials", "OPENROUTER_API_KEY", "ok" if or_set else "warn", False, "set" if or_set else "unset (only required for `extract` and Track D/E evals)")
+
+    failed_req = [c["name"] for c in checks if c["required"] and c["status"] != "ok"]
+    warnings = [c["name"] for c in checks if not c["required"] and c["status"] != "ok"]
+    return {
+        "ok": not failed_req,
+        "failed_required": failed_req,
+        "warnings": warnings,
+        "checks": checks,
+    }
+
+
+def cmd_doctor(args):
+    rep = run_doctor()
+    if args.json:
+        print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        for c in rep["checks"]:
+            tag = {"ok": " ok ", "warn": "warn", "fail": "FAIL"}[c["status"]]
+            req = "req" if c["required"] else "opt"
+            print(f"[{tag}] ({req}) {c['category']:11s} {c['name']:20s} {c['detail']}")
+        print(f"\nDoctor: {'PASS' if rep['ok'] else 'FAIL'} (required_failures={len(rep['failed_required'])}, optional_warnings={len(rep['warnings'])})")
+    return 0 if rep["ok"] else 1
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="paper-extract", description="Verified research paper extraction CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1185,6 +1364,8 @@ def main(argv=None):
                        help="Optional independent headless agent CLI for audit passes (defaults to --agent)")
     p_dec.add_argument("--audit-model", default=None,
                        help="Optional model ID for audit passes (defaults to --model)")
+    p_dec.add_argument("--sandbox", choices=("auto", "seatbelt", "docker", "none"), default="auto",
+                       help="OS sandbox backend for agent workers (default: auto: seatbelt on macOS, docker if configured)")
     p_dec.add_argument("--json", action="store_true")
     p_dec.set_defaults(func=cmd_decompose)
 
@@ -1209,6 +1390,10 @@ def main(argv=None):
     )
     extract_table_mod.add_extract_args(p_ext)
     p_ext.set_defaults(func=extract_table_mod.run_cli)
+
+    p_doc = sub.add_parser("doctor", help="Check Python packages, system binaries, TeX engines, OS sandbox, and agent CLIs")
+    p_doc.add_argument("--json", action="store_true", help="Print machine-readable JSON diagnostics")
+    p_doc.set_defaults(func=cmd_doctor)
 
     args = ap.parse_args(argv)
     raise SystemExit(args.func(args))

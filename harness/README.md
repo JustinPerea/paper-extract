@@ -29,10 +29,13 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 # Install editable (exposes `paper-extract` inside .venv/bin/)
 uv pip install -e . --python .venv/bin/python
 
+# Environment & sandbox self-check
+.venv/bin/paper-extract doctor [--json]
+
 # Turnkey CLI (accepts arXiv ID/URL, DOI, landing-page/PDF URL, or local .pdf path)
 .venv/bin/paper-extract run <input> [--out papers_dir] [--route auto|pdf|tex] [--json]
 .venv/bin/paper-extract worklist <paper_dir> [--json]
-.venv/bin/paper-extract decompose <input> [--route auto|pdf|tex] [--max-rounds 3] [--agent auto|droid|claude|codex] [--agent-cmd CMD] [--model MODEL] [--no-auto-readers] [--audit] [--audit-focus figures,tables,claims] [--audit-agent NAME] [--audit-model MODEL]
+.venv/bin/paper-extract decompose <input> [--route auto|pdf|tex] [--max-rounds 3] [--agent auto|droid|claude|codex] [--agent-cmd CMD] [--model MODEL] [--sandbox auto|seatbelt|docker|none] [--no-auto-readers] [--audit] [--audit-focus figures,tables,claims] [--audit-agent NAME] [--audit-model MODEL]
 .venv/bin/paper-extract read <paper_dir> [--status | --index | --slim | --part ID | --section QUERY | --figure ID | --table ID | --equation ID | --search PATTERN]
 .venv/bin/paper-extract extract <paper_dir> [...] (--schema FILE | --cols "Label:Description") [--out-dir DIR] [--model MODEL] [--bundle slim|full] [--strict] [--json]
 
@@ -56,7 +59,10 @@ runs focused, independent reviewer passes in fresh contexts after PASS under the
 `paper-extract extract` (`harness/extract_table.py`) runs multi-paper structured schema extraction over verified `slim`/`full`
 bundles with deterministic verbatim-quote verification and emits JSON, CSV, and an interactive self-contained HTML evidence matrix.
 When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API
-for an open-access or arXiv mirror.
+for an open-access or arXiv mirror (with DNS-pinned public-IP connections to block DNS-rebinding SSRF).
+TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
+agent workers run inside an OS sandbox (`harness/sandbox.py`: macOS Seatbelt by default on Darwin, or `--sandbox docker`
+with the repo-root `Dockerfile` on Linux/CI), and `pandoc` runs with `--sandbox`.
 
 Every stage is idempotent: fetch and build skip work that is already done (`build_tex.py --force` rebuilds).
 `fetch.py` records a paper without TeX source in `raw/no_tex_source`, and `run.sh` then takes the PDF route.

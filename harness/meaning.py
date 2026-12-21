@@ -716,8 +716,14 @@ def _check_lines_raster(P, n, fid, data, raster, reading, tr_text):
                 else:
                     unchecked += 1
     excused = _disputes(P).get(fid, set())
+    excused_hits = [f for f in far if f.split(" x=")[0] in excused]
     far = [f for f in far if f.split(" x=")[0] not in excused]
     ok = not far and not names_missing and not nopanel
+    if excused_hits:
+        WARNINGS.append(
+            f"Figure {n}: {len(excused_hits)} raster measurement mismatch(es) excused by "
+            f"`agent/measure_disputes.json` ({sorted({f.split(' x=')[0] for f in excused_hits})}); requires independent verification"
+        )
     if unchecked:
         WARNINGS.append(f"Figure {n}: {unchecked} of {total} published raster values match neither a model reading nor a "
                         f"measured curve or marker" + ("" if reading else " (no model reading: run crop_read.py)"))
@@ -775,17 +781,18 @@ def _raster_image(P, man, f, vector=False):
 OCR_FAIL = 80     # confidence from which an OCR word the transcription lacks fails the run (warning from 60)
 
 
-def _ocr_words(img, cache=None):
-    """{word: best confidence} for the 4+ letter words Tesseract reads at confidence 60 or more. Results are kept in
-    cache/<hash of the image>.json, so a rerun on the same image costs nothing."""
+def _ocr_scan(img, cache=None):
+    """Run Tesseract TSV once and return {'words': {w: conf}, 'decimals': {num: conf}, 'short_caps': {tok: conf}}."""
     exe = _tesseract()
     if not exe or not img:
         return None
     key = None
     if cache:
-        key = Path(cache) / (hashlib.sha1(Path(img).read_bytes()).hexdigest() + ".json")
-        if key.exists():
-            return json.loads(key.read_text())
+        digest = hashlib.sha1(Path(img).read_bytes()).hexdigest()
+        key_v2 = Path(cache) / f"{digest}.v2.json"
+        if key_v2.exists():
+            return json.loads(key_v2.read_text())
+        key = key_v2
     # a resolved path: Leptonica cannot open some symlinked paths (/tmp on macOS) when Tesseract runs from Python
     r = subprocess.run([exe, str(Path(img).resolve()), "stdout", "--psm", "11", "tsv"], capture_output=True,
                        stdin=subprocess.DEVNULL)
@@ -794,23 +801,40 @@ def _ocr_words(img, cache=None):
         WARNINGS.append(f"OCR failed on `{img}` (tesseract exit {r.returncode}: {err[0][:160] if err else 'no message'}); "
                         f"the OCR checks of that figure did not run")
         return None
-    words = {}
+    words, decimals, short_caps = {}, {}, {}
     for row in r.stdout.decode("utf-8", "replace").splitlines()[1:]:
         cols = row.split("\t")
         # plot marks and map tiles come back as words at low confidence ("green" at 7 in a hexagon map)
         if len(cols) == 12 and float(cols[10] or -1) >= 60:
-            for w in re.findall(r"[a-z]{4,}", unicodedata.normalize("NFKC", cols[11]).lower()):
-                words[w] = max(words.get(w, 0), round(float(cols[10]), 1))
+            conf = round(float(cols[10]), 1)
+            tok = unicodedata.normalize("NFKC", cols[11])
+            for w in re.findall(r"[a-z]{4,}", tok.lower()):
+                words[w] = max(words.get(w, 0), conf)
+            if conf >= 85:
+                for num in re.findall(r"(?<![A-Za-z0-9.])\d+\.\d+(?![A-Za-z0-9.])", tok):
+                    decimals[num] = max(decimals.get(num, 0), conf)
+                for cap in re.findall(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,2}(?![A-Za-z0-9])", tok):
+                    short_caps[cap] = max(short_caps.get(cap, 0), conf)
+    payload = {"words": words, "decimals": decimals, "short_caps": short_caps}
     if key:
         key.parent.mkdir(parents=True, exist_ok=True)
-        key.write_text(json.dumps(words, sort_keys=True))
-    return words
+        key.write_text(json.dumps(payload, sort_keys=True))
+    return payload
+
+
+def _ocr_words(img, cache=None):
+    """{word: best confidence} for the 4+ letter words Tesseract reads at confidence 60 or more."""
+    res = _ocr_scan(img, cache=cache)
+    return res["words"] if res is not None else None
 
 
 def _misreads(P):
-    """agent/ocr_misreads.json: {"figN": ["word", ...]}, words the agent checked in the image and found misread."""
+    """agent/ocr_misreads.json: {"figN": ["word", ...]} or {"figN": {"word": "reason", ...}}."""
     f = P / "agent/ocr_misreads.json"
-    return {k: set(v) for k, v in json.loads(f.read_text()).items()} if f.exists() else {}
+    if not f.exists():
+        return {}
+    raw = json.loads(f.read_text())
+    return {k: (set(v.keys()) if isinstance(v, dict) else set(v)) for k, v in raw.items()}
 
 
 def _ocr_verdict(words, have, excused):
@@ -828,15 +852,50 @@ _OMITTED_PLOT_RE = re.compile(
 )
 
 
+def _has_detected_chart_panels(P, f, fid):
+    """Return True if raster_chart or chart_points detected calibrated plot panels for this figure."""
+    rj = P / "work/charts" / f"{fid}_raster.json"
+    if rj.exists():
+        try:
+            d = json.loads(rj.read_text())
+            if d.get("panels"):
+                return True
+        except Exception:
+            pass
+    for s in (f.get("sources") or [f.get("source_file")]):
+        if not s:
+            continue
+        cj = P / "work/charts" / f"{Path(s).stem}.json"
+        if cj.exists():
+            try:
+                d = json.loads(cj.read_text())
+                if any(p.get("series") or p.get("bars") or p.get("curves") for p in d.get("panels", [])):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
 def _check_omitted_plot_values(P, f, fid, n, body):
-    """Warn when a figure transcription explicitly states plotted values were omitted and no calibrated data sidecar exists."""
+    """Warn when plotted values are explicitly omitted OR a detected chart lacks calibrated data/readings."""
     has_data = bool(_data_files(P, fid) or f.get("pgfplots") or (P / "work/charts" / f"{fid}_reading.json").exists())
-    if not has_data and _OMITTED_PLOT_RE.search(body):
+    if has_data:
+        return False
+    if _OMITTED_PLOT_RE.search(body):
         WARNINGS.append(
             f"Figure {n or fid}: transcription states plotted values were omitted/not digitized "
             f"(visual coverage gap for quantitative chart queries)"
         )
         return True
+    if _has_detected_chart_panels(P, f, fid):
+        # Silent omission guard: detected chart panels with no data sidecar and no crop_read reading
+        body_nums = re.findall(r"\d+\.\d+", body)
+        if len(body_nums) < 2:
+            WARNINGS.append(
+                f"Figure {n or fid}: chart panels detected without calibrated data sidecar or crop_read reading "
+                f"(possible silent omission of plotted values)"
+            )
+            return True
     return False
 
 
@@ -844,6 +903,7 @@ def check_figure_text(P, O, man):
     rep, fails = ["### Figure text (every printed line appears verbatim in the transcription)", ""], []
     norm = lambda s: re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip().lower()
     vocab = None      # words of the paper's text layer: OCR words outside it are mostly misreads of plot marks
+    _vocab_caps = set()
     cache, misreads = P / "work/ocr_cache", _misreads(P)
     for f in man["figures"]:
         n, fid = f["number"], f.get("id", f"fig{f['number']}")
@@ -864,19 +924,46 @@ def check_figure_text(P, O, man):
             body = tf.read_text()
             omitted_vals = _check_omitted_plot_values(P, f, fid, n, body)
             marked = re.search(r"read off the (?:[\w-]+ ){0,3}images?\b", body, re.I) is not None
-            words = _ocr_words(img, cache)
+            scan = _ocr_scan(img, cache)
+            words = scan["words"] if scan is not None else None
             if words is not None and vocab is None:
                 pdf = P / man.get("text_pdf", "work/text.pdf" if (P / "work/text.pdf").exists() else "raw/paper.pdf")
-                vocab = set(re.findall(r"[a-z]{4,}", norm(" ".join(p.get_text() for p in pymupdf.open(pdf)))))
+                _full_pdf_txt = " ".join(p.get_text() for p in pymupdf.open(pdf))
+                vocab = set(re.findall(r"[a-z]{4,}", norm(_full_pdf_txt)))
+                _vocab_caps = set(re.findall(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,2}(?![A-Za-z0-9])", unicodedata.normalize("NFKC", _full_pdf_txt)))
             words = {w: c for w, c in words.items() if w in vocab} if words is not None else None
             have = set(re.findall(r"[a-z]{4,}", norm(body)))
             strong, weak, excused = _ocr_verdict(words or {}, have, misreads.get(fid, set()))
+            if excused:
+                WARNINGS.append(
+                    f"Figure {n or fid}: {len(excused)} OCR word(s) excused by `agent/ocr_misreads.json` ({excused[:10]}); "
+                    f"requires independent verification"
+                )
+            # Check high-confidence (>=85) short uppercase labels and decimals printed inside the raster image
+            miss_extra = []
+            if scan is not None:
+                body_nfkc = unicodedata.normalize("NFKC", body)
+                body_decs = set(re.findall(r"\d+\.\d+", body_nfkc))
+                body_caps = set(re.findall(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{1,2}(?![A-Za-z0-9])", body_nfkc))
+                exc_set = misreads.get(fid, set())
+                for dec, _c in sorted(scan.get("decimals", {}).items()):
+                    if dec not in body_decs and dec not in exc_set:
+                        miss_extra.append(dec)
+                for cap, _c in sorted(scan.get("short_caps", {}).items()):
+                    if cap in _vocab_caps and cap not in body_caps and cap.lower() not in exc_set and cap not in exc_set:
+                        miss_extra.append(cap)
+                if miss_extra:
+                    WARNINGS.append(
+                        f"Figure {n or fid}: high-confidence raster OCR tokens (decimals/short labels) absent from transcription: "
+                        f"{miss_extra[:10]}"
+                    )
             ocr = ("OCR not run (tesseract not found or failed; see the warnings)" if words is None else
                    f"{sum(w in have for w in words)} of {len(words)} words OCR reads in the image (4+ letters, also "
                    f"printed elsewhere in the paper) occur in the transcription"
                    + (f"; FAIL: missing at OCR confidence {OCR_FAIL}+: {strong[:12]}" if strong else "")
                    + (f"; missing at lower confidence (not a failure): {weak[:12]}" if weak else "")
-                   + (f"; excused as misreads by agent/ocr_misreads.json: {excused}" if excused else ""))
+                   + (f"; excused as misreads by agent/ocr_misreads.json: {excused}" if excused else "")
+                   + (f"; WARNING: missing high-conf decimals/short labels: {miss_extra[:8]}" if miss_extra else ""))
             rep.append(f"- Figure {n or fid}: {'vector figure with no text layer' if cf and cf.exists() else 'raster image'}; "
                        f"{'labels marked as read off the image' if marked else 'FAIL: the transcription does not say its labels were read off the image'}; "
                        f"{ocr}" + ("; WARNING: plotted values omitted/not digitized" if omitted_vals else ""))

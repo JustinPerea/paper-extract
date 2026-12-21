@@ -231,19 +231,94 @@ def _slice_context(lines: list[str], line_start: int, line_end: int, pad: int = 
     ]
 
 
+_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "are", "was", "were", "have", "has",
+    "not", "but", "into", "over", "under", "about", "using", "used", "based", "only", "more",
+    "less", "than", "each", "both", "all", "its", "our", "their", "paper", "model", "method",
+}
+
+_AGENT_SECTION_RE = re.compile(
+    r"^(?:about this file|overview\s*\(written during extraction|extraction notes?)\b",
+    re.I,
+)
+
+
+def _classify_source_kind(rel: str, lines: list[str], line_start: int, section: str) -> str:
+    """Tag whether a matched quote sits in verbatim paper text/tables or in an agent-authored commentary note."""
+    if rel.startswith("tables/") or rel.endswith(".csv"):
+        return "paper_verbatim"
+    if _AGENT_SECTION_RE.match((section or "").strip()):
+        return "agent_note"
+    # Check nearby lines above match for agent-note markers
+    lo = max(0, line_start - 15)
+    window = "\n".join(lines[lo:line_start]).lower()
+    if "explanation added during extraction" in window or "written during extraction" in window:
+        return "agent_note"
+    return "paper_verbatim"
+
+
+def _check_value_grounded(value: str, quote: str, context: list[dict]) -> tuple[bool, str]:
+    """Verify that the extracted `value` is actually supported by `quote` (or its immediate ±3 line context)."""
+    val = (value or "").strip()
+    if not val or val.upper() == "NOT FOUND":
+        return True, ""
+    ev_raw = quote + "\n" + "\n".join(c.get("text", "") for c in (context or []))
+    ev_norm, _ = _normalize_with_map(ev_raw)
+    ev_num_norm = ev_norm.replace(",", "")
+    val_norm, _ = _normalize_with_map(val)
+
+    # 1. Numeric grounding: every numeric token in `value` must appear in quote/context (allowing comma/unit/percent variants)
+    val_nums = re.findall(r"-?\d[\d,]*(?:\.\d+)?", val_norm)
+    if val_nums:
+        ev_floats = []
+        for s in re.findall(r"-?\d+(?:\.\d+)?", ev_num_norm):
+            try:
+                ev_floats.append(float(s))
+            except ValueError:
+                pass
+        missing_nums = []
+        for vn in val_nums:
+            clean = vn.replace(",", "")
+            if clean in ev_num_norm or clean.lstrip("-") in ev_num_norm and not clean.startswith("-"):
+                continue
+            try:
+                fv = float(clean)
+            except ValueError:
+                continue
+            dp = len(clean.split(".")[1]) if "." in clean else 0
+            tol = 0.5 * (10.0 ** (-dp)) + 1e-9
+            cands = (fv, fv / 100.0, fv * 100.0, fv * 1e3, fv * 1e6, fv / 1e3, fv / 1e6)
+            if any(abs(ef - c) <= max(tol, 1e-6 * max(1.0, abs(c))) for ef in ev_floats for c in cands):
+                continue
+            missing_nums.append(vn)
+        if missing_nums:
+            return False, f"numeric value(s) {missing_nums} not grounded in matched quote/context"
+        return True, ""
+
+    # 2. Textual grounding: at least one substantive token from `value` must appear in quote/context
+    toks = [t for t in re.findall(r"[a-z0-9]{3,}", val_norm) if t not in _STOPWORDS]
+    if toks:
+        ev_toks = set(re.findall(r"[a-z0-9]{3,}", ev_norm))
+        if not any(t in ev_toks or t in ev_norm for t in toks):
+            return False, f"value tokens {toks[:5]} not found in matched quote/context"
+    return True, ""
+
+
 def verify_quote(
     out_dir: pathlib.Path,
     quote: str,
     source_file: str | None = None,
     value: str = "",
 ) -> dict:
-    """Deterministically verify that `quote` occurs verbatim (or whitespace-normalized) in `out_dir`."""
+    """Deterministically verify that `quote` occurs verbatim (or whitespace-normalized) in `out_dir`
+    and that `value` is grounded in the matched quote/context."""
     q = (quote or "").strip()
     val = (value or "").strip()
     if val.upper() == "NOT FOUND" and not q:
         return {
             "status": "not_found",
-            "verified": True,
+            "verified": None,
+            "source_kind": None,
             "matched_file": None,
             "line_start": None,
             "line_end": None,
@@ -254,6 +329,7 @@ def verify_quote(
         return {
             "status": "missing_quote",
             "verified": False,
+            "source_kind": None,
             "matched_file": None,
             "line_start": None,
             "line_end": None,
@@ -276,23 +352,51 @@ def verify_quote(
         if f not in ordered:
             ordered.append(f)
 
-    # Pass 1: exact literal substring match
-    for rel in ordered:
-        raw = (out_dir / rel).read_text(encoding="utf-8", errors="replace")
-        pos = raw.find(q)
-        if pos != -1:
-            lines = raw.splitlines()
-            l_start = _line_of_offset(raw, pos)
-            l_end = _line_of_offset(raw, pos + len(q) - 1)
+    def _finalize(status: str, rel: str, lines: list[str], l_start: int, l_end: int) -> dict:
+        sec = _find_section_heading(lines, l_start)
+        ctx = _slice_context(lines, l_start, l_end)
+        skind = _classify_source_kind(rel, lines, l_start, sec)
+        ok_val, reason = _check_value_grounded(val, q, ctx)
+        if not ok_val:
             return {
-                "status": "exact",
-                "verified": True,
+                "status": "value_mismatch",
+                "verified": False,
+                "source_kind": skind,
+                "mismatch_reason": reason,
                 "matched_file": rel,
                 "line_start": l_start,
                 "line_end": l_end,
-                "section": _find_section_heading(lines, l_start),
-                "context": _slice_context(lines, l_start, l_end),
+                "section": sec,
+                "context": ctx,
             }
+        return {
+            "status": status,
+            "verified": True,
+            "source_kind": skind,
+            "matched_file": rel,
+            "line_start": l_start,
+            "line_end": l_end,
+            "section": sec,
+            "context": ctx,
+        }
+
+    # Pass 1: exact literal substring match (preferring paper_verbatim over agent_note)
+    fallback_hit = None
+    for rel in ordered:
+        raw = (out_dir / rel).read_text(encoding="utf-8", errors="replace")
+        pos = raw.find(q)
+        while pos != -1:
+            lines = raw.splitlines()
+            l_start = _line_of_offset(raw, pos)
+            l_end = _line_of_offset(raw, pos + len(q) - 1)
+            hit = _finalize("exact", rel, lines, l_start, l_end)
+            if hit["source_kind"] == "paper_verbatim":
+                return hit
+            if fallback_hit is None:
+                fallback_hit = hit
+            pos = raw.find(q, pos + 1)
+    if fallback_hit is not None:
+        return fallback_hit
 
     # Pass 2: whitespace, typography, and markdown-emphasis normalized match
     norm_q, _ = _normalize_with_map(q)
@@ -301,25 +405,25 @@ def verify_quote(
             raw = (out_dir / rel).read_text(encoding="utf-8", errors="replace")
             norm_raw, idx_map = _normalize_with_map(raw)
             pos = norm_raw.find(norm_q)
-            if pos != -1:
+            while pos != -1:
                 orig_start = idx_map[pos]
                 orig_end = idx_map[pos + len(norm_q) - 1]
                 lines = raw.splitlines()
                 l_start = _line_of_offset(raw, orig_start)
                 l_end = _line_of_offset(raw, orig_end)
-                return {
-                    "status": "normalized",
-                    "verified": True,
-                    "matched_file": rel,
-                    "line_start": l_start,
-                    "line_end": l_end,
-                    "section": _find_section_heading(lines, l_start),
-                    "context": _slice_context(lines, l_start, l_end),
-                }
+                hit = _finalize("normalized", rel, lines, l_start, l_end)
+                if hit["source_kind"] == "paper_verbatim":
+                    return hit
+                if fallback_hit is None:
+                    fallback_hit = hit
+                pos = norm_raw.find(norm_q, pos + 1)
+        if fallback_hit is not None:
+            return fallback_hit
 
     return {
         "status": "unverified",
         "verified": False,
+        "source_kind": None,
         "matched_file": None,
         "line_start": None,
         "line_end": None,
@@ -599,7 +703,7 @@ def extract_paper(
             where = str(item.get("where") or "").strip()
             conf = str(item.get("confidence") or ("low" if not item else "medium")).strip()
             v = verify_quote(O, quote, source_file=src_file, value=val)
-            if not v["verified"]:
+            if v["verified"] is False:
                 failed_ids.append(cid)
             verified_map[cid] = {
                 "column_id": cid,
@@ -789,7 +893,7 @@ def extract_matrix(
 
     rows = [rows_by_idx[i] for i in range(len(paper_dirs)) if i in rows_by_idx]
 
-    counts = {"exact": 0, "normalized": 0, "not_found": 0, "unverified": 0, "missing_quote": 0}
+    counts = {"exact": 0, "normalized": 0, "not_found": 0, "unverified": 0, "missing_quote": 0, "value_mismatch": 0}
     total_in = 0
     total_out = 0
     total_cost = 0.0
@@ -805,7 +909,7 @@ def extract_matrix(
     cells_total = sum(counts.values())
     verified_quotes = counts["exact"] + counts["normalized"]
     non_empty_cells = cells_total - counts["not_found"]
-    unverified_total = counts["unverified"] + counts["missing_quote"]
+    unverified_total = counts["unverified"] + counts["missing_quote"] + counts["value_mismatch"]
 
     return {
         "schema": schema,

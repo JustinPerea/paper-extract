@@ -8,6 +8,9 @@ usage: PAPER_EXTRACT_READER_2='<python> harness/codex_reader.py [--model gpt-6.2
 """
 import os, pathlib, re, subprocess, sys, tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import sandbox as sb_mod  # noqa: E402
+
 args = sys.argv[1:]
 opt = {"--model": None, "--effort": None}
 for k in opt:
@@ -33,7 +36,14 @@ with tempfile.TemporaryDirectory() as d:
         cmd += ["-c", f"model_reasoning_effort={opt['--effort']}"]
     for p in images:
         cmd += ["-i", p]
-    r = subprocess.run(cmd + ["--", prompt], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+    wrapped, _ = sb_mod.wrap_command(
+        cmd + ["--", prompt],
+        mode="reader",
+        packet_dir=cwd_root,
+        tmp_dir=pathlib.Path(d),
+        cli_name="codex",
+    )
+    r = subprocess.run(wrapped, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
     if r.returncode != 0 or not os.path.exists(last):
         sys.stderr.write(r.stderr[-2000:] or r.stdout[-2000:])
         sys.exit(r.returncode or 1)

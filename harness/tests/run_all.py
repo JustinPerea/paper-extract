@@ -315,6 +315,85 @@ def test_mutations():
             assert not validate_ok(m7), "sidecar mismatch was not caught"
             print("  ok  sidecar agent/data vs out/figures mismatch -> FAIL (caught)")
 
+        # Mutation 8: 1-word directional polarity flip in body prose (tests _POLARITY_WORDS)
+        m8 = clone_paper("2611.34624", "mut_polarity")
+        txt8 = (m8 / "out/paper.md").read_text()
+        assert anchor4 in txt8
+        (m8 / "out/paper.md").write_text(txt8.replace(anchor4, anchor4[:at4] + "significantly " + anchor4[at4:], 1))
+        # Also test direct directional polarity swap ("significantly" -> "higher" inside sentence)
+        (m8 / "out/paper.md").write_text(txt8.replace(anchor4, anchor4[:at4] + "lower " + anchor4[at4:], 1))
+        assert not validate_ok(m8), "1-word polarity insertion in body prose was not caught"
+        print("  ok  1-word directional polarity insertion -> FAIL (caught)")
+
+        # Mutation 9: domain-vocabulary hallucinated paragraph (all words in PDF vocab, zero PDF bigrams)
+        m9 = clone_paper("2611.34624", "mut_domvocab")
+        txt9 = (m9 / "out/paper.md").read_text()
+        dom_fab = (
+            "\n\nMemory tokens retrieval query model table figure benchmark score accuracy context window "
+            "evaluation dataset summary prompt length system result agent method training experiment.\n\n"
+        )
+        (m9 / "out/paper.md").write_text(txt9.replace(anchor4, dom_fab + anchor4, 1))
+        assert not validate_ok(m9), "domain-vocabulary fabricated paragraph was not caught"
+        print("  ok  domain-vocabulary fabricated paragraph (bigram check) -> FAIL (caught)")
+
+        # Mutation 10: duplicate number dropped / cell mutated in Markdown table part (CSV multiplicity parity)
+        m10 = clone_paper("2611.34624", "mut_tblmult")
+        tpart = m10 / "out/parts/table01.md"
+        tcsv = m10 / "out/tables/table01.csv"
+        if tpart.exists() and tcsv.exists():
+            pt = tpart.read_text()
+            mnum = re.search(r"\b\d+\.\d+\b", pt)
+            assert mnum, "no decimal in table01.md"
+            (m10 / "out/parts/table01.md").write_text(pt.replace(mnum.group(0), "0.000", 1))
+            assert not validate_ok(m10), "table CSV/Markdown numeric multiplicity mismatch was not caught"
+            print("  ok  table CSV/Markdown numeric multiplicity mismatch -> FAIL (caught)")
+
+        # Mutation 11: live cell()/col() claims.json evaluation + missing claims.json failure when tables exist
+        m11 = clone_paper("2611.34624", "mut_claims")
+        (m11 / "agent/claims.json").unlink()
+        assert not validate_ok(m11), "missing agent/claims.json on paper with tables was not caught"
+        print("  ok  missing agent/claims.json (paper has tables) -> FAIL (caught)")
+        # Live cell() expression passing on real CSV cell, then failing when CSV cell is tampered
+        t1_rows = [r for r in (m11 / "out/tables/table01.csv").read_text().splitlines() if r.strip()]
+        import csv as _csv
+        parsed_t1 = list(_csv.reader(t1_rows))
+        num_cell = None
+        for ri, row in enumerate(parsed_t1[1:], 1):
+            for ci, cell_v in enumerate(row, 1):
+                mc = re.search(r"-?\d+(?:\.\d+)?", cell_v.replace("−", "-"))
+                if mc:
+                    num_cell = (ri, ci, float(mc.group(0)))
+                    break
+            if num_cell:
+                break
+        assert num_cell is not None
+        (m11 / "agent/claims.json").write_text(json.dumps([{
+            "claim": "live CSV cell check",
+            "stated": num_cell[2],
+            "expr": f"cell('table01', {num_cell[0]}, {num_cell[1]})",
+            "tol": 0.001,
+            "where": "Table 1",
+        }]))
+        assert validate_ok(m11), "live cell() claim check should PASS on matching CSV cell"
+        (m11 / "agent/claims.json").write_text(json.dumps([{
+            "claim": "live CSV cell check wrong",
+            "stated": num_cell[2] + 5.0,
+            "expr": f"cell('table01', {num_cell[0]}, {num_cell[1]})",
+            "tol": 0.001,
+            "where": "Table 1",
+        }]))
+        assert not validate_ok(m11), "live cell() claim mismatch was not caught"
+        print("  ok  live cell() claims.json check (match -> PASS, mismatch -> FAIL) verified")
+
+        # Mutation 12: fabricated number in agent/overview.md surfaces explicit warning
+        m12 = clone_paper("1512.03385", "mut_ovnum")
+        ov = m12 / "agent/overview.md"
+        ov.write_text(ov.read_text() + "\n\nFabricated overview claim: error dropped by -98.765 in test.\n")
+        cp12 = subprocess.run([PY, str(HARNESS / "validate.py"), str(m12)], capture_output=True, text=True)
+        rpt12 = (m12 / "out/validation_report.md").read_text()
+        assert "-98.765" in rpt12 and "not grounded in the PDF" in rpt12, rpt12[:600]
+        print("  ok  ungrounded number in agent/overview.md -> surfaced in validation warnings")
+
 
 def test_all_papers():
     papers = sorted(p for p in (REPO / "papers").iterdir() if (p / "out/paper.md").exists())
@@ -1121,7 +1200,8 @@ def test_round34_crop_fallback_and_cli_guards():
     scatter = REPO / "papers/2611.34798"
     if (scatter / "out/validation_report.md").exists():
         rep_s = cli_mod._parse_report(scatter)
-        assert len(rep_s["warnings"]) == 5, rep_s["warnings"]
+        omitted_w = [w for w in rep_s["warnings"] if "omitted/not digitized" in w]
+        assert len(omitted_w) == 5, rep_s["warnings"]
         assert not any("glyph" in w.lower() for w in rep_s["warnings"]), rep_s["warnings"]
         wl_s = cli_mod.build_worklist(scatter)
         fids = [x["figure_id"] for x in wl_s["omitted_plot_figures"]]
@@ -1211,7 +1291,8 @@ def test_round34_crop_fallback_and_cli_guards():
             ns = type("Args", (), {
                 "input": str(tp), "out": None, "dir": str(tp), "route": "pdf",
                 "skip_agent": False, "no_auto_readers": True, "max_rounds": 2,
-                "agent": "auto", "agent_cmd": f"{PY} {rogue} {{paper_dir}}", "model": None, "json": True,
+                "agent": "auto", "agent_cmd": f"{PY} {rogue} {{paper_dir}}", "model": None,
+                "sandbox": "none", "json": True,
             })()
             import io, contextlib
             buf = io.StringIO()
@@ -1413,17 +1494,33 @@ def test_round36_independent_audit_passes():
             assert pl["audit_passes"][0]["changed_files"] == ["figures/fig1.md"], pl["audit_passes"]
             assert pl["audit_passes"][1]["status"] == "clean", pl["audit_passes"]
 
-            # Case C: Reviewer tampers with protected out/paper.md -> SHA-256 guard halts immediately
+            # Case C: Under OS sandbox (default auto), tamper attempt on out/paper.md is kernel-blocked before writing
             tamper_script = (
                 "import pathlib, sys; "
                 "(pathlib.Path(sys.argv[1]) / 'out/paper.md').write_text('tampered by reviewer\\n')"
             )
             tamper_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(tamper_script)} {{paper_dir}}"
+            if cli_mod.pathlib.Path("/usr/bin/sandbox-exec").exists() and sys.platform == "darwin":
+                ns_sb = argparse.Namespace(
+                    input=str(tp), out=None, dir=str(tp), route="pdf", ocr="off",
+                    max_rounds=2, agent="auto", agent_cmd=tamper_cmd, model=None,
+                    no_auto_readers=True, skip_agent=False, audit=True, audit_focus="figures,tables",
+                    audit_agent=None, audit_model=None, sandbox="auto", json=True,
+                )
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = cli_mod.cmd_decompose(ns_sb)
+                assert rc == 1, rc
+                pl = json.loads(buf.getvalue())
+                assert (tp / "out/paper.md").read_text() == "# Paper\nOriginal verified text.\n"
+                assert pl["audit_passes"][0]["status"] == "worker_error", pl
+
+            # Case D: Defense-in-depth — when unsandboxed (--sandbox none), post-hoc SHA-256 guard still halts immediately
             ns_tamper = argparse.Namespace(
                 input=str(tp), out=None, dir=str(tp), route="pdf", ocr="off",
                 max_rounds=2, agent="auto", agent_cmd=tamper_cmd, model=None,
                 no_auto_readers=True, skip_agent=False, audit=True, audit_focus="figures,tables",
-                audit_agent=None, audit_model=None, json=True,
+                audit_agent=None, audit_model=None, sandbox="none", json=True,
             )
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -1486,6 +1583,177 @@ def test_converter_sandbox():
         print(f"  ok  {name}: include not followed")
 
 
+def test_round37_security_sandboxing():
+    section("4l. OS sandboxing (worker/reader/TeX), lualatex containment, and DNS-pinned fetch")
+    sys.path.insert(0, str(HARNESS))
+    import socket
+    import claude_reader as cr_mod
+    import fetch as fetch_mod
+    import sandbox as sb_mod
+
+    # 1. DNS-pinned fetch: single getaddrinfo lookup + mixed public/private rejection
+    orig_gai = socket.getaddrinfo
+    orig_cc = socket.create_connection
+    calls = {"gai": 0, "ips": []}
+    try:
+        class _FakeSock:
+            def __init__(self, ip):
+                self._ip = ip
+            def getpeername(self):
+                return (self._ip, 80)
+            def close(self):
+                pass
+
+        def fake_gai_rebind(host, port, *a, **kw):
+            calls["gai"] += 1
+            ip = "93.184.216.34" if calls["gai"] == 1 else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+        def fake_cc(addr, *a, **kw):
+            calls["ips"].append(addr[0])
+            return _FakeSock(addr[0])
+
+        socket.getaddrinfo = fake_gai_rebind
+        socket.create_connection = fake_cc
+        fetch_mod._connect_pinned("rebind.example.com", 80, 5, None)
+        assert calls["gai"] == 1 and calls["ips"] == ["93.184.216.34"], calls
+
+        def fake_gai_mixed(host, port, *a, **kw):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port)),
+            ]
+        socket.getaddrinfo = fake_gai_mixed
+        try:
+            fetch_mod._connect_pinned("mixed.example.com", 80, 5, None)
+            raise AssertionError("mixed public/private DNS result should fail")
+        except ValueError as ex:
+            assert "non-public IP" in str(ex), ex
+    finally:
+        socket.getaddrinfo = orig_gai
+        socket.create_connection = orig_cc
+
+    # 2. claude_reader image-path confinement
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td).resolve()
+        img = root / "panel1.png"
+        img.write_bytes(b"\x89PNG")
+        assert cr_mod._extract_confined_images(f"Read {img}", root) == [str(img)]
+        try:
+            cr_mod._extract_confined_images("Read /etc/secret.png", root)
+            raise AssertionError("outside image path should be rejected")
+        except ValueError as ex:
+            assert "escapes packet directory" in str(ex), ex
+
+    # 3. OS sandbox tests (macOS Seatbelt): worker write/read confinement + lualatex containment
+    backend = sb_mod.resolve_backend("auto")
+    if backend == "seatbelt":
+        with tempfile.TemporaryDirectory() as td:
+            tp = pathlib.Path(td).resolve()
+            (tp / "raw").mkdir()
+            (tp / "agent").mkdir()
+            (tp / "raw/paper.pdf").write_bytes(b"%PDF-1.4\n")
+            canary = tp.parent / "pe_r37_worker_canary.txt"
+            canary.write_text("SECRET_R37")
+            try:
+                probe_py = (
+                    "import pathlib, sys\n"
+                    "tp, canary = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])\n"
+                    "(tp / 'agent/ok.md').write_text('allowed')\n"
+                    "res = []\n"
+                    "try:\n"
+                    "    (tp / 'raw/bad.txt').write_text('nope')\n"
+                    "    res.append('W_LEAK')\n"
+                    "except PermissionError:\n"
+                    "    res.append('W_BLOCKED')\n"
+                    "try:\n"
+                    "    canary.read_text()\n"
+                    "    res.append('R_LEAK')\n"
+                    "except PermissionError:\n"
+                    "    res.append('R_BLOCKED')\n"
+                    "print(','.join(res))\n"
+                )
+                prev = os.environ.get("PAPER_EXTRACT_SANDBOX_DENY_READ")
+                os.environ["PAPER_EXTRACT_SANDBOX_DENY_READ"] = str(canary)
+                try:
+                    with sb_mod.make_sandbox_tmpdir() as stmp:
+                        wrapped, active = sb_mod.wrap_command(
+                            [PY, "-c", probe_py, str(tp), str(canary)],
+                            mode="worker",
+                            paper_dir=tp,
+                            tmp_dir=pathlib.Path(stmp),
+                        )
+                        cp = subprocess.run(wrapped, cwd=str(tp), capture_output=True, text=True, timeout=20)
+                finally:
+                    if prev is None:
+                        os.environ.pop("PAPER_EXTRACT_SANDBOX_DENY_READ", None)
+                    else:
+                        os.environ["PAPER_EXTRACT_SANDBOX_DENY_READ"] = prev
+                assert active == "seatbelt" and cp.returncode == 0 and cp.stdout.strip() == "W_BLOCKED,R_BLOCKED", (
+                    active, cp.returncode, cp.stdout, cp.stderr
+                )
+                assert (tp / "agent/ok.md").read_text() == "allowed"
+            finally:
+                canary.unlink(missing_ok=True)
+
+        # Sandboxed lualatex compiles cleanly AND blocks \directlua io.open on /etc/hosts and canary
+        if shutil.which("lualatex"):
+            with tempfile.TemporaryDirectory() as td:
+                tp = pathlib.Path(td).resolve()
+                (tp / "raw/src").mkdir(parents=True)
+                canary = tp.parent / "pe_r37_lua_canary.txt"
+                canary.write_text("LUA_SECRET_R37")
+                try:
+                    (tp / "raw/src/main.tex").write_text(
+                        "%!TEX program = lualatex\n"
+                        "\\documentclass{article}\n"
+                        "\\begin{document}\n"
+                        "\\directlua{"
+                        "local a=io.open('/etc/hosts','r'); "
+                        f"local b=io.open('{canary}','r'); "
+                        "tex.print((a and 'LEAKHOSTS' or 'BLOCKEDHOSTS') .. ' ' .. (b and 'LEAKCANARY' or 'BLOCKEDCANARY'))"
+                        "}\n"
+                        "\\end{document}\n"
+                    )
+                    env = dict(os.environ, PAPER_EXTRACT_SANDBOX_DENY_READ=str(canary))
+                    r = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(tp)], capture_output=True, text=True, env=env, timeout=60)
+                    pdf = tp / "build/main.pdf"
+                    assert r.returncode == 0 and pdf.exists(), (r.returncode, r.stdout, r.stderr)
+                    txt = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True, check=True).stdout
+                    assert "BLOCKEDHOSTS" in txt and "BLOCKEDCANARY" in txt and "LEAK" not in txt, txt
+                finally:
+                    canary.unlink(missing_ok=True)
+    print(f"  ok  OS sandbox ({backend}), lualatex Lua io.open containment, DNS-pinned fetch, and claude_reader confinement verified")
+
+    # 4. meaning.py dispute/misread warning surfacing and silent omitted-plot detection
+    import meaning as mn_mod
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "work/charts").mkdir(parents=True)
+        (tp / "agent").mkdir(parents=True)
+        (tp / "work/charts/fig1_raster.json").write_text(json.dumps({"panels": [{"box": [0, 0, 100, 100]}]}))
+        mn_mod.WARNINGS.clear()
+        flagged = mn_mod._check_omitted_plot_values(tp, {"id": "fig1", "number": "1"}, "fig1", "1", "Bar chart showing qualitative trend.")
+        assert flagged and any("possible silent omission" in w for w in mn_mod.WARNINGS), mn_mod.WARNINGS
+        (tp / "agent/ocr_misreads.json").write_text(json.dumps({"fig1": {"garbled": "axis tick artifact"}}))
+        assert mn_mod._misreads(tp) == {"fig1": {"garbled"}}
+        mn_mod.WARNINGS.clear()
+    print("  ok  meaning.py silent omitted-plot warning and dict-format ocr_misreads.json verified")
+
+    # 5. paper-extract doctor --json (verifies required checks pass and never leaks secret values)
+    sentinel = "DOCTOR.TEST.ONLY"
+    env_doc = dict(os.environ, OPENROUTER_API_KEY=sentinel)
+    r_doc = subprocess.run([PY, str(HARNESS / "cli.py"), "doctor", "--json"], capture_output=True, text=True, env=env_doc, timeout=30)
+    assert r_doc.returncode == 0, (r_doc.returncode, r_doc.stdout, r_doc.stderr)
+    assert sentinel not in r_doc.stdout and sentinel not in r_doc.stderr, "doctor leaked OPENROUTER_API_KEY!"
+    doc_data = json.loads(r_doc.stdout)
+    assert doc_data["ok"] is True and not doc_data["failed_required"], doc_data
+    by_name = {c["name"]: c for c in doc_data["checks"]}
+    assert by_name["pandoc --sandbox"]["status"] == "ok", by_name["pandoc --sandbox"]
+    assert by_name["OPENROUTER_API_KEY"]["detail"] == "set", by_name["OPENROUTER_API_KEY"]
+    print("  ok  paper-extract doctor --json verified (all required checks pass, zero secret leakage)")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -1503,6 +1771,7 @@ def main():
     test_round36_independent_audit_passes()
     test_round36_extract_table()
     test_converter_sandbox()
+    test_round37_security_sandboxing()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

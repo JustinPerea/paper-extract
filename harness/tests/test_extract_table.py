@@ -94,15 +94,39 @@ class TestExtractTable(unittest.TestCase):
             self.assertFalse(v_bad["verified"])
             self.assertEqual(v_bad["status"], "unverified")
 
-            # 5. NOT FOUND with empty quote is cleanly accounted for
+            # 5. NOT FOUND with empty quote is cleanly separated from verified extractions (verified=None)
             v_nf = et.verify_quote(O, "", source_file="", value="NOT FOUND")
-            self.assertTrue(v_nf["verified"])
+            self.assertIsNone(v_nf["verified"])
             self.assertEqual(v_nf["status"], "not_found")
 
             # 6. Non-NOT FOUND with missing/tiny quote fails
             v_empty = et.verify_quote(O, "94%", source_file="paper.slim.md", value="94%")
             self.assertFalse(v_empty["verified"])
             self.assertEqual(v_empty["status"], "missing_quote")
+
+            # 7. Real verbatim quote paired with fabricated numeric value -> value_mismatch (verified=False)
+            v_mis = et.verify_quote(
+                O,
+                "Our model achieves **94.2%** accuracy (Δ = −1.5 ms) on the held-out set.",
+                source_file="paper.slim.md",
+                value="99.9%",
+            )
+            self.assertFalse(v_mis["verified"])
+            self.assertEqual(v_mis["status"], "value_mismatch")
+            self.assertEqual(v_mis["source_kind"], "paper_verbatim")
+
+            # 8. Real verbatim quote inside agent-authored section is tagged source_kind='agent_note'
+            (O / "paper.slim.md").write_text(
+                "# Demo Paper\n\n## About this file (added during extraction, not part of the paper)\n"
+                "Extractor summary cites gain of 12.3%.\n\n## Results\n"
+                "Our model achieves **94.2%** accuracy (Δ = −1.5 ms) on the held-out set.\n",
+                encoding="utf-8",
+            )
+            v_agent = et.verify_quote(
+                O, "Extractor summary cites gain of 12.3%.", source_file="paper.slim.md", value="12.3%"
+            )
+            self.assertTrue(v_agent["verified"])
+            self.assertEqual(v_agent["source_kind"], "agent_note")
 
     def test_extract_paper_self_correction_and_matrix_outputs(self):
         with tempfile.TemporaryDirectory() as td:
