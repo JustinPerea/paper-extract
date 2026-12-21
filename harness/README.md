@@ -55,7 +55,9 @@ automatically falls back to the PDF route, writes `work/tex_fallback.json`, and 
 (`droid`, `claude`, `codex`) in order, falling through automatically if a CLI fails authentication without writing to
 `agent/`, and embeds exact validation diagnostics into round 2+ prompts. Passing `--audit` (or `--audit-focus figures,tables,claims`)
 runs focused, independent reviewer passes in fresh contexts after PASS under the same SHA-256 protected-file guards
-(with optional `--audit-agent` / `--audit-model` for cross-model auditing), re-validating automatically whenever a reviewer edits `agent/`.
+(with optional `--audit-agent` / `--audit-model` for cross-model auditing), re-validating automatically whenever a reviewer edits `agent/`
+(for dense PDFs with >15 pages or >10 figures, pass one focus at a time via `--audit-focus figures` / `tables` / `claims`).
+Every `decompose` run records per-round, audit-pass, and total wall-clock, token, and cost telemetry to `work/decompose_telemetry.json`.
 `paper-extract extract` (`harness/extract_table.py`) runs multi-paper structured schema extraction over verified `slim`/`full`
 bundles with deterministic verbatim-quote verification and emits JSON, CSV, and an interactive self-contained HTML evidence matrix.
 When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API

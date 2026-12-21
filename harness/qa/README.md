@@ -186,3 +186,9 @@ reproducible LaTeX table/macros are built by a separate script for the manuscrip
 
 Archives: `papers/<id>/qa/single_query_haiku55/` and `papers/<id>/qa/single_query_gemini38f/`.
 Offline checks: `.venv/bin/python -m unittest discover -s harness/qa -p test_single_query.py -v`.
+
+### Track 4: metered `decompose`, cross-model `--audit`, and visual crop QA
+
+- **4.1 Metered `decompose` (`claude-sonnet-5-5`, Seatbelt):** `hubble-1929` PASS ($0.175, 163.6s), `1602.03837` PASS ($0.366, 239.7s), `1810.04805` PASS ($0.439, 96.8s); breaks even against Track E Haiku 5.5 `multimodal` after 37–91 single-shot queries.
+- **4.2 Cross-model `--audit` (`codex` on existing `PASS` bundles):** 9/9 focus passes (`figures`, `tables`, `claims` × 3 routes: `1512.03385` TeX, `1602.03837` PDF, `hubble-1929` scanned PDF+OCR) returned `updated_pass` with concrete factual/attribution fixes and 0 rollbacks.
+- **4.3 Visual QA (`harness/qa/run_crop_baseline.py`, 48 frozen chart+diagram questions × 3 = 144 `claude-haiku-5-5` sessions):** `slim` **45/48 (93.8%, 6.25s, $0.00385/q)** vs. `multimodal` 150 dpi **48/48 (100.0%, 8.46s, $0.00266/q)** vs. `multimodal_crop` 150 dpi + 350-DPI `crop_region.py` **48/48 (100.0%, 12.26s, $0.00409/q, 1.02 crops/q)**.

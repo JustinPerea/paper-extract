@@ -1754,6 +1754,112 @@ def test_round37_security_sandboxing():
     print("  ok  paper-extract doctor --json verified (all required checks pass, zero secret leakage)")
 
 
+def test_round38_track4_telemetry_and_hardening():
+    print("\n== 4m. Track 4 telemetry parsing, worker flags, and validator/meaning hardening ==")
+    import cli as cli_mod
+    import meaning as mn_mod
+
+    # 1. _parse_worker_telemetry for claude, codex, droid, and malformed/empty input
+    claude_json = json.dumps({
+        "modelUsage": {"claude-sonnet-5-5": {"inputTokens": 10}},
+        "usage": {
+            "input_tokens": 12,
+            "output_tokens": 456,
+            "cache_read_input_tokens": 7890,
+            "cache_creation_input_tokens": 1234,
+        },
+        "num_turns": 7,
+        "duration_ms": 12345,
+        "total_cost_usd": 0.1234567,
+        "result": "Done writing agent files.",
+    })
+    m_c = cli_mod._parse_worker_telemetry("claude", claude_json)
+    assert m_c["model"] == "claude-sonnet-5-5" and m_c["num_turns"] == 7, m_c
+    assert m_c["input_tokens"] == 12 and m_c["output_tokens"] == 456, m_c
+    assert m_c["cache_read_tokens"] == 7890 and m_c["cache_creation_tokens"] == 1234, m_c
+    assert m_c["cost_usd"] == 0.123457 and "Done writing" in m_c["summary"], m_c
+
+    codex_ndjson = "\n".join([
+        json.dumps({"type": "thread.started", "model": "gpt-5.4"}),
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1000, "output_tokens": 50, "cached_input_tokens": 800, "reasoning_output_tokens": 15}}),
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 2000, "output_tokens": 70, "cached_input_tokens": 1600, "reasoning_output_tokens": 25}}),
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Audit complete."}}),
+    ])
+    m_x = cli_mod._parse_worker_telemetry("codex", codex_ndjson)
+    assert m_x["model"] == "gpt-5.4" and m_x["num_turns"] == 2, m_x
+    assert m_x["input_tokens"] == 3000 and m_x["output_tokens"] == 120, m_x
+    assert m_x["cache_read_tokens"] == 2400 and m_x["reasoning_tokens"] == 40, m_x
+    assert m_x["summary"] == "Audit complete.", m_x
+
+    droid_json = json.dumps({
+        "usage": {"input_tokens": 500, "output_tokens": 90, "cached_input_tokens": 300},
+        "num_turns": 3,
+        "duration_ms": 4200,
+        "total_cost_usd": 0.015,
+        "result": "Updated header.",
+    })
+    m_d = cli_mod._parse_worker_telemetry("droid", droid_json, requested_model="custom-m")
+    assert m_d["model"] == "custom-m" and m_d["num_turns"] == 3 and m_d["cache_read_tokens"] == 300, m_d
+    assert m_d["cost_usd"] == 0.015, m_d
+
+    m_bad = cli_mod._parse_worker_telemetry("claude", "not valid json\nplain text")
+    assert m_bad["num_turns"] is None and m_bad["cost_usd"] is None, m_bad
+
+    # 2. _build_builtin_worker flags (codex nested-sandbox toggle, claude isolation, droid -o json)
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        pf = tp / "prompt.md"
+        pf.write_text("hello")
+        if shutil.which("codex"):
+            cmd_ext, _ = cli_mod._build_builtin_worker("codex", tp, pf, external_sandbox=True)
+            cmd_int, _ = cli_mod._build_builtin_worker("codex", tp, pf, external_sandbox=False)
+            assert "--dangerously-bypass-approvals-and-sandbox" in cmd_ext and "--json" in cmd_ext and "--ephemeral" in cmd_ext, cmd_ext
+            assert "-s" in cmd_int and "workspace-write" in cmd_int and "--dangerously-bypass-approvals-and-sandbox" not in cmd_int, cmd_int
+        if shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists():
+            cmd_cl, _ = cli_mod._build_builtin_worker("claude", tp, pf)
+            assert "--restricted" in cmd_cl and "--setting-sources" in cmd_cl and "--output-format" in cmd_cl and "json" in cmd_cl, cmd_cl
+    print("  ok  _parse_worker_telemetry (claude/codex/droid/fallback) and _build_builtin_worker flags verified")
+
+    # 3. meaning.py signed-decimal script matching & bare/missing equation fence handling
+    a_uni = mn_mod.atoms("w_span^-0.5")
+    a_tex = mn_mod.atoms("w_{span}^{-0.5}")
+    assert a_uni == a_tex, (a_uni, a_tex)
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td)
+        (tp / "agent/equations").mkdir(parents=True)
+        (tp / "out").mkdir(parents=True)
+        (tp / "agent/equations/eq1.md").write_text("**Eq. (1): Demo**\n\n```\nx = y  (1)\n```\n")
+        (tp / "agent/equations/eq2.md").write_text("**Eq. (2): Missing fence**\n\nx = y\n")
+        man = {
+            "equations": [
+                {"id": "eq1", "number": "1", "latex": "x = y"},
+                {"id": "eq2", "number": "2", "latex": "x = y"},
+            ]
+        }
+        rep, fails = mn_mod.check_equations(tp, tp / "out", man)
+        assert any("Eq. (1): OK" in ln for ln in rep), rep
+        assert any("missing ```text fenced code block" in ln for ln in rep), rep
+        assert "equation 2 meaning" in fails and "equation 1 meaning" not in fails, fails
+    print("  ok  meaning.py signed-decimal script atoms and bare/missing equation fence handling verified")
+
+    # 4. validate.py graceful handling of malformed / missing-key claims.json and log10/log2 in SAFE
+    src = REPO / "papers" / "hubble-1929"
+    if src.exists():
+        with tempfile.TemporaryDirectory() as td:
+            tp = pathlib.Path(td) / "hubble_bad_claims"
+            shutil.copytree(src, tp)
+            (tp / "agent/claims.json").write_text(json.dumps([
+                {"where": "Table 1", "expr": "log10(100) + log2(8)", "stated": 5},
+                {"claim": "log check", "where": "Table 1", "expr": "log10(100) + log2(8)", "stated": 5},
+            ]))
+            r = subprocess.run([PY, str(HARNESS / "validate.py"), str(tp)], capture_output=True, text=True, timeout=60)
+            rpt = (tp / "out/validation_report.md").read_text()
+            assert r.returncode != 0, "missing-key claims.json should fail cleanly"
+            assert "ERROR claims[0] — missing required key(s) ['claim']" in rpt, rpt
+            assert "OK log check — stated 5, recomputed 5.0000" in rpt, rpt
+    print("  ok  validate.py malformed/missing-key claims.json error handling and log10/log2 SAFE verified")
+
+
 def main():
     fast = "--fast" in sys.argv[1:]
     test_chart_panels()
@@ -1772,6 +1878,7 @@ def main():
     test_round36_extract_table()
     test_converter_sandbox()
     test_round37_security_sandboxing()
+    test_round38_track4_telemetry_and_hardening()
     test_local_pdf_e2e()
     test_mutations()
     if not fast:

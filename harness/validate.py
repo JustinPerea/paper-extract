@@ -1325,7 +1325,7 @@ def _claim_col(table_spec, col_spec):
 
 _TABLE_FNS = {"cell": _claim_cell, "col": _claim_col}
 SAFE = {"abs": abs, "min": min, "max": max, "round": round, "sum": sum, "sqrt": math.sqrt,
-        "log": math.log, "exp": math.exp, "len": len}
+        "log": math.log, "log10": math.log10, "log2": math.log2, "exp": math.exp, "len": len}
 _AST_BIN = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
@@ -1413,9 +1413,29 @@ if not cf.exists():
     else:
         report.append("- none (no `agent/claims.json`)")
 else:
-    for c in json.loads(cf.read_text()):
+    try:
+        _claims_data = json.loads(cf.read_text())
+        if not isinstance(_claims_data, list):
+            raise ValueError("agent/claims.json must be a JSON array of claim objects")
+    except Exception as ex:
+        report.append(f"- ERROR claims.json — {type(ex).__name__}: {ex}")
+        failures.append("claims")
+        _claims_data = []
+    for _ci, c in enumerate(_claims_data):
         _total_claims += 1
-        _expr_s = " ".join(c["expr"]) if isinstance(c["expr"], list) else str(c["expr"])
+        if not isinstance(c, dict):
+            report.append(f"- ERROR claims[{_ci}] — expected JSON object, got {type(c).__name__}")
+            failures.append("claims"); continue
+        _missing = [k for k in ("claim", "stated", "expr") if k not in c]
+        if _missing:
+            report.append(
+                f"- ERROR claims[{_ci}] — missing required key(s) {_missing} "
+                '(expected schema: {"claim": str, "where": str, "stated": number|list, "expr": str|list, "op": "==", "tol": 0.005})'
+            )
+            failures.append("claims"); continue
+        _claim_name = str(c["claim"])
+        _claim_where = str(c.get("where", ""))
+        _expr_s = " ".join(str(x) for x in c["expr"]) if isinstance(c["expr"], list) else str(c["expr"])
         if re.search(r"\b(?:cell|col)\s*\(", _expr_s):
             _live_cell_claims += 1
         # a claim may state several values ("27.6 vs 25.1"): stated is then a list, paired with a list of expressions
@@ -1423,28 +1443,34 @@ else:
         many = isinstance(c["stated"], list)
         stated = c["stated"] if many else [c["stated"]]
         try:
+            stated_f = [float(s) for s in stated]
             if isinstance(c["expr"], list):
                 vals = [float(_eval_claim_expr(e, _TABLE_FNS)) for e in c["expr"]]
             else:
                 v = _eval_claim_expr(c["expr"], _TABLE_FNS)
                 vals = [float(x) for x in v] if many and isinstance(v, (list, tuple)) else [float(v)]
-            if len(vals) != len(stated):
-                raise ValueError(f"{len(vals)} recomputed values for {len(stated)} stated values")
+            if len(vals) != len(stated_f):
+                raise ValueError(f"{len(vals)} recomputed values for {len(stated_f)} stated values")
+            each = lambda key, dflt: (c[key] if isinstance(c.get(key), list) else [c.get(key, dflt)] * len(stated_f))
+            ops, tols = each("op", "=="), [float(x) for x in each("tol", 0.005)]
+            if len(ops) != len(stated_f) or len(tols) != len(stated_f):
+                raise ValueError("op/tol list length must match stated list length")
+            for o in ops:
+                if o not in OPS_:
+                    raise ValueError(f"unsupported op {o!r}")
         except Exception as ex:
-            report.append(f"- ERROR {c['claim']} — `{c['expr']}`: {type(ex).__name__}: {ex}")
+            report.append(f"- ERROR {_claim_name} — `{c['expr']}`: {type(ex).__name__}: {ex}")
             failures.append("claims"); continue
         _claim_recomputed_vals.extend(vals)
-        _claim_recomputed_vals.extend(float(s) for s in stated)
-        each = lambda key, dflt: (c[key] if isinstance(c.get(key), list) else [c.get(key, dflt)] * len(stated))
-        ops, tols = each("op", "=="), each("tol", 0.005)
-        holds = all(abs(v - float(s)) <= t if o == "==" else OPS_[o](v, float(s)) for v, s, o, t in zip(vals, stated, ops, tols))
+        _claim_recomputed_vals.extend(stated_f)
+        holds = all(abs(v - s) <= t if o == "==" else OPS_[o](v, s) for v, s, o, t in zip(vals, stated_f, ops, tols))
         if c.get("expect", "match") == "mismatch":   # a known inconsistency in the paper, written up in overview.md
             tag = "PAPER" if not holds else "STALE"
         else:
             tag = "OK" if holds else "DIFF"
         st = ", ".join(f"{o if o != '==' else ''}{s}" for s, o in zip(stated, ops))
         rc = ", ".join(f"{v:.4f}" for v in vals)
-        report.append(f"- {tag} {c['claim']} — stated {f'[{st}]' if many else st}, recomputed {f'[{rc}]' if many else rc} ({c['where']})")
+        report.append(f"- {tag} {_claim_name} — stated {f'[{st}]' if many else st}, recomputed {f'[{rc}]' if many else rc} ({_claim_where})")
         if tag in ("DIFF", "STALE"):
             failures.append("claims")
     if _total_claims:

@@ -13,6 +13,7 @@ Subcommands:
                         [--model MODEL] [--bundle slim|full] [--strict] [--json]
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 HARNESS = pathlib.Path(__file__).resolve().parent
 REPO = HARNESS.parent
@@ -211,9 +213,14 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
     for label, cmd in stages:
         if not quiet:
             print(f"== {label}")
-        rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
+        rpt_f = P / "out/validation_report.md"
+        rpt_mtime_before = rpt_f.stat().st_mtime_ns if label == "6 validate" and rpt_f.exists() else None
+        rc, out_v = _run_stage(cmd, HARNESS, env, quiet=quiet)
         if label == "6 validate":
             val_rc = rc
+            rpt_mtime_after = rpt_f.stat().st_mtime_ns if rpt_f.exists() else None
+            if rc != 0 and (rpt_mtime_after is None or rpt_mtime_after == rpt_mtime_before):
+                raise SystemExit(f"stage '6 validate' crashed without updating validation_report.md (exit {rc})")
         elif rc != 0:
             if not use_pdf_route and route == "auto" and label in ("1b build TeX", "2 prepare TeX"):
                 fallback_from_tex = True
@@ -294,8 +301,12 @@ def build_worklist(P):
             "kind": "claims",
             "evidence": [str(P / "out/paper.md")] + tbl_ev,
             "instructions": (
-                "Write arithmetic claim checks against live CSV cells using `cell('table01', row, col)` / "
-                "`col('table01', col)` so key reported deltas, averages, and ratios are recomputed from extracted tables."
+                "Write a JSON array of arithmetic claim checks against live CSV cells. Required object schema: "
+                "`{\"claim\": \"short description\", \"where\": \"Sec. X / Table 1\", \"stated\": 24, "
+                "\"expr\": \"len(col('table01', 2))\", \"op\": \"==\", \"tol\": 0.01}` "
+                "(optional `\"expect\": \"mismatch\"` for known paper arithmetic errors; `stated`/`expr` may also be paired lists). "
+                "Helpers: `cell('table01', row, col)` and `col('table01', col)` use 1-based data row/col indices or row-label/header substrings "
+                "(`col()` returns all parsed numeric floats in that column); safe functions: `abs, min, max, round, sum, sqrt, log, log10, log2, exp, len`."
             ),
         })
 
@@ -354,8 +365,14 @@ def build_worklist(P):
             "status": st,
             "evidence": ev,
             "instructions": (
-                "Write the display equation in clear Unicode inside a fenced code block plus a brief "
-                "'Explanation added during extraction (not paper text)' defining each symbol."
+                (
+                    f"Start with exact heading `**Eq. ({e['number']}): <short title>**`"
+                    if e.get("number")
+                    else f"Start with exact heading `**Unnumbered equation ({eid}): <short title>**`"
+                )
+                + " (NEVER `#`/`##` headings), followed by a ```` ```text ```` fenced Unicode equation block "
+                + (f"(keeping every printed symbol from `out/equations.json` AND ending the equation line with `  ({e['number']})`)" if e.get("number") else "(keeping every printed symbol from `out/equations.json` with NO `(N)` tag)")
+                + ", then `*Explanation added during extraction (not paper text):*` with bullets defining each symbol."
             ),
         })
 
@@ -487,10 +504,12 @@ def _write_decompose_prompt(P, wl, round_num):
         f"- Write ONLY inside `{P}/agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
         f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
+        "- Do NOT use `#` or `##` headings inside `agent/figures/*.md` or `agent/equations/*.md` (Markdown headings are reserved for paper sections and `agent/header.md`).",
+        "- For `agent/equations/eqN.md`: line 1 MUST be `**Eq. (N): <short title>**` (numbered), `**Eq. (A) to (B): <short title>**` (multi-numbered), or `**Unnumbered equation (eqN): <short title>**` (unnumbered), followed by a ```` ```text ```` fenced code block holding the Unicode display equation (every printed symbol from `out/equations.json`; for numbered equations end the display line with `  (N)`, and for unnumbered equations omit `(N)`), then `*Explanation added during extraction (not paper text):*` defining each symbol.",
+        "- For `agent/claims.json` (when required): write a JSON array of objects with exact keys `{\"claim\": str, \"where\": str, \"stated\": number|list, \"expr\": str|list, \"op\": \"==\", \"tol\": 0.01}` using 1-based `cell('table01', row, col)` / `col('table01', col)` helpers (`col()` returns numeric values in that column).",
         "- For every vector chart with a `work/charts/*.json` file, transcribe ALL printed text labels verbatim from its `texts` array AND report exact calibrated axis ranges, series trends, and peak/endpoint values from its `series` data (do not eyeball from the PNG).",
         "- For every figure whose text has no text layer (raster or outlined vector text), explicitly state that labels were `read off the image` and include all printed words so OCR checks pass.",
         "- Do NOT omit plotted values for quantitative charts: use `work/charts/*_reading.json` or panel crops in `work/reading/` when available, or carefully transcribe key series/bar/peak values from the high-res image.",
-        "- For every `agent/equations/eqN.md`, keep every symbol from `out/equations.json` in the fenced Unicode equation block and define each symbol under `Explanation added during extraction (not paper text)`.",
         "- Mark all interpretation clearly (e.g. `Explanation added during extraction (not paper text)`).",
         "",
         f"## Current status: Verdict = {wl['verdict']} (accounted = {wl['accounted']}%)",
@@ -653,14 +672,124 @@ def _write_audit_prompt(P, focus, wl):
     return pf
 
 
-def _build_builtin_worker(name, P, prompt_file, model=None):
+def _parse_worker_telemetry(name, stdout_text, requested_model=None):
+    """Extract normalized token/turn/cost telemetry from built-in CLI JSON output."""
+    meta = {
+        "agent": name,
+        "model": requested_model,
+        "num_turns": None,
+        "duration_ms": None,
+        "input_tokens": None,
+        "output_tokens": None,
+        "cache_read_tokens": None,
+        "cache_creation_tokens": None,
+        "reasoning_tokens": None,
+        "cost_usd": None,
+        "summary": "",
+    }
+    raw = (stdout_text or "").strip()
+    if not raw:
+        return meta
+
+    def _try_json(s):
+        try:
+            return json.loads(s)
+        except Exception:
+            return None
+
+    if name == "claude":
+        obj = _try_json(raw)
+        if obj is None:
+            for line in reversed(raw.splitlines()):
+                cand = _try_json(line.strip())
+                if isinstance(cand, dict) and ("usage" in cand or "total_cost_usd" in cand):
+                    obj = cand
+                    break
+        if isinstance(obj, dict):
+            mu = obj.get("modelUsage") or {}
+            if isinstance(mu, dict) and mu:
+                meta["model"] = next(iter(mu.keys()))
+            u = obj.get("usage") or {}
+            if isinstance(u, dict):
+                meta["input_tokens"] = u.get("input_tokens")
+                meta["output_tokens"] = u.get("output_tokens")
+                meta["cache_read_tokens"] = u.get("cache_read_input_tokens")
+                meta["cache_creation_tokens"] = u.get("cache_creation_input_tokens")
+            meta["num_turns"] = obj.get("num_turns")
+            meta["duration_ms"] = obj.get("duration_ms")
+            if obj.get("total_cost_usd") is not None:
+                meta["cost_usd"] = round(float(obj["total_cost_usd"]), 6)
+            res_txt = str(obj.get("result") or "").strip()
+            meta["summary"] = res_txt[:240]
+        return meta
+
+    if name == "codex":
+        turns = 0
+        in_tok = out_tok = cache_r = cache_w = reason_tok = 0
+        last_msg = ""
+        for line in raw.splitlines():
+            ev = _try_json(line.strip())
+            if not isinstance(ev, dict):
+                continue
+            et = ev.get("type")
+            if et == "turn.completed" and isinstance(ev.get("usage"), dict):
+                u = ev["usage"]
+                turns += 1
+                in_tok += int(u.get("input_tokens") or 0)
+                out_tok += int(u.get("output_tokens") or 0)
+                cache_r += int(u.get("cached_input_tokens") or 0)
+                cache_w += int(u.get("cache_write_input_tokens") or 0)
+                reason_tok += int(u.get("reasoning_output_tokens") or 0)
+            elif et == "item.completed" and isinstance(ev.get("item"), dict):
+                it = ev["item"]
+                if it.get("type") == "agent_message" and it.get("text"):
+                    last_msg = str(it["text"]).strip()
+            if not meta["model"] and ev.get("model"):
+                meta["model"] = str(ev["model"])
+        if turns:
+            meta["num_turns"] = turns
+            meta["input_tokens"] = in_tok
+            meta["output_tokens"] = out_tok
+            meta["cache_read_tokens"] = cache_r
+            meta["cache_creation_tokens"] = cache_w
+            meta["reasoning_tokens"] = reason_tok
+        meta["summary"] = last_msg[:240]
+        return meta
+
+    if name == "droid":
+        obj = _try_json(raw)
+        if obj is None:
+            for line in reversed(raw.splitlines()):
+                cand = _try_json(line.strip())
+                if isinstance(cand, dict):
+                    obj = cand
+                    break
+        if isinstance(obj, dict):
+            u = obj.get("usage") or {}
+            if isinstance(u, dict):
+                meta["input_tokens"] = u.get("input_tokens")
+                meta["output_tokens"] = u.get("output_tokens")
+                meta["cache_read_tokens"] = u.get("cache_read_input_tokens") or u.get("cached_input_tokens")
+                meta["cache_creation_tokens"] = u.get("cache_creation_input_tokens")
+            meta["num_turns"] = obj.get("num_turns")
+            meta["duration_ms"] = obj.get("duration_ms")
+            if obj.get("total_cost_usd") is not None:
+                meta["cost_usd"] = round(float(obj["total_cost_usd"]), 6)
+            res_txt = str(obj.get("result") or obj.get("text") or "").strip()
+            meta["summary"] = res_txt[:240]
+        return meta
+
+    return meta
+
+
+def _build_builtin_worker(name, P, prompt_file, model=None, external_sandbox=False):
     """Return (cmd, stdin_text) for a built-in headless CLI worker, or None if unavailable."""
     m = model or os.environ.get("PAPER_EXTRACT_AGENT_MODEL")
     if name == "droid":
         exe = shutil.which("droid") or str(pathlib.Path.home() / ".local/bin/droid")
         if not pathlib.Path(exe).exists():
             return None
-        cmd = [exe, "exec", "--auto", "medium", "--cwd", str(P), "-f", str(prompt_file)]
+        cmd = [exe, "exec", "--auto", "medium", "-o", "json", "--cwd", str(P), "-f", str(prompt_file)]
         if m:
             cmd += ["-m", m]
         return cmd, None
@@ -669,8 +798,10 @@ def _build_builtin_worker(name, P, prompt_file, model=None):
         if not pathlib.Path(exe).exists():
             return None
         cmd = [
-            exe, "-p", "--permission-mode", "acceptEdits",
-            "--allowed-tools", "Read", "Write", "Edit", "Glob", "Grep",
+            exe, "-p", "--restricted", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
+            "--permission-mode", "acceptEdits",
+            "--tools", "Read,Write,Edit,Glob,Grep",
+            "--output-format", "json",
         ]
         if m:
             cmd += ["--model", m]
@@ -679,7 +810,17 @@ def _build_builtin_worker(name, P, prompt_file, model=None):
         exe = shutil.which("codex")
         if not exe:
             return None
-        cmd = [exe, "exec", "--full-auto", "--skip-git-repo-check", "-C", str(P), "-"]
+        # macOS Seatbelt does not permit nested sandbox-exec; when already wrapped in an
+        # outer OS sandbox (which restricts writes to agent/ only), skip Codex's inner sandbox.
+        sb_flags = (
+            ["--dangerously-bypass-approvals-and-sandbox"]
+            if external_sandbox
+            else ["-s", "workspace-write", "-c", 'approval_policy="never"']
+        )
+        cmd = [
+            exe, "exec", *sb_flags, "--ephemeral", "--skip-git-repo-check",
+            "--ignore-user-config", "--json", "-C", str(P), "-",
+        ]
         if m:
             cmd += ["-m", m]
         return cmd, prompt_file.read_text()
@@ -696,6 +837,7 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
             cmd = [t.replace("{prompt_file}", str(prompt_file)).replace("{paper_dir}", str(P)) for t in tokens]
         else:
             cmd = tokens + [prompt_file.read_text()]
+        t0 = time.monotonic()
         with sb_mod.make_sandbox_tmpdir("pe_worker_") as td:
             wrapped, active_sb = sb_mod.wrap_command(
                 cmd,
@@ -708,12 +850,30 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
             if not quiet:
                 print(f"== agent worker [sandbox={active_sb}]: {' '.join(cmd[:6])} ...")
             cp = subprocess.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
-            return cp.returncode
+        wall_s = round(time.monotonic() - t0, 3)
+        return cp.returncode, {
+            "agent": "custom",
+            "model": model,
+            "sandbox": active_sb,
+            "exit_code": cp.returncode,
+            "wall_s": wall_s,
+            "num_turns": None,
+            "duration_ms": int(wall_s * 1000),
+            "input_tokens": None,
+            "output_tokens": None,
+            "cache_read_tokens": None,
+            "cache_creation_tokens": None,
+            "reasoning_tokens": None,
+            "cost_usd": None,
+            "summary": "",
+        }
 
     order = ["droid", "claude", "codex"] if agent == "auto" else [agent]
+    active_backend = sb_mod.resolve_backend(sandbox)
+    ext_sb = active_backend != "none"
     candidates = []
     for name in order:
-        spec = _build_builtin_worker(name, P, prompt_file, model=model)
+        spec = _build_builtin_worker(name, P, prompt_file, model=model, external_sandbox=ext_sb)
         if spec:
             candidates.append((name, spec[0], spec[1]))
     if not candidates:
@@ -723,8 +883,10 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
         )
 
     last_rc = 1
+    last_meta = {"agent": candidates[0][0], "model": model, "sandbox": active_backend, "exit_code": 1, "wall_s": 0.0}
     for i, (name, cmd, stdin_text) in enumerate(candidates):
         before = _agent_snapshot(P)
+        t0 = time.monotonic()
         with sb_mod.make_sandbox_tmpdir(f"pe_worker_{name}_") as td:
             wrapped, active_sb = sb_mod.wrap_command(
                 cmd,
@@ -742,16 +904,37 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
                 cwd=str(P),
                 env=env,
                 input=stdin_text,
-                text=stdin_text is not None,
-                stdout=sys.stderr if quiet else None,
+                text=True,
+                capture_output=True,
             )
+        wall_s = round(time.monotonic() - t0, 3)
         last_rc = cp.returncode
+        meta = _parse_worker_telemetry(name, cp.stdout, requested_model=model or os.environ.get("PAPER_EXTRACT_AGENT_MODEL"))
+        meta["sandbox"] = active_sb
+        meta["exit_code"] = last_rc
+        meta["wall_s"] = wall_s
+        if meta["duration_ms"] is None:
+            meta["duration_ms"] = int(wall_s * 1000)
+        last_meta = meta
+        if not quiet:
+            tok_s = ""
+            if meta["input_tokens"] is not None or meta["output_tokens"] is not None:
+                tok_s = f" | in={meta['input_tokens']} out={meta['output_tokens']}"
+                if meta["cache_read_tokens"]:
+                    tok_s += f" cache_r={meta['cache_read_tokens']}"
+                if meta["cost_usd"] is not None:
+                    tok_s += f" cost=${meta['cost_usd']:.4f}"
+            print(f"   worker ({name}) rc={last_rc} wall={wall_s:.1f}s turns={meta['num_turns']}{tok_s}")
+            if meta["summary"]:
+                print(f"   summary: {meta['summary'][:200]}")
+            elif last_rc != 0 and cp.stderr:
+                print(cp.stderr[-400:], file=sys.stderr)
         after = _agent_snapshot(P)
         if last_rc == 0 or after != before:
-            return last_rc
+            return last_rc, meta
         if i + 1 < len(candidates) and not quiet:
             print(f"warning: `{name}` exited {last_rc} without writing to agent/; trying `{candidates[i + 1][0]}`")
-    return last_rc
+    return last_rc, last_meta
 
 
 def cmd_run(args):
@@ -882,22 +1065,38 @@ def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
     return rc == 0 and bool(after_readings - before_readings)
 
 
+def _sum_opt(items, key):
+    vals = [x.get(key) for x in items if x.get(key) is not None]
+    if not vals:
+        return None
+    total = sum(vals)
+    return round(total, 6) if isinstance(total, float) else total
+
+
 def cmd_decompose(args):
+    t_start = time.monotonic()
+    started_at = datetime.now(timezone.utc).isoformat()
     audit_focuses = _parse_audit_focuses(
         audit=getattr(args, "audit", False),
         audit_focus=getattr(args, "audit_focus", None),
     )
     ocr_mode = getattr(args, "ocr", "auto")
+    t_pipe0 = time.monotonic()
     res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=ocr_mode, quiet=args.json)
+    deterministic_s = time.monotonic() - t_pipe0
     P = pathlib.Path(res["paper_dir"])
     if args.skip_agent:
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0 if res["verdict"] == "PASS" else 1
+    auto_readers_s = 0.0
     if not getattr(args, "no_auto_readers", False):
+        t_ar0 = time.monotonic()
         _maybe_run_auto_readers(P, quiet=args.json, include_omitted=True)
+        auto_readers_s += time.monotonic() - t_ar0
 
     rounds = 0
+    round_metrics = []
     worker_error = None
     integrity_violations = []
     new_readings_pending = False
@@ -916,12 +1115,14 @@ def cmd_decompose(args):
         before = _agent_snapshot(P)
         prot_before = _protected_snapshot(P)
         sb_mode = getattr(args, "sandbox", "auto")
-        rc = _run_agent_worker(
+        rc, w_meta = _run_agent_worker(
             P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json, sandbox=sb_mode
         )
         after = _agent_snapshot(P)
+        changed_files = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
         prot_after = _protected_snapshot(P)
         violations = _diff_protected_snapshots(prot_before, prot_after)
+        rm = dict(w_meta, round=rounds, changed_files=changed_files, revalidate_s=0.0)
         if violations:
             integrity_violations = violations
             worker_error = (
@@ -929,6 +1130,8 @@ def cmd_decompose(args):
                 + ", ".join(violations[:10])
                 + (f" (+{len(violations) - 10} more)" if len(violations) > 10 else "")
             )
+            rm["status"] = "integrity_violation"
+            round_metrics.append(rm)
             if not args.json:
                 print(f"error: {worker_error}", file=sys.stderr)
             break
@@ -937,14 +1140,26 @@ def cmd_decompose(args):
                 f"agent worker exited {rc} without writing to {P / 'agent'}. "
                 f"Prompt saved at {pf}; check authentication (e.g. FACTORY_API_KEY) or set PAPER_EXTRACT_AGENT."
             )
+            rm["status"] = "worker_error"
+            round_metrics.append(rm)
             if not args.json:
                 print(f"error: {worker_error}", file=sys.stderr)
             break
         if rc != 0 and not args.json:
             print(f"warning: agent worker exited with code {rc}; re-validating bundle anyway")
+        t_rv0 = time.monotonic()
         res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+        rv_s = round(time.monotonic() - t_rv0, 3)
+        deterministic_s += rv_s
+        rm["revalidate_s"] = rv_s
+        rm["verdict_after"] = res["verdict"]
+        rm["missing_after"] = len(res["missing_agent_files"])
+        rm["status"] = "ok" if res["verdict"] == "PASS" else "retrying"
+        round_metrics.append(rm)
         if not getattr(args, "no_auto_readers", False) and rounds < args.max_rounds:
+            t_ar0 = time.monotonic()
             new_readings_pending = _maybe_run_auto_readers(P, quiet=args.json, include_omitted=True)
+            auto_readers_s += time.monotonic() - t_ar0
 
     audit_passes = []
     if audit_focuses and res["verdict"] == "PASS" and not res["missing_agent_files"] and not worker_error:
@@ -958,7 +1173,7 @@ def cmd_decompose(args):
             before = _agent_snapshot(P)
             prot_before = _protected_snapshot(P)
             sb_mode = getattr(args, "sandbox", "auto")
-            rc = _run_agent_worker(
+            rc, a_meta = _run_agent_worker(
                 P, pf, agent=audit_agent, agent_cmd=args.agent_cmd, model=audit_model, quiet=args.json, sandbox=sb_mode
             )
             after = _agent_snapshot(P)
@@ -976,6 +1191,7 @@ def cmd_decompose(args):
                     "status": "integrity_violation",
                     "changed_files": [],
                     "integrity_violations": violations,
+                    "telemetry": a_meta,
                 })
                 if not args.json:
                     print(f"error: {worker_error}", file=sys.stderr)
@@ -986,14 +1202,17 @@ def cmd_decompose(args):
                     f"audit reviewer ({focus}) exited {rc} without writing to {P / 'agent'}. "
                     f"Prompt saved at {pf}."
                 )
-                audit_passes.append({"focus": focus, "status": "worker_error", "changed_files": []})
+                audit_passes.append({"focus": focus, "status": "worker_error", "changed_files": [], "telemetry": a_meta})
                 if not args.json:
                     print(f"error: {worker_error}", file=sys.stderr)
                 break
             if changed:
                 if rc != 0 and not args.json:
                     print(f"warning: audit reviewer ({focus}) exited {rc}; re-validating updated bundle")
+                t_rv0 = time.monotonic()
                 res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+                rv_s = round(time.monotonic() - t_rv0, 3)
+                deterministic_s += rv_s
                 st = "updated_pass" if res["verdict"] == "PASS" else "updated_fail"
                 audit_passes.append({
                     "focus": focus,
@@ -1001,6 +1220,8 @@ def cmd_decompose(args):
                     "changed_files": changed,
                     "verdict_after": res["verdict"],
                     "accounted_after": res["accounted"],
+                    "revalidate_s": rv_s,
+                    "telemetry": a_meta,
                 })
                 if res["verdict"] != "PASS":
                     break
@@ -1011,9 +1232,54 @@ def cmd_decompose(args):
                     "changed_files": [],
                     "verdict_after": res["verdict"],
                     "accounted_after": res["accounted"],
+                    "revalidate_s": 0.0,
+                    "telemetry": a_meta,
                 })
 
+    total_wall_s = round(time.monotonic() - t_start, 3)
+    audit_metas = [ap["telemetry"] for ap in audit_passes if isinstance(ap.get("telemetry"), dict)]
+    all_worker_metas = round_metrics + audit_metas
+    telemetry = {
+        "paper_dir": str(P),
+        "route": res.get("route"),
+        "started_at": started_at,
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+        "wall_s": total_wall_s,
+        "deterministic_s": round(deterministic_s, 3),
+        "auto_readers_s": round(auto_readers_s, 3),
+        "agent_wall_s": round(sum(float(m.get("wall_s") or 0.0) for m in round_metrics), 3),
+        "audit_wall_s": round(sum(float(m.get("wall_s") or 0.0) for m in audit_metas), 3),
+        "rounds": round_metrics,
+        "audit_passes": [
+            {
+                "focus": ap["focus"],
+                "status": ap["status"],
+                "changed_files": ap["changed_files"],
+                "revalidate_s": ap.get("revalidate_s", 0.0),
+                **(ap.get("telemetry") or {}),
+            }
+            for ap in audit_passes
+        ],
+        "totals": {
+            "num_turns": _sum_opt(all_worker_metas, "num_turns"),
+            "input_tokens": _sum_opt(all_worker_metas, "input_tokens"),
+            "output_tokens": _sum_opt(all_worker_metas, "output_tokens"),
+            "cache_read_tokens": _sum_opt(all_worker_metas, "cache_read_tokens"),
+            "cache_creation_tokens": _sum_opt(all_worker_metas, "cache_creation_tokens"),
+            "reasoning_tokens": _sum_opt(all_worker_metas, "reasoning_tokens"),
+            "cost_usd": _sum_opt(all_worker_metas, "cost_usd"),
+            "final_verdict": res["verdict"],
+            "missing_agent_files": len(res["missing_agent_files"]),
+        },
+    }
+    try:
+        (P / "work").mkdir(parents=True, exist_ok=True)
+        (P / "work/decompose_telemetry.json").write_text(json.dumps(telemetry, indent=2, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
     res["decompose_rounds"] = rounds
+    res["telemetry"] = telemetry
     if audit_passes:
         res["audit_passes"] = audit_passes
     if worker_error:
@@ -1024,8 +1290,10 @@ def cmd_decompose(args):
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
         aud_s = f", {len(audit_passes)} audit pass(es)" if audit_passes else ""
+        t_tot = telemetry["totals"]
+        cost_s = f" | cost=${t_tot['cost_usd']:.4f}" if t_tot["cost_usd"] is not None else ""
         print(
-            f"\nDecompose finished ({rounds} agent round(s){aud_s}): {res['verdict']} | "
+            f"\nDecompose finished ({rounds} agent round(s){aud_s}, wall={total_wall_s:.1f}s{cost_s}): {res['verdict']} | "
             f"accounted={res['accounted']}% | missing_agent_files={len(res['missing_agent_files'])} | "
             f"slim={res['bundle']['paper_slim']}"
         )

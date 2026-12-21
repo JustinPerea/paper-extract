@@ -50,7 +50,7 @@ def atoms(text):
     s = re.sub(r"(?<=[^\s{_(])(?=[ΣΠ∫])", " ", s)
     # "Σ_j ρ" and "Σ_jρ" are the same sum; a following word such as "exp" stays separate
     s = re.sub(r"([ΣΠ](?:[_^](?:\{[^{}]*\}|\w))+)\s+(?=[^\W\d_](?![^\W\d_]))", r"\1", s)
-    script = r"(?:[_^](?:\{[^{}]*\}|\([^()]*\)|[\w'∗*]+))"
+    script = r"(?:[_^](?:\{[^{}]*\}|\([^()]*\)|[+-]?\d+(?:\.\d+)?|[\w'∗*]+))"
     out = Counter()
     for m in re.finditer(rf"([A-Za-z]{{2,}})|([^\W\d_]{script}*'?{script}*)|(\d+(?:\.\d+)?)|(\S)", s):
         word, sym, num, op = m.groups()
@@ -58,7 +58,7 @@ def atoms(text):
             out[("fn" if word in FUNCS else "word", word)] += 1
         elif sym:
             base, scr = sym[0], sym[1:]
-            subs = sorted(re.findall(r"([_^])(\{[^{}]*\}|\([^()]*\)|[\w'∗*]+)", scr))
+            subs = sorted(re.findall(r"([_^])(\{[^{}]*\}|\([^()]*\)|[+-]?\d+(?:\.\d+)?|[\w'∗*]+)", scr))
             norm = base + "".join(k + re.sub(r"\s+", "", v.strip("{}")) for k, v in subs) + ("'" if scr.rstrip().endswith("'") and not subs else "")
             out[("sym", norm)] += 1
         elif num:
@@ -127,7 +127,15 @@ def check_equations(P, O, man):
         if not f.exists():
             rep.append(f"- {e['id']}: automatic rendering (no agent block) — skipped")
             continue
-        block = re.search(r"```text\n(.*?)```", f.read_text(), re.S).group(1)
+        _m = re.search(r"```text\n(.*?)```", f.read_text(), re.S)
+        if not _m:
+            _m = re.search(r"```[^\n]*\n(.*?)```", f.read_text(), re.S)
+        if not _m:
+            label = f"Eq. ({e['number']})" if e["number"] else f"Unnumbered equation ({e['id']})"
+            rep.append(f"- {label}: FAIL; missing ```text fenced code block in agent/equations/{e['id']}.md")
+            fails.append(f"equation {e['number'] or e['id']} meaning")
+            continue
+        block = _m.group(1)
         if e.get("glyphs") is not None and not e.get("latex"):   # PDF route: the PDF's glyphs are the source
             nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
             ok, miss, extra = glyph_check(block, e.get("glyphs_checked", e["glyphs"]), nums, e.get("glyphs_unmapped", 0))
