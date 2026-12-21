@@ -25,7 +25,9 @@ import urllib.error
 import urllib.request
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "harness"))
 sys.path.insert(0, str(REPO / "harness/qa"))
+from corpus import papers_root  # noqa: E402
 import run_track_b as tb  # noqa: E402
 
 HELDOUT4 = tb.HELDOUT4
@@ -36,7 +38,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 def _build_any_bundle(pid: str, cond: str, dst: pathlib.Path, questions: list[dict]) -> str:
     if cond in ("pymupdf4llm", "docling", "marker"):
-        src = REPO / "papers" / pid
+        src = papers_root(REPO) / pid
         dst.mkdir(parents=True, exist_ok=True)
         stripped = [
             {k: q[k] for k in ("id", "question", "answer_type") if k in q}
@@ -446,7 +448,7 @@ def _answer_openrouter(
 
 def _carry_frozen_reviews(pid: str, target_set: str, conds: list[str]):
     """Carry over hand verdicts from frozen_heldout/review.json ONLY on exact normalized answer match."""
-    qa = REPO / "papers" / pid / "qa"
+    qa = papers_root(REPO) / pid / "qa"
     prior = {}
     for sub in ("frozen_heldout", "frozen_heldout_gpt", "frozen_heldout_gemini"):
         rf = qa / sub / "review.json"
@@ -475,7 +477,7 @@ def _carry_frozen_reviews(pid: str, target_set: str, conds: list[str]):
 
 def _grade_existing(pid: str, set_name: str) -> str:
     """Always retain every saved condition when grading a subset retry."""
-    dst = REPO / "papers" / pid / "qa" / set_name
+    dst = papers_root(REPO) / pid / "qa" / set_name
     conds = sorted(p.stem for p in (dst / "answers").glob("*.json"))
     if not conds:
         return "No completed answers to grade."
@@ -489,7 +491,7 @@ def cmd_parsers_eval(args):
     tasks = []
     tel_by_paper = {}
     for pid in papers:
-        dst = REPO / "papers" / pid / "qa/frozen_heldout"
+        dst = papers_root(REPO) / pid / "qa/frozen_heldout"
         qs = json.loads((dst / "questions.json").read_text())
         tf = dst / "telemetry.json"
         tel_by_paper[pid] = json.loads(tf.read_text()) if tf.exists() else {}
@@ -535,8 +537,8 @@ def cmd_xfamily_eval(args):
     tasks = []
     tel_by_paper = {}
     for pid in papers:
-        src_q = REPO / "papers" / pid / "qa/frozen_heldout/questions.json"
-        dst = REPO / "papers" / pid / "qa" / set_name
+        src_q = papers_root(REPO) / pid / "qa/frozen_heldout/questions.json"
+        dst = papers_root(REPO) / pid / "qa" / set_name
         dst.mkdir(parents=True, exist_ok=True)
         if not (dst / "questions.json").exists():
             shutil.copy2(src_q, dst / "questions.json")
@@ -598,7 +600,7 @@ def cmd_parse_marker(args):
         "NUMEXPR_NUM_THREADS": "1",
     }
     for pid in papers:
-        out_dir = REPO / "papers" / pid / "qa/frozen_heldout/parsers/marker"
+        out_dir = papers_root(REPO) / pid / "qa/frozen_heldout/parsers/marker"
         if (out_dir / "paper.md").exists() and (out_dir / "paper.md").stat().st_size > 0 and not args.force:
             print(f"SKIP {pid} (already exists)", flush=True)
             continue
@@ -608,7 +610,7 @@ def cmd_parse_marker(args):
             subprocess.run(
                 [
                     marker_bin,
-                    str(REPO / "papers" / pid / "raw/paper.pdf"),
+                    str(papers_root(REPO) / pid / "raw/paper.pdf"),
                     "--disable_multiprocessing",
                     "--disable_image_extraction",
                     "--disable_tqdm",

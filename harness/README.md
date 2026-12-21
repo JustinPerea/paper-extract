@@ -45,9 +45,16 @@ PAPER_ROUTE=pdf harness/run.sh <input>   # force the PDF route on a paper that h
 PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of falling back to PDF route)
 
 # Unified regression & unit test suite
-.venv/bin/python harness/tests/run_all.py          # full suite incl. 20-paper validate.py sweep
+.venv/bin/python harness/tests/run_all.py          # full suite incl. 20-paper validate.py sweep (uses local data or PAPER_EXTRACT_CORPUS)
 .venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
 ```
+
+### Corpus layout (`harness/corpus.py`)
+
+The 20-paper benchmark, extraction, and QA corpus lives in a separate private repository
+(ignored at `/papers/` in this code repository so ad-hoc local `paper-extract run` outputs never pollute git).
+Tests and QA runners resolve the corpus root automatically via `harness/corpus.py`:
+`PAPER_EXTRACT_CORPUS` (if set) → local `./papers/` (if non-empty) → a sibling checkout, if present.
 
 Under `--route auto` (default), if TeX compilation or preparation fails (missing exotic class/package), the pipeline
 automatically falls back to the PDF route, writes `work/tex_fallback.json`, and records a warning in

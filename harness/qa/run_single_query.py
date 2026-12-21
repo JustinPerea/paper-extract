@@ -29,7 +29,9 @@ import threading
 import time
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "harness"))
 sys.path.insert(0, str(REPO / "harness/qa"))
+from corpus import papers_root  # noqa: E402
 import run_track_b as tb  # noqa: E402
 import run_track_d as td  # noqa: E402
 
@@ -387,7 +389,7 @@ def answer_single_question(
 
 def _carry_all_reviews(pid: str, target_set: str, conds: list[str]):
     """Carry over hand verdicts from ALL existing frozen_heldout* review sets on exact normalized match."""
-    qa = REPO / "papers" / pid / "qa"
+    qa = papers_root(REPO) / pid / "qa"
     prior = {}
     for sub_dir in sorted(qa.glob("frozen_heldout*")):
         rf = sub_dir / "review.json"
@@ -442,7 +444,7 @@ def summarize_telemetry(records: list[dict]) -> dict:
 
 
 def _assemble_and_grade(pid: str, set_name: str, conds: list[str]) -> str:
-    dst = REPO / "papers" / pid / "qa" / set_name
+    dst = papers_root(REPO) / pid / "qa" / set_name
     qs = json.loads((dst / "questions.json").read_text())
     qids = [q["id"] for q in qs]
     tel_file = dst / "telemetry.json"
@@ -489,8 +491,8 @@ def cmd_run(args):
 
     tasks = []
     for pid in papers:
-        src_q = REPO / "papers" / pid / "qa/frozen_heldout/questions.json"
-        dst = REPO / "papers" / pid / "qa" / set_name
+        src_q = papers_root(REPO) / pid / "qa/frozen_heldout/questions.json"
+        dst = papers_root(REPO) / pid / "qa" / set_name
         dst.mkdir(parents=True, exist_ok=True)
         if not (dst / "questions.json").exists():
             shutil.copy2(src_q, dst / "questions.json")
@@ -590,7 +592,7 @@ def build_report(tags: list[str], papers: list[str] | None = None) -> str:
         set_name = f"single_query_{tag}"
         cond_set = set()
         for pid in papers:
-            tf = REPO / "papers" / pid / "qa" / set_name / "telemetry.json"
+            tf = papers_root(REPO) / pid / "qa" / set_name / "telemetry.json"
             if tf.exists():
                 cond_set.update(json.loads(tf.read_text()).keys())
         ordered_conds = [c for c in ("full", "slim", "multimodal", "det_only", "baseline") if c in cond_set]
@@ -603,7 +605,7 @@ def build_report(tags: list[str], papers: list[str] | None = None) -> str:
             recs = []
             model_name = tag
             for pid in papers:
-                base = REPO / "papers" / pid / "qa" / set_name
+                base = papers_root(REPO) / pid / "qa" / set_name
                 rf = base / "results.json"
                 tf = base / "telemetry.json"
                 qmap = {}
@@ -676,7 +678,7 @@ def cmd_regrade(args):
     papers = args.papers or HELDOUT4
     set_name = f"single_query_{args.tag}"
     for pid in papers:
-        dst = REPO / "papers" / pid / "qa" / set_name
+        dst = papers_root(REPO) / pid / "qa" / set_name
         conds = sorted(p.name for p in (dst / "per_question").iterdir() if p.is_dir()) if (dst / "per_question").is_dir() else []
         out = _assemble_and_grade(pid, set_name, conds)
         summary = [l for l in out.splitlines() if l.startswith("| **all**") or l.startswith("Unresolved")]

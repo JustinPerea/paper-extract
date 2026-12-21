@@ -5,18 +5,8 @@ __pycache__/
 *.egg-info/
 .DS_Store
 
-# Per paper: inputs that can be fetched again (fetch.py) and intermediates run.sh rebuilds
-papers/*/raw/
-papers/*/build/
-papers/*/scratch/
-papers/*/work/*
-# reader answers cost model runs to make: keep them, with the measurements they were compared against
-!papers/*/work/reading/
-!papers/*/work/charts/
-papers/*/work/reading/**/*.png
-papers/*/work/charts/*
-!papers/*/work/charts/*_raster.json
-!papers/*/work/charts/*_reading.json
+# Local ad-hoc extraction outputs; the 20-paper benchmark & QA corpus is stored separately
+/papers/
 
 # LaTeX intermediates
 paper/*.aux

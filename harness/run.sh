@@ -10,7 +10,7 @@
 set -euo pipefail
 SPEC="$1"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${2:-$HERE/../papers}"
+ROOT="${2:-${PAPER_EXTRACT_CORPUS:-$HERE/../papers}}"
 mkdir -p "$ROOT"
 ROOT="$(cd "$ROOT" && pwd)"     # a relative root means relative to the caller, not to harness/
 PY="$HERE/../.venv/bin/python"

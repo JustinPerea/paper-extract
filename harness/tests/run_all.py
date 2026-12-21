@@ -27,6 +27,9 @@ import pymupdf
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
 HARNESS = TESTS_DIR.parent
 REPO = HARNESS.parent
+sys.path.insert(0, str(HARNESS))
+from corpus import papers_root  # noqa: E402
+PAPERS = papers_root(REPO)
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 CLI = str(HARNESS / "cli.py")
 
@@ -91,7 +94,7 @@ def test_crop_read_tiebreaker():
 
 def test_meaning_figure_extrema():
     section("4. meaning.check_figure_extrema()")
-    ch_path = REPO / "papers/2611.34867/work/charts/testfluxes_p2_t30-14-5-1.json"
+    ch_path = PAPERS / "2611.34867/work/charts/testfluxes_p2_t30-14-5-1.json"
     ch = json.loads(ch_path.read_text())
     ext = meaning._chart_extrema(ch)
     assert not meaning._extrema_match(0.05, ext), "eyeball 0.05 should NOT match calibrated peak 0.0263"
@@ -218,7 +221,7 @@ def test_mutations():
         td = pathlib.Path(td)
 
         def clone_paper(pid, name):
-            src = REPO / "papers" / pid
+            src = PAPERS / pid
             dst = td / name
             for sub in ("raw", "work", "out", "agent"):
                 if (src / sub).exists():
@@ -396,7 +399,8 @@ def test_mutations():
 
 
 def test_all_papers():
-    papers = sorted(p for p in (REPO / "papers").iterdir() if (p / "out/paper.md").exists())
+    papers = sorted(p for p in PAPERS.iterdir() if p.is_dir() and (p / "out/paper.md").exists()) if PAPERS.is_dir() else []
+    assert papers, f"No corpus papers found in {PAPERS} (supply local inputs or set PAPER_EXTRACT_CORPUS)"
     section(f"7. Full {len(papers)}-paper validate.py regression sweep")
     bad = []
     for p in papers:
@@ -813,7 +817,7 @@ def test_track_a_hardening():
     # Also verify live validate.py rejects a malicious agent/claims.json without executing it
     with tempfile.TemporaryDirectory() as td:
         tp = pathlib.Path(td) / "p"
-        src = REPO / "papers/2611.34624"
+        src = PAPERS / "2611.34624"
         for sub in ("work", "out", "agent"):
             if (src / sub).exists():
                 shutil.copytree(src / sub, tp / sub)
@@ -1197,7 +1201,7 @@ def test_round34_crop_fallback_and_cli_guards():
         assert cr_mod.find_omitted_plot_figures(tp, man) == []
 
     # 2. Read-only check against real frozen SCATTER (2611.34798) omitted-plot warnings
-    scatter = REPO / "papers/2611.34798"
+    scatter = PAPERS / "2611.34798"
     if (scatter / "out/validation_report.md").exists():
         rep_s = cli_mod._parse_report(scatter)
         omitted_w = [w for w in rep_s["warnings"] if "omitted/not digitized" in w]
@@ -1356,7 +1360,7 @@ def test_round34b_scanned_pdf_fixes():
 
     # 5. Real scanned archival paper (Hubble 1929) passes with 100% accounted, 0 missing agent files, 7/7 claims OK,
     # and unnumbered figure agent transcriptions (agent/figures/unnumbered2.md) spliced into out/paper.md + out/parts/
-    hubble = REPO / "papers/hubble-1929"
+    hubble = PAPERS / "hubble-1929"
     if (hubble / "out/validation_report.md").exists():
         rep_h = cli_mod._parse_report(hubble)
         assert rep_h["verdict"] == "PASS" and rep_h["accounted"] == 100.0 and not rep_h["failures"], rep_h
@@ -1843,7 +1847,7 @@ def test_round38_track4_telemetry_and_hardening():
     print("  ok  meaning.py signed-decimal script atoms and bare/missing equation fence handling verified")
 
     # 4. validate.py graceful handling of malformed / missing-key claims.json and log10/log2 in SAFE
-    src = REPO / "papers" / "hubble-1929"
+    src = PAPERS / "hubble-1929"
     if src.exists():
         with tempfile.TemporaryDirectory() as td:
             tp = pathlib.Path(td) / "hubble_bad_claims"
@@ -1858,6 +1862,27 @@ def test_round38_track4_telemetry_and_hardening():
             assert "ERROR claims[0] — missing required key(s) ['claim']" in rpt, rpt
             assert "OK log check — stated 5, recomputed 5.0000" in rpt, rpt
     print("  ok  validate.py malformed/missing-key claims.json error handling and log10/log2 SAFE verified")
+
+    # 5. corpus.py papers_root() resolution (explicit temp repo override, PAPER_EXTRACT_CORPUS env var, sibling discovery)
+    import corpus as corpus_mod
+    with tempfile.TemporaryDirectory() as td:
+        tp = pathlib.Path(td).resolve()
+        assert corpus_mod.papers_root(tp) == tp / "papers", "non-default repo_root must resolve to repo_root/papers"
+        fake_c = tp / "custom_corpus"
+        (fake_c / "papers").mkdir(parents=True)
+        prev = os.environ.get("PAPER_EXTRACT_CORPUS")
+        try:
+            os.environ["PAPER_EXTRACT_CORPUS"] = str(fake_c)
+            assert corpus_mod.papers_root() == fake_c / "papers"
+            assert corpus_mod.default_output_root() == fake_c / "papers"
+            os.environ["PAPER_EXTRACT_CORPUS"] = str(fake_c / "papers")
+            assert corpus_mod.papers_root() == fake_c / "papers"
+        finally:
+            if prev is None:
+                os.environ.pop("PAPER_EXTRACT_CORPUS", None)
+            else:
+                os.environ["PAPER_EXTRACT_CORPUS"] = prev
+    print(f"  ok  corpus.papers_root() resolution verified (active corpus: {PAPERS})")
 
 
 def main():

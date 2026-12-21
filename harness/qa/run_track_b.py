@@ -24,6 +24,8 @@ import time
 REPO = pathlib.Path(__file__).resolve().parents[2]
 PY = str(REPO / ".venv/bin/python")
 HARNESS = REPO / "harness"
+sys.path.insert(0, str(HARNESS))
+from corpus import papers_root  # noqa: E402
 
 HARD8 = [
     "2611.34624",
@@ -74,7 +76,7 @@ def _render_pages(pdf_path: pathlib.Path, out_dir: pathlib.Path, dpi: int = 150)
 def _build_bundle(pid: str, cond: str, dst: pathlib.Path, questions: list[dict]) -> str:
     """Populate `dst` with ONLY the files permitted for `cond`, plus answer-stripped questions.json.
     Returns the entry-file instruction string for the answering prompt."""
-    src = REPO / "papers" / pid
+    src = papers_root(REPO) / pid
     dst.mkdir(parents=True, exist_ok=True)
     stripped = [
         {k: q[k] for k in ("id", "question", "answer_type") if k in q}
@@ -221,7 +223,7 @@ def _norm_ans(s: str) -> str:
 
 def _carry_prior_reviews(pid: str, set_name: str, conds: list[str]):
     """Carry over prior hand verdicts ONLY when the exact normalized answer text matches a prior reviewed answer."""
-    qa = REPO / "papers" / pid / "qa"
+    qa = papers_root(REPO) / pid / "qa"
     prior = {}
     for sub in ("hard", "hard_rerun", "hard_firecrawl"):
         rf = qa / sub / "review.json"
@@ -249,10 +251,10 @@ def _carry_prior_reviews(pid: str, set_name: str, conds: list[str]):
 
 
 def _grade(pid: str, set_name: str, conds: list[str]) -> str:
-    qa = REPO / "papers" / pid / "qa" / set_name
+    qa = papers_root(REPO) / pid / "qa" / set_name
     args = [f"{c}={qa}/answers/{c}.json" for c in conds if (qa / "answers" / f"{c}.json").exists()]
     cp = subprocess.run(
-        [PY, str(HARNESS / "qa/grade.py"), str(REPO / "papers" / pid), "--set", set_name, *args],
+        [PY, str(HARNESS / "qa/grade.py"), str(papers_root(REPO) / pid), "--set", set_name, *args],
         capture_output=True, text=True, check=True,
     )
     return cp.stdout
@@ -263,7 +265,7 @@ def cmd_ablate(args):
     conds = args.conds or ["det_only", "multimodal"]
     tasks = []
     for pid in papers:
-        qa = REPO / "papers" / pid / "qa"
+        qa = papers_root(REPO) / pid / "qa"
         dst = qa / "hard_ablation"
         dst.mkdir(parents=True, exist_ok=True)
         qsrc = qa / "hard/questions.json"
@@ -280,7 +282,7 @@ def cmd_ablate(args):
     print(f"Running {len(tasks)} ablation tasks with {args.workers} worker(s)...")
     tel_by_paper = {}
     for pid in papers:
-        tf = REPO / "papers" / pid / "qa/hard_ablation/telemetry.json"
+        tf = papers_root(REPO) / pid / "qa/hard_ablation/telemetry.json"
         tel_by_paper[pid] = json.loads(tf.read_text()) if tf.exists() else {}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -307,7 +309,7 @@ def cmd_ablate(args):
 
 
 def _gen_one_heldout(pid: str, model: str = "opus") -> dict:
-    src = REPO / "papers" / pid
+    src = papers_root(REPO) / pid
     dst_qa = src / "qa/frozen_heldout"
     dst_qa.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f"qgen_{pid}_") as td:
@@ -371,7 +373,7 @@ def cmd_heldout_gen(args):
     papers = args.papers or HELDOUT4
     todo = []
     for pid in papers:
-        qf = REPO / "papers" / pid / "qa/frozen_heldout/questions.json"
+        qf = papers_root(REPO) / pid / "qa/frozen_heldout/questions.json"
         if qf.exists() and not args.force:
             print(f"SKIP {pid} (questions.json already exists)")
             continue
@@ -391,7 +393,7 @@ def cmd_heldout_eval(args):
     tasks = []
     tel_by_paper = {}
     for pid in papers:
-        dst = REPO / "papers" / pid / "qa/frozen_heldout"
+        dst = papers_root(REPO) / pid / "qa/frozen_heldout"
         qs = json.loads((dst / "questions.json").read_text())
         tf = dst / "telemetry.json"
         tel_by_paper[pid] = json.loads(tf.read_text()) if tf.exists() else {}

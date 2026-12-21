@@ -27,7 +27,6 @@ import time
 
 HARNESS = pathlib.Path(__file__).resolve().parent
 REPO = HARNESS.parent
-DEFAULT_PAPERS = REPO / "papers"
 try:
     import pymupdf as _pymupdf  # noqa: F401
     PY = sys.executable
@@ -35,7 +34,10 @@ except ImportError:
     PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 
 sys.path.insert(0, str(HARNESS))
+import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
+
+DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 
 
 def _parse_report(P):
@@ -1568,6 +1570,11 @@ def run_doctor():
     # 7. API credentials (presence only; never read or echo secret values)
     or_set = bool(os.environ.get("OPENROUTER_API_KEY"))
     add("credentials", "OPENROUTER_API_KEY", "ok" if or_set else "warn", False, "set" if or_set else "unset (only required for `extract` and Track D/E evals)")
+
+    # 8. Corpus location (optional; local ./papers, a sibling checkout, or PAPER_EXTRACT_CORPUS)
+    c_root = corpus_mod.papers_root(REPO)
+    c_count = sum(1 for p in c_root.iterdir() if p.is_dir() and (p / "out/paper.md").exists()) if c_root.is_dir() else 0
+    add("corpus", "paper-corpus", "ok" if c_count else "warn", False, f"{c_root} ({c_count} extracted paper(s))" if c_count else f"{c_root} (0 extracted papers; supply local inputs or set PAPER_EXTRACT_CORPUS)")
 
     failed_req = [c["name"] for c in checks if c["required"] and c["status"] != "ok"]
     warnings = [c["name"] for c in checks if not c["required"] and c["status"] != "ok"]

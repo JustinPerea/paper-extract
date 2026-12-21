@@ -32,6 +32,7 @@ HARNESS = REPO / "harness"
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(HARNESS / "qa"))
 
+from corpus import papers_root  # noqa: E402
 import grade as grade_mod  # noqa: E402
 import run_track_d as td  # noqa: E402
 import sandbox as sb_mod  # noqa: E402
@@ -79,7 +80,7 @@ print(f"wrote agent/crops/{out_path.name} ({pix.width}x{pix.height}px, page {arg
 
 
 def _paper_pdf(pid: str) -> pathlib.Path:
-    p = REPO / "papers" / pid
+    p = papers_root(REPO) / pid
     for cand in (p / "work/paper.pdf", p / "raw/paper.pdf"):
         if cand.exists():
             return cand
@@ -109,7 +110,7 @@ def _build_sandbox(pid: str, cond: str, dst: pathlib.Path, cache_root: pathlib.P
     """Populate isolated per-question sandbox directory for `slim`, `multimodal`, or `multimodal_crop`."""
     dst.mkdir(parents=True, exist_ok=True)
     (dst / "agent/crops").mkdir(parents=True, exist_ok=True)
-    p = REPO / "papers" / pid
+    p = papers_root(REPO) / pid
     if cond == "slim":
         out = p / "out"
         for name in ("paper.slim.md", "index.json"):
@@ -298,7 +299,7 @@ def run_one(
 def load_visual_questions(papers: list[str], limit: int = 0) -> list[tuple[str, dict]]:
     out = []
     for pid in papers:
-        qf = REPO / "papers" / pid / "qa/frozen_heldout/questions.json"
+        qf = papers_root(REPO) / pid / "qa/frozen_heldout/questions.json"
         qs = json.loads(qf.read_text())
         for q in qs:
             if q.get("category") in ("chart", "diagram"):
