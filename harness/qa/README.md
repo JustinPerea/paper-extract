@@ -187,8 +187,49 @@ reproducible LaTeX table/macros are built by a separate script for the manuscrip
 Archives: `papers/<id>/qa/single_query_haiku55/` and `papers/<id>/qa/single_query_gemini38f/`.
 Offline checks: `.venv/bin/python -m unittest discover -s harness/qa -p test_single_query.py -v`.
 
+### These scores describe earlier bundles
+
+Every reading-test score on this page was measured before Round 40 (22 and 23 December 2026) rebuilt all 20 papers. Nothing was rerun, because
+the runs cost money. The 120-question tests used private bundles from the time of code revision `e9d7e9e`.
+The bundles are outside this history. Later conversions are separate.
+
+What changed in the four papers of the 120-question set (Tracks B, D and E):
+
+| Paper | `full` view | `slim` view, files changed | `paper.md` lines removed / added | Questions about a figure whose note changed |
+|---|---|---:|---:|---|
+| 1512.03385 | `paper.md` | 6 of 56 | 9 / 11 | h4-h9, h12, h22 |
+| 2305.18290 | `paper.md` | 4 of 41 | 34 / 67 | h1-h4, h8 |
+| 2611.32084 | `paper.md` | 10 of 32 | 32 / 55 | h4-h6, h8, h11, h22, h27, h29 |
+| 2611.34798 | `paper.md` | 12 of 31 | 86 / 168 | h1-h12, h24, h26, h27 |
+
+- **Can change:** the *Full*, *Slim* and *Deterministic-only* rows of Tracks B, D and E, and the `slim` row of the 48-question
+  crop test (Track 4.3). 36 of the 120 questions concern a changed figure note. The two values most text-only readers missed
+  (2611.34798 h3, 0.0088, and h4, 0.442) are now in the notes, so those rows could rise. No table or figure data file of
+  these papers changed.
+- **Cannot change:** the *Text + page PNGs*, `pdftotext`, `pymupdf4llm`, Marker and Docling rows. They never read our bundle.
+- The 50-question sets and the eight-paper hard set also used bundles from before Round 40. All of those papers were
+  rebuilt since, so their *full*, *slim* and *deterministic-only* rows have the same caveat.
+
+The saved QA data and the two analysis scripts are separate from this checkout.
+The commands need `OPENROUTER_API_KEY`. The costs are
+what the same rows cost last time, without failed attempts:
+
+```bash
+# Track D, 3 readers x 3 rows: about $40 (Claude $29.55, GPT $5.83, Gemini $4.97)
+# without det_only, the expensive row: about $11
+python harness/qa/run_track_d.py xfamily-eval --tag claude_r40 --model anthropic/claude-opus-5.5 --effort medium --conds full slim det_only
+python harness/qa/run_track_d.py xfamily-eval --tag gpt_r40    --model openai/gpt-5.4 --effort medium --conds full slim det_only
+python harness/qa/run_track_d.py xfamily-eval --tag gemini_r40 --model google/gemini-3.1-pro-preview --effort medium --conds full slim det_only
+
+# Track E, 2 readers x 2 rows: about $7 (Haiku $1.39, Gemini $5.24)
+python harness/qa/run_single_query.py run --tag haiku55_r40  --model anthropic/claude-haiku-5.5 --effort low --conds full slim --budget-usd 8
+python harness/qa/run_single_query.py run --tag gemini38f_r40 --model google/gemini-3.8-flash --effort low --conds full slim --budget-usd 8
+```
+
+Building the bundles for these runs is free and was checked on 23 December for all four papers.
+
 ### Track 4: metered `decompose`, cross-model `--audit`, and visual crop QA
 
 - **4.1 Metered `decompose` (`claude-sonnet-5-5`, Seatbelt):** `hubble-1929` PASS ($0.175, 163.6s), `1602.03837` PASS ($0.366, 239.7s), `1810.04805` PASS ($0.439, 96.8s); breaks even against Track E Haiku 5.5 `multimodal` after 37–91 single-shot queries.
-- **4.2 Cross-model `--audit` (`codex` on existing `PASS` bundles):** 9/9 focus passes (`figures`, `tables`, `claims` × 3 routes: `1512.03385` TeX, `1602.03837` PDF, `hubble-1929` scanned PDF+OCR) returned `updated_pass` with concrete factual/attribution fixes and 0 rollbacks.
+- **4.2 Cross-model `--audit` (`codex` on existing `PASS` bundles):** 9/9 focus passes (`figures`, `tables`, `claims` × 3 routes: `1512.03385` TeX, `1602.03837` PDF, `hubble-1929` scanned PDF+OCR) returned `updated_pass` with concrete factual/attribution fixes and 0 rollbacks. These corrections were made on copies and never reached the corpus. Round 40 repeated the audit on all 20 papers, checked each correction against the source, and copied the accepted ones.
 - **4.3 Visual QA (`harness/qa/run_crop_baseline.py`, 48 frozen chart+diagram questions × 3 = 144 `claude-haiku-5-5` sessions):** `slim` **45/48 (93.8%, 6.25s, $0.00385/q)** vs. `multimodal` 150 dpi **48/48 (100.0%, 8.46s, $0.00266/q)** vs. `multimodal_crop` 150 dpi + 350-DPI `crop_region.py` **48/48 (100.0%, 12.26s, $0.00409/q, 1.02 crops/q)**.
