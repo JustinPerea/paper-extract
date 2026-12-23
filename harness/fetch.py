@@ -9,6 +9,7 @@ Saves:
 Existing files are kept (idempotent).
 usage: fetch.py <arxiv_id | url | local.pdf> <paper_dir>
        fetch.py --resolve-slug <arxiv_id | url | local.pdf>
+       fetch.py --resolve-dir <arxiv_id | url | local.pdf> <papers_root>
 """
 import gzip
 import hashlib
@@ -226,6 +227,63 @@ def resolve_input(spec):
         slug = slugify(stem, fallback="url-" + hashlib.sha1(s.encode()).hexdigest()[:8])
         return {"kind": "url", "url": s, "slug": slug}
     raise SystemExit(f"fetch.py: cannot interpret input {spec!r} as an arXiv ID, URL, or existing local PDF")
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with pathlib.Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _url_key(url):
+    u = urllib.parse.urlparse(str(url).strip())
+    return (u.netloc.lower(), u.path, u.params, u.query)
+
+
+def held_paper_conflict(info, paper_dir):
+    """Describe the different paper already in <paper_dir>/raw, or return None when it matches or cannot be told apart."""
+    raw = pathlib.Path(paper_dir) / "raw"
+    pdf = raw / "paper.pdf"
+    if not pdf.exists():
+        return None
+    try:
+        meta = json.loads((raw / "metadata.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    label = str(meta.get("title") or meta.get("id") or "an unnamed paper")
+    if info["kind"] == "local":
+        return None if _file_sha256(pdf) == _file_sha256(info["path"]) else label
+    if info["kind"] == "url":
+        known = [meta[k] for k in ("requested_url", "source_url") if meta.get(k)]
+        if known:
+            return None if _url_key(info["url"]) in {_url_key(k) for k in known} else label
+        # a folder named after the arXiv paper in it was made for that ID, not for this address
+        folder = re.sub(r"v\d+$", "", pathlib.Path(paper_dir).name)
+        own_id = not meta.get("source_type") and re.sub(r"v\d+$", "", str(meta.get("id") or "").replace("/", "_")) == folder
+        return label if own_id or meta.get("source_type") == "local_pdf" else None
+    if meta.get("source_type"):
+        return label
+    held = str(meta.get("id") or "")
+    if not held:
+        return None
+    hv, wv = re.search(r"v\d+$", held), re.search(r"v\d+$", info["id"])
+    same_base = re.sub(r"v\d+$", "", held) == info["base_id"]
+    return None if same_base and not (hv and wv and hv.group() != wv.group()) else label
+
+
+def resolve_paper_dir(info, root):
+    """Folder for this input under <root>: <slug>, or <slug>-<hash8> when <slug> already holds a different paper."""
+    base = pathlib.Path(root) / info["slug"]
+    held = held_paper_conflict(info, base)
+    if held is None:
+        return base
+    key = _file_sha256(info["path"]) if info["kind"] == "local" else hashlib.sha256(
+        repr(_url_key(info.get("url") or info["id"])).encode()).hexdigest()
+    alt = base.with_name(f"{base.name}-{key[:8]}")
+    print(f"note: {base} already holds a different paper ({held[:80]}); using {alt}", file=sys.stderr)
+    return alt
 
 
 def _extract_pdf_metadata(pdf_path, slug, source_type, extra=None):
@@ -739,19 +797,33 @@ def _fetch_url(info, raw):
 def main(spec, out):
     info = resolve_input(spec)
     raw = pathlib.Path(out) / "raw"
+    held = held_paper_conflict(info, out)
+    if held is not None:
+        raise SystemExit(
+            f"fetch.py: {out} already holds a different paper ({held[:80]}); choose another folder for {spec}, "
+            f"or pass {out} itself as the input to re-run the paper it holds"
+        )
     raw.mkdir(parents=True, exist_ok=True)
     if info["kind"] == "arxiv":
         _fetch_arxiv(info, raw)
     elif info["kind"] == "local":
         _fetch_local(info, raw)
     else:
+        fresh = not (raw / "paper.pdf").exists()
         _fetch_url(info, raw)
+        meta_path = raw / "metadata.json"
+        meta = json.loads(meta_path.read_text())
+        if fresh and not meta.get("requested_url"):
+            meta["requested_url"] = info["url"]
+            meta_path.write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     print(json.dumps(json.loads((raw / "metadata.json").read_text()), indent=1)[:600])
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--resolve-slug":
         print(resolve_input(sys.argv[2])["slug"])
+    elif len(sys.argv) == 4 and sys.argv[1] == "--resolve-dir":
+        print(resolve_paper_dir(resolve_input(sys.argv[2]), sys.argv[3]))
     elif len(sys.argv) == 3:
         main(sys.argv[1], sys.argv[2])
     else:

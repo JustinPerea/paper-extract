@@ -18,8 +18,7 @@ PY="$HERE/../.venv/bin/python"
 if [ -f "$SPEC" ]; then
   SPEC="$(cd "$(dirname -- "$SPEC")" && pwd)/$(basename -- "$SPEC")"
 fi
-SLUG="$("$PY" "$HERE/fetch.py" --resolve-slug "$SPEC")"
-P="$ROOT/$SLUG"
+P="$("$PY" "$HERE/fetch.py" --resolve-dir "$SPEC" "$ROOT")"
 cd "$HERE"
 
 echo "== 1 fetch";        "$PY" fetch.py "$SPEC" "$P" >/dev/null

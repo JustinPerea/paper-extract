@@ -19,15 +19,24 @@ usage: validate.py <paper_dir>
 """
 import ast, bisect, csv, functools, json, math, operator, pathlib, re, sys, unicodedata
 import pymupdf
+import agentnums
 import meaning
+import scan
+import tablecheck
 from pdftext import MATHFONT, footnote_marks, text_dict
 from texmath import tex_to_text
+from views import without_explanations
 from collections import Counter, defaultdict
 
 P = pathlib.Path(sys.argv[1]).resolve()
 O = P / "out"
+(O / "validation_report.md").unlink(missing_ok=True)      # after a crash there is no report, rather than the last run's
 man = json.loads((P / "work/manifest.json").read_text())
-md = (O / "paper.md").read_text()
+published = (O / "paper.md").read_text()
+# On a scan the text checks (sections 1 and 2) compare the PDF's OCR text with the OCR text the assembler kept; what an
+# agent then read from the page images is checked as a list of repairs, and everything after that uses paper.md itself
+_ocr_md = P / "work/paper_ocr.md"
+md = _ocr_md.read_text() if man.get("scan") and _ocr_md.exists() else published
 PDF = P / man.get("text_pdf", "raw/paper.pdf")   # PDF route on a scan: the OCRed copy
 EXCLUDE = [("arXiv identifier stamp in the page margin", r"arXiv:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")]
 # a glyph the PDF maps to no character prints as ⍰ (glyphs.py); the word it touches cannot be checked, so word pieces
@@ -125,19 +134,18 @@ report, failures = ["# Validation report", ""], []
 # Text written during extraction (overview, figure transcriptions, explanations) is not evidence that a paper
 # word survived. Words printed inside a figure are credited through that figure's object (section c below).
 overview = (P / "agent/overview.md").read_text().strip() if (P / "agent/overview.md").exists() else ""
-evidence = md.replace(overview, "") if overview else md
+evidence = md.replace(overview, "\n" * overview.count("\n")) if overview else md     # keeps paper.md line numbers
 transcriptions = sorted((P / "agent/figures").glob("*.md")) if (P / "agent/figures").is_dir() else []
 for _tf in transcriptions:
     _body = _tf.read_text().strip("\n")
     if _body.strip():
-        evidence = evidence.replace(_body, "\n" * _body.count("\n"))      # keeps paper.md line numbers
+        evidence = evidence.replace(_body, "\n" * _body.count("\n"))
 _h = evidence.find("\n## ")
 # affiliation marks in the header (Xu¹, ¹Shanghai) are dropped like the PDF's raised marks
 evidence = re.sub(r"(?<=\w)[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[¹²³⁴⁵⁶⁷⁸⁹⁰]+(?=\w)", "", evidence[:_h]) + evidence[_h:]
-evidence = re.sub(r"\*Explanation added during extraction \(not paper text\):\*\n+(?:[ \t]*-.*\n|[ \t]+\S.*\n)*", lambda m: "\n" * m.group(0).count("\n"), evidence)
-# "> **Extraction note:** ..." blockquotes (agent table notes, assembler notes) are extraction text too: a note that
-# quotes a footnote must not stand in for the footnote
-evidence = re.sub(r"(?m)^> \*\*Extraction note:\*\*.*\n(?:>.*\n)*", lambda m: "\n" * m.group(0).count("\n"), evidence)
+# labelled explanations and extraction notes are not paper text either: a note that quotes a footnote must not stand
+# in for the footnote
+evidence = without_explanations(evidence)
 md_lines = evidence.split("\n")
 mw, ml = [], []          # paper.md tokens and the line each comes from
 for _k, _line in enumerate(md_lines):
@@ -309,6 +317,18 @@ pw, pg = [], []
 for p, t in enumerate(pages, 1):
     toks = norm(t, vocab)
     pw += toks; pg += [p] * len(toks)
+# The head and foot of a longtable are printed again on every page it runs over. paper.md gives the head once, in front
+# of the first row: a later copy in front of any other row is one of the repeats.
+_md_text = " " + " ".join(mw) + " "
+for _t in man["tables"]:
+    for _head, _in_first in _t.get("printed_again") or []:
+        _head = norm(_head, vocab)
+        _n = len(_head)
+        _hits = [i for i in range(len(pw) - _n + 1) if pw[i:i + _n] == _head] if _head else []
+        for _i in reversed(_hits[1:] if _in_first else _hits):
+            if f" {' '.join(pw[_i:_i + _n + 3])} " not in _md_text:
+                del pw[_i:_i + _n], pg[_i:_i + _n]
+                excluded[f"head or foot of {_t['id']} printed again on another page"] += _n
 N = 8
 gram_pos = defaultdict(list)
 for i in range(len(mw) - N + 1):
@@ -451,6 +471,13 @@ CAPTION_LINE = re.compile(r"\*\*(?:Figure|Table) [^*\n]*?\.\*\*")
 
 
 win_glued = {}               # (i, j) -> math_glued() of the run's in-place window
+_taken = set()               # paper.md windows matched to a run whose bracketing 8-grams occur more than once
+
+
+def bracketed(lefts, rights, cap):
+    """The paper.md stretches from each left 8-gram's end to the next right 8-gram, shortest first."""
+    pairs = ((l, rights[n]) for l in lefts if (n := bisect.bisect_left(rights, l)) < len(rights))
+    return sorted((r - l, l, r) for l, r in pairs if r - l <= cap)
 
 
 def local_window(i, j):
@@ -460,15 +487,23 @@ def local_window(i, j):
     lefts = [s + N for s in gram_pos.get(tuple(pw[i - N:i]), [])]
     rights = gram_pos.get(tuple(pw[j:j + N]), [])
     cap = 6 * (j - i) + 600
-    best = min(((r - l, l, r) for l in lefts for r in rights if 0 <= r - l <= cap), default=None)
+    found = bracketed(lefts, rights, cap)
     # in dense math the words next to a run are matched by 8-grams that reach past them, so the 8-gram just
     # before or after the run may not occur in paper.md: take the nearest one within 8 words instead
-    if not best and i >= 2 * N and j + 2 * N <= len(pw):
+    if not found and i >= 2 * N and j + 2 * N <= len(pw):
         lefts = next((ls for d in range(N + 1) if (ls := [s + N for s in gram_pos.get(tuple(pw[i - N - d:i - d]), [])])), [])
         rights = next((rs for d in range(N + 1) if (rs := gram_pos.get(tuple(pw[j + d:j + d + N]), []))), [])
-        best = min(((r - l, l, r) for l in lefts for r in rights if 0 <= r - l <= cap), default=None)
-    if not best:
+        found = bracketed(lefts, rights, cap)
+    if not found:
         return None
+    best = found[0]
+    # the same 16 words can surround different passages, and the shortest stretch need not be this run's. Each stretch
+    # answers for one run, or words deleted from one copy would be found in the other
+    if len(found) > 1:
+        need = Counter(pw[i:j])
+        short = lambda w: sum((need - (free_bag(w[1], w[2], i, j) | math_variants(w[1], w[2]))).values())
+        best = min((w for w in found if w not in _taken), key=short, default=best)
+        _taken.add(best)
     # glued math is read from the window widened by one word: a glyph that norm() drops (√, ∫) leaves an empty
     # window (math_variants takes the spans that touch the window)
     lo, hi = max(0, best[1] - 1), min(len(mw), best[2] + 1)
@@ -712,7 +747,10 @@ else:
     _vl = _venue_lines(PDF)
     if _vl:
         front_bag += Counter(norm(" ".join(_vl)))
-objects[1].append(("front matter", "title block", front_bag, Counter(norm(strip_md(header)))))
+_header_bag = Counter(norm(strip_md(header)))
+if "**Keywords (as printed):**" in header:      # the harness's own label stands for the printed "Key words."
+    _header_bag += Counter(["key", "words"])
+objects[1].append(("front matter", "title block", front_bag, _header_bag))
 # PDF route: the reference list is an object too (an OCR layer can store a list's labels as one column block)
 ref_part = O / "parts/references.md"
 if man.get("references_source"):
@@ -932,7 +970,7 @@ if man.get("route") == "pdf":
     _fb = P / "work/tex_fallback.json"
     if _fb.exists():
         _fbd = json.loads(_fb.read_text())
-        why = f"automatic PDF-route fallback after {_fbd.get('stage', 'TeX build')} failed (see {_fbd.get('log', 'build/l1.log')})"
+        why = f"automatic PDF-route fallback after {_fbd.get('stage', 'TeX build')} failed ({_fbd.get('error') or 'see ' + _fbd.get('log', 'the output of that stage')})"
     else:
         why = "no TeX source" if (P / "raw/no_tex_source").exists() else "PAPER_ROUTE=pdf"
     head = [f"Route: PDF text layer ({why}). {('Text layer: ' + man['ocr'] + '. ') if man.get('ocr') else ''}"
@@ -979,20 +1017,17 @@ if unaccounted:
 
 # ---------- 1b. symmetric body-prose precision (output -> PDF) ----------
 _BOILER_RE = re.compile(
-    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Merged cells|Code|Source|Table notes?)(?:\s*\([^)]*\))?:|"
+    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Automatic rendering|Merged cells|Code|Source)(?:\s*\([^)]*\))?:|"
     r"\*?The transcription below was written during extraction|"
     r"\*?Data points copied exactly from the figure's pgfplots source|"
     r"Text printed inside the figure, machine-extracted|"
     r"\*?\(verbatim from the paper\)|"
-    r"\*\*(?:Figure|Table|Eq\.|Unnumbered equation)\b)"
+    r"\*?Table printed with the figure|"
+    r"x-axis: |Panel \d+ \(`|\*Extracted by the PDF route|"
+    r"\*\*(?:Eq\. \(|Unnumbered equation\b))"
 )
-_POLARITY_WORDS = {
-    "not", "never", "no", "none", "neither", "nor", "without", "cannot", "false", "incorrect", "untrue",
-    "increase", "increases", "increased", "increasing", "decrease", "decreases", "decreased", "decreasing",
-    "higher", "lower", "more", "less", "above", "below", "faster", "slower", "better", "worse",
-    "outperform", "outperforms", "outperformed", "underperform", "underperforms", "underperformed",
-    "significant", "insignificant", "positive", "negative", "larger", "smaller", "greater", "fewer",
-}
+# paper text behind a label the harness writes: checked for insertions, left out of the body-prose precision
+_LABELLED_RE = re.compile(r"^(?:\*\*(?:Figure|Table)\b|\*?Table notes?(?:\s*\([^)]*\))?:|\[\^)")
 _agent_md_lines = set()
 if (P / "agent").is_dir():
     for _af in (P / "agent").rglob("*.md"):
@@ -1000,59 +1035,110 @@ if (P / "agent").is_dir():
             _as = _al.strip()
             if _as:
                 _agent_md_lines.add(_as)
-_prose_line = []
-_in_code = _in_refs = _past_hdr = False
+_prose_line, _paper_line, _ref_line, _listed_line = [], [], [], []
+_in_code = _in_refs = _past_hdr = _figure_text = False
 for _ln in md_lines:
     _s = _ln.strip()
+    # the assembler's list of the words drawn in a figure: read from the figure's PDF, in no reading order
+    _figure_text = _s.startswith("Text printed inside the figure, machine-extracted") or "no caption found).*" in _s \
+        or _figure_text and (not _s or _s.startswith(("- ", "Panel ")))
+    _heading = _s.startswith("## ")
     if _s.startswith("```"):
         _in_code = not _in_code
-        _prose_line.append(False)
-        continue
-    if _s.startswith("## "):
+    elif _heading:
         _past_hdr = True
-        if re.match(r"^##\s+(?:References|Bibliography)\b", _s, re.I):
-            _in_refs = True
-        _prose_line.append(False)
-        continue
-    _prose_line.append(
-        _past_hdr and not _in_code and not _in_refs and bool(_s)
-        and not _s.startswith(("#", "|", ">", "![", "[^", "---"))
+        _in_refs = bool(re.match(r"^##\s+(?:References|Bibliography)\b", _s, re.I))
+    _paper_line.append(
+        _past_hdr and not _in_code and not _figure_text and bool(_s)
+        and not _s.startswith(("```", "#", "|", ">", "![", "---"))
         and not _BOILER_RE.match(_s)
         and _s not in _agent_md_lines
     )
+    _ref_line.append(_in_refs)
+    _listed_line.append(_figure_text)
+    _prose_line.append(_paper_line[-1] and not _in_refs and not _LABELLED_RE.match(_s))
 _pw_vocab = set(pw)
 _pw_alpha = [w for w in pw if w.isalpha()]
 _pw_bigrams = {(_pw_alpha[i], _pw_alpha[i + 1]) for i in range(max(0, len(_pw_alpha) - 1))}
 _prose_toks = [k for k in range(len(mw)) if _prose_line[ml[k]]]
 _prose_exact = sum(1 for k in _prose_toks if md_cov[k])
 _prose_prec = (_prose_exact / len(_prose_toks)) if _prose_toks else 1.0
-inserted_runs = []
+_link_uris = {l["uri"] for page in _doc for l in page.get_links() if l.get("uri")}
+_pdf_alnum = " ".join(re.sub(r"[^a-z0-9]", "", plain(t).lower()) for t in [pdf, *sorted(_link_uris)])
+
+
+_pw_text = " " + " ".join(pw) + " "
+_CITED = re.compile(r"([^\W\d_][\w'’.-]*(?: [\w'’.-]+){0,4}? (?:et al\.?|(?:and|&) [^\W\d_][\w'’ -]*?)),? [(\[]?(?:19|20)\d\d")
+
+
+@functools.lru_cache(maxsize=None)
+def _added_words(li):
+    """Words of a paper.md line that are not in the PDF's running text there, for a reason the harness knows: its own
+    labels, author names it repeats in a citation, and URLs the PDF prints or links to (one broken over lines splits
+    into other words there, and a link's address is not printed at all)."""
+    line = md_lines[li]
+    out = {"figure", "table", "unnumbered"} if _LABELLED_RE.match(line.strip()) else set()
+    out |= {"footnote"} if "[footnote:" in line or "[^" in line else set()
+    if "(verbatim from the paper)" in line:
+        out |= {"verbatim", "from", "the", "paper"}
+    if _ref_line[li] and (m := re.match(r"\s*- \*\*\[(.+?)\]\*\*", line)):
+        out |= set(norm(strip_md(m.group(1))))
+    for m in _CITED.finditer(strip_md(line)):
+        names = norm(m.group(1))
+        while names and f" {' '.join(names)} " not in _pw_text:      # words before the names belong to the sentence
+            names = names[1:]
+        out |= set(names) if len(names) >= 3 else set()
+    for u in re.findall(r"https?://\S+|\b10\.\d{4,9}/\S+", line):
+        a = re.sub(r"[^a-z0-9]", "", plain(u).lower())
+        if a and a in _pdf_alnum:
+            out |= set(norm(strip_md(u)))
+    return frozenset(out)
+
+
+@functools.lru_cache(maxsize=None)
+def _plain_words(li):
+    """Words a line writes as words, not as parts of math (P^{SC}_s tokenises to "psc")."""
+    line = unicodedata.normalize("NFKD", md_lines[li])
+    line = "".join(c for c in line if not unicodedata.combining(c))
+    return {w.lower() for w in re.findall(r"(?<![\w^_{}\\])[A-Za-z]+(?![\w^_{}])", line)}
+
+
+# Every run of words with no exact 8-gram match is compared with the PDF text between the nearest exact matches on
+# each side, wherever they are: text added at the end of a paragraph has none after it on its own line
+_exact_at = [k for k in range(len(mw) - N + 1) if all(md_cov[k:k + N]) and tuple(mw[k:k + N]) in pdf_gram_pos]
+inserted_runs, _unplaced_toks = [], 0
 _k = 0
 while _k < len(mw):
-    if md_cov[_k] or not _prose_line[ml[_k]]:
+    if md_cov[_k] or not _paper_line[ml[_k]]:
         _k += 1
         continue
     _j = _k
-    while _j < len(mw) and not md_cov[_j] and _prose_line[ml[_j]] and ml[_j] == ml[_k]:
+    while _j < len(mw) and not md_cov[_j] and ml[_j] == ml[_k]:
         _j += 1
-    # Case 1: intra-paragraph extra words between bracketing exact 8-grams
-    if _k >= N and _j + N <= len(mw) and ml[_k - 1] == ml[_k] and ml[_j] == ml[_k]:
-        ls = [s + N for s in pdf_gram_pos.get(tuple(mw[_k - N:_k]), [])]
-        rs = pdf_gram_pos.get(tuple(mw[_j:_j + N]), [])
-        cap = 6 * (_j - _k) + 300
-        best = min(((r - l, l, r) for l in ls for r in rs if 0 <= r - l <= cap), default=None)
-        if best:
-            _, l, r = best
-            p_bag = Counter(pw[l:r])
-            m_bag = Counter(mw[_k:_j])
-            glued_p = "".join(pw[max(0, l - 2):min(len(pw), r + 2)])
-            extra = {w: c for w, c in (m_bag - p_bag).items() if w.isalpha() and len(w) >= 2 and w not in glued_p}
-            # Ignore pure author-year citation formatting differences when the window in PDF was empty (e.g. split cite)
-            has_pol = any(w in _POLARITY_WORDS for w in extra)
-            extra_words = [w for w in mw[_k:_j] if w in extra]
-            is_etal_cite = len(extra) <= 3 and ("et" in extra or "al" in extra) and ("et" in mw[_k:_j] and "al" in mw[_k:_j])
-            if has_pol or (len(extra_words) >= 2 and not is_etal_cite):
-                inserted_runs.append((ml[_k] + 1, dict(extra), " ".join(mw[_k:_j])[:120]))
+    _run = mw[_k:_j]
+    _a = bisect.bisect_right(_exact_at, _k - N) - 1
+    _b = bisect.bisect_left(_exact_at, _j)
+    _lo, _hi = _exact_at[_a] if _a >= 0 else None, _exact_at[_b] if _b < len(_exact_at) else None
+    ls = [x + N for x in pdf_gram_pos[tuple(mw[_lo:_lo + N])]] if _lo is not None else []
+    rs = pdf_gram_pos[tuple(mw[_hi:_hi + N])] if _hi is not None else []
+    _gap = (_hi if _hi is not None else _j) - (_lo + N if _lo is not None else _k)
+    # anchors the PDF prints several times (tick labels, a caption shared by a series of figures) give one window per
+    # copy, and the shortest need not be the copy this run comes from
+    _next = ((l, rs[_n]) for l in ls if (_n := bisect.bisect_left(rs, l)) < len(rs))
+    _near = 2 * _gap + 60       # a float or a page break between the two: look beside each instead
+    windows = [(l, r) for l, r in _next if r - l <= 6 * _gap + 300] or (
+        [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs])
+    if not windows:
+        _unplaced_toks += len(_run)
+    extra = None
+    for l, r in windows:
+        glued = "".join(pw[max(0, l - 2):min(len(pw), r + 2)])
+        left = {w: c for w, c in (Counter(_run) - Counter(pw[l:r])).items()
+                if w not in glued and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2}
+        if extra is None or sum(left.values()) < sum(extra.values()):
+            extra = left
+    if extra and not (_LABELLED_RE.match(md_lines[ml[_k]].strip()) and len(_run) >= 3 and f" {' '.join(_run)} " in _pw_text):
+        inserted_runs.append((ml[_k] + 1, dict(extra), " ".join(_run)[:120]))
     _k = _j
 # Case 2: whole inserted/hallucinated prose paragraphs (vocab < 50%, or domain-vocab bigram overlap < 25%)
 for _li, _ln in enumerate(md_lines):
@@ -1074,11 +1160,50 @@ for _li, _ln in enumerate(md_lines):
                 _ln.strip()[:120],
             ))
 
-report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); ungrounded inserted runs: {len(inserted_runs)}"]
+report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); runs with words the PDF does not print there (body, captions, notes, references): {len(inserted_runs)}"]
+if _unplaced_toks:
+    report.append(f"  - {_unplaced_toks} words have no exact match before or after them to compare with")
 for _lnno, _ex, _snip in inserted_runs[:20]:
     report.append(f"  - L{_lnno}: `{_snip}` — extra: {_ex}")
 if inserted_runs:
     failures.append("inserted/ungrounded text")
+
+_META_TITLE = "# " + str(json.loads((P / "raw/metadata.json").read_text()).get("title")) if (P / "raw/metadata.json").exists() else ""
+_first_heading = next((k for k, _ln in enumerate(md_lines) if _ln.startswith("## ")), len(md_lines))
+
+
+def _printed_part(li):
+    """What a paper.md line repeats from the paper: "" for the agent's text and for lines the harness writes itself."""
+    s = md_lines[li].strip()
+    if s in _agent_md_lines or _BOILER_RE.match(s) or s.startswith(("![", "> **")):
+        return ""
+    if li < _first_heading and (s == _META_TITLE or s.startswith("**") and "(as printed):**" not in s):
+        return ""       # arXiv's own title and facts
+    return re.sub(r"^(?:\*\*(?:(?:Figure|Table) [^*]*|[^*]*\(as printed\):)\*\*|\*?Table notes?(?:\s*\([^)]*\))?:)", "", s)
+
+
+# TeX the converter had no rule for keeps its command name ("binom 5kp^k"), or is glued to what follows ("partialV_s").
+# Any command name of the source counts when the PDF never prints it as a word; the harness and agents write "caption"
+# and "footnote" themselves.
+if (P / "raw/src").is_dir():
+    _tex_names = {n for ext in ("*.tex", "*.sty", "*.bbl") for f in [*(P / "raw/src").rglob(ext), *(P / "build").glob(ext)]
+                  for n in re.findall(r"\\([A-Za-z]{3,})", f.read_text(errors="ignore"))} - {"caption", "footnote"}
+    _pdf_flat = unicodedata.normalize("NFKC", pdf)
+    _pdf_letters = {w.lower() for w in re.findall(r"[A-Za-z]+", _pdf_flat)}
+    _leaks, _code = [], False
+    for _li, _ln in enumerate(md_lines):
+        _code ^= _ln.startswith("```")
+        if _code:
+            continue
+        _ln = re.sub(r"https?://\S+|\S*/\S*\.\w+", " ", _printed_part(_li))
+        for _m in re.finditer(r"(?<![A-Za-z\\])([A-Za-z]{3,}?)(?=[A-Z_^{\d]|(?![A-Za-z]))", _ln):
+            _word = re.match(r"[A-Za-z]+", _ln[_m.start():]).group(0)
+            if _m.group(1) in _tex_names and (_m.group(1).lower() not in _pdf_letters or _word != _m.group(1) and _word not in _pdf_flat):
+                _leaks.append((_li + 1, _m.group(1), _ln[max(0, _m.start() - 30):_m.end() + 30].strip()))
+    report.append(f"- LaTeX command names left in the text: {len(_leaks)}")
+    report += [f"  - L{n}: `{name}` in `{near}`" for n, name, near in _leaks[:20]]
+    if _leaks:
+        failures.append("LaTeX left in the text")
 
 # ---------- 2. numbers ----------
 report += ["", "## 2. Numbers", ""]
@@ -1140,6 +1265,41 @@ if _tbl_mult_bad:
     failures.append("table number multiplicity")
 else:
     report.append("- table CSV/Markdown number multiplicity: OK")
+OCR_SOURCE = bool(man.get("ocr")) or scan.is_scan(_doc)
+_tbl_lines, _tbl_fail, _tbl_warn = tablecheck.run(O, man, _doc, ocr=OCR_SOURCE)
+report += _tbl_lines
+failures += _tbl_fail
+_tbl_words = []
+for _t in man["tables"]:
+    _af = P / "agent/tables" / f"{_t['id']}.md"
+    if not _af.exists():
+        continue
+    if not _t.get("needs_agent"):
+        _tbl_words.append(f"agent/tables/{_af.name} is not used: the PDF's own cells are published for {_t['id']}")
+        continue
+    _rows = scan.table_rows(_af.read_text()) or []
+    _bag = lambda text: Counter(re.findall(r"[^\W_]+(?:\.\d+)?|[-+±]", unicodedata.normalize("NFKC", text).replace("−", "-").replace("–", "-").replace("—", "-").lower()))
+    _have, _print = _bag(" ".join(c for r in _rows for c in r)), _bag(_t.get("source_text", ""))
+    _added, _lost = dict(_have - _print), dict(_print - _have)
+    if OCR_SOURCE:
+        report.append(f"- {_t['id']}, read from the page image: {sum(_have.values())} words, numbers and signs; "
+                      f"{sum(_added.values())} differ from the OCR text (`ocr_repairs.json`): {' '.join(_added)[:400] or 'none'}")
+    elif _added or any(k not in "-+±" for k in _lost):
+        _tbl_words.append(f"{_t['id']}: its words are not the ones the PDF prints there; added {dict(list(_added.items())[:8])}, "
+                          f"missing {dict(list(_lost.items())[:8])}")
+if _tbl_words:
+    report += [f"- agent-arranged tables: FAIL ({len(_tbl_words)})"] + [f"  - {b}" for b in _tbl_words]
+    failures.append("agent table words")
+_agent_problems = json.loads((P / "work/agent_problems.json").read_text()) if (P / "work/agent_problems.json").exists() else []
+if _agent_problems:
+    report += [f"- agent files that could not be applied: FAIL ({len(_agent_problems)})"] + [f"  - {b}" for b in _agent_problems]
+    failures.append("agent files not applied")
+if OCR_SOURCE and man.get("scan"):
+    _rep_lines, _rep_bad = scan.check_repairs(P, md, published)
+    report += ["", "### Repairs read from the page images", ""] + _rep_lines
+    if _rep_bad:
+        failures.append("scan repairs")
+md = published
 
 report += ["", "## 3. Structure", ""]
 eq_code = "\n".join(re.findall(r"```text\n(.*?)```", md, re.S))
@@ -1161,6 +1321,31 @@ for k, (got, want) in checks.items():
     report.append(f"- {k}: {got}/{want} {'OK' if ok else 'MISMATCH'}")
     if not ok:
         failures.append(k)
+_md_nonblank = [l.strip() for l in md.split("\n") if l.strip()]
+_md_at = defaultdict(list)
+for _i, _l in enumerate(_md_nonblank):
+    _md_at[_l].append(_i)
+
+
+def _agent_text_published(path):
+    """The agent file's lines form one block of paper.md; the header may have automatic lines between its own."""
+    want = [l.strip() for l in path.read_text().splitlines() if l.strip()]
+    if not want or any(_md_nonblank[i:i + len(want)] == want for i in _md_at[want[0]]):
+        return True
+    rest = iter(_md_nonblank)
+    return path.name == "header.md" and all(l in rest for l in want)
+
+
+_ag_files = [P / "agent/header.md", P / "agent/overview.md"]
+_ag_files += [P / f"agent/equations/{e['id']}.md" for e in man["equations"]]
+_ag_files += sorted((P / "agent/figures").glob("*.md"))
+_ag_files += [P / f"agent/tables/{t['id']}.md" for t in man["tables"] if t.get("needs_agent")]
+_ag_files = [f for f in _ag_files if f.exists()]
+_ag_bad = [str(f.relative_to(P)) for f in _ag_files if not _agent_text_published(f)]
+report.append(f"- agent-written files published word for word in paper.md: {len(_ag_files) - len(_ag_bad)}/{len(_ag_files)} "
+              + ("OK" if not _ag_bad else f"FAIL {_ag_bad[:10]}"))
+if _ag_bad:
+    failures.append("agent text differs from paper.md")
 if man.get("citations") and not man["bibliography"]:
     # 0 = 0 above: a bibliography format the parser does not know yields no entries at all
     report.append(f"- bibliography: the text cites {len(man['citations'])} keys but no reference entry was parsed: FAIL")
@@ -1173,8 +1358,10 @@ leftovers = {"placeholders": re.findall(r"ZZ[A-Z]+\d*ZZ", md), "latex commands":
              "unresolved refs": re.findall(r"\?\?|UNRESOLVED", md),
              # converter debris: pandoc's empty-group separator, symbol names left as words in superscripts
              "html comments": re.findall(r"<!--.*?-->", body_no_code, re.S),
-             "symbol names as superscripts": re.findall(r"\^\{\\?(?:dag|ddag|dagger|ddagger|circ|prime|star|ast|S|P)\}",
-                                                        body_no_code)}
+             # (a letter drawn raised in a figure is listed as ^{S}, so those lists are left out)
+             "symbol names as superscripts": re.findall(
+                 r"\^\{\\?(?:dag|ddag|dagger|ddagger|circ|prime|star|ast|S|P)\}",
+                 "\n".join(l for l, listed in zip(body_no_code.split("\n"), _listed_line) if not listed))}
 
 
 def where(pos):
@@ -1259,6 +1446,7 @@ def _parse_cell_float(raw):
     s = re.sub(r"[*_`]", "", s).strip()
     # Strip trailing ± uncertainty before extracting primary number
     s = re.split(r"±|\+/-", s)[0].strip()
+    s = re.sub(r"^-\s+(?=[\d.])", "-", s)      # a sign set apart to align a column: "− 25"
     m = re.search(r"-?\d[\d,]*(?:\.\d+)?", s)
     if not m:
         raise ValueError(f"no numeric value in cell {raw!r}")
@@ -1274,38 +1462,36 @@ def _load_table_rows(table_spec):
     return rows
 
 
+def _pick(names, spec, what):
+    """Index of the one name that is spec, else is spec ignoring case ("M_t" and "m_t" are two columns), else holds it."""
+    q = str(spec).strip()
+    for same in (lambda n: n == q, lambda n: n.lower() == q.lower(), lambda n: q.lower() in n.lower()):
+        hits = [i for i, n in enumerate(names) if same(n.strip())]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise ValueError(f"{what} {spec!r} is ambiguous: {[names[i] for i in hits][:6]}; give its number instead")
+    raise ValueError(f"{what} {spec!r} not found in {[n for n in names][:30]}")
+
+
 def _col_index(headers, col_spec):
     if isinstance(col_spec, int):
         if col_spec < 1 or col_spec > len(headers):
             raise ValueError(f"column index {col_spec} out of range 1..{len(headers)}")
         return col_spec - 1
-    q = str(col_spec).strip().lower()
-    for i, h in enumerate(headers):
-        if h.strip().lower() == q:
-            return i
-    for i, h in enumerate(headers):
-        if q in h.strip().lower():
-            return i
-    raise ValueError(f"column {col_spec!r} not found in headers {headers}")
+    return _pick(headers, col_spec, "column")
 
 
 def _claim_cell(table_spec, row_spec, col_spec):
     """Read one numeric cell from out/tables/<table_spec>.csv (1-based row/col or label/header match)."""
     rows = _load_table_rows(table_spec)
-    headers, body = rows[0], rows[1:]
+    headers, body = rows[0], [r for r in rows[1:] if r]
     ci = _col_index(headers, col_spec)
     if isinstance(row_spec, int):
         if row_spec < 1 or row_spec > len(body):
             raise ValueError(f"row index {row_spec} out of range 1..{len(body)}")
         return _parse_cell_float(body[row_spec - 1][ci])
-    rq = str(row_spec).strip().lower()
-    for r in body:
-        if r and r[0].strip().lower() == rq:
-            return _parse_cell_float(r[ci])
-    for r in body:
-        if r and rq in r[0].strip().lower():
-            return _parse_cell_float(r[ci])
-    raise ValueError(f"row {row_spec!r} not found in {table_spec!r}")
+    return _parse_cell_float(body[_pick([r[0] for r in body], row_spec, "row")][ci])
 
 
 def _claim_col(table_spec, col_spec):
@@ -1476,79 +1662,17 @@ else:
     if _total_claims:
         report.append(f"- live table-cell claims (`cell()`/`col()`): {_live_cell_claims}/{_total_claims}")
 
-# ---------- 4b. Agent-authored overview numeric grounding ----------
-_ov_ungrounded = []
-_ov_f = P / "agent/overview.md"
-if _ov_f.exists():
-    _chart_txt = ""
-    if (P / "work/charts").is_dir():
-        for _cj in (P / "work/charts").glob("*.json"):
-            _chart_txt += "\n" + _cj.read_text(errors="ignore")
-    _ground_pool = unicodedata.normalize("NFKC", pdf_n + "\n" + sidecars + "\n" + _chart_txt)
-    _ground_pool = re.sub(r"[-−–—]\s*(\d)", r"-\1", _ground_pool)
-    _ground_strs = set(re.findall(r"-?\d+(?:\.\d+)?", _ground_pool))
-    _ground_floats = []
-    for _gs in _ground_strs:
-        try:
-            _ground_floats.append(float(_gs))
-        except ValueError:
-            pass
-    _ground_floats.extend(_claim_recomputed_vals)
-    _ground_floats = sorted(set(_ground_floats))
-
-    def _is_grounded_num(tok_str, is_pct=False):
-        if tok_str in _ground_strs:
-            return True
-        if is_pct and tok_str.startswith("-") and tok_str[1:] in _ground_strs:
-            return True
-        try:
-            v = float(tok_str)
-        except ValueError:
-            return True
-        dp = len(tok_str.split(".")[1]) if "." in tok_str else 0
-        tol = 0.5 * (10.0 ** (-dp)) + 1e-9
-        vals_to_try = [v, v / 100.0, v * 100.0]
-        if is_pct and v < 0:
-            vals_to_try += [-v, -v / 100.0]
-        for cand in vals_to_try:
-            scale = abs(cand / v) if v else 1.0
-            ctol = tol * scale
-            i = bisect.bisect_left(_ground_floats, cand - ctol)
-            if i < len(_ground_floats) and abs(_ground_floats[i] - cand) <= ctol:
-                return True
-        return False
-
-    _ov_raw = unicodedata.normalize("NFKC", _ov_f.read_text(errors="ignore")).replace("−", "-").replace("–", "-")
-    _ov_clean = re.sub(
-        r"https?://\S+|`[^`]+`|\b(?:arXiv:)?\d{4}\.\d{4,5}(?:v\d+)?\b"
-        r"|\b(?:Section|Sec\.|Fig\.|Figure|Table|Eq\.|Equation|Appendix|Part|Stage|Round)\s+\d+(?:\.\d+)*\b",
-        " ",
-        _ov_raw,
-        flags=re.I,
-    )
-    _ov_matches = {}
-    for _m in re.finditer(r"(?<![A-Za-z0-9.])(-?\d+\.\d+|-\d+)(%)?(?![A-Za-z0-9.])", _ov_clean):
-        _tok = _m.group(1)
-        _pct = bool(_m.group(2))
-        _ov_matches[_tok] = _ov_matches.get(_tok, False) or _pct
-    _ov_cands = sorted(_ov_matches)
-    for _oc in _ov_cands:
-        if not _is_grounded_num(_oc, is_pct=_ov_matches[_oc]):
-            _ov_ungrounded.append(_oc)
-    report += ["", "## 4b. Agent overview numeric grounding", ""]
-    report.append(
-        f"- decimals and signed negatives in `agent/overview.md`: {len(_ov_cands)}; "
-        f"ungrounded against PDF/sidecars/claims: {len(_ov_ungrounded)}"
-        + (f" ({_ov_ungrounded[:12]})" if _ov_ungrounded else "")
-    )
+# ---------- 4b. numbers the agent wrote ----------
+_num_rep, _num_warn = agentnums.run(P, man, evidence, _claim_recomputed_vals, _doc)
+report += _num_rep
 
 report += mrep
-warnings = list(meaning.WARNINGS)
-if _ov_ungrounded:
-    warnings.append(
-        f"`agent/overview.md` contains {len(_ov_ungrounded)} decimal/negative number(s) not grounded in the PDF, "
-        f"calibrated sidecars, or `agent/claims.json`: {_ov_ungrounded[:10]}"
-    )
+warnings = list(meaning.WARNINGS) + _tbl_warn
+warnings += _num_warn
+_hidden = scan.hidden_text_pages(_doc)
+if _hidden and not OCR_SOURCE:
+    warnings.insert(0, f"the text of page{'' if len(_hidden) == 1 else 's'} {', '.join(map(str, _hidden[:20]))} is an OCR layer over a "
+                       f"page image: nothing checks it against the printed page")
 if (P / "work/ocr_prepass.json").exists():
     _ocd = json.loads((P / "work/ocr_prepass.json").read_text())
     if _ocd.get("ran"):
@@ -1561,13 +1685,17 @@ if (P / "work/ocr_prepass.json").exists():
 if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     _fbd = json.loads((P / "work/tex_fallback.json").read_text())
     warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "
-                       f"(see {_fbd.get('log', 'build/l1.log')})")
+                       f"({_fbd.get('error') or 'see ' + _fbd.get('log', 'the output of that stage')})")
 mf = P / "work/missing_agent_files.json"
 if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "
                        f"but the extraction is not finished; see the README's agent-file table)")
-head = [f"**Verdict: {'PASS' if not failures else 'FAIL'}**" + (f" (failures: {', '.join(failures)})" if failures else
-        " (every check below that can fail the run passed)"), ""]
+VERDICT = "FAIL" if failures else "SCAN" if OCR_SOURCE else "PASS"
+head = [f"**Verdict: {VERDICT}**" + {
+    "FAIL": f" (failures: {', '.join(failures)})",
+    "SCAN": " (the text was read by OCR from page images. Every check below that can fail the run passed, but they compare "
+            "paper.md with the OCR text, not with the printed page, so this is not a PASS)",
+    "PASS": " (every check below that can fail the run passed)"}[VERDICT], ""]
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head

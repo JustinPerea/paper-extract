@@ -629,6 +629,17 @@ def ocr_reading(doc, where, exe, limit=3):
 def _ocr_fold(c):
     return _fold(c).replace("—", "-").replace("–", "-")
 
+
+def _earlier_exact(path):
+    """Exact outline matches an earlier run recorded, by glyph id, font and printed positions. The match needs a full
+    copy of the font on the machine; without this, rerunning where that font is missing would lose the labels."""
+    if not path.exists():
+        return {}
+    tag = " (matched in an earlier run; the font is not installed here)"
+    return {(g["id"], g["font"], json.dumps(g["where"])): (g["label"], g["label_source"].removesuffix(tag) + tag)
+            for g in json.loads(path.read_text())["glyphs"] if (g["label_source"] or "").startswith("exact outline match")}
+
+
 def repair(pdf_path, paper_dir):
     """Find unmapped glyphs, label them, write work/text.pdf. Returns (text pdf path or None, summary dict)."""
     P = pathlib.Path(paper_dir)
@@ -652,8 +663,10 @@ def repair(pdf_path, paper_dir):
             refs.append((t, _bitmap(gs, f["glyph_of"][c])))
     glyphs, problems, warnings, ocr_warnings = [], [], [], []
     exe = _tesseract()
+    before = _earlier_exact(out_dir / "unmapped.json")
     for f in gaps:
         exact = exact_labels(f)
+        kept = {} if exact or reference_font(f["name"]) else before
         gs = f["font"].getGlyphSet()
         for c in f["unmapped"]:
             gid = f"{f['xref']}:{c:0{2 * f['nbytes']}x}"
@@ -664,6 +677,8 @@ def repair(pdf_path, paper_dir):
                  "size": (f["contexts"].get(c) or [{}])[0].get("size"),
                  "contexts": f["contexts"].get(c, []), "where": f["where"].get(c, []), "suggestion": sug, "suggestion_score": score,
                  "label": None, "label_source": None}
+            if c not in exact and (gid, f["base"], json.dumps(g["where"])) in kept:
+                exact[c] = kept[(gid, f["base"], json.dumps(g["where"]))]
             if c in exact:
                 g["label"], g["label_source"] = exact[c]
                 if gid in agent and agent[gid] != g["label"]:

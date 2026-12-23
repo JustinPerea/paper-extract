@@ -14,7 +14,7 @@ the same thing as the source:
   words OCR reads in a vector figure that are in neither its text layer (text drawn as outlines) nor the
   transcription.
 """
-import hashlib, json, math, os, re, shutil, statistics as st, subprocess, tempfile, unicodedata
+import functools, hashlib, json, math, os, re, shutil, statistics as st, subprocess, tempfile, unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -38,11 +38,16 @@ _SUP_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
 _SUB_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+-")
 
 
-def atoms(text):
-    """Atoms of a Unicode math string: base symbol + scripts, numbers, operators, function names, words."""
+def atoms(text, one_letter_scripts=False):
+    """Atoms of a Unicode math string: base symbol + scripts, numbers, operators, function names, words.
+
+    one_letter_scripts reads n_OR_1 as TeX does, n_O times R_1; otherwise a script without braces is a whole word
+    (w_span)."""
     s = _canon(unicodedata.normalize("NFC", text))   # "β" + combining bar and precomposed letters tokenise alike
     s = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+", lambda m: "^" + m.group(0).translate(_SUP_MAP), s)
     s = re.sub(r"[₀₁₂₃₄₅₆₇₈₉₊₋]+", lambda m: "_" + m.group(0).translate(_SUB_MAP), s)
+    if one_letter_scripts:
+        s = re.sub(r"([_^][^\W_])(?=[^\W\d_][_^])", r"\1 ", s)
     s = re.sub(r"\s*\(\d+\)\s*$", "", s.strip())              # equation number tag
     s = re.sub(r"(?m)(?:^|\s+)\(\d+[a-z]?\)[ \t]*$", "", s)      # per-row tags of a multi-number display
     s = re.sub(r"\$([^$]*)\$", r"\1", s)
@@ -140,20 +145,24 @@ def check_equations(P, O, man):
             nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
             ok, miss, extra = glyph_check(block, e.get("glyphs_checked", e["glyphs"]), nums, e.get("glyphs_unmapped", 0))
             label = f"Eq. ({e['number']})" if e["number"] else f"Unnumbered equation ({e['id']})"
-            rep.append(f"- {label}: {'OK' if ok else 'FAIL'}; glyph check against the PDF ({sum(glyph_chars(e['glyphs'], nums).values())} "
+            state = "OK" if ok else "differs from the OCR text (read from the page image)" if man.get("scan") else "FAIL"
+            rep.append(f"- {label}: {state}; glyph check against the PDF ({sum(glyph_chars(e['glyphs'], nums).values())} "
                        f"letters, digits and operators)" + (f"; missing {miss}" if miss else "") + (f"; extra {extra}" if extra else ""))
-            if not ok:
+            if not ok and not man.get("scan"):
                 fails.append(f"equation {e['number'] or e['id']} meaning")
             continue
         # a brace label written as a bare \text{..} (\underbrace{..}_\text{label}) keeps its braces when \text goes
         src = re.sub(r"(?<=\})([_^])\s*\\text\{([^{}]*)\}", r"\1{\2}", e["latex"])
         src = re.sub(r"\\text\{([^{}]*)\}", lambda m: " " + m.group(1) + " ", src)
-        want, have = atoms(tex_to_text(src)), atoms(block)
-        # a case split may repeat the left-hand side, so extra copies of an atom are fine; absences are not
-        missing = {f"{k[1]}": n - have[k] for k, n in want.items() if have[k] < n and k[0] != "word"}
-        missing_words = sorted({k[1] for k in want if k[0] == "word" and have[k] < want[k]})
-        extra = sorted({k[1] for k in have if not want[k] and k not in (("word", "if"), ("word", "for"))})
-        ok = not missing and not missing_words
+        for one_letter in (False, True):
+            want, have = atoms(tex_to_text(src), one_letter), atoms(block, one_letter)
+            # a case split may repeat the left-hand side, so extra copies of an atom are fine; absences are not
+            missing = {f"{k[1]}": n - have[k] for k, n in want.items() if have[k] < n and k[0] != "word"}
+            missing_words = sorted({k[1] for k in want if k[0] == "word" and have[k] < want[k]})
+            extra = sorted({k[1] for k in have if not want[k] and k not in (("word", "if"), ("word", "for"))})
+            ok = not missing and not missing_words
+            if ok:
+                break
         label = f"Eq. ({e['number']})" if e["number"] else f"Unnumbered equation ({e['id']})"
         rep.append(f"- {label}: {'OK' if ok else 'FAIL'}; atoms {sum(want.values())}"
                    + (f"; missing {missing}" if missing else "") + (f"; missing words {missing_words}" if missing_words else "")
@@ -183,7 +192,14 @@ def _check_segments(P, n, fid, data):
     row_keys = {tuple(cells(r)) for r in tr_rows}
     total, bad, unclaimed, rowmiss = 0, [], 0, []
     for k, panel in enumerate(data["panels"], 1):
-        ch = json.loads((P / "work/charts" / f"{Path(panel['source_file']).stem}.json").read_text())
+        stem = Path(panel["source_file"]).stem
+        # a figure included with trim= is read as <stem>_t<left>-<bottom>-<right>-<top>
+        cf = next((c for c in [P / "work/charts" / f"{stem}.json", *sorted((P / "work/charts").glob(f"{stem}_t[0-9]*.json"))] if c.exists()), None)
+        if cf is None:
+            total += len(panel["segments"])
+            bad.append(f"panel {k}: nothing to compare its lines with, `work/charts/{stem}.json` is missing")
+            continue
+        ch = json.loads(cf.read_text())
         segs = ch["segments"]
         swatches = sorted((m for m in ch["markers"] if m.get("fill")), key=lambda m: m["center_pt"][0])
         same = lambda a, b: a and b and all(abs(x - y) <= 0.01 for x, y in zip(a, b))
@@ -766,11 +782,21 @@ def _tesseract():
     return exe if Path(exe).exists() else None
 
 
+@functools.lru_cache(maxsize=1)
+def _scratch():
+    return tempfile.TemporaryDirectory(prefix="pe_meaning_")
+
+
+def _scratch_png():
+    """Path for one rendered figure; the folder holding them all is deleted when the process exits."""
+    return Path(tempfile.mkdtemp(dir=_scratch().name)).resolve() / "fig.png"
+
+
 def _raster_image(P, man, f, vector=False):
     """A 300 dpi PNG of a figure for OCR: the source image (TeX route), the figure's region of the PDF (PDF route),
     or a render of a vector figure file whose text has no text layer."""
     if vector:
-        out = Path(tempfile.mkdtemp()) / "fig.png"
+        out = _scratch_png()
         src = f.get("source_file") or _drawn_src(P, f)
         pymupdf.open(_fig_pdf(P, man, src))[0].get_pixmap(dpi=300).save(out)
         return out
@@ -780,7 +806,7 @@ def _raster_image(P, man, f, vector=False):
         return src if src.exists() else None
     if f.get("bbox") and f.get("page") and (P / "raw/paper.pdf").exists():
         doc = pymupdf.open(P / "raw/paper.pdf")
-        out = Path(tempfile.mkdtemp()) / "fig.png"
+        out = _scratch_png()
         doc[int(f["page"]) - 1].get_pixmap(dpi=300, clip=pymupdf.Rect(f["bbox"])).save(out)
         return out
     return None
@@ -907,6 +933,14 @@ def _check_omitted_plot_values(P, f, fid, n, body):
     return False
 
 
+_BOTH_SCRIPTS = re.compile(r"([^\W_⁰¹²³⁴⁵⁶⁷⁸⁹]+)(?:_\{([^{}]*)\}|_([^\W_⁰¹²³⁴⁵⁶⁷⁸⁹]+)|([₀-₉]+))(?:\^\{([^{}]*)\}|\^(\w+)|([⁰¹²³⁴⁵⁶⁷⁸⁹]+))")
+
+
+def _superscript_first(text):
+    """v_dr³ as "v³ dr": a label with both scripts is drawn, and stored, with the raised one beside its base."""
+    return _BOTH_SCRIPTS.sub(lambda m: f"{m[1]}{m[5] or m[6] or m[7]} {m[2] or m[3] or m[4]}", text)
+
+
 def check_figure_text(P, O, man):
     rep, fails = ["### Figure text (every printed line appears verbatim in the transcription)", ""], []
     norm = lambda s: re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip().lower()
@@ -988,8 +1022,9 @@ def check_figure_text(P, O, man):
         tr = norm(raw_tf.replace("**", "").replace("`", ""))
         # a script written in TeX notation (BERT_{BASE}) prints joined to its base (BERTBASE)
         tr_j = re.sub(r"(?<=\w)[_^](\w)", r"\1", re.sub(r"(?<=\w)[_^]\{([^{}]*)\}", r"\1", tr))
-        flat = re.sub(r"\s+", "", tr) + "\n" + re.sub(r"\s+", "", tr_j)
-        words = " " + " ".join(re.findall(r"[a-z0-9]+", tr)) + " \n " + " ".join(re.findall(r"[a-z0-9]+", tr_j)) + " "
+        tr_s = norm(_superscript_first(raw_tf.replace("**", "").replace("`", "")))
+        flat = "\n".join(re.sub(r"\s+", "", x) for x in (tr, tr_j))
+        words = " " + " \n ".join(" ".join(re.findall(r"[a-z0-9]+", x)) for x in (tr, tr_j, tr_s)) + " "
         def found(l):
             toks = re.findall(r"[a-z0-9]+", norm(l))
             # a one-word label must match a whole word: "linear" is not found inside "nonlinear"
@@ -1021,7 +1056,7 @@ def check_figure_text(P, O, man):
         for s in pdfs:
             if not _fig_pdf(P, man, s).exists():
                 continue
-            img = Path(tempfile.mkdtemp()).resolve() / "fig.png"
+            img = _scratch_png()
             pymupdf.open(_fig_pdf(P, man, s))[0].get_pixmap(dpi=300).save(img)
             ocr = _ocr_words(img, cache)
             if ocr is None:
@@ -1056,13 +1091,13 @@ def check_figure_text(P, O, man):
 
 _PEAK_CLAIM_RE = re.compile(
     r"\b(peak(?:s|ing)?|max(?:imum)?|min(?:imum)?)\b[^.\n;]{0,45}?\b(?:at|near|around|of)\s+"
-    r"(?:[a-zA-Z_][a-zA-Z0-9_]*\s*[=≈~]\s*)?([−-]?\d+(?:\.\d+)?(?:\s*(?:×|x|\*)\s*10\^?[−-]?\d+|e[−+-]?\d+)?)",
+    r"(?:[a-zA-Z_][a-zA-Z0-9_]*\s*[=≈~]\s*)?([−-]?\d+(?:\.\d+)?(?:\s*(?:×|x|\*)\s*10(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+|\^?\{?[−-]?\d+\}?)|e[−+-]?\d+)?)",
     re.I,
 )
 
 
 def _parse_sci_num(s):
-    s = s.replace("−", "-").replace(" ", "")
+    s = re.sub(r"[ ^{}]", "", s.translate(_SUP_MAP).replace("−", "-"))
     m = re.match(r"^([+-]?\d+(?:\.\d+)?)(?:[×x\*]10\^?([+-]?\d+))$", s, re.I)
     if m:
         return float(m.group(1)) * (10.0 ** int(m.group(2)))
@@ -1113,6 +1148,12 @@ def _chart_extrema(ch):
     return vals
 
 
+def _unmeasured_panels(ch):
+    """Panels with something drawn in them and no scale on one of their axes: a peak there can't be compared."""
+    return sum(1 for p in ch.get("panels") or [ch]
+               if (p.get("lines") or p.get("markers") or p.get("bars")) and not (p.get("x_axis") and p.get("y_axis")))
+
+
 def _extrema_match(v, extrema):
     for ev, span, scale in extrema:
         if ev == 0 and v == 0:
@@ -1142,9 +1183,11 @@ def check_figure_extrema(P, O, man):
         cfs = [c for c in cfs if c.exists()]
         if not cfs:
             continue
-        ext = []
+        ext, blind = [], 0
         for c in cfs:
-            ext += _chart_extrema(json.loads(c.read_text()))
+            ch = json.loads(c.read_text())
+            ext += _chart_extrema(ch)
+            blind += _unmeasured_panels(ch)
         if not ext:
             continue
         txt = re.sub(r"[`*]+", "", tf.read_text())
@@ -1159,7 +1202,15 @@ def check_figure_extrema(P, O, man):
         unmatched = [(snippet, v) for snippet, v in claims if not _extrema_match(v, ext)]
         disputes = _disputes(P).get(fid, set())
         unmatched = [(snippet, v) for snippet, v in unmatched if snippet not in disputes]
-        if unmatched:
+        if unmatched and blind:
+            rep.append(
+                f"- Figure {n or fid}: {len(claims) - len(unmatched)}/{len(claims)} peak/extremum claims match calibrated "
+                f"vector extrema; {len(unmatched)} not compared, since {blind} of its panels have an axis that could not be "
+                f"measured: {[u[0] for u in unmatched[:4]]}"
+            )
+            WARNINGS.append(f"Figure {n or fid}: {len(unmatched)} peak/extremum claim(s) could not be compared with the drawing "
+                            f"({blind} panels without a measured axis): {[u[0] for u in unmatched[:4]]}")
+        elif unmatched:
             rep.append(
                 f"- Figure {n or fid}: FAIL; {len(claims) - len(unmatched)}/{len(claims)} peak/extremum claims "
                 f"matched calibrated vector extrema; unmatched: {[u[0] for u in unmatched[:4]]}"

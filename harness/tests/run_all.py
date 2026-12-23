@@ -8,11 +8,15 @@ Checks:
   4. meaning.check_figure_extrema() unit tests (eyeball error caught, calibrated value passes)
   5. Local non-arXiv PDF end-to-end CLI smoke test (run, worklist, read)
   6. Core validator mutation suite (control PASS; sentence, table-row, and number deletions FAIL)
-  7. Full 17-paper validate.py sweep (unless --fast is passed)
-  Also: prose converter sandbox (synthetic TeX paper, fixtures/include_canary.txt)
+  7. Sweep over every corpus paper (unless --fast is passed): validate.py on the saved bundle, then a rebuild from
+     raw/ and agent/ with the current code, which must give the saved paper.md
+  Also: prose converter sandbox (synthetic TeX paper, fixtures/include_canary.txt); test_extract_table.py;
+        test_source_checks.py (paper folders, table rows, scans, agent-written numbers)
 
 usage: .venv/bin/python harness/tests/run_all.py [--fast]
+Parts that need a corpus paper's raw/ and work/ are skipped, and listed at the end, when those are not restored (needs.py).
 """
+import difflib
 import json
 import os
 import pathlib
@@ -21,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 import pymupdf
 
@@ -28,8 +33,8 @@ TESTS_DIR = pathlib.Path(__file__).resolve().parent
 HARNESS = TESTS_DIR.parent
 REPO = HARNESS.parent
 sys.path.insert(0, str(HARNESS))
-from corpus import papers_root  # noqa: E402
-PAPERS = papers_root(REPO)
+sys.path.insert(0, str(TESTS_DIR))
+from needs import PAPERS, SKIPPED, has_sources, restored, summary  # noqa: E402
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 CLI = str(HARNESS / "cli.py")
 
@@ -94,6 +99,8 @@ def test_crop_read_tiebreaker():
 
 def test_meaning_figure_extrema():
     section("4. meaning.check_figure_extrema()")
+    if not has_sources("2611.34867", "calibrated peaks of a real chart"):
+        return
     ch_path = PAPERS / "2611.34867/work/charts/testfluxes_p2_t30-14-5-1.json"
     ch = json.loads(ch_path.read_text())
     ext = meaning._chart_extrema(ch)
@@ -217,6 +224,8 @@ def test_local_pdf_e2e():
 
 def test_mutations():
     section("6. Core validator mutation suite")
+    if not all([has_sources("2611.34624", "mutation tests, TeX route"), has_sources("1602.03837", "mutation tests, PDF route")]):
+        return
     with tempfile.TemporaryDirectory() as td:
         td = pathlib.Path(td)
 
@@ -394,23 +403,60 @@ def test_mutations():
         ov.write_text(ov.read_text() + "\n\nFabricated overview claim: error dropped by -98.765 in test.\n")
         cp12 = subprocess.run([PY, str(HARNESS / "validate.py"), str(m12)], capture_output=True, text=True)
         rpt12 = (m12 / "out/validation_report.md").read_text()
-        assert "-98.765" in rpt12 and "not grounded in the PDF" in rpt12, rpt12[:600]
-        print("  ok  ungrounded number in agent/overview.md -> surfaced in validation warnings")
+        assert re.search(r"- `agent/overview\.md`:.*\b98\.765", rpt12) and "not traced to the paper" in rpt12, rpt12[:600]
+        print("  ok  untraced number in agent/overview.md -> listed in the validation report")
 
 
 def test_all_papers():
     papers = sorted(p for p in PAPERS.iterdir() if p.is_dir() and (p / "out/paper.md").exists()) if PAPERS.is_dir() else []
     assert papers, f"No corpus papers found in {PAPERS} (supply local inputs or set PAPER_EXTRACT_CORPUS)"
     section(f"7. Full {len(papers)}-paper validate.py regression sweep")
-    bad = []
+    bad, ran = [], 0
     for p in papers:
+        if not has_sources(p.name, "validate.py sweep"):
+            continue
+        ran += 1
         cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(p)], capture_output=True, text=True)
-        ok = cp.returncode == 0 and "**Verdict: PASS**" in cp.stdout
-        print(f"  {'PASS' if ok else 'FAIL'}  {p.name}")
+        want = "SCAN" if json.loads((p / "work/manifest.json").read_text()).get("ocr") else "PASS"
+        ok = cp.returncode == 0 and f"**Verdict: {want}**" in cp.stdout
+        print(f"  {want if ok else 'FAIL'}  {p.name}")
         if not ok:
             bad.append(p.name)
     assert not bad, f"Failed papers: {bad}"
-    print(f"  ok  {len(papers)}/{len(papers)} PASS")
+    print(f"  ok  {ran}/{len(papers)} papers have the verdict they should have")
+
+
+def test_saved_text_is_current():
+    """Validating a saved bundle says nothing about the converter: a crash in it, hidden by the fallback to the PDF route, or a
+    change in the text it writes shows only in a rebuild."""
+    section("7b. Rebuild every corpus paper from raw/ and agent/ with the current code")
+
+    def rebuild(p):
+        tex = (p / "raw/src").is_dir()
+        if not (p / "raw/paper.pdf").exists() or not (p / ("build" if tex else "work/docling")).exists():
+            SKIPPED.append(("rebuild", p.name))
+            return p.name, "SKIPPED (build/ or work/docling/ not in this checkout)"
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td).resolve() / p.name
+            if subprocess.run(["cp", "-c", "-R", str(p), str(d)], capture_output=True).returncode:     # APFS clone
+                shutil.rmtree(d, ignore_errors=True)
+                shutil.copytree(p, d)
+            for stage in ("prepare_tex.py", "latex_tables.py", "assemble.py") if tex else ("assemble_pdf.py",):
+                cp = subprocess.run([PY, str(HARNESS / stage), str(d)], capture_output=True, text=True, cwd=HARNESS)
+                if cp.returncode:
+                    return p.name, f"FAIL {stage}: {(cp.stderr.strip().splitlines() or ['no message'])[-1][:200]}"
+            old, new = (p / "out/paper.md").read_text().splitlines(), (d / "out/paper.md").read_text().splitlines()
+            changed = [l[:160] for l in difflib.unified_diff(old, new, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+            return p.name, f"FAIL paper.md differs in {len(changed)} lines, first: {changed[0]}" if changed else "same text"
+
+    papers = sorted(p for p in PAPERS.iterdir() if p.is_dir() and (p / "out/paper.md").exists() and restored(p.name))
+    with ThreadPoolExecutor(4) as ex:
+        results = list(ex.map(rebuild, papers))
+    for name, result in results:
+        print(f"  {name}: {result}")
+    bad = [name for name, result in results if result.startswith("FAIL")]
+    assert not bad, f"rebuild and publish these again, or fix the converter: {bad}"
+    print(f"  ok  {sum(r == 'same text' for _, r in results)}/{len(papers)} papers rebuild to the saved text")
 
 
 def test_round28_fixes():
@@ -720,7 +766,7 @@ def test_round28_8_remaining_gaps():
             assert cp.returncode == 0, f"scanned PDF run failed:\n{cp.stdout}\n{cp.stderr}"
             res = json.loads(cp.stdout)
             P = pathlib.Path(res["paper_dir"])
-            assert res["verdict"] == "PASS" and res["accounted"] == 100.0, res
+            assert res["verdict"] == "SCAN" and res["accounted"] == 100.0, res
             assert (P / "work/ocr.pdf").exists() and (P / "work/ocr_prepass.json").exists()
             assert not (P / "raw/paper_scan.pdf").exists()
             assert any("OCR pre-pass" in w for w in res["warnings"]), res["warnings"]
@@ -815,18 +861,19 @@ def test_track_a_hardening():
         except ValueError:
             pass
     # Also verify live validate.py rejects a malicious agent/claims.json without executing it
-    with tempfile.TemporaryDirectory() as td:
-        tp = pathlib.Path(td) / "p"
-        src = PAPERS / "2611.34624"
-        for sub in ("work", "out", "agent"):
-            if (src / sub).exists():
-                shutil.copytree(src / sub, tp / sub)
-        (tp / "raw").symlink_to(src / "raw")
-        sentinel = tp / "pwned.txt"
-        (tp / "agent/claims.json").write_text(json.dumps([{"claim": "x", "stated": 1.0, "where": "test", "expr": f"__import__('pathlib').Path({str(sentinel)!r}).write_text('pwn')"}]))
-        cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(tp)], capture_output=True, text=True)
-        assert not sentinel.exists(), "RCE executed during validate.py!"
-        assert cp.returncode != 0 and "Verdict: FAIL" in cp.stdout, cp.stdout
+    if has_sources("2611.34624", "live validate.py rejects a malicious claims.json"):
+        with tempfile.TemporaryDirectory() as td:
+            tp = pathlib.Path(td) / "p"
+            src = PAPERS / "2611.34624"
+            for sub in ("work", "out", "agent"):
+                if (src / sub).exists():
+                    shutil.copytree(src / sub, tp / sub)
+            (tp / "raw").symlink_to(src / "raw")
+            sentinel = tp / "pwned.txt"
+            (tp / "agent/claims.json").write_text(json.dumps([{"claim": "x", "stated": 1.0, "where": "test", "expr": f"__import__('pathlib').Path({str(sentinel)!r}).write_text('pwn')"}]))
+            cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(tp)], capture_output=True, text=True)
+            assert not sentinel.exists(), "RCE executed during validate.py!"
+            assert cp.returncode != 0 and "Verdict: FAIL" in cp.stdout, cp.stdout
     print("  ok  pure-AST claims evaluator blocks RCE/attributes/exponent-bombs (unit + live validate.py)")
 
     # 2. Sandboxed TeX env + SSRF URL validation + archive traversal blocking + CLI confinement
@@ -867,6 +914,18 @@ def test_track_a_hardening():
     # 3. chart_points: decimal log10 fit, asymmetric symlog continuity, white rounded legend box ignored
     f_log = cp_mod.fit_axis([(0.01, 100), (0.1, 150), (1.0, 200), (10.0, 250), (100.0, 300)], [], "y")
     assert f_log["scale"] == "log10" and abs(cp_mod._map_x(f_log, 150) - 0.1) < 1e-4, f_log
+    # a curve (y 104) passes closer to the label at 101 than its tick (96): the other ticks say which line is the tick
+    decades = [(1e-4, 301), (1e-3, 251), (1e-2, 201), (1e-1, 151), (1.0, 104)]
+    ticks = [297, 247, 197, 147, 97]
+    for labels in (decades, [(k, c) for k, (_, c) in enumerate(decades)]):
+        fit = cp_mod.fit_axis(labels, ticks + [105], "y")
+        assert [t["pos"] for t in fit["ticks"]] == ticks and fit["max_residual"] < 1e-6, fit
+    assert [t["pos"] for t in cp_mod.fit_axis(decades, ticks[:-1] + [105], "y")["ticks"]] == ticks[:-1] + [105]
+    # 76 to 84 also lie nearly on a log axis; an exact straight fit must not be traded for a curve near the log one
+    narrow, lines = [(76.0, 101), (78.0, 81), (80.0, 61), (82.0, 41), (84.0, 21)], [100, 80, 60, 40, 20]
+    near_log = [q + d for q in lines for d in (-1.2, -0.8, 0.8, 1.2)]
+    assert [t["pos"] for t in cp_mod.fit_axis(narrow, lines + near_log, "y")["ticks"]] == [100.8, 80.8, 60.8, 40.8, 20.8]
+    assert [t["pos"] for t in cp_mod.fit_axis([(v, c - 1) for v, c in narrow], lines + near_log, "y")["ticks"]] == lines
     f_sym = {
         "scale": "symlog", "linthresh": 1.0, "neg_thresh": 10.0, "pos_thresh": 1.0,
         "zero_pos": 100.0, "neg_thresh_pos": 50.0, "pos_thresh_pos": 150.0,
@@ -895,7 +954,72 @@ def test_track_a_hardening():
         doc.save(str(pdf_path)); doc.close()
         res = cp_mod.analyse(pdf_path)
         assert len(res["panels"]) == 1 and not res["panels"][0].get("bands"), f"white legend box misclassified as band: {res['panels']}"
-    print("  ok  chart_points decimal log10, asymmetric symlog, and white-legend filter verified")
+    # Tick labels printed as powers: the text layer stores 10^6 as "106", and 10^{−2} as "10" and "2" when the minus is
+    # drawn. Read as plain numbers they made a straight axis from 103 to 106.
+    def power_chart(path, xlabels, ylabels, corner=False):
+        """Curve through (0.25, 0.25), (0.75, 0.5) of the plot area; labels are (mantissa, exponent, fraction)."""
+        doc = pymupdf.open()
+        pg = doc.new_page(width=400, height=300)
+        X, Y = (lambda f: 60 + 300 * f), (lambda f: 240 - 200 * f)
+        pg.draw_rect(pymupdf.Rect(60, 40, 360, 240), color=(0, 0, 0), width=1)
+        w10 = pymupdf.get_text_length("10", fontsize=10)
+
+        def label(x, y, mant, e):
+            if mant:
+                pg.insert_text((x - 17, y), str(mant), fontsize=10)
+                pg.insert_text((x - 8.5, y), "×", fontsize=10)
+            pg.insert_text((x, y), "10", fontsize=10)
+            if e < 0:
+                pg.draw_line((x + w10 + 0.5, y - 5.5), (x + w10 + 4, y - 5.5), color=(0, 0, 0), width=0.5)
+            pg.insert_text((x + w10 + (4.3 if e < 0 else 0), y - 4), str(abs(e)), fontsize=7)
+        for mant, e, f in xlabels:
+            pg.draw_line((X(f), 240), (X(f), 244), color=(0, 0, 0), width=0.8)
+            label(X(f) - (w10 + 4 + (4 if e < 0 else 0)) / 2 + (8.5 if mant else 0), 256, mant, e)
+        for mant, e, f in ylabels:
+            pg.draw_line((56, Y(f)), (60, Y(f)), color=(0, 0, 0), width=0.8)
+            label(38, Y(f) + 3.5, mant, e)
+        pg.draw_polyline([(X(0.25), Y(0.25)), (X(0.75), Y(0.5))], color=(0.1, 0.3, 0.8), width=1.2)
+        doc.save(str(path)); doc.close()
+        res = cp_mod.analyse(path)
+        assert len(res["panels"]) == 1 and len(res["panels"][0]["lines"]) == 1, res["panels"]
+        return res["panels"][0], res["panels"][0]["lines"][0]["points"]
+    with tempfile.TemporaryDirectory() as td:
+        near = lambda pts, want: all(abs(math.log10(a / b)) < 0.02 for p, q in zip(pts, want) for a, b in zip(p, q))
+        pan, pts = power_chart(pathlib.Path(td) / "pow.pdf", [(None, -2, 0), (None, 0, 0.5), (None, 2, 1)],
+                               [(None, 3, 0), (None, 5, 0.5), (None, 7, 1)])
+        assert pan["x_axis"]["scale"] == pan["y_axis"]["scale"] == "log10" and near(pts, [(0.1, 1e4), (10, 1e5)]), (pan["x_axis"], pan["y_axis"], pts)
+        # two labels cannot show their own spacing: the axis is still logarithmic
+        pan, pts = power_chart(pathlib.Path(td) / "pow2.pdf", [(None, 1, 0), (None, 2, 1)], [(None, 0, 0), (None, 4, 1)])
+        assert near(pts, [(10 ** 1.25, 10), (10 ** 1.75, 100)]), pts
+        # a reversed axis with multiples: 10^1, 4 × 10^0, 2 × 10^0, 10^0
+        pan, pts = power_chart(pathlib.Path(td) / "rev.pdf", [(None, 1, 0), (4, 0, 1 - math.log10(4)), (2, 0, 1 - math.log10(2)), (None, 0, 1)],
+                               [(None, 0, 0), (None, 2, 0.5), (None, 4, 1)])
+        assert [round(t["value"], 6) for t in pan["x_axis"]["ticks"]] == [10, 4, 2, 1] and near(pts, [(10 ** 0.75, 10), (10 ** 0.25, 100)]), (pan["x_axis"], pts)
+    # Plain labels under a factor of ten apart (a loss axis printed 2 to 7) are logarithmic when their spacing is; the
+    # straight line used to be fitted to the top two. The same labels evenly spaced stay linear.
+    lg = lambda v: 100 * (math.log10(7) - math.log10(v)) / math.log10(3.5)
+    for pos, scale, at50 in ((lg, "log10", 14 ** 0.5), (lambda v: 20 * (7 - v), None, 4.5)):
+        spine, nums = [(60, 0, 100)], [(float(v), (45, pos(v) - 5, 55, pos(v) + 5, str(v))) for v in range(2, 8)]
+        run, = cp_mod.tick_runs(nums, "y", [], spine)
+        fit = cp_mod.fit_axis([(v, (w[1] + w[3]) / 2) for v, w in run], [], "y")
+        assert len(run) == 6 and fit.get("scale") == scale and abs(cp_mod._map_x(fit, 50) - at50) < 0.01, (run, fit)
+    # One axis printed 6, 4, 5, 3, 2 (Figure 7 of 2001.08361) was read as two axes, 6 to 4 and 3 to 2, that gave the same
+    # curve a loss below zero. The label the others contradict is left out; without a single such label there is no scale.
+    for printed, want in ((["6", "4", "5", "3", "2"], 4.0), (["2", "1", "2", "1"], None)):
+        with tempfile.TemporaryDirectory() as td:
+            doc = pymupdf.open(); pg = doc.new_page(width=400, height=300)
+            pg.draw_line((60, 30), (60, 250)); pg.draw_line((60, 250), (360, 250))
+            for k, t in enumerate(printed):
+                y = 40 + 200 * k / (len(printed) - 1)
+                pg.draw_line((56, y), (60, y)); pg.insert_text((48, y + 3.5), t, fontsize=10)
+            for k in range(4):
+                pg.draw_line((60 + 100 * k, 250), (60 + 100 * k, 254)); pg.insert_text((57 + 100 * k, 266), str(k), fontsize=10)
+            pg.draw_polyline([(80, 140), (200, 140), (300, 140.5)], color=(0.1, 0.3, 0.8), width=1.2)
+            doc.save(f"{td}/order.pdf"); doc.close()
+            pan, = cp_mod.analyse(f"{td}/order.pdf")["panels"]
+            got = pan["lines"][0]["points"][0][1]
+            assert (got is None and pan["y_axis"] is None) if want is None else abs(got - want) < 0.03, (printed, pan["y_axis"], got)
+    print("  ok  chart_points decimal log10, power-of-ten labels, asymmetric symlog, and white-legend filter verified")
 
     # 4. raster_chart: markers outlier resilience + split_at_crossings convergence sign + negative bars
     m = np.zeros((40, 120), bool)
@@ -1202,7 +1326,7 @@ def test_round34_crop_fallback_and_cli_guards():
 
     # 2. Read-only check against real frozen SCATTER (2611.34798) omitted-plot warnings
     scatter = PAPERS / "2611.34798"
-    if (scatter / "out/validation_report.md").exists():
+    if has_sources("2611.34798", "omitted-plot warnings of a real paper"):
         rep_s = cli_mod._parse_report(scatter)
         omitted_w = [w for w in rep_s["warnings"] if "omitted/not digitized" in w]
         assert len(omitted_w) == 5, rep_s["warnings"]
@@ -1358,12 +1482,12 @@ def test_round34b_scanned_pdf_fixes():
     val_src = (HARNESS / "validate.py").read_text()
     assert "Text printed inside the figure, machine-extracted" in val_src
 
-    # 5. Real scanned archival paper (Hubble 1929) passes with 100% accounted, 0 missing agent files, 7/7 claims OK,
+    # 5. Real scanned archival paper (Hubble 1929) gets SCAN with 100% accounted, 0 missing agent files,
     # and unnumbered figure agent transcriptions (agent/figures/unnumbered2.md) spliced into out/paper.md + out/parts/
     hubble = PAPERS / "hubble-1929"
     if (hubble / "out/validation_report.md").exists():
         rep_h = cli_mod._parse_report(hubble)
-        assert rep_h["verdict"] == "PASS" and rep_h["accounted"] == 100.0 and not rep_h["failures"], rep_h
+        assert rep_h["verdict"] == "SCAN" and rep_h["accounted"] == 100.0 and not rep_h["failures"], rep_h
         wl_h = cli_mod.build_worklist(hubble)
         assert wl_h["missing_count"] == 0, wl_h
         assert (hubble / "out/parts/unnumbered2.md").exists(), "unnumbered figure part not written"
@@ -1427,6 +1551,8 @@ def test_round36_independent_audit_passes():
             pf = cli_mod._write_audit_prompt(tp, foc, wl0)
             ptxt = pf.read_text()
             assert marker in ptxt and "INDEPENDENT REVIEWER" in ptxt and "AUDIT_OK" in ptxt, (foc, ptxt[:200])
+            # reviewers once deleted honest "value not transcribed" statements, which hid the gap they reported
+            assert "plotted value was not transcribed" in ptxt, foc
             # Audit prompt files must be excluded from protected snapshots
             assert f"work/audit_prompt_{foc}.md" not in cli_mod._protected_snapshot(tp)
 
@@ -1549,6 +1675,12 @@ def test_round36_extract_table():
     )
     assert cp.returncode == 0, (cp.stdout + "\n" + cp.stderr)
     print("  ok  extract_table.py schema loading, verbatim/normalized quote verification, retry self-correction, and CSV/JSON/HTML outputs verified")
+
+
+def test_source_checks():
+    section("4k-2. Paper folders, table rows, scans, agent-written numbers (test_source_checks.py)")
+    import test_source_checks as checks
+    checks.main()
 
 
 def test_converter_sandbox():
@@ -1757,6 +1889,12 @@ def test_round37_security_sandboxing():
     assert by_name["OPENROUTER_API_KEY"]["detail"] == "set", by_name["OPENROUTER_API_KEY"]
     print("  ok  paper-extract doctor --json verified (all required checks pass, zero secret leakage)")
 
+    # 6. every subcommand prints its help (a bare % in a help string crashes argparse only when the help is shown)
+    for sub in ([], ["run"], ["worklist"], ["decompose"], ["read"], ["extract"], ["doctor"]):
+        r_h = subprocess.run([PY, str(HARNESS / "cli.py"), *sub, "--help"], capture_output=True, text=True, timeout=30)
+        assert r_h.returncode == 0 and "usage:" in r_h.stdout, f"--help failed for {sub}: {r_h.stderr[-300:]}"
+    print("  ok  --help works for every subcommand")
+
 
 def test_round38_track4_telemetry_and_hardening():
     print("\n== 4m. Track 4 telemetry parsing, worker flags, and validator/meaning hardening ==")
@@ -1848,7 +1986,7 @@ def test_round38_track4_telemetry_and_hardening():
 
     # 4. validate.py graceful handling of malformed / missing-key claims.json and log10/log2 in SAFE
     src = PAPERS / "hubble-1929"
-    if src.exists():
+    if has_sources("hubble-1929", "malformed claims.json in a real paper"):
         with tempfile.TemporaryDirectory() as td:
             tp = pathlib.Path(td) / "hubble_bad_claims"
             shutil.copytree(src, tp)
@@ -1901,6 +2039,7 @@ def main():
     test_round34b_scanned_pdf_fixes()
     test_round36_independent_audit_passes()
     test_round36_extract_table()
+    test_source_checks()
     test_converter_sandbox()
     test_round37_security_sandboxing()
     test_round38_track4_telemetry_and_hardening()
@@ -1908,7 +2047,8 @@ def main():
     test_mutations()
     if not fast:
         test_all_papers()
-    print("\nALL TESTS PASSED")
+        test_saved_text_is_current()
+    print("\n" + summary())
 
 
 if __name__ == "__main__":

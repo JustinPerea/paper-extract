@@ -1,0 +1,714 @@
+"""Tests of the checks that compare tables, scans and agent-written numbers with the paper, and of paper folder naming.
+
+Run by run_all.py; on its own: .venv/bin/python harness/tests/test_source_checks.py
+"""
+import argparse
+import contextlib
+import csv
+import io
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import pymupdf
+
+HARNESS = pathlib.Path(__file__).resolve().parent.parent
+REPO = HARNESS.parent
+sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
+import agentnums  # noqa: E402
+import cli as cli_mod  # noqa: E402
+import fetch  # noqa: E402
+import glyphs  # noqa: E402
+import meaning  # noqa: E402
+import scan  # noqa: E402
+import tablecheck  # noqa: E402
+from needs import PAPERS, SKIPPED, Skip, restored, summary  # noqa: E402
+from numtrace import Pool, parse  # noqa: E402
+from texmath import cell_to_text, tex_to_text  # noqa: E402
+from views import without_explanations  # noqa: E402
+
+PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
+
+
+def clone(pid, folder):
+    if not restored(pid):
+        raise Skip(pid)
+    shutil.copytree(PAPERS / pid, folder / pid)
+    return folder / pid
+
+
+def validate(P, env=None):
+    """(exit code, verdict line, whole report) of one validator run."""
+    cp = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True, env=env)
+    assert "**Verdict:" in cp.stdout, cp.stdout + cp.stderr
+    return cp.returncode, next(l for l in cp.stdout.splitlines() if l.startswith("**Verdict:")), (P / "out/validation_report.md").read_text()
+
+
+def replace_once(path, old, new):
+    text = path.read_text()
+    assert text.count(old) >= 1, f"{old!r} not in {path}"
+    path.write_text(text.replace(old, new, 1))
+
+
+def _pdf(path, text):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), text)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_paper_folders(td):
+    """Two different files with one name get two folders, and a folder never takes a second paper."""
+    (td / "a").mkdir(); (td / "b").mkdir()
+    one, two, root = td / "a/paper.pdf", td / "b/paper.pdf", td / "papers"
+    _pdf(one, "The first paper"); _pdf(two, "The second paper")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        d1 = fetch.resolve_paper_dir(fetch.resolve_input(str(one)), root)
+        fetch.main(str(one), d1)
+        d2 = fetch.resolve_paper_dir(fetch.resolve_input(str(two)), root)
+        assert d1 == root / "paper" and d2 != d1 and d2.name.startswith("paper-"), (d1, d2)
+        fetch.main(str(two), d2)
+        assert fetch.resolve_paper_dir(fetch.resolve_input(str(one)), root) == d1
+        try:
+            fetch.main(str(two), d1)
+        except SystemExit as ex:
+            assert "already holds a different paper" in str(ex), ex
+        else:
+            raise AssertionError("a second paper was accepted into the first one's folder")
+    assert "first paper" in pymupdf.open(d1 / "raw/paper.pdf")[0].get_text()
+    assert "second paper" in pymupdf.open(d2 / "raw/paper.pdf")[0].get_text()
+
+
+def test_folder_of_another_source(td):
+    """An arXiv ID, an address and a local file each see that a folder holds one of the others."""
+    def held(folder, meta, spec):
+        raw = td / folder / "raw"
+        raw.mkdir(parents=True, exist_ok=True)
+        if not (raw / "paper.pdf").exists():
+            _pdf(raw / "paper.pdf", folder)
+        (raw / "metadata.json").write_text(json.dumps(dict(meta, title="Held")))
+        return fetch.held_paper_conflict(fetch.resolve_input(spec), td / folder)
+
+    arxiv, url = {"id": "1706.03762v7"}, "https://example.org/papers/1706.03762.pdf"
+    assert held("1706.03762", arxiv, "1706.03762") is None and held("1706.03762", arxiv, "1706.03762v5") == "Held"
+    assert held("1706.03762", arxiv, url) == "Held", "an address was accepted into the folder of an arXiv paper"
+    assert held("1706.03762", dict(arxiv, requested_url=url), url) is None
+    assert held("1706.03762", {"id": "1706.03762", "source_type": "url_pdf", "source_url": url, "requested_url": url}, "1706.03762") == "Held"
+    assert held("attention", dict(arxiv, requested_url="https://example.org/attention"), "2305.18290") == "Held"
+    assert held("attention", arxiv, "https://example.org/attention") is None        # fetched before the address was kept
+
+
+ROWS = [["Method", "Recall", "Precision", "Steps"], ["Alpha", "71.4", "80.2", "1200"], ["Beta", "73.9", "82.5", "1450"],
+        ["Gamma", "75.1", "", "1700"], ["Delta", "78.6", "88.3", "1950"], ["Epsilon", "79.8", "90.7", "2300"]]
+
+
+def _table_paper(folder, rows, csv_rows=None):
+    """Write one table's CSV and Markdown the way the assembler does; the page always prints ROWS."""
+    O = folder / "out"
+    for sub in ("tables", "parts"):
+        (O / sub).mkdir(parents=True, exist_ok=True)
+    with open(O / "tables/table01.csv", "w", newline="") as fh:
+        csv.writer(fh).writerows(csv_rows or rows)
+    md = "\n".join("| " + " | ".join(r) + " |" for r in rows[:1] + [["---"] * len(rows[0])] + rows[1:])
+    (O / "parts/table01.md").write_text(md + "\n")
+    (O / "paper.md").write_text(f"# A paper\n\n**Table 1.** Results\n\n{md}\n")
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for i, r in enumerate(ROWS):
+        for x, cell in zip((72, 180, 290, 400), r):
+            page.insert_text((x, 100 + 18 * i), cell, fontsize=10)
+    return tablecheck.run(O, {"tables": [{"id": "table01", "page": "1"}]}, doc)
+
+
+def test_table_rows(td):
+    """Same numbers in other cells: a bag of numbers cannot see it, the printed rows can."""
+    def edited(change):
+        rows = [list(r) for r in ROWS]
+        change(rows)
+        return rows
+
+    def swap(a, b):
+        def change(rows):
+            (r1, c1), (r2, c2) = a, b
+            rows[r1][c1], rows[r2][c2] = rows[r2][c2], rows[r1][c1]
+        return change
+
+    lines, failures, warnings = _table_paper(td, ROWS)
+    assert not failures and not warnings and any("5/5" in l for l in lines), lines
+    for what, change in (("two cells of one row swapped", swap((1, 1), (1, 2))), ("two cells of one column swapped", swap((1, 1), (2, 1))),
+                         ("two row labels swapped", swap((1, 0), (2, 0))), ("a value moved into the empty cell beside it", swap((3, 2), (3, 3))),
+                         ("one digit changed", lambda rows: rows[4].__setitem__(1, "76.8"))):
+        lines, failures, _ = _table_paper(td, edited(change))
+        assert "table rows differ from the page" in failures, (what, lines)
+    lines, failures, _ = _table_paper(td, ROWS, csv_rows=edited(swap((1, 1), (2, 1))))
+    assert "table cells differ between CSV and Markdown" in failures, lines
+
+
+def test_table_beside_text(td):
+    """The other column's words on a row's line are not its label, and a | after a backtick stays in its cell."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    left = ["the beta release of", "alpha was reported by", "delta and by gamma", "in a note on epsilon", "and later on beta"]
+    for i, (words, r) in enumerate(zip(left, ROWS[1:])):
+        page.insert_text((72, 100 + 18 * i), words, fontsize=10)
+        for x, cell in zip((320, 380, 440, 500), r):
+            page.insert_text((x, 100 + 18 * i), cell, fontsize=10)
+    res = tablecheck.check_table(ROWS, [tablecheck.PageNumbers(page)])
+    assert res["checked"] == 5 and not res["wrong"] and not res["columns"], res
+    swapped = [list(r) for r in ROWS]
+    swapped[1][0], swapped[2][0] = swapped[2][0], swapped[1][0]
+    assert len(tablecheck.check_table(swapped, [tablecheck.PageNumbers(page)])["wrong"]) == 2
+    assert tablecheck.split_row(r"| Mark ` or \| | 1 | `a\|b` |") == ["Mark ` or |", "1", "`a|b`"]
+
+
+def test_formula_row_labels(td):
+    """H₂ is printed as H with a small lowered 2, which must not make it the label of the row for H."""
+    rows = [["Species", "Rate", "Share"], ["H", "4.10", "0.62"], ["H₂", "7.25", "0.11"], ["H₂O", "5.45", "0.08"], ["O", "1.90", "0.03"]]
+    page = pymupdf.open().new_page()
+    for i, (name, *values) in enumerate(rows[1:]):
+        x, y = 100, 100 + 18 * i
+        for c in name:
+            size, dy = (7, 2) if c == "₂" else (10, 0)
+            page.insert_text((x, y + dy), c.replace("₂", "2"), fontsize=size)
+            x += pymupdf.get_text_length(c.replace("₂", "2"), fontsize=size)
+        for x, v in zip((200, 260), values):
+            page.insert_text((x, y), v, fontsize=10)
+    nums = tablecheck.PageNumbers(page)
+    res = tablecheck.check_table(rows, [nums])
+    assert res["checked"] == 4 and not res["wrong"], res
+    rows[1][0], rows[2][0] = rows[2][0], rows[1][0]
+    assert tablecheck.check_table(rows, [nums])["wrong"], "swapped labels of H and H₂ were accepted"
+
+
+FIRST_RUN_TEX = r"""
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,graphicx,longtable,tikz}
+\newcommand{\extraction}{yield}
+\newcommand{\panel}{board}
+\newcommand{\printed}{typeset}
+\DeclareMathOperator{\image}{im}
+\def\keywords#1{\date{\textbf{Key words.} #1}}
+\title{A Catalogue of Small Rivers}
+\author{Ada Brook\thanks{Work done at the Water Institute.}}
+\date{}
+\keywords{rivers -- gauges -- calibration of weirs}
+\begin{document}
+\maketitle
+\begin{abstract}
+We measure the flow of many small rivers over one season and list every gauge reading in full.
+\end{abstract}
+\section{Model}
+The \extraction{} of a river follows its slope, as each \panel{} of Figure~\ref{fig:two} shows with \printed{} labels.
+\begin{equation}
+q = a \sqrt{s} + b_{\text{rain}}
+\label{eq:flow}
+\end{equation}
+Equation~\ref{eq:flow} holds for every river that we visited between March and October of the same year.
+\begin{equation*}
+\image(f) = V
+\end{equation*}
+
+The yearly mean of every gauge that we read in spring $\int_{0}^{T}$ outweighs $\int_{0}^{S}$ the mean of the same gauge read again in autumn.
+
+The yearly mean of every gauge that we read in spring is near the mean of the same gauge read again in autumn.
+\begin{figure}[h]
+\begin{tabular}{cc}
+\textsf{muddy channel} & \textsf{rocky channel} \\
+\includegraphics[width=0.4\textwidth]{left.pdf} &
+\includegraphics[width=0.4\textwidth]{right.pdf}
+\end{tabular}
+\caption{Flow against slope for shallow rivers (left) and deep rivers (right).}
+\label{fig:two}
+\end{figure}
+\begin{figure}[h]
+\begin{tikzpicture}
+\draw (0,0) -- (2,1) node[right] {weir};
+\end{tikzpicture}
+\caption{The weir used for calibration.}
+\end{figure}
+\section{Readings}
+\begin{longtable}{lrrr}
+@@HEAD@@
+{\bfseries Mark} ` or $|$ & \underline{1.5} & \bfseries 2.5 & \ensuremath{3.5} \\
+@@ROWS@@
+\hline
+\end{longtable}
+Readings from the last week agree with the readings from the first week to within the error of the gauge.
+
+The yearly mean of every gauge that we read in spring $\int_{0}^{T}$ outweighs $\int_{0}^{S}$ the mean of the same gauge read again in autumn.
+\end{document}
+"""
+
+
+LONG_HEADS = {
+    "a caption on every page": r"""\caption{Every gauge reading of the season.}\\
+\hline
+Gauge & Depth & Speed & Flow \\
+\hline
+\endhead""",
+    "a continued line": r"""\caption{Every gauge reading of the season.}\\
+\hline
+Gauge & Depth & Speed & Flow \\
+\hline
+\endfirsthead
+\multicolumn{4}{l}{{\bfseries \tablename\ \thetable{} -- continued from previous page}} \\
+\hline
+Gauge & Depth & Speed & Flow \\
+\hline
+\endhead
+\hline \multicolumn{4}{r}{Continued on next page} \\
+\endfoot
+\hline
+\endlastfoot"""}
+
+
+def test_first_run(td):
+    """A new paper with no agent files passes: what the assembler writes itself is not read as invented text."""
+    for k, (what, head) in enumerate(LONG_HEADS.items()):
+        P = td / str(k) / "2401.00001"
+        src = P / "raw/src"
+        src.mkdir(parents=True)
+        names = ("Alder", "Birch", "Cedar", "Dogwood", "Elder", "Fir")
+        rows = "\n".join(rf"{names[n % 6]} {n} & {1 + (n * 37 % 89) / 10:.1f} & {2 + (n * 53 % 97) / 10:.1f} & {100 + n * 71 % 883} \\" for n in range(110))
+        (src / "main.tex").write_text(FIRST_RUN_TEX.replace("@@HEAD@@", head).replace("@@ROWS@@", rows))
+        for name, words in (("left", "shallow slope"), ("right", "deep slope")):
+            doc = pymupdf.open()
+            page = doc.new_page(width=200, height=150)
+            for end in ((180, 130), (20, 20), (170, 40)):
+                page.draw_line((20, 130), end)
+            page.insert_text((60, 145), words, fontsize=9)
+            writer = pymupdf.TextWriter(page.rect)      # c^S, on one line of the file
+            _, at = writer.append((60, 60), "c", fontsize=12)
+            writer.append((at.x, at.y - 5), "S", fontsize=7)
+            writer.write_text(page)
+            doc.save(str(src / f"{name}.pdf"))
+        (P / "raw/metadata.json").write_text(json.dumps({
+            "id": "2401.00001v1", "title": "A catalogue of small rivers", "authors": ["Ada Brook"], "published": "2024-01-02T00:00:00Z",
+            "updated": "2024-01-02T00:00:00Z", "abstract": "", "categories": ["physics.geo-ph"], "comment": "3 printed figures"}))
+        for _ in range(3):
+            cp = subprocess.run(["pdflatex", "-interaction=nonstopmode", f"-output-directory={P.parent}", "main.tex"], cwd=src, capture_output=True, text=True)
+        assert cp.returncode == 0, cp.stdout[-2000:]
+        shutil.copy(P.parent / "main.pdf", P / "raw/paper.pdf")
+        assert len(pymupdf.open(P / "raw/paper.pdf")) >= 4
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = cli_mod.run_pipeline(str(P), route="tex", ocr="off", quiet=True)
+        report = (P / "out/validation_report.md").read_text()
+        assert res["verdict"] == "PASS" and "111/111" in report, (what, res["failures"], report[:7000])
+        md = (P / "out/paper.md").read_text()
+        for printed in ("**Keywords (as printed):** rivers", "- around the panels (typed in the LaTeX): muddy channel rocky channel", "c^{S}"):
+            assert printed in md, (printed, md[:5000])
+        at = md.rindex("∫_0^T outweighs ∫_0^S ")
+        assert at != md.index("∫_0^T outweighs ∫_0^S "), md[:5000]
+        (P / "out/paper.md").write_text(md[:at] + md[at + len("∫_0^T outweighs ∫_0^S "):])
+        assert "unaccounted text" in validate(P)[1], "words deleted from one copy of a passage were found in the other"
+        (P / "out/paper.md").write_text(md.replace("| Gauge | Depth | Speed | Flow |", "| | | | |"))
+        assert "unaccounted text" in validate(P)[1], "a deleted column header was excused as one of its repeats"
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = cli_mod.run_pipeline(str(P), route="pdf", ocr="off", quiet=True)
+    wrong = {"inserted/ungrounded text", "LaTeX left in the text", "table rows differ from the page"} & set(res["failures"])
+    assert not wrong, (wrong, (P / "out/validation_report.md").read_text()[:7000])
+
+
+def test_crash_leaves_no_report(td):
+    """After a validator crash there is no report, rather than the last run's PASS."""
+    P = clone("2611.34624", td)
+    (P / "work/manifest.json").write_text("{")
+    cp = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True)
+    assert cp.returncode and not (P / "out/validation_report.md").exists(), cp.stdout
+    assert cli_mod._parse_report(P)["verdict"] == "MISSING"
+    try:
+        cli_mod._validated(P, cp.returncode)
+    except SystemExit as ex:
+        assert "crashed" in str(ex)
+    else:
+        raise AssertionError("a crash of the validator was taken for a result")
+
+
+def test_missing_chart_reading(td):
+    """Line segments with no chart reading to compare them with are a listed failure, not a crash."""
+    (td / "agent/figures").mkdir(parents=True)
+    (td / "agent/figures/fig3.md").write_text("| Panel | Head |\n")
+    line, ok = meaning._check_segments(td, 3, "fig3", {"panels": [{"source_file": "vis/lines.pdf", "segments": [{}, {}]}]})
+    assert not ok and "2 line segments" in line and "`work/charts/lines.json` is missing" in line, line
+
+
+def test_published_text(td):
+    """Edits to paper.md that leave the agent's own files alone, words added to an appendix, and no files left behind."""
+    P = clone("2611.34624", td)
+    tmp = td / "scratch"
+    tmp.mkdir()
+    code, verdict, report = validate(P, dict(os.environ, TMPDIR=str(tmp)))
+    assert code == 0 and "PASS" in verdict, verdict       # the paper links to addresses it does not print
+    left = [f.name for f in tmp.iterdir() if f.name != "data-gym-cache"]        # the token counter's own download cache
+    assert not left, f"left behind: {left[:5]}"
+    saved = (P / "out/paper.md").read_text()
+    at = saved.index("\n## A Appendix")
+    para = next(p for p in saved[at:].split("\n\n")[1:] if len(p) > 200 and p[0].isalpha() and "|" not in p and "`" not in p)
+    (P / "out/paper.md").write_text(saved.replace(para, para + " Further unrelated experiments never confirmed these wholly invented findings.", 1))
+    code, verdict, _ = validate(P)
+    assert code != 0, "a sentence added to the appendix was not caught"
+    overview = next(l for l in (P / "agent/overview.md").read_text().splitlines() if len(l) > 80)
+    (P / "out/paper.md").write_text(saved.replace(overview, overview[:40] + overview[60:], 1))
+    code, verdict, _ = validate(P)
+    assert "agent text differs from paper.md" in verdict, verdict
+
+
+def test_labelled_text_is_not_evidence(td):
+    """Every way a label is written hides its own text and nothing after it."""
+    label = "Explanation added during extraction (not paper text)"
+    for hidden in (f"*{label}:*\n\n- `x`: secret\n  secret\n", f"**{label}** secret\n", f"*{label}:* secret\n",
+                   f"> **{label}** secret\n> secret\n", f"> **Extraction note:** secret\n> secret\n",
+                   f"*{label}*\n\nsecret line\nsecret line\n", f"*{label}:*\n\n*Crop: secret*\n\n- `x`: secret\n"):
+        text = f"before\n\n{hidden}\nafter\n\n- paper list\n"
+        got = without_explanations(text)
+        assert "secret" not in got and got.split() == ["before", "after", "-", "paper", "list"], (hidden, got)
+        assert got.count("\n") == text.count("\n"), hidden
+    assert without_explanations(f"kept **{label}** secret").strip() == "kept"
+    assert without_explanations("The extraction note is paper text.\n") == "The extraction note is paper text.\n"
+
+
+def test_added_words(td):
+    """Words added to a paragraph's end, a caption, a footnote or a reference are named; the harness's own labels are not."""
+    P = clone("1512.03385", td)
+    assert "inserted/ungrounded text" not in validate(P)[1]
+    md = P / "out/paper.md"
+    lines = md.read_text().split("\n")
+    import hashlib
+    at = {what: next(i for i, l in enumerate(lines) if test(l)) for what, test in {
+        "paragraph end": lambda l: hashlib.sha256(l.encode()).hexdigest() ==
+                         "8e0c676fa4202ccc030a44ad39b3e33f5bccd342f613ca861f2b8fadc751629e",
+        "one word": lambda l: hashlib.sha256(l.encode()).hexdigest() ==
+                    "d8b1785d81bfcd94f100a408a981a92e77eff533c327f2890d91619980e26ac1",
+        "caption": lambda l: l.startswith("**Figure 2.**"), "footnote": lambda l: "[footnote:" in l,
+        "reference": lambda l: l.startswith("- **[21]**")}.items()}
+    lines[at["paragraph end"]] += " Later replications quietly abandoned everything."
+    lines[at["one word"]] = lines[at["one word"]].replace("able to start", "able to belatedly start")
+    lines[at["caption"]] += " Reproduced from Schmidhuber."
+    lines[at["footnote"]] = lines[at["footnote"]].replace("[footnote: ", "[footnote: Unofficially ", 1)
+    lines[at["reference"]] += " Retracted."
+    lines[at["one word"]] += " mathcalF"          # a command name glued to its argument
+    md.write_text("\n".join(lines))
+    _, verdict, report = validate(P)
+    assert "inserted/ungrounded text" in verdict and "LaTeX left in the text" in verdict, verdict
+    for what, word in (("paragraph end", "abandoned"), ("one word", "belatedly"), ("caption", "schmidhuber"),
+                       ("footnote", "unofficially"), ("reference", "retracted")):
+        assert any(l.startswith(f"  - L{at[what] + 1}: ") and word in l for l in report.splitlines()), (what, report[:6000])
+
+
+def test_tex_leftovers(td):
+    """TeX that prints nothing, or only its argument, leaves none of its own spelling in the text."""
+    assert cell_to_text(r"\baselineskip=11pt We study") == "We study" and cell_to_text(r"\parindent 0pt\parskip=2pt plus 1pt Text") == "Text"
+    assert "in total" in cell_to_text(r"\parskip in total"), "words after a length that sets nothing were dropped"
+    assert tex_to_text(r"\mathord{\sim} 0.1") == tex_to_text(r"{\sim} 0.1") and "math" not in tex_to_text(r"x \mathrel{=} y")
+    assert tex_to_text(r"\binom{n}{k} p^k").startswith("C(n, k)")
+    assert cell_to_text(r"{\bfseries Ours} & \itshape\underline{0.5} & \textsf{x}") == "Ours & 0.5 & x"
+    # an operator name takes the whole fraction, whatever stands between them, and is never glued to its argument
+    for tex, text in ((r"\log\!\frac{ab}{c}\,di", "log(ab/c) di"), (r"\log_2\frac{a}{b}", "log_2(a/b)"), (r"\log x\frac{a}{b}", "log xa/b"),
+                      (r"\log\bar{C}", "log C̄"), (r"\max_{i}\ell_i", "max_i ℓ_i"), (r"\operatorname{rank}\frac{a}{b}", "rank(a/b)"),
+                      (r"\alpha\operatorname*{argmax}_x f", "α argmax_x f")):
+        assert tex_to_text(tex) == text, (tex, tex_to_text(tex))
+
+    assert tex_to_text(r"q\in{\cal M}\subset\cal{S}") == "q∈ℳ⊂𝒮", tex_to_text(r"q\in{\cal M}\subset\cal{S}")
+    assert tex_to_text(r"a \xrightarrow{k} b") == "a →^k b" and tex_to_text(r"\xrightarrow[n\to\infty]{d} X") == "→^d_{n→∞} X"
+
+    for sub in ("raw/src", "build", "work"):
+        (td / sub).mkdir(parents=True)
+    (td / "raw/src/main.tex").write_text(r"""
+\documentclass{article}
+\usepackage{natbib}
+\usepackage[version=4]{mhchem}
+\def\harbortime{\tau_{\rm tide}}
+\newcommand{\Vs}{V_{\!s}}
+\newcommand{\of}[1]{f_{#1}}
+\title{Ice}
+\author{A. Smith}
+\begin{document}
+\maketitle
+\begin{abstract}
+\baselineskip=11pt
+We study ice.
+\end{abstract}
+\section{Rates}
+The rate $\partial\Vs/\partial t$ and $\alpha\of{x}$ follow \citep{brown}. A \text{plain $u_\text{max}$ aside} ends.
+\begin{multline*}
+x_\text{max} = \underbrace{a}_\text{growth of $y_w$} \\[2pt] + \text{melt}
+\end{multline*}
+\begin{table}
+\caption{Energies.}
+\begin{tabular}{ll}
+Ice & Energy \\
+Water & 4800 \citep{brown} \\
+\end{tabular}
+\end{table}
+Ions such as \ce{H2+}, \ce{CH5+}, \ce{C++}, \ce{H-} and \ce{SO4^{2-}} form. First $a=\harbortime$ holds.
+\def\harbortime{t_{\rm tide}}
+Then $b=\harbortime$ holds, {\renewcommand{\harbortime}{s_0} here $c=\harbortime$,} and after it $d=\harbortime$.
+\end{document}
+""")
+    (td / "build/main.aux").write_text(r"\bibcite{brown}{{1}{2007}{{{Brown} \& {Bolina}}}{{}}}" + "\n")
+    (td / "build/main.bbl").write_text("\\begin{thebibliography}{1}\n\\bibitem[{Brown} \\& {Bolina}(2007)]{brown} Brown, W. \\& Bolina, A. 2007.\n"
+                                       "\\end{thebibliography}\n")
+    (td / "work/build.json").write_text(json.dumps({"main": "main.tex"}))
+    cp = subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(td)], capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    body, man = (td / "work/body.tex").read_text(), json.loads((td / "work/manifest.json").read_text())
+    assert "11pt" not in body + json.dumps(man["title_block"]), body
+    assert r"\partial V_" in body and r"\alpha f_" in body, body
+    # a digit is part of a charge only after "^"
+    assert "Ions such as H₂⁺, CH₅⁺, C⁺⁺, H⁻ and SO₄²⁻ form." in body, body
+    # a macro defined again means the new thing from there to the end of its group
+    for use in (r"a=\tau_{\rm tide}", r"b=t_{\rm tide}", "c=s_0", r"d=t_{\rm tide}"):
+        assert use in body, (use, body)
+    # \text{} is unwrapped in prose only: in a display it holds the script together, and may hold math itself
+    assert r"A plain $u_\text{max}$ aside ends." in body, body
+    display = json.dumps(man["equations"])
+    assert r"x_\\text{max}" in display and r"\\text{growth of $y_w$}" in display and r"\\text{melt}" in display, display
+    # a bare & from the citation's label would start another column
+    assert r"Brown \& Bolina, 2007" in man["tables"][0]["tabular"], man["tables"][0]
+    assert man["citations"]["brown"]["label"] == "Brown & Bolina", man["citations"]
+
+
+def test_products_of_scripted_letters(td):
+    """n_OR_1 and n_O R_1 are the same product; a dropped factor or another subscript still fails."""
+    (td / "agent/equations").mkdir(parents=True)
+    man = {"equations": [{"id": "eq1", "number": "1", "latex": r"q = n_{\rm O}R_1 + n_{\rm OH}R_4"}]}
+
+    def fails(block):
+        (td / "agent/equations/eq1.md").write_text(f"**Eq. (1)**\n\n```text\n{block}   (1)\n```\n")
+        return meaning.check_equations(td, td, man)[1]
+    assert not fails("q = n_O R_1 + n_{OH} R_4") and not fails("q = n_OR_1 + n_{OH}R_4")
+    assert fails("q = n_O + n_{OH} R_4") and fails("q = n_O R_1 + n_O R_4") and fails("q = n_O R_2 + n_{OH} R_4")
+
+
+def test_scan_detection(td):
+    def page(draw):
+        doc = pymupdf.open()
+        draw(doc.new_page(width=400, height=600))
+        return pymupdf.open("pdf", doc.tobytes())
+
+    words = "A survey of distance and water velocity among high-altitude streams. " * 4
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 60))
+    pix.clear_with(240)
+    box = pymupdf.Rect(40, 40, 360, 300)
+    invisible = page(lambda p: (p.insert_image(p.rect, pixmap=pix), p.insert_textbox(box, words, render_mode=3)))
+    under = page(lambda p: (p.insert_textbox(box, words), p.insert_image(p.rect, pixmap=pix)))
+    printed = page(lambda p: p.insert_textbox(box, words))
+    on_photo = page(lambda p: (p.insert_image(p.rect, pixmap=pix), p.insert_textbox(box, words)))
+    assert scan.is_scan(invisible) and scan.is_scan(under)
+    assert not scan.is_scan(printed) and not scan.is_scan(on_photo)
+
+
+def test_scan_repair_places(td):
+    """A fix also reaches a caption, and a repair is looked up where it was made, not at the first copy of its text."""
+    (td / "agent/tables").mkdir(parents=True); (td / "out").mkdir()
+    table = "| Year | Flow |\n| --- | --- |\n| 1929 | 41 |"
+    (td / "agent/tables/table01.md").write_text(table)
+    fixes = [{"page": 1, "ocr": "rjver", "printed": "river", "count": 3}]
+    (td / "agent/ocr_fixes.json").write_text(json.dumps(fixes))
+    agent_note = "**Figure 2.** Speed of the rjver.\n\nThe rjver is wide."        # the note quotes the OCR text
+    block, was = f"**Table 1.** Flow of the rjver.\n\n{table}", "**Table 1.** Flow of the rjver.\n\n| Yeer | F1ow |"
+    blocks = [agent_note, "The rjver is wide.", block, "The end."]
+    new, old, repairs = scan.repair_blocks(blocks, {block: ("table", "table01", 1, was)}, fixes, lambda s: s)
+    ocr = scan.place_repairs("\n\n".join(old), repairs)
+    published = "\n\n".join(new)
+    assert ocr == "\n\n".join([agent_note, "The rjver is wide.", was, "The end."]), ocr
+    assert published.startswith("**Figure 2.** Speed of the river.\n\nThe rjver is wide.\n\nThe river is wide.\n\n**Table 1.** Flow of the river."), published
+    (td / "out/ocr_repairs.json").write_text(json.dumps(repairs))
+    lines, problems = scan.check_repairs(td, ocr, published)
+    assert not problems, problems
+    for bad in (0, -1, "2", True, 1.0):
+        (td / "agent/ocr_fixes.json").write_text(json.dumps([dict(fixes[0], count=bad)]))
+        assert any("whole number above 0" in p for p in scan.load_fixes(td)[1]), bad
+        scan.check_repairs(td, ocr, published)
+
+
+def test_scan_verdict_and_repairs(td):
+    """A scan never gets PASS; paper.md is the OCR text plus the repairs on file, and nothing else."""
+    P = clone("hubble-1929", td)
+    r = subprocess.run([PY, "-B", str(HARNESS / "assemble_pdf.py"), str(P)], capture_output=True, text=True,
+                       env=dict(os.environ, PAPER_EXTRACT_DOCLING="off"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    # TABLE 2 has its label inside its own box, below TABLE 1 on another page: two tables, not one continued
+    assert all((P / f"out/tables/{t}.csv").exists() for t in ("table01", "table02")), list((P / "out/tables").iterdir())
+    code, verdict, report = validate(P)
+    assert code == 0 and "SCAN" in verdict and "PASS**" not in verdict, verdict
+    assert "Automatic rendering" not in report.split("## 2.")[0], "the assembler's own note was read as an insertion"
+    assert cli_mod._parse_report(P)["verdict"] == "SCAN"
+
+    saved = (P / "out/paper.md").read_text()
+    replace_once(P / "out/paper.md", "radial velocities", "radial distances")
+    assert "scan repairs" in validate(P)[1], "a change no repair lists was accepted"
+    (P / "out/paper.md").write_text(saved)
+
+    fixes = json.loads((P / "agent/ocr_fixes.json").read_text())
+    (P / "agent/ocr_fixes.json").write_text(json.dumps([dict(fixes[0], count=fixes[0].get("count", 1) + 1)] + fixes[1:]))
+    assert "scan repairs" in validate(P)[1], "a fix that matches another number of times than it says was accepted"
+    (P / "agent/ocr_fixes.json").write_text(json.dumps(fixes))
+
+    claims = [("sign set apart", "cell('table02', '404', 'v')", -25), ("exact case", "cell('table02', '278', 'M_t')", -13.9),
+              ("either case", "cell('table02', '278', 'm_T')", 12.0)]
+    (P / "agent/claims.json").write_text(json.dumps([{"claim": c, "where": "Table 2", "expr": e, "stated": v} for c, e, v in claims]))
+    report = validate(P)[2]
+    assert "OK sign set apart" in report and "OK exact case" in report, report[-3000:]
+    assert "is ambiguous: ['m_t', 'M_t']" in report, "a column name that fits two columns picked one of them"
+
+
+def test_agent_table_words(td):
+    """A table an agent arranged from a digital page must hold exactly the words the PDF prints there."""
+    P = clone("2611.33634", td)
+    f = P / "agent/tables/unnumbered1.md"
+    text = f.read_text()
+    assert "agent table words" not in validate(P)[1]
+    f.write_text(text.replace("dataset construction", "dataset destruction", 1))
+    assert f.read_text() != text and "agent table words" in validate(P)[1]
+
+
+def test_audit_statuses(td):
+    """An audit that never says it finished is not clean, and one that crashed after editing is not an accepted update."""
+    (td / "agent").mkdir(); (td / "raw").mkdir(); (td / "work").mkdir(); (td / "out").mkdir()
+    (td / "agent/overview.md").write_text("Overview.\n")
+    (td / "agent/header.md").write_text("# Paper\n")
+    (td / "work/manifest.json").write_text(json.dumps({"figures": [], "equations": []}))
+    for name in ("paper.md", "paper.slim.md"):
+        (td / "out" / name).write_text("# Paper\n")
+    (td / "out/index.json").write_text(json.dumps({"paper": "T", "sections": [], "objects": []}))
+    (td / "out/validation_report.md").write_text("**Verdict: PASS**\nAccounted for: **100.00%**\n")
+    ns = argparse.Namespace(input=str(td), out=None, dir=str(td), route="pdf", ocr="off", max_rounds=0, agent="codex", agent_cmd=None,
+                            model=None, no_auto_readers=True, skip_agent=False, audit=False, audit_focus="figures", audit_agent=None,
+                            audit_model=None, sandbox="none", json=True)
+
+    def run(worker):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            cli_mod._run_agent_worker = worker
+            cli_mod.cmd_decompose(ns)
+        return json.loads(buf.getvalue())["audit_passes"][0]["status"]
+
+    def edits_then_fails(P, *a, **k):
+        (P / "agent/overview.md").write_text("Half an edit\n")
+        return 1, {"agent": "codex", "message": ""}
+
+    pipeline, worker = cli_mod.run_pipeline, cli_mod._run_agent_worker
+    cli_mod.run_pipeline = lambda *a, **k: {"paper_dir": str(td), "route": "pdf", "fallback_from_tex": False, "exit_code": 0,
+                                            **cli_mod._parse_report(td), "tokens": {}, "bundle": {
+                                                "paper_slim": "", "paper_full": "", "index": "", "validation_report": ""}}
+    try:
+        assert run(lambda *a, **k: (0, {"agent": "codex", "message": "AUDIT_OK"})) == "clean"
+        assert run(lambda *a, **k: (0, {"agent": "codex", "message": "I could not open the page images."})) == "unconfirmed"
+        assert run(edits_then_fails) == "interrupted"
+    finally:
+        cli_mod.run_pipeline, cli_mod._run_agent_worker = pipeline, worker
+
+
+def test_extrema_notation(td):
+    """A peak or minimum in a figure note is read whichever way its power of ten is written."""
+    for text in ("a minimum of 7.40 × 10−24", "a minimum of 7.40 × 10⁻²⁴", "a minimum of 7.40 × 10^{−24}", "a minimum of 7.40e-24"):
+        value = meaning._parse_sci_num(meaning._PEAK_CLAIM_RE.search(text).group(2))
+        assert abs(value - 7.4e-24) < 1e-30, (text, value)
+
+
+def test_peaks_in_unmeasured_panels(td):
+    """A peak read from a panel whose axis was not measured can't be checked against the other panels, so it is a
+    warning; with every panel measured, the same mismatch fails."""
+    axis = lambda *v: {"ticks": [{"value": x} for x in v], "scale": None}
+    panel = {"x_axis": axis(0, 10), "y_axis": axis(0, 1), "lines": [{"points": [[1, 0.2], [4, 0.9], [9, 0.1]]}]}
+    man = {"figures": [{"id": "fig1", "number": "1", "sources": ["a.pdf"]}]}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "agent/figures").mkdir(parents=True)
+    (td / "agent/figures/fig1.md").write_text("The dashed curve peaks near 55 on the lower panel.\n")
+    chart = td / "work/charts/a.json"
+    chart.write_text(json.dumps({"panels": [panel, dict(panel, x_axis=None)]}))
+    before = len(meaning.WARNINGS)
+    rep, fails = meaning.check_figure_extrema(td, td / "out", man)
+    assert fails == [] and "1 not compared" in "\n".join(rep) and len(meaning.WARNINGS) == before + 1, (rep, fails)
+    del meaning.WARNINGS[before:]
+    chart.write_text(json.dumps({"panels": [panel, panel]}))
+    assert meaning.check_figure_extrema(td, td / "out", man)[1] == ["figure 1 extrema"]
+
+
+def test_labels_with_two_scripts(td):
+    """The PDF stores a label v_dr² as "v2" and "dr"; writing it properly in the transcription is not a missing word."""
+    (td / "work/charts").mkdir(parents=True)
+    (td / "agent/figures").mkdir(parents=True)
+    (td / "work/charts/a.json").write_text(json.dumps({"text_blocks": [{"text": "v2\ndr (t = 0)\nx0"}]}))
+    man = {"figures": [{"id": "fig1", "number": "1", "sources": ["a.pdf"]}]}
+    for label, ok in (("⟨v_dr²⟩ (t = 0)", True), ("v_{dr}^{2} (t = 0)", True), ("v_dr^2 (t = 0)", True), ("v2 dr (t = 0)", True),
+                      ("⟨v_dr³⟩ (t = 0)", False), ("⟨v²⟩ (t = 0)", False)):
+        (td / "agent/figures/fig1.md").write_text(f"Legend: {label}; x axis x₀.\n")
+        rep, fails = meaning.check_figure_text(td, td / "out", man)
+        assert fails == ([] if ok else ["figure 1 text"]), (label, rep, fails)
+
+
+def test_glyph_labels_kept(td):
+    """Labels matched against a font this machine no longer has survive a rerun, but only for the same printed glyph."""
+    g = {"id": "9:38", "font": "AAAAAL+Demo", "where": [[1, 10.0, 20.0]], "label": "μ", "label_source": "exact outline match with Demo"}
+    path = td / "unmapped.json"
+    path.write_text(json.dumps({"glyphs": [g, dict(g, id="9:39", label="x", label_source="agent/glyphs.json")]}))
+    kept = glyphs._earlier_exact(path)
+    assert list(kept) == [("9:38", "AAAAAL+Demo", json.dumps([[1, 10.0, 20.0]]))], kept
+    label, source = kept[("9:38", "AAAAAL+Demo", json.dumps([[1, 10.0, 20.0]]))]
+    path.write_text(json.dumps({"glyphs": [dict(g, label=label, label_source=source)]}))
+    assert label == "μ" and glyphs._earlier_exact(path)[("9:38", "AAAAAL+Demo", json.dumps([[1, 10.0, 20.0]]))][1] == source
+
+
+def test_agent_numbers(td):
+    """Every number in an agent's text gets the support it has, and the unsupported ones are named."""
+    paper = ("## 3 Training\n\nThe large model reaches a held-out accuracy of 84.62 percent after 1,450 optimizer updates, while the "
+             "compact variant stops at 79.31 percent on the identical validation split.\n\n## 4.2 Ablations\n\nRemoving dropout "
+             "costs 2.7 points of calibration quality.\n\n**Table 2.** Runtime\n\n| Model | Seconds |\n| --- | --- |\n| Large | 41.8 |\n")
+    man = {"figures": [{"id": "fig3", "number": "3"}], "tables": [{"id": "table02", "number": "2"}], "equations": []}
+    passages, refs = agentnums.Passages(paper), agentnums.References(man, paper)
+    chart = agentnums.Measured([{"series": [{"points": [[10, 0.352], [20, 0.417], [30, 0.563]]}]}])
+    claims = Pool(parse("91.44"))
+
+    def levels(text, measured=None):
+        return {r["number"].split()[0]: r["level"] for r in agentnums.trace_file(text, passages, refs, None, measured, claims)}
+
+    good = levels("The large model reaches a held-out accuracy of 84.62 percent (Section 4.2, Table 2).")
+    assert good == {"84.62": "passage", "4.2": "reference", "2": "reference"}, good
+    typo = levels("The large model reaches a held-out accuracy of 84.92 percent on the validation split.")
+    assert typo == {"84.92": "suspect"}, typo
+    assert levels("The appendix adds 613.77 of something.") == {"613.77": "untraced"}
+    assert levels("See Table 9 for more.") == {"9": "untraced"}
+    assert levels("The ratio works out to 91.44 overall.") == {"91.44": "calculated"}
+    gap = levels("Held-out accuracy is 84.62 percent for the large model and 79.31 percent for the compact variant, a gap of 5.31.")
+    assert gap["5.31"] == "calculated", gap
+    read = levels("The curve passes (20, 0.417) and ends at (30, 0.563).", chart)
+    assert read["0.417"] == "measured" and read["0.563"] == "measured", read
+    assert levels("The curve passes (20, 0.497).", chart)["0.497"] == "untraced"
+
+    # an agent's own data file may use the chart reader's names for something else
+    odd = [{"panels": ["a", "b"], "segments": 4, "x_axis": "epoch"}, {"panels": [{"x_axis": {"slope": 1, "intercept": 0}, "y_axis": {"slope": 1, "intercept": 0},
+            "bbox_pt": "none"}], "segments": ["up", {"start_pt": 3, "end_pt": [1, 2]}], "filled_boxes": [{"bbox_pt": [1, 2]}]}]
+    agentnums.Measured(odd)
+    long = "1 " * 40000 + "and 5"
+    last = parse(long)[-1]
+    began = time.process_time()  # not wall time, which a busy computer stretches
+    assert not agentnums._arithmetic(long, last) and time.process_time() - began < 1
+    assert agentnums._arithmetic("weights: 2 × (3·3) = 18", parse("weights: 2 × (3·3) = 18")[-1])
+
+
+TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
+
+
+def main():
+    for t in TESTS:
+        with tempfile.TemporaryDirectory(prefix="pe_test_") as td:
+            try:
+                t(pathlib.Path(td).resolve())
+            except Skip as ex:
+                SKIPPED.append((t.__name__, str(ex)))
+                print(f"  SKIPPED  {t.__name__}, from the point where it needs {ex}: no raw/ or work/ in this checkout")
+                continue
+        print(f"  ok  {t.__name__}: {' '.join((t.__doc__ or 'hidden text over or under a page image').split())}")
+
+
+if __name__ == "__main__":
+    main()
+    print("\n" + summary())

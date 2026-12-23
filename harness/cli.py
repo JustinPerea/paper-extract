@@ -38,6 +38,7 @@ import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
+NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
 
 
 def _parse_report(P):
@@ -138,6 +139,11 @@ def _find_missing_agent_files(P):
         else:
             if not (A / "equations" / f"{eid}.md").exists():
                 missing.append(f"agent/equations/{eid}.md")
+    for t in man.get("tables", []):
+        if t.get("needs_agent") and not (A / "tables" / f"{t['id']}.md").exists():
+            missing.append(f"agent/tables/{t['id']}.md")
+    if man.get("scan") and not (A / "ocr_fixes.json").exists():
+        missing.append("agent/ocr_fixes.json")
     if (P / "work/glyphs/unmapped.json").exists():
         ug = json.loads((P / "work/glyphs/unmapped.json").read_text()).get("glyphs", [])
         unlabelled = [g for g in ug if not g.get("label")]
@@ -158,6 +164,13 @@ def _run_stage(cmd, cwd, env, quiet=False):
     return 0, (cp.stdout or "")
 
 
+def _validated(P, rc):
+    """The validator's exit code. It deletes the last report before it starts, so a crash leaves none."""
+    if not (P / "out/validation_report.md").exists():
+        raise SystemExit(f"stage '6 validate' crashed without writing validation_report.md (exit {rc})")
+    return rc
+
+
 def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False):
     """Run all deterministic stages for <spec> (arXiv ID, URL, local PDF, or existing paper dir)."""
     spec_path = pathlib.Path(spec).expanduser()
@@ -169,7 +182,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         info = fetch_mod.resolve_input(spec)
         root = pathlib.Path(out_root).expanduser().resolve() if out_root else DEFAULT_PAPERS
         root.mkdir(parents=True, exist_ok=True)
-        P = root / info["slug"]
+        P = fetch_mod.resolve_paper_dir(info, root)
 
     env = dict(os.environ)
     if route == "pdf":
@@ -215,20 +228,17 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
     for label, cmd in stages:
         if not quiet:
             print(f"== {label}")
-        rpt_f = P / "out/validation_report.md"
-        rpt_mtime_before = rpt_f.stat().st_mtime_ns if label == "6 validate" and rpt_f.exists() else None
         rc, out_v = _run_stage(cmd, HARNESS, env, quiet=quiet)
         if label == "6 validate":
-            val_rc = rc
-            rpt_mtime_after = rpt_f.stat().st_mtime_ns if rpt_f.exists() else None
-            if rc != 0 and (rpt_mtime_after is None or rpt_mtime_after == rpt_mtime_before):
-                raise SystemExit(f"stage '6 validate' crashed without updating validation_report.md (exit {rc})")
+            val_rc = _validated(P, rc)
         elif rc != 0:
             if not use_pdf_route and route == "auto" and label in ("1b build TeX", "2 prepare TeX"):
                 fallback_from_tex = True
                 use_pdf_route = True
                 fb_file.parent.mkdir(parents=True, exist_ok=True)
-                fb_file.write_text(json.dumps({"stage": label, "exit_code": rc, "log": "build/l1.log"}, indent=1))
+                log = {"log": "build/l1.log"} if label == "1b build TeX" else {}
+                error = (out_v.strip().splitlines() or [""])[-1][:300]
+                fb_file.write_text(json.dumps({"stage": label, "exit_code": rc, **log, **({"error": error} if error else {})}, indent=1))
                 if not quiet:
                     print(f"WARNING: TeX stage {label!r} failed (exit {rc}); falling back automatically to the PDF route")
                 for plabel, pcmd in pdf_stages:
@@ -236,7 +246,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
                         print(f"== {plabel}")
                     prc, _ = _run_stage(pcmd, HARNESS, env, quiet=quiet)
                     if plabel == "6 validate":
-                        val_rc = prc
+                        val_rc = _validated(P, prc)
                     elif prc != 0:
                         raise SystemExit(f"fallback stage {plabel!r} failed (exit {prc})")
                 break
@@ -373,8 +383,49 @@ def build_worklist(P):
                     else f"Start with exact heading `**Unnumbered equation ({eid}): <short title>**`"
                 )
                 + " (NEVER `#`/`##` headings), followed by a ```` ```text ```` fenced Unicode equation block "
-                + (f"(keeping every printed symbol from `out/equations.json` AND ending the equation line with `  ({e['number']})`)" if e.get("number") else "(keeping every printed symbol from `out/equations.json` with NO `(N)` tag)")
+                + ("(read from the crop, because this paper is a scan and `out/equations.json` holds OCR text" + (f"; end the equation line with `  ({e['number']})`)" if e.get("number") else ")") if man.get("scan") else
+                   f"(keeping every printed symbol from `out/equations.json` AND ending the equation line with `  ({e['number']})`)" if e.get("number") else "(keeping every printed symbol from `out/equations.json` with NO `(N)` tag)")
                 + ", then `*Explanation added during extraction (not paper text):*` with bullets defining each symbol."
+            ),
+        })
+
+    scan = bool(man.get("scan"))
+    for t in man.get("tables", []):
+        tid = t["id"]
+        if not t.get("needs_agent") or (A / "tables" / f"{tid}.md").exists():
+            continue
+        items.append({
+            "target": f"agent/tables/{tid}.md",
+            "kind": "table",
+            "table_id": tid,
+            "number": t.get("number"),
+            "caption": (t.get("caption") or "")[:300],
+            "evidence": [str(p) for p in sorted((P / "work/tables_hires").glob(f"{tid}.png")) + sorted((P / "work/tables_hires").glob(f"{tid}_*.png"))],
+            "instructions": (
+                "Read the table from the image and write it as exactly one Markdown pipe table (header row, separator, one row per "
+                "printed row, a blank cell where the page is blank). A title printed with the table goes above it and printed notes below it, "
+                "as plain text; mark anything you add as `*Explanation added during extraction (not paper text):* ...`. "
+                + ("The OCR text is unreliable here: copy every digit, sign and unit from the image, not from `out/paper.md`."
+                   if scan else
+                   "Use only words and numbers the PDF prints there: `validate.py` fails on any other word, or on a missing one.")
+            ),
+        })
+
+    if scan and not (A / "ocr_fixes.json").exists():
+        items.append({
+            "target": "agent/ocr_fixes.json",
+            "kind": "ocr_fixes",
+            "evidence": [str(p) for p in sorted((P / "work/scan_pages").glob("*.png"), key=lambda f: (len(f.name), f.name))]
+                        + [str(P / "out/paper.md"), str(P / "work/layout_items.json")],
+            "instructions": (
+                "This paper is a scan, so its text is OCR. Compare every paragraph and heading of `out/paper.md` with the page images and list "
+                "each place where the OCR text is wrong, as a JSON array of "
+                "`{\"page\": 2, \"ocr\": \"text exactly as in paper.md\", \"printed\": \"text as printed\", \"why\": \"short reason\"}` "
+                "(add `\"count\": n` when the OCR text occurs n times). Check numbers, exponents, signs, units and names first. Write `[]` only "
+                "after comparing everything. Tables and equations have their own files. If the layout is wrong (a running head read as a "
+                "heading, a display equation read as a paragraph), write `agent/layout_overrides.json`: a JSON array of "
+                "`{\"page\": 1, \"starts\": \"first words of the block\", \"class\": \"page-header\"}`; classes: text, section-header, caption, "
+                "footnote, formula, table, picture, page-header, page-footer."
             ),
         })
 
@@ -551,6 +602,9 @@ def _write_decompose_prompt(P, wl, round_num):
 
 AUDIT_FOCUSES = ("figures", "tables", "claims")
 
+_TRACE_ITEM = ("In `work/agent_numbers.json`, check the numbers listed for `{}` against the source: `one_digit_off` and `untraced` "
+               "first, then `value_only`. Correct a wrong number; leave a right one, and say how you confirmed it.")
+
 AUDIT_SPECS = {
     "figures": {
         "title": "Figure & Chart Coverage Audit",
@@ -560,14 +614,17 @@ AUDIT_SPECS = {
             "Confirm no quantitative chart leaves placeholder text ('omitted', 'not digitized', 'shown visually'): calibrated values from `work/charts/*.json` or `*_reading.json` must match reported extrema, endpoints, and trends (never eyeballed when calibrated JSON exists).",
             "Confirm raster or outlined-text figures with no text layer explicitly state labels were `read off the image`.",
             "Confirm no figure transcription contradicts its caption or nearby prose in `out/paper.md`.",
+            _TRACE_ITEM.format("figures/"),
         ],
     },
     "tables": {
         "title": "Tables, Equations & Sign-Convention Audit",
         "checklist": [
+            "On a scan, or for a table the PDF gives no cells for, compare every cell of `agent/tables/*.md` with its image in `work/tables_hires/` (digits, signs, units, blank cells, rows per printed row).",
             "Cross-check every table reference and numeric comparison in `agent/overview.md` and `agent/figures/*.md` against `out/tables/*.csv` and `out/parts/table*.md`.",
             "Verify sign conventions (`-` / `−`, negative deltas/gains/losses, error bars, confidence intervals, bold/best markers) match the source tables verbatim with no dropped minus signs or column shifts.",
             "Verify units and scale multipliers (`×10^-3`, `%`, `log10`, `ms` vs `s`) are preserved accurately everywhere.",
+            _TRACE_ITEM.format("equations/` and `tables/"),
             "Verify every `agent/equations/*.md` retains all symbols from `out/equations.json` in its fenced Unicode equation block and defines each symbol under `Explanation added during extraction (not paper text)`.",
         ],
     },
@@ -576,7 +633,8 @@ AUDIT_SPECS = {
         "checklist": [
             "Verify `agent/header.md` matches the title page verbatim: title, full author list, affiliations, contact emails as printed, arXiv/venue/DOI metadata, code/data URLs, and license.",
             "Verify every headline number in `agent/overview.md` (summary and key numbers table) cites an exact verifiable location (section, table, figure, or equation) and matches `out/paper.md` verbatim.",
-            "Verify every agent-added explanation or interpretation is explicitly tagged (`Explanation added during extraction (not paper text)` or similar provenance label) so prose precision and human readers distinguish paper text from agent notes.",
+            _TRACE_ITEM.format("overview.md` and `header.md"),
+            "Verify every agent-added explanation in equation files, table notes and `header.md` is tagged (`Explanation added during extraction (not paper text)` or similar provenance label). Figure notes and `overview.md` are labelled as a whole; a label inside them would make the rest look like paper text.",
             "If `agent/claims.json` exists, audit every formula, source reference, and expected value against the bundle; if absent and the paper reports derived ratios/totals from tables, consider adding pure-arithmetic checks in `agent/claims.json`.",
         ],
     },
@@ -613,6 +671,7 @@ def _audit_evidence_files(P, focus):
             if s not in ev:
                 ev.append(s)
 
+    add(P / "work/agent_numbers.json")
     if focus == "figures":
         add(P / "work/manifest.json")
         add(P / "out/validation_report.md")
@@ -623,7 +682,7 @@ def _audit_evidence_files(P, focus):
         add(P / "agent/overview.md")
         add(P / "out/equations.json")
         add(P / "out/validation_report.md")
-        for pat in ("out/tables/*.csv", "out/parts/table*.md", "agent/equations/*.md"):
+        for pat in ("agent/tables/*.md", "work/tables_hires/*.png", "out/tables/*.csv", "out/parts/table*.md", "agent/equations/*.md"):
             for p in sorted(P.glob(pat))[:30]:
                 add(p)
     elif focus == "claims":
@@ -652,8 +711,10 @@ def _write_audit_prompt(P, focus, wl):
         f"- Write ONLY inside `{P}/agent/` if you find a genuine defect.",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
         "- Stay strictly within this focus checklist. Do not rewrite stylistic phrasing that is already accurate.",
-        "- If every item on the checklist below is already accurate and complete, make NO file edits and reply with `AUDIT_OK`.",
-        "- If you fix a defect, keep every edit grounded in the source bundle and mark any added commentary as `Explanation added during extraction (not paper text)`.",
+        "- If you inspected every item on the checklist below and all of it is already accurate and complete, make NO file edits and reply with `AUDIT_OK`.",
+        "- If you could not inspect something (an image you cannot open, a file that is missing), do NOT reply `AUDIT_OK`: name it instead.",
+        "- If you fix a defect, keep every edit grounded in the source bundle. In equation files, table notes and `header.md`, mark added commentary as `Explanation added during extraction (not paper text)`. Add no such label inside figure notes or `overview.md`, which are labelled as a whole.",
+        "- Keep every statement that a plotted value was not transcribed, unless you add that value.",
         "",
         f"## Current bundle status: Verdict = {wl['verdict']} (accounted = {wl['accounted']}%)",
         "",
@@ -666,7 +727,8 @@ def _write_audit_prompt(P, focus, wl):
         lines += ["", f"### Evidence files for `{focus}` audit ({len(ev)})", *[f"- `{p}`" for p in ev]]
     lines += [
         "",
-        "When finished, summarize either `AUDIT_OK` (no defects found) or the exact `agent/` files updated and defects fixed.",
+        "When finished, reply with either `AUDIT_OK` (everything inspected, no defects) or a list: each defect fixed, with its `agent/` file, the text before "
+        "and after and where the paper shows it; then anything you could not inspect.",
     ]
     pf = P / f"work/audit_prompt_{focus}.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
@@ -688,6 +750,7 @@ def _parse_worker_telemetry(name, stdout_text, requested_model=None):
         "reasoning_tokens": None,
         "cost_usd": None,
         "summary": "",
+        "message": "",
     }
     raw = (stdout_text or "").strip()
     if not raw:
@@ -722,7 +785,7 @@ def _parse_worker_telemetry(name, stdout_text, requested_model=None):
             if obj.get("total_cost_usd") is not None:
                 meta["cost_usd"] = round(float(obj["total_cost_usd"]), 6)
             res_txt = str(obj.get("result") or "").strip()
-            meta["summary"] = res_txt[:240]
+            meta["summary"], meta["message"] = res_txt[:240], res_txt
         return meta
 
     if name == "codex":
@@ -755,7 +818,7 @@ def _parse_worker_telemetry(name, stdout_text, requested_model=None):
             meta["cache_read_tokens"] = cache_r
             meta["cache_creation_tokens"] = cache_w
             meta["reasoning_tokens"] = reason_tok
-        meta["summary"] = last_msg[:240]
+        meta["summary"], meta["message"] = last_msg[:240], last_msg
         return meta
 
     if name == "droid":
@@ -778,7 +841,7 @@ def _parse_worker_telemetry(name, stdout_text, requested_model=None):
             if obj.get("total_cost_usd") is not None:
                 meta["cost_usd"] = round(float(obj["total_cost_usd"]), 6)
             res_txt = str(obj.get("result") or obj.get("text") or "").strip()
-            meta["summary"] = res_txt[:240]
+            meta["summary"], meta["message"] = res_txt[:240], res_txt
         return meta
 
     return meta
@@ -949,7 +1012,7 @@ def cmd_run(args):
             f"route={res['route']} | missing_agent_files={len(res['missing_agent_files'])} | "
             f"bundle={res['bundle']['paper_slim']}"
         )
-    return 0 if res["verdict"] == "PASS" and res["exit_code"] == 0 else 1
+    return 0 if res["verdict"] in NO_FAILURE and res["exit_code"] == 0 else 1
 
 
 def cmd_worklist(args):
@@ -1090,7 +1153,7 @@ def cmd_decompose(args):
     if args.skip_agent:
         if args.json:
             print(json.dumps(res, indent=2, ensure_ascii=False))
-        return 0 if res["verdict"] == "PASS" else 1
+        return 0 if res["verdict"] in NO_FAILURE else 1
     auto_readers_s = 0.0
     if not getattr(args, "no_auto_readers", False):
         t_ar0 = time.monotonic()
@@ -1104,7 +1167,7 @@ def cmd_decompose(args):
     new_readings_pending = False
     while rounds < args.max_rounds:
         wl = build_worklist(P)
-        if wl["verdict"] == "PASS" and wl["missing_count"] == 0 and not wl["failures"] and not new_readings_pending:
+        if wl["verdict"] in NO_FAILURE and wl["missing_count"] == 0 and not wl["failures"] and not new_readings_pending:
             break
         new_readings_pending = False
         rounds += 1
@@ -1150,13 +1213,13 @@ def cmd_decompose(args):
         if rc != 0 and not args.json:
             print(f"warning: agent worker exited with code {rc}; re-validating bundle anyway")
         t_rv0 = time.monotonic()
-        res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+        res = run_pipeline(str(P), paper_dir=str(P), route=args.route, ocr=ocr_mode, quiet=args.json)
         rv_s = round(time.monotonic() - t_rv0, 3)
         deterministic_s += rv_s
         rm["revalidate_s"] = rv_s
         rm["verdict_after"] = res["verdict"]
         rm["missing_after"] = len(res["missing_agent_files"])
-        rm["status"] = "ok" if res["verdict"] == "PASS" else "retrying"
+        rm["status"] = "ok" if res["verdict"] in NO_FAILURE else "retrying"
         round_metrics.append(rm)
         if not getattr(args, "no_auto_readers", False) and rounds < args.max_rounds:
             t_ar0 = time.monotonic()
@@ -1164,7 +1227,7 @@ def cmd_decompose(args):
             auto_readers_s += time.monotonic() - t_ar0
 
     audit_passes = []
-    if audit_focuses and res["verdict"] == "PASS" and not res["missing_agent_files"] and not worker_error:
+    if audit_focuses and res["verdict"] in NO_FAILURE and not res["missing_agent_files"] and not worker_error:
         audit_agent = getattr(args, "audit_agent", None) or args.agent
         audit_model = getattr(args, "audit_model", None) or args.model
         for focus in audit_focuses:
@@ -1212,10 +1275,10 @@ def cmd_decompose(args):
                 if rc != 0 and not args.json:
                     print(f"warning: audit reviewer ({focus}) exited {rc}; re-validating updated bundle")
                 t_rv0 = time.monotonic()
-                res = run_pipeline(str(P), paper_dir=str(P), route=args.route, quiet=args.json)
+                res = run_pipeline(str(P), paper_dir=str(P), route=args.route, ocr=ocr_mode, quiet=args.json)
                 rv_s = round(time.monotonic() - t_rv0, 3)
                 deterministic_s += rv_s
-                st = "updated_pass" if res["verdict"] == "PASS" else "updated_fail"
+                st = "interrupted" if rc != 0 else "updated_pass" if res["verdict"] in NO_FAILURE else "updated_fail"
                 audit_passes.append({
                     "focus": focus,
                     "status": st,
@@ -1225,12 +1288,12 @@ def cmd_decompose(args):
                     "revalidate_s": rv_s,
                     "telemetry": a_meta,
                 })
-                if res["verdict"] != "PASS":
+                if res["verdict"] not in NO_FAILURE:
                     break
             else:
                 audit_passes.append({
                     "focus": focus,
-                    "status": "clean",
+                    "status": "clean" if a_meta.get("agent") == "custom" or "AUDIT_OK" in (a_meta.get("message") or "") else "unconfirmed",
                     "changed_files": [],
                     "verdict_after": res["verdict"],
                     "accounted_after": res["accounted"],
@@ -1299,7 +1362,7 @@ def cmd_decompose(args):
             f"accounted={res['accounted']}% | missing_agent_files={len(res['missing_agent_files'])} | "
             f"slim={res['bundle']['paper_slim']}"
         )
-    return 0 if res["verdict"] == "PASS" and not res["missing_agent_files"] and not worker_error else 1
+    return 0 if res["verdict"] in NO_FAILURE and not res["missing_agent_files"] and not worker_error else 1
 
 
 def cmd_read(args):
@@ -1481,8 +1544,8 @@ def run_doctor():
             return False, str(ex)
 
     # 1. Python runtime and core packages
-    py_ok = sys.version_info >= (3, 11)
-    add("python", "python>=3.11", "ok" if py_ok else "fail", True, f"{sys.version.split()[0]} ({sys.executable})")
+    py_ok = sys.version_info >= (3, 12)
+    add("python", "python>=3.12", "ok" if py_ok else "fail", True, f"{sys.version.split()[0]} ({sys.executable})")
     for pkg, mod in (
         ("pymupdf", "pymupdf"),
         ("numpy", "numpy"),
@@ -1646,7 +1709,7 @@ def main(argv=None):
 
     p_rd = sub.add_parser("read", help="Agent-friendly reader for verified paper bundles")
     p_rd.add_argument("paper_dir", help="Path to extracted paper directory")
-    p_rd.add_argument("--status", action="store_true", help="Show verdict, accounting %, token counts")
+    p_rd.add_argument("--status", action="store_true", help="Show verdict, accounting %%, token counts")
     p_rd.add_argument("--index", action="store_true", help="Show section and object index (default)")
     p_rd.add_argument("--slim", action="store_true", help="Print paper.slim.md")
     p_rd.add_argument("--part", help="Print parts/<id>.md")

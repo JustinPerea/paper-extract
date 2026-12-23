@@ -128,6 +128,73 @@ class TestExtractTable(unittest.TestCase):
             self.assertTrue(v_agent["verified"])
             self.assertEqual(v_agent["source_kind"], "agent_note")
 
+    def test_value_must_be_supported_by_its_own_quote(self):
+        ctx = lambda *ls: [{"line": i, "text": t, "highlight": i == 1} for i, t in enumerate(ls, 1)]
+        ok = lambda v, q, *near: et._check_value_grounded(v, q, ctx(q, *near))[0]
+        accepted = [
+            ("142", "We tested 142 patients."), ("36,992", "It has 36992 parameters."), ("8 GPUs", "trained on eight P100 GPUs"),
+            ("94.2%", "an accuracy of 0.942"), ("0.942", "94.2% accuracy"), ("37K", "36,992 parameters"),
+            ("65M", "| base | 65 | (params in millions)"), ("3.3e18 FLOPs", "3.3 \u00b7 10\u00b9\u2078 FLOPs"),
+            ("-1.5 ms", "\u0394 = \u22121.5 ms"), ("1.5 ms lower", "\u0394 = \u22121.5 ms"), ("28.4", "28.41 BLEU"),
+            ("not effective", "Treatment was not effective."), ("Yes", "The code is released on GitHub."),
+            ("ResNet-50", "a ResNet-50 backbone"), ("3 to 5 layers", "between 3\u20135 layers"),
+            ("224x224", "crops of 224\u00d7224 pixels"), ("224 \u00d7 224", "224x224 crops"), ("3x10^6", "3 \u00d7 10\u2076 steps"),
+            ("WMT 2014", "the WMT2014 test set"), ("WMT2014", "WMT-2014 data"), ("GPT-3", "we use GPT 3"), ("ImageNet 1k", "on ImageNet-1k"),
+            ("The method was effective", "No drug was given; the method was effective."), ("effective", "It did not stop. Effective doses fell."),
+        ]
+        rejected = [
+            ("42", "We tested 142 patients."), ("8900", "a loss of 0.31"), ("9.2", "94.2% accuracy"),
+            ("1.5 ms", "\u0394 = \u22121.5 ms"), ("-1.5 ms", "\u0394 = 1.5 ms"), ("65B", "65M parameters"),
+            ("50", "a ResNet-50 backbone"), ("Treatment was effective", "Treatment was not effective."),
+            ("Accuracy increased", "Accuracy decreased with depth."), ("WMT 2014", "the WMT2015 test set"),
+            ("GPT-3", "Table 3 shows GPT-4"), ("224x224", "crops of 256\u00d7256 pixels"), ("effective", "It fell by 0.5 and was not very effective."),
+            ("gradient clipping schedule", "We use label smoothing."),
+        ]
+        for v, q in accepted:
+            self.assertTrue(ok(v, q), (v, q, et._check_value_grounded(v, q, ctx(q))[1]))
+        for v, q in rejected:
+            self.assertFalse(ok(v, q), (v, q))
+        good, why = et._check_value_grounded("88.1", "Ours reaches 94.2.", ctx("Ours reaches 94.2.", "The baseline reaches 88.1."))
+        self.assertFalse(good)
+        self.assertIn("nearby line", why)
+
+    def test_agent_text_in_parts_is_not_labelled_paper_text(self):
+        with tempfile.TemporaryDirectory() as td:
+            P = _make_fake_paper(pathlib.Path(td), "p1", "Demo", "# Demo\n\n## Results\nLoss falls to 0.31.\n")
+            line = "- the blue curve ends at about 0.27"
+            (P / "agent/figures").mkdir(parents=True)
+            (P / "agent/figures/fig1.md").write_text(line + "\n", encoding="utf-8")
+            (P / "out/parts/fig1.md").write_text("**Figure 1.** Loss.\n" + "\n" * 30 + line + "\n", encoding="utf-8")
+            v = et.verify_quote(P / "out", line, source_file="parts/fig1.md", value="0.27")
+            self.assertEqual((v["verified"], v["source_kind"]), (True, "agent_note"))
+            v = et.verify_quote(P / "out", "Loss falls to 0.31.", value="0.31")
+            self.assertEqual((v["verified"], v["source_kind"]), (True, "paper_verbatim"))
+            # a separator row is the same line in the agent's table and in the paper's
+            (P / "agent/figures/fig1.md").write_text("| a | b |\n|---|---|\n| 1 | 2 |\n", encoding="utf-8")
+            table = "| Model | Loss |\n|---|---|\n| Ours | 0.31 |"
+            (P / "out/paper.slim.md").write_text(f"# Demo\n\n## Results\n\n{table}\n", encoding="utf-8")
+            v = et.verify_quote(P / "out", table, value="0.31")
+            self.assertEqual((v["verified"], v["source_kind"]), (True, "paper_verbatim"))
+
+    def test_missing_submission_is_not_reported_as_verified(self):
+        with tempfile.TemporaryDirectory() as td:
+            P = _make_fake_paper(pathlib.Path(td), "p1", "Demo", "# Demo\n\n## Results\nLoss falls to 0.31.\n")
+            schema = et.load_schema(cols=["loss:Final loss", "n:Sample size"])
+
+            def silent(payload, api_key):
+                return {"usage": {}, "choices": [{"message": {"role": "assistant", "content": "I am done."}}]}
+
+            def partial(payload, api_key):
+                cells = [{"column_id": "loss", "value": "0.31", "quote": "Loss falls to 0.31.", "source_file": "paper.slim.md",
+                          "where": "Results", "confidence": "high"}]
+                tc = {"id": "t", "type": "function",
+                      "function": {"name": "submit_extraction", "arguments": json.dumps({"cells": cells})}}
+                return {"usage": {}, "choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [tc]}}]}
+
+            for fn, want_bad, want_rate in ((silent, 2, 0.0), (partial, 1, 50.0)):
+                s = et.extract_matrix([P], schema=schema, api_key="x", workers=1, max_turns=3, or_call_fn=fn, quiet=True)["summary"]
+                self.assertEqual((s["unverified"], s["no_answer"], s["quote_verification_rate"]), (want_bad, want_bad, want_rate))
+
     def test_extract_paper_self_correction_and_matrix_outputs(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

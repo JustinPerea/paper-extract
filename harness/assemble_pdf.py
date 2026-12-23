@@ -16,6 +16,7 @@ import pymupdf
 from pymupdf4llm.helpers.document_layout import parse_document
 from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
+import scan
 from pdftext import footnote_marks, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
@@ -25,6 +26,7 @@ P = pathlib.Path(sys.argv[1]).resolve()
 W, A, O, R = P / "work", P / "agent", P / "out", P / "raw"
 W.mkdir(exist_ok=True)
 O.mkdir(exist_ok=True)
+(O / "validation_report.md").unlink(missing_ok=True)      # it describes the text this run replaces
 for sub in ("figures", "tables", "equations"):
     shutil.rmtree(O / sub, ignore_errors=True)
     (O / sub).mkdir()
@@ -83,6 +85,7 @@ glyph_id_at = glyph_at(un_glyphs)
 unverified_glyphs = {g["id"] for g in un_glyphs if not (g["label_source"] or "").startswith("exact")}
 glyph_votes, glyph_vote_eqs = {}, {}     # unknown glyph id -> Counter of characters checked proposals read there
 doc = pymupdf.open(src_pdf)
+SCAN = bool(ocr) or scan.is_scan(doc)      # the text is a machine reading of page images
 layout = parse_document(str(src_pdf), use_ocr=False, force_text=True)
 _fm = footnote_marks(doc)
 marks = mark_boxes(doc, _fm)
@@ -350,6 +353,30 @@ def inside(small, big, frac=0.6):
 
 
 # ---------- collect blocks in reading order ----------
+BLOCK_CLASSES = ("text", "section-header", "caption", "footnote", "formula", "table", "picture", "page-header", "page-footer")
+agent_problems = []
+
+
+def apply_layout_overrides():
+    """agent/layout_overrides.json: the class of a block the layout model got wrong (a running head read as a heading,
+    an equation or a table read as a paragraph), found by its page and first words. No text changes here."""
+    done = set()
+    entries, problems = scan.load_list(A / "layout_overrides.json", {"page": int, "starts": str, "class": str})
+    agent_problems.extend(problems)
+    for e in entries:
+        hits = [b for pg in layout.pages if pg.page_number == e["page"] for b in pg.boxes
+                if e["starts"] and " ".join(box_lines(b, pg.page_number - 1)).startswith(e["starts"])]
+        if len(hits) != 1 or e["class"] not in BLOCK_CLASSES:
+            agent_problems.append(f"agent/layout_overrides.json: page {e['page']}, {e['starts'][:50]!r} "
+                                  + (f"matches {len(hits)} blocks, expected 1" if e["class"] in BLOCK_CLASSES
+                                     else f"has class {e['class']!r}, expected one of {', '.join(BLOCK_CLASSES)}"))
+            continue
+        hits[0].boxclass = e["class"]
+        done.add(id(hits[0]))
+    return done
+
+
+reclassed = apply_layout_overrides()
 items, furniture, front, title_lines = [], [], [], []
 seen_heading = False
 # the layout model often classes the title as a section heading; a page-1 block before the abstract whose words are
@@ -386,7 +413,8 @@ for pg in layout.pages:
                 and r.y1 <= _abs_y + 1:
             front += lines
             continue
-        if cls == "section-header" or (pno == 0 and lines and re.match(r"^(Abstract|ABSTRACT)\b", lines[0])):
+        # an agent that names a page-1 block's class says it is body text, not part of the title block
+        if cls == "section-header" or id(b) in reclassed or (pno == 0 and lines and re.match(r"^(Abstract|ABSTRACT)\b", lines[0])):
             seen_heading = True
         if not seen_heading and pno == 0 and cls in ("text", "list-item", "caption", "footnote"):
             front += lines
@@ -452,6 +480,13 @@ for it in items:
         it["owned"] = True
 
 
+def own_label(it):
+    """The label a table's box starts with ("TABLE 2" as its first line), when the layout model took it into the box."""
+    first = next(iter(clip_lines(doc[it["page"] - 1], it["rect"])), "") if it["cls"] == "table" else ""
+    m = CAPTION.match(first)
+    return (first, m) if m and m.group("tn") and (m.end() == len(first) or re.search(r"[.:|]", m.group("sep"))) else None
+
+
 def first_on_page(it):
     """No block above it on its page (a table continued from the previous page starts there)."""
     return not any(o["page"] == it["page"] and o is not it and o["rect"].y1 <= it["rect"].y0 + 2 for o in items)
@@ -460,6 +495,8 @@ def first_on_page(it):
 def continued_from(it):
     """The table caption this table continues, if any: reading back, a caption that already has a table on the
     previous page, with no heading or other caption in between."""
+    if id(it["box"]) in reclassed or own_label(it):
+        return None
     for o in reversed(items[:items.index(it)]):
         if o["page"] < it["page"] - 1 or o["cls"] == "section-header" and not o.get("caption"):
             return None
@@ -526,7 +563,8 @@ for it in items:
         continue
     if it.get("kind") == "table":
         last_cap = it
-    elif it["cls"] == "section-header" or it.get("caption"):
+    elif it["cls"] == "section-header" or it.get("caption") \
+            or it["cls"] == "table" and not it.get("owned") and (id(it["box"]) in reclassed or own_label(it)):
         last_cap = None
     elif it["cls"] == "table" and not it.get("owned") and last_cap and last_cap.get("objs"):
         if it["page"] - last_cap["objs"][-1]["page"] in (0, 1):
@@ -562,12 +600,13 @@ _ids = {id(it): k for k, it in enumerate(items)}
 } for k, it in enumerate(items)], indent=0, ensure_ascii=False))
 
 # ---------- render ----------
-man = {"route": "pdf", "text_pdf": text_pdf, "ocr": ocr, "glyph_repair": glyph_fix, "broken_math_glyphs": len(broken_math), "src_root": "work/figsrc", "labels": {}, "bibliography": [],
+man = {"route": "pdf", "text_pdf": text_pdf, "ocr": ocr, "scan": SCAN, "glyph_repair": glyph_fix, "broken_math_glyphs": len(broken_math), "src_root": "work/figsrc", "labels": {}, "bibliography": [],
        "prompts": [], "source_comments": [], "abstract": None, "figures": [], "tables": [], "equations": [],
        "furniture": furniture, "equation_engine": engine,
        "title_block": {"author": front, "source_text": "\n".join(title_lines + front)}}
 V = Views(O, meta, man)
 missing = []
+ocr_of = {}      # published block -> (kind, id, page, the OCR text's own version of it), on a scan
 
 
 def agent_file(rel):
@@ -824,6 +863,38 @@ def apply_overrides(rows, ov):
     return rows
 
 
+def agent_table(tid, crops, number, label, caption, ocr_block):
+    """The block for agent/tables/<id>.md, a table read from the page image, or None when there is no such file. Used
+    where the PDF gives no usable cells: on a scan, and for a table without a cell grid. crops: [(page index, box)]."""
+    man["tables"][-1]["needs_agent"] = True
+    names = [tid + (f"_{k}" if k > 1 else "") for k in range(1, len(crops) + 1)]
+    (W / "tables_hires").mkdir(exist_ok=True)
+    for name, (pno, box) in zip(names, crops):
+        doc[pno].get_pixmap(dpi=300, clip=box).save(W / "tables_hires" / f"{name}.png")
+    text = agent_file(f"tables/{tid}.md")
+    if not text:
+        return None
+    rows = scan.table_rows(text)
+    if rows is None:
+        agent_problems.append(f"agent/tables/{tid}.md must hold exactly one Markdown table")
+        return None
+    for name, (pno, box) in zip(names, crops):
+        doc[pno].get_pixmap(dpi=150, clip=box).save(O / "figures" / f"{name}.png")
+    buf = io.StringIO()
+    csv.writer(buf).writerows(rows)
+    (O / "tables" / f"{tid}.csv").write_text(buf.getvalue())
+    shots = ", ".join(f"`figures/{name}.png` (page {pno + 1} of the PDF, cropped)" for name, (pno, _) in zip(names, crops))
+    how = ("read from the page image during extraction and replaces the OCR text (both are in `ocr_repairs.json`)" if SCAN else
+           "arranged from the page image during extraction; its words are checked against the PDF's text")
+    body = V.part(tid, text, f"table ({len(rows) - 1} rows), read from the page image", f" · CSV: `tables/{tid}.csv`")
+    block = (f"**Table {number or '(unnumbered)'}.** {caption}".rstrip()
+             + "\n\n*" + (f"Printed label: \"{label}\". " if label else "")
+             + f"Image: {shots}. The table below was {how}.*\n\n{body}\n\n*Data: `tables/{tid}.csv`*")
+    if SCAN:
+        ocr_of[block] = ("table", tid, crops[0][0] + 1, ocr_block)
+    return block
+
+
 def table_block(cap, objs):
     m = cap["caption"]
     n = cap_number(m, "tn")
@@ -865,6 +936,7 @@ def table_block(cap, objs):
     pages = sorted({cap["page"]} | {o["page"] for o in objs})
     man["tables"].append({"id": tid, "number": num, "caption": rest, "page": str(cap["page"]),
                           "pages": [str(p) for p in pages], "source_text": "\n".join(cap["lines"] + src)})
+    md = None
     if rows:
         rows = [[esc(x)] for x in cap.get("lead", [])] + rows
         width = max(len(r) for r in rows)
@@ -878,12 +950,21 @@ def table_block(cap, objs):
         body = V.part(tid, md, f"table ({len(rows) - 1} rows)", f" · CSV: `tables/{tid}.csv`")
         tail = f"\n\n*Data: `tables/{tid}.csv`*"
     else:
-        body = V.part(tid, "```text\n" + "\n".join(src) + "\n```", "table text (no cell grid detected)")
+        md = "```text\n" + "\n".join(src) + "\n```"
+        body = V.part(tid, md, "table text (no cell grid detected)")
         tail = ""
     span = f" Printed across pages {pages[0]}–{pages[-1]}; the header row repeated on later pages is given once." \
         if len(pages) > 1 else ""
     note = f"\n\n{ov['notes']}" if ov.get("notes") else ""
-    return f"**Table {num}.** {rest}".rstrip() + f"\n\n*Printed label: \"{label}\".{span}*\n\n{body}{tail}{note}"
+    head = f"**Table {num}.** {rest}".rstrip() + f"\n\n*Printed label: \"{label}\".{span}*\n\n"
+    if objs and (SCAN or not rows):
+        crops = {}
+        for o in objs:
+            crops[o["page"] - 1] = crops.get(o["page"] - 1, pymupdf.Rect()) | o["rect"]
+        read = agent_table(tid, sorted(crops.items()), num, label, rest, f"{head}{md}{tail}{note}")
+        if read:
+            return read
+    return f"{head}{body}{tail}{note}"
 
 
 eq_count = 0
@@ -1093,7 +1174,9 @@ def equation_block(it):
     custom = agent_file(f"equations/{eid}.md")
     if custom:
         crop = f"equations/{eid}.png"
-        return custom if crop in custom else custom + f"\n\n*Crop of the printed display: `{crop}`.*"
+        custom = custom if crop in custom else custom + f"\n\n*Crop of the printed display: `{crop}`.*"
+        if not SCAN:
+            return custom
     head = (f"**Eq. ({tags[0]}).**" if len(tags) == 1 else f"**Eq. ({tags[0]}) to ({tags[-1]}).**" if tags
             else f"**Unnumbered equation ({eid}).**")
     tagtxt = "".join(f" ({t})" for t in tags)
@@ -1123,7 +1206,11 @@ def equation_block(it):
         note = f"*Automatic rendering: {placed}. Not engine LaTeX: {why}. Crop: `{man['equations'][-1]['crop']}`.*"
     man["equations"][-1]["rendering"] = ("proposal" if check and check["ok"] else
                                          "layout" if rendering != glyphs else "glyph order")
-    return f"{head}\n\n```text\n{rendering}{tagtxt}\n```\n\n{note}"
+    block = f"{head}\n\n```text\n{rendering}{tagtxt}\n```\n\n{note}"
+    if custom:
+        ocr_of[custom] = ("equation", eid, pno + 1, block)
+        return custom
+    return block
 
 
 def display_text(pno, box, glyphs, checked, tags, unmapped):
@@ -1185,6 +1272,12 @@ for it in items:
         flush()
         out.append(equation_block(it))
         continue
+    if cls == "table":
+        label = own_label(it)
+        if label and cap_number(label[1], "tn") not in {t["number"] for t in man["tables"]} | {o["caption"].group("tn") for o in items if o.get("caption")}:
+            flush()
+            out.append(table_block(dict(it, lines=[label[0]], caption=label[1], kind="table"), [it]))
+            continue
     if cls in ("picture", "table"):     # no caption found: still published, unnumbered
         flush()
         page = doc[it["page"] - 1]
@@ -1221,8 +1314,10 @@ for it in items:
             out.append(f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
                        f"no caption found). The transcription below was written during extraction; it is not text from the paper.*\n\n{body}")
         else:
-            out.append(f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
-                       f"no caption found).*" + ("\n\n" + "\n".join(f"- {l}" for l in inner) if inner else ""))
+            block = (f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
+                     f"no caption found).*" + ("\n\n" + "\n".join(f"- {l}" for l in inner) if inner else ""))
+            read = agent_table(name, [(it["page"] - 1, it["rect"])], None, None, "", block) if cls == "table" else None
+            out.append(read or block)
         continue
     text = join_lines(lines)
     if cls == "footnote" or re.match(r"^\[\^\d+\]:", text):
@@ -1362,8 +1457,21 @@ route = [f"*Extracted by the PDF route: {why}, so every word below comes from th
          + (f"; {n_render('layout')} display{'s are' if n_render('layout') > 1 else ' is'} printed from where the PDF draws "
             f"its glyphs (structure inferred from positions)" if n_render("layout") else "")
          + (f"; {n_render('glyph order')} in text-layer glyph order" if n_render("glyph order") else "") + ".*"]
-if ocr:
-    route.append(f"> **Scanned PDF:** {ocr}.")
+if SCAN:
+    fixes, problems = scan.load_fixes(P)
+    agent_problems += problems
+    missing += [] if (A / "ocr_fixes.json").exists() else ["ocr_fixes.json"]
+    (W / "scan_pages").mkdir(exist_ok=True)      # what an agent compares the OCR text with
+    for _pg in doc:
+        _pg.get_pixmap(dpi=200).save(W / "scan_pages" / f"page{_pg.number + 1}.png")
+    kinds = Counter(k for k, *_ in ocr_of.values())
+    read = [f"{n} {what}{'' if n == 1 else 's'}" for n, what in ((kinds["table"], "table"), (kinds["equation"], "equation")) if n]
+    n_fix = sum(f.get("count", 1) for f in fixes)
+    read += [f"{n_fix} passage{'' if n_fix == 1 else 's'} of text"] if n_fix else []
+    route.append(f"> **Scanned PDF:** {ocr or 'the PDF stores OCR text over page images; every word below is that OCR text'}. "
+                 + (f"Exceptions, read from the page images during extraction: {', '.join(read)}; `ocr_repairs.json` lists each "
+                    f"with the OCR text it replaced. " if read else "")
+                 + "No check compares the text with the printed page, so look at the page image before relying on a number.")
 if glyph_fix["unmapped"]:
     g = glyph_fix
     how = [f"{g['labelled_exact']} by an exact outline match with a full copy of the font installed on the extraction "
@@ -1390,8 +1498,24 @@ if broken_math:
                     f"(`ocr_shape` in `work/glyphs/unmapped.json`; letter case not distinguished): also a suggestion, "
                     f"not applied." if glyph_fix.get("ocr_shape_read_unknown") else ""))
 overview = agent_file("overview.md") or ""
-body = re.sub(r"\n{3,}", "\n\n", "\n\n".join(out))
-paper, slim = V.write("\n\n".join(x for x in [header, "\n\n".join(route), overview, body.strip()] if x) + "\n")
+
+
+def whole(blocks):
+    body = re.sub(r"\n{3,}", "\n\n", "\n\n".join(blocks))
+    return "\n\n".join(x for x in [header, "\n\n".join(route), overview, body.strip()] if x) + "\n"
+
+
+if SCAN:
+    fixed, was_ocr, repairs = scan.repair_blocks(out, ocr_of, fixes, V.expand)
+    ocr_text = scan.place_repairs(V.expand(V.with_note(whole(was_ocr))), repairs)
+    (W / "paper_ocr.md").write_text(ocr_text)
+    (O / "ocr_repairs.json").write_text(json.dumps(repairs, indent=1, ensure_ascii=False))
+    out = fixed
+else:
+    (W / "paper_ocr.md").unlink(missing_ok=True)
+    (O / "ocr_repairs.json").unlink(missing_ok=True)
+(W / "agent_problems.json").write_text(json.dumps(agent_problems, indent=1, ensure_ascii=False))
+paper, slim = V.write(whole(out))
 (W / "missing_agent_files.json").write_text(json.dumps(missing))
 print(f"wrote {O / 'paper.md'} ({count_tokens(paper)} tokens) and paper.slim.md ({count_tokens(slim)} tokens); "
       f"{len(man['figures'])} figures, {len(man['tables'])} tables, {len(man['equations'])} equations "

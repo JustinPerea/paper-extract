@@ -8,7 +8,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
 """
 import json, os, re, sys, pathlib
 from collections import Counter
-from texmath import find_group, cell_to_text, find_main
+from texmath import PAGE_SETTING, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
 SRC, BUILD, WORK = P / "raw/src", P / "build", P / "work"
@@ -84,15 +84,16 @@ SUPERSCRIPT_CHARGE = str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹�
 
 
 def _ce(m):
-    """mhchem \\ce{H2O}, \\ce{OH+}, \\ce{Fe^{2+}} as printed: subscript counts and a raised charge."""
+    """mhchem \\ce{H2O}, \\ce{H2+}, \\ce{Fe^{2+}} as printed: subscript counts and a raised charge. A digit belongs to the
+    charge only after "^": \\ce{H2+} prints H₂⁺."""
     f = m.group(1).strip()
-    mc = re.fullmatch(r"(.*?)((?:\^?\{?\d*[+-]+\}?)?)", f)
+    mc = re.fullmatch(r"(.*?)((?:\^\{?\d*[+-]+\}?|[+-]+)?)", f)
     body, charge = mc.group(1), re.sub(r"[\^{}]", "", mc.group(2) or "")
     body = re.sub(r"(?<=[A-Za-z)\]])(\d+)", lambda d: d.group(1).translate(SUBSCRIPT_DIGITS), body)
     return body + charge.translate(SUPERSCRIPT_CHARGE)
 
 
-tex = re.sub(r"\\ce\s*\{([^{}]*)\}", _ce, tex)
+tex = re.sub(r"\\ce\s*\{((?:[^{}]|\{[^{}]*\})*)\}", _ce, tex)
 # A&A's acknowledgements environment is a run-in paragraph; acmart's acks is an unnumbered section
 tex = re.sub(r"\\begin\{acknowledgements?\}", r"\\paragraph{Acknowledgements.}", tex)
 tex = re.sub(r"\\end\{acknowledgements?\}", "", tex)
@@ -156,6 +157,46 @@ def remove_definitions(text):
     return re.sub(r"\\let\s*\\[A-Za-z@]+\s*=?\s*\\[A-Za-z@]+|\\makeat(?:letter|other)\b", "", text)
 
 
+_DEFINES = re.compile(r"\\(?:(?:re)?newcommand\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[\d\])?\s*(?:\[[^\]]*\])?|def\s*\\([A-Za-z]+))\s*\{")
+
+
+def group_end(text, pos):
+    """Where the brace group or environment that holds pos ends (the end of the text at the top level)."""
+    depth = 0
+    for m in re.compile(r"\\(?:begin(?:group)?|end(?:group)?)(?![A-Za-z])|\\.|[{}]", re.S).finditer(text, pos):
+        tok = m.group()
+        if tok == "{" or tok.startswith("\\begin"):
+            depth += 1
+        elif tok == "}" or tok.startswith("\\end"):
+            depth -= 1
+            if depth < 0:
+                return m.start()
+    return len(text)
+
+
+def split_redefinitions(text):
+    """A macro defined again in the document body has its new meaning from there to the end of the group. The later
+    definition and the uses it covers get a name of their own, because everything below holds one meaning per name."""
+    start, first, again = text.find("\\begin{document}"), {}, []
+    for m in _DEFINES.finditer(text):
+        name = m.group(1) or m.group(2)
+        try:
+            body, end = find_group(text, m.end() - 1)
+        except ValueError:
+            continue
+        # counters' printed forms and list labels are read by name further down
+        if name in first and body != first[name] and m.start() > start >= 0 and not re.match(r"the|label", name):
+            again.append((m.start(), end, name))
+        first.setdefault(name, body)
+    for k, (a, end, name) in reversed(list(enumerate(again))):
+        stop = group_end(text, end)
+        new = f"{name}redef{chr(97 + k % 26) * (1 + k // 26)}"
+        scope = re.sub(r"\\" + name + r"(?![A-Za-z])", lambda m: "\\" + new, text[a:stop])
+        text = text[:a] + scope + text[stop:]
+    return text
+
+
+tex = split_redefinitions(tex)
 macros = {}
 for sty in SRC.glob("*.sty"):
     macros.update(collect_macros(sty.read_text(errors="ignore"), package=True))
@@ -179,11 +220,18 @@ def simple_environments(text):
 user_envs = simple_environments(tex)
 theorems = {m.group(1): m.group(2) for m in re.finditer(r"\\newtheorem\*?\{(\w+)\}(?:\[\w+\])?\{([^}]*)\}", tex)}
 tex = remove_definitions(tex)
+
+
+def after_command(text, at, body):
+    """The body of a macro used at `at`, kept apart from a command it follows: \\partial\\Vs is \\partial V_s, not \\partialV_s."""
+    return " " + body if body[:1].isalpha() and re.search(r"\\[A-Za-z]+$", text[max(0, at - 40):at]) else body
+
+
 for name in sorted(macros, key=len, reverse=True):
     nargs, body, _ = macros[name]
     if nargs == 0:
         pat = re.compile(r"\\" + name + r"(?![A-Za-z])(\{\})?")
-        tex = pat.sub(body.rstrip("~").replace("\\", "\\\\"), tex)
+        tex = pat.sub(lambda m, b=body.rstrip("~"): after_command(m.string, m.start(), b), tex)
 # CVPR/ICCV styles end \eg, \vs, \etal with \onedot: a period unless one follows (its @-body is never collected)
 if "onedot" not in macros:
     tex = re.sub(r"\\onedot(?![A-Za-z])(\{\})?(\.)?", ".", tex)
@@ -227,7 +275,7 @@ def expand_arg_macros(text):
                 pos = m.end()
                 continue
             rep = re.sub(r"#([1-9])", lambda pm: args[int(pm.group(1)) - 1] if int(pm.group(1)) <= len(args) else pm.group(0), body)
-            text = text[:m.start()] + rep + text[i:]
+            text = text[:m.start()] + after_command(text, m.start(), rep) + text[i:]
             pos = m.start()
     return text
 
@@ -310,12 +358,17 @@ compress_cites = "compress" in natbib_opts or _acmart_numeric
 style = "numeric" if cites and all(c["style"] == "numeric" for c in cites.values()) else "author-year"
 
 
+def tex_label(c):
+    """A citation's label (plain text) as TeX source: a bare & would split the table cell it is cited in."""
+    return re.sub(r"(?<!\\)([&%#_$])", r"\\\1", str(c["label"]))
+
+
 def cite_text(keys, cmd, notes):
     ks = [k.strip() for k in keys.split(",") if k.strip()]
     pre, post = (notes + [None, None])[:2] if len(notes) == 2 else (None, notes[0] if notes else None)
     if style == "numeric" or (ks and all(cites.get(k, {}).get("style") == "numeric" for k in ks)):
         known = [cites[k] for k in ks if k in cites]
-        named = lambda c: c["label"] if c["label"] != str(c["n"]) else None
+        named = lambda c: tex_label(c) if c["label"] != str(c["n"]) else None
         if cmd == "author" and all(named(c) for c in known):
             return ", ".join(named(c) for c in known)
         if cmd == "t" and all(named(c) for c in known):
@@ -338,10 +391,10 @@ def cite_text(keys, cmd, notes):
         grouped = []
         for k in ks:
             c = cites[k]
-            if grouped and grouped[-1][0] == c["label"]:
+            if grouped and grouped[-1][0] == tex_label(c):
                 grouped[-1][1].append(c["year"])
             else:
-                grouped.append((c["label"], [c["year"]]))
+                grouped.append((tex_label(c), [c["year"]]))
         parts = []
         for lab, yrs in grouped:
             y_out = []
@@ -358,11 +411,11 @@ def cite_text(keys, cmd, notes):
             if not c:
                 parts.append(f"[UNRESOLVED CITATION {k}]")
             elif cmd in ("t", "author"):
-                parts.append(c["label"] + ("" if cmd == "author" else f" ({c['year']})"))
+                parts.append(tex_label(c) + ("" if cmd == "author" else f" ({c['year']})"))
             elif cmd == "year":
                 parts.append(c["year"])
             else:
-                parts.append(f"{c['label']}, {c['year']}")
+                parts.append(f"{tex_label(c)}, {c['year']}")
     body = ("; " if cmd != "author" else ", ").join(parts)
     if cmd in ("t", "author", "year", "alp"):
         return body + (f", {post}" if post and cmd == "alp" else "")
@@ -812,6 +865,7 @@ def _expand_tcolorboxes(code, pre):
 doc = _expand_tcolorboxes(doc, preamble)
 front = title_block(preamble + doc)
 doc = re.sub(r"\\fontsize\{[^}]*\}\{[^}]*\}\s*(\\selectfont\b)?\s*|\\selectfont\b\s*", "", doc)
+doc = PAGE_SETTING.sub("", doc)
 abstract = ""
 m = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", doc, re.S)
 if m:
@@ -836,17 +890,27 @@ for _cmd in ("institute", "affiliations", "keywords", "date"):     # printed fro
         doc = doc[:_m.start()] + doc[find_group(doc, _m.end() - 1)[1]:]
 
 
+DISPLAY_ENVS = ["equation*", "equation", "align*", "align", "multline*", "multline", "gather*", "gather",
+                "eqnarray*", "eqnarray", "flalign*", "flalign"]
+_MATH_OR_TEXT = re.compile(
+    r"\\begin\{(" + "|".join(re.escape(e) for e in DISPLAY_ENVS + ["math", "displaymath", "alignat*", "alignat"]) + r")\}.*?\\end\{\1\}"
+    r"|\\\\|\\\$|\$\$.*?\$\$|\$(?:\\.|[^$\\])+\$|\\\(.*?\\\)|\\\[.*?\\\]|(?P<text>\\text\s*\{)", re.S)
+
+
 def _unwrap_prose_text(s):
-    """Pandoc drops \\text{...} when authors write it outside math mode (prose); unwrap it outside $...$/\\(...\\)."""
-    # Split on inline/display math so math-mode \text{...} stays untouched
-    parts = re.split(r"(\$\$.*?\$\$|\$(?:\\.|[^$\\])+\$|\\\(.*?\\\)|\\\[.*?\\\])", s, flags=re.S)
-    for k in range(0, len(parts), 2):
-        seg = parts[k]
-        while (tm := re.search(r"\\text\s*\{", seg)):
-            inner, end = find_group(seg, tm.end() - 1)
-            seg = seg[:tm.start()] + inner + seg[end:]
-        parts[k] = seg
-    return "".join(parts)
+    """Pandoc drops \\text{...} when authors write it outside math mode (prose); unwrap it there. Math keeps it:
+    x_\\text{max} without its group is x_m followed by ax."""
+    pos = 0
+    while (m := _MATH_OR_TEXT.search(s, pos)):
+        pos = m.end()
+        if m.group("text"):
+            try:
+                inner, end = find_group(s, m.end() - 1)
+            except ValueError:
+                continue
+            s = s[:m.start()] + inner + s[end:]
+            pos = m.start()
+    return s
 
 
 doc = _unwrap_prose_text(doc)
@@ -1495,6 +1559,26 @@ def algorithm_handler(env, body):
 
 
 doc = replace_env(doc, ["figure*", "figure", "wrapfigure"], fig_handler)
+def longtable_repeats(tab, num):
+    """[(words, whether its first head prints them too)] of the head and foot LaTeX prints on every page a longtable
+    runs over."""
+    end = {k: m.start() for k in ("firsthead", "head", "foot") if (m := re.search(rf"\\end{k}\b", tab))}
+    parts = [tab[end.get("firsthead", 0):end["head"]]] if "head" in end else []
+    if "foot" in end and "\\endlastfoot" in tab:
+        parts.append(tab[max(v for k, v in end.items() if k != "foot") if len(end) > 1 else 0:end["foot"]])
+
+    def words(p):
+        p = re.sub(r"\\caption\s*(?:\[[^\]]*\])?\s*(?=\{)", lambda m: f"Table {num} ", p)
+        p = p.replace("\\tablename", "Table").replace("\\thetable", str(num))
+        p = re.sub(r"\\end(?:first)?head\b|\\label\{[^}]*\}|\\multicolumn\s*\{[^}]*\}\s*\{[^}]*\}|\\(?:hline|toprule|midrule|bottomrule)\b"
+                   r"|\\(?:cline|cmidrule)(?:\([^)]*\))?\{[^}]*\}", " ", p)
+        cells = [cell_to_text(c) for c in re.split(r"\\\\(?:\*?\s*\[[^\]]*\])?|(?<!\\)&", p)]
+        return " ".join(" ".join(cells).split())
+
+    first = words(tab[:end.get("firsthead", end.get("head", 0))])
+    return [[w, w in first] for w in map(words, parts) if w]
+
+
 def longtable_handler(env, body):
     """Standalone \\begin{longtable}[pos]{colspec}...\\end{longtable} (not wrapped in \\begin{table})."""
     i = 0
@@ -1502,6 +1586,7 @@ def longtable_handler(env, body):
         i = body.index("]", i) + 1
     spec, i = find_group(body, body.index("{", i))
     tab = body[i:]
+    whole_tab = tab
     # drop continuation header (\endfirsthead ... \endhead) and repeated footers (\endfoot ... \endlastfoot)
     first_head = None
     if "\\endfirsthead" in tab and "\\endhead" in tab:
@@ -1531,7 +1616,8 @@ def longtable_handler(env, body):
     tid = float_id("table", num)
     manifest["tables"].append({"id": tid, "number": num, "part": None, "label": lab,
                                "caption": cell_to_text(cap) if cap else "", "col_spec": spec,
-                               "tabular": tab, "page": labels.get(lab, {}).get("page") if lab else None})
+                               "tabular": tab, "page": labels.get(lab, {}).get("page") if lab else None,
+                               "printed_again": longtable_repeats(whole_tab, num)})
     return f"\n\nZZTABLE{tid}ZZ\n\n"
 
 
@@ -1587,8 +1673,7 @@ def display_brackets(d):
 
 
 doc = display_brackets(doc)
-doc = replace_env(doc, ["equation*", "equation", "align*", "align", "multline*", "multline", "gather*", "gather",
-                        "eqnarray*", "eqnarray", "flalign*", "flalign"], eq_handler)
+doc = replace_env(doc, DISPLAY_ENVS, eq_handler)
 doc = replace_env(doc, ["promptbox"], prompt_handler)
 
 

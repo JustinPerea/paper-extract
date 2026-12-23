@@ -9,6 +9,7 @@ interactive self-contained HTML evidence matrix.
 import argparse
 import concurrent.futures
 import csv
+import dataclasses
 import datetime
 import html as html_lib
 import json
@@ -22,6 +23,10 @@ import urllib.error
 import urllib.request
 
 HARNESS = pathlib.Path(__file__).resolve().parent
+if str(HARNESS) not in sys.path:
+    sys.path.insert(0, str(HARNESS))
+import numtrace  # noqa: E402
+
 REPO = HARNESS.parent
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "anthropic/claude-haiku-5.5"
@@ -243,13 +248,46 @@ _AGENT_SECTION_RE = re.compile(
 )
 
 
-def _classify_source_kind(rel: str, lines: list[str], line_start: int, section: str) -> str:
-    """Tag whether a matched quote sits in verbatim paper text/tables or in an agent-authored commentary note."""
+_NEGATION_RE = re.compile(r"\b(?:not|never|without|cannot|neither|nor|no|none|fail(?:s|ed)?)\b|n't\b", re.I)
+_OPPOSITES = [
+    (r"increas\w*|rises?|rose|gains?", r"decreas\w*|reduc\w*|drop(?:s|ped)?|declin\w*"),
+    (r"higher|highest", r"lower|lowest"), (r"more", r"less|fewer"), (r"faster|fastest", r"slower|slowest"),
+    (r"better|best", r"worse|worst"), (r"larger|largest|greater|bigger", r"smaller|smallest"),
+    (r"above", r"below"), (r"positive\w*", r"negative\w*"), (r"effective\w*", r"ineffective\w*"),
+    (r"significant\w*", r"insignificant\w*"), (r"outperform\w*", r"underperform\w*"),
+]
+_REDUCTION_RE = re.compile(r"\b(?:reduc|decreas|lower|drop|declin|loss|less|fewer|faster|shorter|below|worse|down)\w*", re.I)
+_YES_NO = {"yes", "no", "true", "false", "n/a", "na"}
+
+
+def _agent_line_set(out_dir: pathlib.Path) -> set[str]:
+    """Lines the agent files contributed to the bundle (assemblers publish those files line for line)."""
+    adir = pathlib.Path(out_dir).resolve().parent / "agent"
+    lines: set[str] = set()
+    if adir.is_dir():
+        for p in adir.rglob("*.md"):
+            lines.update(s for ln in p.read_text(encoding="utf-8", errors="replace").splitlines() if (s := ln.strip()))
+    return lines
+
+
+def _classify_source_kind(
+    rel: str, lines: list[str], line_start: int, section: str, line_end: int | None = None,
+    out_dir: pathlib.Path | None = None,
+) -> str:
+    """Tag where a matched quote sits: printed paper text/tables, a chart measurement, or text an agent wrote."""
+    if rel.startswith("figures/"):
+        agent_copy = out_dir is not None and (pathlib.Path(out_dir).resolve().parent / "agent/data" / pathlib.Path(rel).name).exists()
+        return "agent_note" if agent_copy else "chart_measurement"
+    if out_dir is not None:
+        # a table's separator row or a code fence is the same line in every file
+        hit = [s for ln in lines[line_start - 1:line_end or line_start] if re.search(r"\w", s := ln.strip()) and not s.startswith("```")]
+        agent_lines = _agent_line_set(out_dir)
+        if hit and any(s in agent_lines for s in hit):
+            return "agent_note"
     if rel.startswith("tables/") or rel.endswith(".csv"):
         return "paper_verbatim"
     if _AGENT_SECTION_RE.match((section or "").strip()):
         return "agent_note"
-    # Check nearby lines above match for agent-note markers
     lo = max(0, line_start - 15)
     window = "\n".join(lines[lo:line_start]).lower()
     if "explanation added during extraction" in window or "written during extraction" in window:
@@ -257,50 +295,87 @@ def _classify_source_kind(rel: str, lines: list[str], line_start: int, section: 
     return "paper_verbatim"
 
 
+def _negated(text: str, word: str) -> bool:
+    """Is `word` within three words after a negation in the same clause of `text`?"""
+    for m in re.finditer(rf"\b{re.escape(word)}", text):
+        clause = re.split(r"[;,:!?]|\.(?!\d)", text[:m.start()])[-1]
+        before = " ".join(re.findall(r"[\w']+", clause)[-3:])
+        if _NEGATION_RE.search(before) and not re.search(r"\bnot only\b", before):
+            return True
+    return False
+
+
+def _polarity_conflict(val_norm: str, quote_norm: str) -> str:
+    """The value says the opposite of its quote: a dropped or added "not", or the opposite direction word."""
+    toks = [t for t in re.findall(r"[a-z]{4,}", val_norm) if t not in _STOPWORDS]
+    for t in toks:
+        in_quote = re.search(rf"\b{re.escape(t)}", quote_norm)
+        if in_quote and _negated(quote_norm, t) and not _NEGATION_RE.search(val_norm):
+            return f"the quote negates {t!r} but the value does not"
+        if in_quote and _negated(val_norm, t) and not _NEGATION_RE.search(quote_norm):
+            return f"the value negates {t!r} but the quote does not"
+    for pos, neg in _OPPOSITES:
+        for a, b in ((pos, neg), (neg, pos)):
+            if (re.search(rf"\b(?:{a})\b", val_norm) and re.search(rf"\b(?:{b})\b", quote_norm)
+                    and not re.search(rf"\b(?:{a})\b", quote_norm) and not re.search(rf"\b(?:{b})\b", val_norm)
+                    and not _NEGATION_RE.search(val_norm) and not _NEGATION_RE.search(quote_norm)):
+                return f"the value says {re.search(rf'(?:{a})', val_norm).group()!r} but the quote says {re.search(rf'(?:{b})', quote_norm).group()!r}"
+    return ""
+
+
+def _supports(value: str, vn: numtrace.Num, source: str, s: numtrace.Num, cue: str) -> bool:
+    """Does number `s` of `source` support number `vn` of `value`? A name and its number may be joined by a space, a
+    hyphen or nothing: WMT 2014, WMT-2014 and WMT2014 are the same."""
+    if numtrace.value_match(vn, s, cue):
+        return True
+    if not (vn.prefix or s.prefix):
+        return False
+    name = lambda text, n: (m := re.search(r"([^\W\d_][\w.]*)[-_ ]?$", numtrace.normalize(text)[:n.start])) and m.group(1).lower()
+    return bool(name(value, vn)) and name(value, vn) == name(source, s) and numtrace.value_match(
+        dataclasses.replace(vn, prefix=""), dataclasses.replace(s, prefix=""), cue)
+
+
 def _check_value_grounded(value: str, quote: str, context: list[dict]) -> tuple[bool, str]:
-    """Verify that the extracted `value` is actually supported by `quote` (or its immediate ±3 line context)."""
+    """Check that `quote` itself supports the extracted `value`: every number whole and with its sign, no reversed
+    meaning, and most of the words of a text value. Nearby lines only name units and help identify a text value."""
     val = (value or "").strip()
     if not val or val.upper() == "NOT FOUND":
         return True, ""
-    ev_raw = quote + "\n" + "\n".join(c.get("text", "") for c in (context or []))
-    ev_norm, _ = _normalize_with_map(ev_raw)
-    ev_num_norm = ev_norm.replace(",", "")
     val_norm, _ = _normalize_with_map(val)
+    quote_norm, _ = _normalize_with_map(quote)
+    ctx_raw = "\n".join(c.get("text", "") for c in (context or []))
+    cue = quote + "\n" + ctx_raw
 
-    # 1. Numeric grounding: every numeric token in `value` must appear in quote/context (allowing comma/unit/percent variants)
-    val_nums = re.findall(r"-?\d[\d,]*(?:\.\d+)?", val_norm)
+    val_nums = numtrace.parse(val)
     if val_nums:
-        ev_floats = []
-        for s in re.findall(r"-?\d+(?:\.\d+)?", ev_num_norm):
-            try:
-                ev_floats.append(float(s))
-            except ValueError:
-                pass
-        missing_nums = []
+        q_nums = numtrace.parse(quote, words=True)
+        direction = bool(_REDUCTION_RE.search(val) or _REDUCTION_RE.search(quote))
+        missing, signs = [], []
         for vn in val_nums:
-            clean = vn.replace(",", "")
-            if clean in ev_num_norm or clean.lstrip("-") in ev_num_norm and not clean.startswith("-"):
-                continue
-            try:
-                fv = float(clean)
-            except ValueError:
-                continue
-            dp = len(clean.split(".")[1]) if "." in clean else 0
-            tol = 0.5 * (10.0 ** (-dp)) + 1e-9
-            cands = (fv, fv / 100.0, fv * 100.0, fv * 1e3, fv * 1e6, fv / 1e3, fv / 1e6)
-            if any(abs(ef - c) <= max(tol, 1e-6 * max(1.0, abs(c))) for ef in ev_floats for c in cands):
-                continue
-            missing_nums.append(vn)
-        if missing_nums:
-            return False, f"numeric value(s) {missing_nums} not grounded in matched quote/context"
-        return True, ""
-
-    # 2. Textual grounding: at least one substantive token from `value` must appear in quote/context
-    toks = [t for t in re.findall(r"[a-z0-9]{3,}", val_norm) if t not in _STOPWORDS]
-    if toks:
-        ev_toks = set(re.findall(r"[a-z0-9]{3,}", ev_norm))
-        if not any(t in ev_toks or t in ev_norm for t in toks):
-            return False, f"value tokens {toks[:5]} not found in matched quote/context"
+            hits = [s for s in q_nums if _supports(val, vn, quote, s, cue)]
+            if not hits:
+                missing.append(vn)
+            elif not direction and all(s.negative != vn.negative for s in hits):
+                signs.append(vn.text)
+        if missing:
+            near = numtrace.parse(ctx_raw, words=True)
+            nearby = [n.text for n in missing if any(_supports(val, n, ctx_raw, s, cue) for s in near)]
+            reason = f"numeric value(s) {[n.text for n in missing]} not in the matched quote"
+            if nearby:
+                reason += f"; {nearby} appear(s) on a nearby line, so quote the line that states it"
+            return False, reason
+        if signs:
+            return False, f"numeric value(s) {signs} have the opposite sign in the matched quote"
+    conflict = _polarity_conflict(val_norm, quote_norm)
+    if conflict:
+        return False, conflict
+    if not val_nums and val_norm.strip(" .") not in _YES_NO:
+        toks = list(dict.fromkeys(t for t in re.findall(r"[a-z0-9]{3,}", val_norm) if t not in _STOPWORDS))
+        if toks:
+            ev_norm, _ = _normalize_with_map(cue)
+            missing_toks = [t for t in toks if not re.search(rf"\b{re.escape(t[:5] if len(t) > 6 else t)}", ev_norm)]
+            if len(missing_toks) * 2 > len(toks):
+                return False, f"value words {missing_toks[:5]} not found in matched quote/context"
     return True, ""
 
 
@@ -355,7 +430,7 @@ def verify_quote(
     def _finalize(status: str, rel: str, lines: list[str], l_start: int, l_end: int) -> dict:
         sec = _find_section_heading(lines, l_start)
         ctx = _slice_context(lines, l_start, l_end)
-        skind = _classify_source_kind(rel, lines, l_start, sec)
+        skind = _classify_source_kind(rel, lines, l_start, sec, l_end, out_dir)
         ok_val, reason = _check_value_grounded(val, q, ctx)
         if not ok_val:
             return {
@@ -696,12 +771,23 @@ def extract_paper(
         failed_ids: list[str] = []
         for col in columns:
             cid = col["id"]
-            item = by_id.get(cid) or {}
+            if cid not in by_id:
+                failed_ids.append(cid)
+                verified_map[cid] = {
+                    "column_id": cid, "value": "", "quote": "", "source_file": "", "where": "", "confidence": "low",
+                    "verification": {
+                        "status": "no_answer", "verified": False, "source_kind": None,
+                        "mismatch_reason": "the model submitted no entry for this column",
+                        "matched_file": None, "line_start": None, "line_end": None, "section": "", "context": [],
+                    },
+                }
+                continue
+            item = by_id[cid]
             val = str(item.get("value") or "NOT FOUND").strip()
             quote = str(item.get("quote") or "").strip()
             src_file = str(item.get("source_file") or "").strip()
             where = str(item.get("where") or "").strip()
-            conf = str(item.get("confidence") or ("low" if not item else "medium")).strip()
+            conf = str(item.get("confidence") or "medium").strip()
             v = verify_quote(O, quote, source_file=src_file, value=val)
             if v["verified"] is False:
                 failed_ids.append(cid)
@@ -788,12 +874,15 @@ def extract_paper(
                 accepted_cells = vmap
                 if failed_ids and verify_retries < 1 and turn < max_turns:
                     verify_retries += 1
+                    reasons = "; ".join(
+                        f"{cid}: {why}" for cid in failed_ids if (why := vmap[cid]["verification"].get("mismatch_reason")))
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc["id"],
                         "content": (
                             f"QUOTE VERIFICATION FAILED for column(s): {', '.join(failed_ids)}. "
-                            "Their `quote` did not match verbatim in the bundle. Re-read the exact line(s) "
+                            "Their `quote` did not match verbatim in the bundle, or does not support the `value`"
+                            + (f" ({reasons})" if reasons else "") + ". Re-read the exact line(s) "
                             "and call `submit_extraction` again with an unmodified verbatim substring from the file "
                             "(no ellipses or paraphrasing), or set value='NOT FOUND' and quote='' if absent."
                         ),
@@ -893,7 +982,8 @@ def extract_matrix(
 
     rows = [rows_by_idx[i] for i in range(len(paper_dirs)) if i in rows_by_idx]
 
-    counts = {"exact": 0, "normalized": 0, "not_found": 0, "unverified": 0, "missing_quote": 0, "value_mismatch": 0}
+    counts = {"exact": 0, "normalized": 0, "not_found": 0, "unverified": 0, "missing_quote": 0, "value_mismatch": 0,
+              "no_answer": 0}
     total_in = 0
     total_out = 0
     total_cost = 0.0
@@ -909,7 +999,7 @@ def extract_matrix(
     cells_total = sum(counts.values())
     verified_quotes = counts["exact"] + counts["normalized"]
     non_empty_cells = cells_total - counts["not_found"]
-    unverified_total = counts["unverified"] + counts["missing_quote"] + counts["value_mismatch"]
+    unverified_total = counts["unverified"] + counts["missing_quote"] + counts["value_mismatch"] + counts["no_answer"]
 
     return {
         "schema": schema,
@@ -925,7 +1015,8 @@ def extract_matrix(
             "verified_quotes": verified_quotes,
             "not_found": counts["not_found"],
             "unverified": unverified_total,
-            "quote_verification_rate": round(100.0 * verified_quotes / non_empty_cells, 1) if non_empty_cells else 100.0,
+            "no_answer": counts["no_answer"],
+            "quote_verification_rate": round(100.0 * verified_quotes / non_empty_cells, 1) if non_empty_cells else None,
             "total_prompt_tokens": total_in,
             "total_completion_tokens": total_out,
             "total_cost_usd": round(total_cost, 6),
@@ -994,7 +1085,8 @@ def render_html(matrix: dict) -> str:
 
     cost_str = f"${s['total_cost_usd']:.4f}" if s["total_cost_usd"] else "$0.0000"
     non_empty = s["cells_total"] - s["not_found"]
-    verified_label = f"{s['verified_quotes']}/{non_empty} quotes verified ({s['quote_verification_rate']}%)"
+    rate = "no quotes to verify" if s["quote_verification_rate"] is None else f"{s['quote_verification_rate']}%"
+    verified_label = f"{s['verified_quotes']}/{non_empty} quotes verified ({rate})"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1429,6 +1521,8 @@ function esc(s) {{
 
 function statusTag(st) {{
   if (st === "normalized") return '<span class="tag tag-norm">Normalized quote</span>';
+  if (st === "value_mismatch") return '<span class="tag tag-err">Quote does not support value</span>';
+  if (st === "no_answer") return '<span class="tag tag-err">No answer</span>';
   if (st === "unverified" || st === "missing_quote") return '<span class="tag tag-err">Unverified</span>';
   if (st === "not_found") return '<span class="tag tag-nf">Not found</span>';
   return "";
@@ -1439,6 +1533,8 @@ function statusSentence(st) {{
   if (st === "normalized") return "Matched in bundle after whitespace/punctuation normalization";
   if (st === "not_found") return "Reported absent from paper";
   if (st === "missing_quote") return "Missing supporting quote";
+  if (st === "value_mismatch") return "The quote is in the bundle but does not support this value";
+  if (st === "no_answer") return "The model submitted no entry for this column";
   return "Quote not found verbatim in bundle";
 }}
 
@@ -1476,7 +1572,7 @@ function renderTable() {{
   }}
   body.innerHTML = visible.map(({{ r, idx }}) => {{
     const verdictNote = r.bundle_verdict && r.bundle_verdict !== "PASS"
-      ? ` <span class="tag tag-err">${{esc(r.bundle_verdict)}}</span>`
+      ? ` <span class="tag ${{r.bundle_verdict === "SCAN" ? "tag-norm" : "tag-err"}}">${{esc(r.bundle_verdict)}}</span>`
       : "";
     const cellsHtml = cols.map((c, cidx) => {{
       const cell = r.cells[c.id] || {{ value: "", where: "", verification: {{ status: "unverified" }} }};
@@ -1487,7 +1583,7 @@ function renderTable() {{
       const locParts = [cell.where || v.section || "", lineRef].filter(Boolean);
       const isNf = st === "not_found" || String(cell.value || "").toUpperCase() === "NOT FOUND";
       return `<td class="data-cell${{isSel ? " selected" : ""}}" data-r="${{idx}}" data-c="${{cidx}}" tabindex="0">`
-        + `<div class="cell-val${{isNf ? " is-not-found" : ""}}">${{esc(cell.value || "NOT FOUND")}}</div>`
+        + `<div class="cell-val${{isNf ? " is-not-found" : ""}}">${{esc(cell.value || (st === "no_answer" ? "NO ANSWER" : "NOT FOUND"))}}</div>`
         + `<div class="cell-foot">`
         + (locParts.length ? `<span class="cell-loc">${{esc(locParts.join(" · "))}}</span>` : "")
         + statusTag(st)
@@ -1750,11 +1846,12 @@ def run_cli(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps({"summary": s, "outputs": written, "rows": matrix["rows"]}, indent=2, ensure_ascii=False))
     else:
+        rate = "no quotes to verify" if s["quote_verification_rate"] is None else f"{s['quote_verification_rate']}% quote verification"
         print(
             f"\nSummary: {s['papers_count']} paper(s), {s['cells_total']} cell(s) | "
             f"verified={s['verified_quotes']} (exact={s['verified_exact']}, norm={s['verified_normalized']}), "
             f"not_found={s['not_found']}, unverified={s['unverified']} "
-            f"({s['quote_verification_rate']}% quote verification) | "
+            f"({rate}) | "
             f"cost=${s['total_cost_usd']:.4f} | wall={s['wall_s']}s"
         )
         for kind, path_s in written.items():

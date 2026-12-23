@@ -7,12 +7,16 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 ## Requirements
 
 - `pandoc`, TeX Live (`pdflatex`, `xelatex`/`lualatex`, `bibtex`/`biber`), poppler (`pdftotext`, `pdftoppm`, `pdfinfo`)
-- Python 3.11+ via `pyproject.toml`: `uv pip install -e . --python .venv/bin/python` (or `pip install -e .`),
-  which installs the `paper-extract` console script and runtime dependencies (`pymupdf`, `numpy`, `bibtexparser`,
-  `pylatexenc`, `tiktoken`, `fonttools`, `pyyaml`, `requests`, `tabulate`).
+- Python 3.12+ via `pyproject.toml`: `.venv/bin/pip install -e . -c constraints.txt` (or
+  `uv pip install -e . -c constraints.txt --python .venv/bin/python`), which installs the `paper-extract` console script and
+  runtime dependencies (`pymupdf`, `numpy`, `bibtexparser`, `pylatexenc`, `tiktoken`, `fonttools`, `pyyaml`, `requests`,
+  `tabulate`). `constraints.txt` pins the versions the test results were made with. A newer PyMuPDF can split or order PDF text
+  differently, which changes `paper.md`.
 - PDF route only, optional: [Docling](https://github.com/docling-project/docling) (proposes LaTeX for display
   equations; found on `PATH`, at `~/miniconda3/bin/docling`, or via `PAPER_EXTRACT_DOCLING=<path>`;
   `PAPER_EXTRACT_DOCLING=off` disables it). Without it, equations are printed as the PDF's glyphs plus a crop.
+  Proposals are cached in `work/docling/formulas.json`; the corpus repository keeps those of its eight PDF-only papers in
+  `docling_formulas.json`.
 - Optional: `tesseract` (`brew install tesseract`) enables three features: (1) automatic OCR pre-pass on scanned
   image-only PDFs (`ocr_pdf.py` via PyMuPDF + Tesseract, writing `work/ocr.pdf` while leaving `raw/paper.pdf` untouched),
   (2) OCR verification of raster/outlined figure text in `meaning.py`, and (3) tick-label OCR in `raster_chart.py`
@@ -27,7 +31,7 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 
 ```bash
 # Install editable (exposes `paper-extract` inside .venv/bin/)
-uv pip install -e . --python .venv/bin/python
+.venv/bin/pip install -e . -c constraints.txt
 
 # Environment & sandbox self-check
 .venv/bin/paper-extract doctor [--json]
@@ -47,7 +51,12 @@ PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of fall
 # Unified regression & unit test suite
 .venv/bin/python harness/tests/run_all.py          # full suite incl. 20-paper validate.py sweep (uses local data or PAPER_EXTRACT_CORPUS)
 .venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
+.venv/bin/python harness/tests/plant_errors.py     # which single errors a passing run hides (hours for all 12 papers)
+.venv/bin/python harness/tests/measure_extract.py  # how often `extract` accepts a wrong number (seconds)
 ```
+
+Some tests read a corpus paper's PDF, LaTeX source or `work/`, which git ignores. In a fresh checkout those parts are skipped,
+named, and counted in the last line (`tests/needs.py`). Supply the local source and work files before rerunning.
 
 ### Corpus layout (`harness/corpus.py`)
 
@@ -57,21 +66,32 @@ Tests and QA runners resolve the corpus root automatically via `harness/corpus.p
 `PAPER_EXTRACT_CORPUS` (if set) → local `./papers/` (if non-empty) → a sibling checkout, if present.
 
 Under `--route auto` (default), if TeX compilation or preparation fails (missing exotic class/package), the pipeline
-automatically falls back to the PDF route, writes `work/tex_fallback.json`, and records a warning in
-`out/validation_report.md`. Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs
+automatically falls back to the PDF route, writes `work/tex_fallback.json` with the stage's last error line, and
+shows that line as a warning in `out/validation_report.md`. Read it: an error in our own code looks the same as a
+missing package (two papers fell back this way from 2026-12-06 to 2026-12-22). Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs
 (`droid`, `claude`, `codex`) in order, falling through automatically if a CLI fails authentication without writing to
 `agent/`, and embeds exact validation diagnostics into round 2+ prompts. Passing `--audit` (or `--audit-focus figures,tables,claims`)
 runs focused, independent reviewer passes in fresh contexts after PASS under the same SHA-256 protected-file guards
 (with optional `--audit-agent` / `--audit-model` for cross-model auditing), re-validating automatically whenever a reviewer edits `agent/`
 (for dense PDFs with >15 pages or >10 figures, pass one focus at a time via `--audit-focus figures` / `tables` / `claims`).
+A pass is `clean` only when the reviewer changed nothing and ended with `AUDIT_OK`; without that line it is `unconfirmed`,
+and one that stopped with an error after editing is `interrupted`. Neither counts as a finished audit.
 Every `decompose` run records per-round, audit-pass, and total wall-clock, token, and cost telemetry to `work/decompose_telemetry.json`.
 `paper-extract extract` (`harness/extract_table.py`) runs multi-paper structured schema extraction over verified `slim`/`full`
 bundles with deterministic verbatim-quote verification and emits JSON, CSV, and an interactive self-contained HTML evidence matrix.
+An extracted number counts as supported only when its quote (or the lines around it) prints the same number with the
+same sign, unit scale and at least its precision (`numtrace.py`). Each quote is marked `paper_verbatim` (the paper's text
+and tables, appendices included), `chart_measurement` (values measured from a drawing) or `agent_note` (written during
+extraction, by comparing its lines with the files in `agent/`).
 When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API
 for an open-access or arXiv mirror (with DNS-pinned public-IP connections to block DNS-rebinding SSRF).
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
 agent workers run inside an OS sandbox (`harness/sandbox.py`: macOS Seatbelt by default on Darwin, or `--sandbox docker`
 with the repo-root `Dockerfile` on Linux/CI), and `pandoc` runs with `--sandbox`.
+
+**Paper folders.** A paper's folder is named after its arXiv id, DOI or file name. When that folder already holds a
+different paper (two files both called `paper.pdf`), the second one gets `<name>-<8 hex digits>`; `fetch.py` refuses
+to write a different paper into a folder given with `--dir`.
 
 Every stage is idempotent: fetch and build skip work that is already done (`build_tex.py --force` rebuilds).
 `fetch.py` records a paper without TeX source in `raw/no_tex_source`, and `run.sh` then takes the PDF route.
@@ -119,7 +139,10 @@ the `failures: [...]` list.
 | 4b | `raster_chart.py --paper <paper_dir>` (or `<paper_dir> <fig id> [--color '#rrggbb']`) | raster figures (PNG/JPEG sources, or the image on the PDF page) | `work/charts/<id>_raster.json` + overlay `<id>_raster.png`, only for figures whose axes it read |
 | 4c | `crop_read.py --paper <paper_dir>` (or `<paper_dir> <name>`; `--compare` from saved answers) | each `work/charts/<name>_raster.json` and its image | `work/reading/<name>/` (figure and panel crops, prompts, answers), `work/charts/<name>_reading.json` |
 | 5 | `assemble.py <paper_dir>` | `work/`, `agent/`, `out/tables` | `out/paper.md`, `paper.slim.md`, `parts/`, `index.json` + sidecars |
-| 6 | `validate.py <paper_dir>` (calls `meaning.py`) | `raw/paper.pdf` (via PyMuPDF), `raw/src`, `work/`, `out/`, `agent/` | `out/validation_report.md`, `work/overlays/` |
+| 6 | `validate.py <paper_dir>` (calls `meaning.py`, `tablecheck.py`, `agentnums.py` and, on scans, `scan.py`) | `raw/paper.pdf` (via PyMuPDF), `raw/src`, `work/`, `out/`, `agent/` | `out/validation_report.md`, `work/overlays/`, `work/agent_numbers.json` |
+
+`assemble.py`, `assemble_pdf.py` and `validate.py` delete `out/validation_report.md` when they start, so a run that
+crashes leaves no report rather than the last run's verdict.
 
 PDF route: `fetch.py` → `assemble_pdf.py <paper_dir>` (replaces stages 1b–3 and 5; calls `glyphs.py` to repair
 the text layer into `work/text.pdf`; writes `work/manifest.json`, `work/figsrc/` and the same `out/` files, plus
@@ -127,10 +150,13 @@ the text layer into `work/text.pdf`; writes `work/manifest.json`, `work/figsrc/`
 detection both routes share.
 
 `texmath.py` is a shared module (`tex_to_text`, `cell_to_text`, `find_group`, `find_main`) for converting
-LaTeX into Unicode. `meaning.py` holds the meaning checks (below). `qa/` holds the agent reading test.
+LaTeX into Unicode. `meaning.py` holds the meaning checks (below), `tablecheck.py` the table row check,
+`agentnums.py` the trace of every number an agent wrote, `numtrace.py` the number reading they and `extract` share,
+and `scan.py` what is special about scans. `qa/` holds the agent reading test.
 
-A fresh run from only `raw/` and `agent/` reproduces `out/` byte for byte (checked on 2611.34624,
-1706.03762, 2305.18290 and 1810.04805; only the validation report differs). `out/figures/` and `out/tables/` are cleared and rebuilt on every run.
+A fresh run from only `raw/` and `agent/` must reproduce every saved `paper.md` of the corpus. `harness/tests/run_all.py`
+(section 7b) rebuilds each one and compares them, so a change to the code that alters published text, or a saved bundle
+older than the code, fails the tests. `out/figures/` and `out/tables/` are cleared and rebuilt on every run.
 
 ## What the automated stages handle
 
@@ -171,13 +197,21 @@ more TeX papers (revtex, A&A, econ and ML styles):
   columns it covers. `\specialrule` is a rule; `\boldmath` makes the rest of the cell bold. The first rule
   between rows ends the header (none when rules sit only above and below the rows); all-blank strut rows are
   dropped; `\tabularnewline` is a row break, and an optional `[0.5ex]` after a row break is spacing, not text.
+  A `longtable` prints its head and its "continued" line again on every page. They are published once; the manifest
+  holds their words (`printed_again`), and the validator leaves out the later copies, counts their words in the report and
+  keeps the first.
 - **Math:** equation, align, multline, gather, eqnarray, flalign and `\[ \]`, with one number per row and `\tag`;
-  mhchem `\ce{}` as printed (H₂O, OH⁺);
-  theorem and proof environments. `\underbrace{A}_{B}` is written `(A) [braced below: B]` (`above` for
+  mhchem `\ce{}` as printed (H₂O, OH⁺, H₂⁺ for `\ce{H2+}`);
+  theorem and proof environments. A macro redefined in the document body has its new meaning from there to the end of its
+  group. `{\cal S}` is 𝒮, like `\mathcal{S}`. An arrow with text above it, `\xrightarrow{b}`, is `→^b`. `\underbrace{A}_{B}` is written `(A) [braced below: B]` (`above` for
   `\overbrace`). `\cancel{X}` is `cancel(X)`, `\stackrel{a}{b}` is `b^{a}`, `\mathfrak{R}` is ℜ, `\substack` rows
   are separated by "; ", and `\log\frac{a}{b}` is `log(a/b)`. A command `texmath.py` does not know is written as
-  its name followed by a space (never glued to the next token) and listed in `texmath.UNKNOWN_COMMANDS`.
-- **Vector charts** (`chart_points.py`): tick labels and grid lines (linear axis fit, residual reported),
+  its name followed by a space (never glued to the next token) and listed in `texmath.UNKNOWN_COMMANDS`; the validator
+  then fails the run, because the PDF does not print that name ("LaTeX left in the text", below). `\mathord` and the
+  other spacing classes print their argument, `\binom{n}{k}` is `C(n, k)`, and settings such as `\baselineskip=11pt`
+  are dropped. A fraction after an operator name or its scripts is its whole argument: `\log_2\!\frac{a}{b}` is
+  `log_2(a/b)`.
+- **Vector charts** (`chart_points.py`): tick labels and grid lines (linear or log axis fit, residual reported),
   circle/square/diamond markers, curve paths and dashed polylines, and every text block. `segments` lists
   solid straight lines that are not axis, tick or grid lines: diagonal ones anywhere, and exactly vertical or
   horizontal ones outside every plot area unless they belong to a closed outline (a box). In the attention
@@ -188,7 +222,7 @@ more TeX papers (revtex, A&A, econ and ML styles):
   opacity.
 - **Chart panels** (`panels` in the same JSON): every axis pair in the figure, found from its tick labels (a
   y-axis column with a spine or tick marks, and the x-axis row under it; no x row means a categorical axis).
-  Each panel has its own linear fits, `title`, `x_label`, `y_label` and the marks inside its plot area in data
+  Each panel has its own fits, `title`, `x_label`, `y_label` and the marks inside its plot area in data
   units: `markers` (2–15 pt, filled or `open_circle`), `bars` (filled rectangles on a common baseline, each
   with `value`, `baseline_value`, `category_word` printed under its group and `series` from the legend swatch
   of its colour), `lines` (stroked polylines with every vertex, single segments such as a y = x diagonal
@@ -202,8 +236,15 @@ more TeX papers (revtex, A&A, econ and ML styles):
   300-point cloud, open circles with a diagonal: all within 0.0001% of the axis range; rerun with
   `.venv/bin/python harness/tests/chart_panels/check.py` after changing `chart_points.py`), on 2611.34798
   Figure 2 (all 16 bars match the values the paper prints in Supplementary Tables 1–2 within 0.0005, and its
-  10 open circles match the correlations printed on the maps), Figure S4 and 1512.03385's CIFAR curves. Log axes, horizontal bars, stacked bars and pies are not read; check every value
+  10 open circles match the correlations printed on the maps), Figure S4 and 1512.03385's CIFAR curves. Horizontal bars, stacked bars and pies are not read; check every value
   against the figure.
+- **Log axes.** Labels printed as powers (`10^{6}`, `3 × 10^{6}`, `2^{10}`) make the axis `scale: "log10"` even with two
+  labels, and may run either way. The text layer stores them as "106", so before Round 40 they were read as a straight
+  axis from 103 to 109. Three or more plain labels (0.01, 0.1, 1, or 2 to 7) give a log axis when they fit one and no
+  straight line. An x axis with powers on both sides of a 0 is `symlog`; a y axis like that is not read.
+- **Labels that contradict each other.** One plot area has one y axis. If a single label breaks the scale of the others
+  (a misprint, or two overlapping labels stored as one word), it is left out of the fit; otherwise the panel gets no y
+  values.
 - **Header:** built from the metadata (including the licence), the author block as printed, title-block
   footnotes and the venue lines at the foot of page 1 when `agent/header.md` is absent.
 
@@ -294,7 +335,8 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   big bracket. The harness measures which glyphs have no usable character, then identifies each one:
   - by an exact outline match against a full copy of the font installed locally (system fonts, matplotlib's
     fonts, Microsoft Office's `DFonts` on a Mac, `C:/Windows/Fonts`, or directories in
-    `PAPER_EXTRACT_FONT_DIRS`). Cambria Math is not on this machine, and the subsets Word embeds have no glyph
+    `PAPER_EXTRACT_FONT_DIRS`). An exact match is kept on later runs where that font is missing, for the same
+    glyph in the same places. Cambria Math is not on this machine, and the subsets Word embeds have no glyph
     names and arbitrary codes, so Word papers fall through to the next step (2611.34798 needs 57 labels) unless
     a copy is in one of those directories;
   - otherwise from `agent/glyphs.json`, labels an agent reads off the glyph sheet `work/glyphs/sheetN.png`
@@ -395,9 +437,15 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   listed as a missing agent file, because the agent file adds the explanation; for a `mismatch` it also
   restores the layout. The agent's block goes through the same glyph check, and the crop pointer is added
   under it automatically.
-- **Scans:** a PDF with no text layer is OCRed with `ocrmypdf` into `work/ocr.pdf` first. `paper.md` and the
-  report then say that every word is OCR output and accounting is against the OCR text, not against
-  text the PDF stored.
+- **Scans:** a PDF with no text layer is OCRed into `work/ocr.pdf` first. A PDF whose text is invisible, or lies under
+  a page-size image, on at least half of its pages is a scan as well: its text layer is somebody else's OCR. On a scan
+  the text checks compare `paper.md` with OCR output, not with the printed page, so the verdict is **SCAN**, never
+  PASS. The OCR text is kept in `work/paper_ocr.md`. An agent reads the page images and records its corrections in
+  `agent/ocr_fixes.json`, `agent/tables/<id>.md`, `agent/equations/<id>.md` and `agent/layout_overrides.json` (below).
+  Fixes apply to body text, footnotes, references and captions. Every replacement is listed with its place and the OCR
+  text it replaced in `out/ocr_repairs.json`, and the validator rebuilds `paper.md` from the two: a change that no
+  repair lists fails the run. A PDF that mixes printed and scanned pages gets
+  a warning.
 - **Title block:** page-1 text above the Abstract heading (title, authors, affiliations), whatever box class the
   layout model gives it. It is left out of the body; `header.md` replaces it and is checked word for word
   against it (every word printed there, including "and" between authors, must be in the header).
@@ -450,6 +498,9 @@ For a new conversion, put the files below in your paper's `agent/` directory.
 | `equations/eqN.md` | Heading, a `text` block with Unicode math and the number, then `*Explanation added during extraction (not paper text):*` and bullets | PDF route: the block must hold the characters the page prints for the display (`glyphs` in `out/equations.json`, crop in `out/equations/eqN.png`), letter for letter, with words in printed order; layout is yours to restore. Heading is `**Eq. (N): title**`, `**Eq. (13) to (14): title**` for a display with several numbers (tag each row `(13)`, `(14)`), or `**Unnumbered equation (eqN): title**` with **no** `(N)` tag in the block. Explain every symbol; give parameter values the paper uses. Explanation bullets are scanned for leftover LaTeX too, so write symbols, not commands |
 | `glyphs.json` (PDF route) | `{"<font xref>:<hex code>": "<character>"}` for glyphs listed in `work/glyphs/unmapped.json` | One character per key, read off `work/glyphs/sheetN.png` and the page around it (a stretched bracket is `(`, a summation sign `∑`, a hat accent `ˆ`). Only needed when `paper.md` has an **Unknown glyphs** note |
 | `table_overrides.json` | `{"N": {"header_rows": k, "columns": [...], "notes": "> **Extraction note:** ..."}}`; PDF route also `"merge_columns": [[a, b]]` and `"merge_rows": [[a, b]]` (0-based, inclusive, indices of the CSV written without overrides) | Use only when automatic headers or structure are wrong or need context. `header_rows` is how many tabular rows form the header (joined per column with " / "). `columns` on the TeX route replaces the whole header with one name per tabular column, empty spacer columns included (they are then kept); on the PDF route it renames the first `len(columns)` columns of the header row. Merges join cell text with spaces; cells cannot be edited; a wrong cell is a converter bug |
+| `tables/<id>.md` (PDF route) | One Markdown table read from the page image (`work/tables_hires/<id>.png`), with the printed title above it and notes below | Only for a table on a scan, or one the PDF gives no cells for (`needs_agent` in the manifest); elsewhere the file is not used and the report says so. On a digital PDF it must hold exactly the words the page prints there |
+| `ocr_fixes.json` (scans) | `[{"page", "ocr", "printed", "why", "count"}]` | Each entry replaces the OCR text `ocr` with what the page prints. It must match as many times as `count` says (once by default), or the run fails. An empty list means the pages were read and nothing needed fixing |
+| `layout_overrides.json` (PDF route, optional) | `[{"page", "starts", "class"}]` | The class of a block the layout model got wrong (a running head read as a heading, a display equation read as a paragraph). It changes how the block is laid out, never its words |
 | `ocr_misreads.json` (optional) | `{"figN": ["word", ...]}` | Only for a word the report says OCR reads in the image but the transcription lacks, after you have looked at the image and found that the word is not printed there (OCR misread). The report lists each excused word |
 | `measure_disputes.json` (optional) | `{"figN": ["<bar category, point id or series name>", ...]}` | Only after you have looked at the image and found that `raster_chart.py` measured that bar or marker wrongly (a label over the bar, a merged marker), or that the model reading of that series is wrong. The excused item is left out of the raster check and listed in the report; say in the transcription how you read it instead |
 | `claims.json` (optional) | `[{"claim", "where", "expr", "stated", "tol", "op", "expect"}]` | See "Claims" below |
@@ -518,7 +569,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 
 ## Reading the validation report
 
-- The report opens with **Verdict: PASS** or **Verdict: FAIL (failures: …)**; the same list ends the run's output.
+- The report opens with **Verdict: PASS**, **Verdict: SCAN** or **Verdict: FAIL (failures: …)**; the same list ends the
+  run's output. SCAN means that every check that can fail the run passed, but the text they compare with is OCR.
 - Structure counts must match exactly, and leftover placeholders, LaTeX commands, unresolved refs, HTML
   comments (pandoc's `<!-- -->`) and symbol names written as superscripts (`^{dag}`) must be 0; each fails
   the run. Agent notes count too, so quote converter debris in code spans only if it must be quoted at all.
@@ -537,6 +589,23 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   from Python, Tesseract's image library could not open files under the `/tmp` symlink on macOS.
   Numbers are not checked this way: of 666 numbers read at 80+ in these figures, 64 were missing from the
   transcriptions, and those inspected were ticks the transcription gives as a range or a step or fragments of a tick label, not omissions.
+- **Added words** (section 1b). Accounting starts from the PDF, so it cannot see text that only `paper.md` has. Every run
+  of words with no exact 8-word match is therefore also compared with the PDF text between the nearest exact matches on
+  each side: in the body, appendices, captions, table notes, footnotes and the reference list. A word the PDF does not
+  print there fails the run (`inserted/ungrounded text`). The harness's own labels, author names repeated in a citation
+  and link addresses are allowed.
+- **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
+  never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
+- **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
+  table's page in the same order, beside the row's label and under their columns, and every cell of the CSV must equal
+  its Markdown cell. A row that is not found that way fails the run.
+- **Agent text.** Every agent-written file must appear in `paper.md` word for word, so an edit to `paper.md` alone fails.
+- **Agent-written numbers** (section 4b). Overviews, headers, figure notes and equation notes are written by an agent, and
+  no text check covers them. Each number in them is traced to the paper (a passage with the same words nearby, a label,
+  a reference), to the figure's chart data, or to a calculation; `agentnums.py` lists the levels. The ones with no
+  support, or one digit away from a much better match, are listed in the report and as a warning. All of them are in
+  `work/agent_numbers.json`. This never fails the run, and it misses a wrong number that also occurs in a passage about
+  the same thing.
 - **Warnings** (under the verdict) do not fail the run: agent files not written yet, OCR words read at
   confidence 60–80 that a transcription lacks, OCR runs that failed, glyph labels that disagree with the
   shape suggestion, with checked equation proposals, or with an OCR + shape reading.
@@ -549,7 +618,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     it). When the 8-gram right next to a run is not in `paper.md` (dense math), the nearest one within 8 words
     bounds the window. Words between
     the two runs that an exact match already used for PDF text elsewhere do not count, so a caption placed
-    between two paragraphs cannot stand in for words deleted beside it; the break rule below uses the same words;
+    between two paragraphs cannot stand in for words deleted beside it; the break rule below uses the same words.
+    When the two runs occur more than once in `paper.md`, each stretch between them answers for one passage of the PDF;
   - split at a page, column or footnote break: the words continue the output right after the PDF text before
     them, or lead up to the output of the PDF text after them (footnotes sit at the end of `paper.md`). This
     applies only when those two contexts are *not* next to each other in `paper.md`, which would mean text
@@ -577,8 +647,9 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 
   The overview, figure transcriptions, the labelled explanations and `> **Extraction note:**` blockquotes
   (agent table notes and assembler notes) do not count as evidence, so a note that quotes a footnote cannot
-  stand in for the footnote. Words printed
-  inside a figure are credited only through that figure. Each unaccounted run is listed
+  stand in for the footnote. A label may be bold or italic, with or without a colon. It covers the rest of its
+  line; alone on its line, it covers the paragraph or bullet list below; in a quote box, the whole box. Words
+  printed inside a figure are credited only through that figure. Each unaccounted run is listed
   with context, what is missing, whether an in-place window was found and which objects are on the page,
   and fails the run. Fix the output; add an `EXCLUDE` rule only for text that is not paper content. Exact
   8-gram coverage is also reported (97.76% for 2611.34624). It cannot reach 100%, because figures, tables
@@ -588,6 +659,13 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   table's extraction note is now caught. The two remaining misses delete words that the same object
   prints again nearby: the tail of DPO's Eq. (14), whose words the break rule finds in Eq. (13) and the next
   paragraph, and a venue name that other reference entries also print.
+  A Greek letter in place of a Latin one, or a digit moved between a subscript and a superscript, is not noticed: the comparison
+  keeps only the letters a to z and digits, and drops Greek letters and the level of a script.
+- **Errors planted one at a time** (`tests/plant_errors.py`, Round 40). Before that round a passing run hid 48 of 60 swapped table
+  cells, all 18 sentences added to an appendix, all 50 equation symbols changed only in the published file, and all 120 digits changed
+  in overviews. With the current checks only 2611.34624 has been measured: 80 of 80 errors in body text and appendix, 20 of 20 in
+  equations, 9 of 10 swapped cells, and 26 of 30 digits in agent notes (listed as untraced, or the run fails). The other eleven papers
+  are not yet measured. `tests/planted_table.py` prints the table from the saved results.
 - Claims: see "Claims" above. Section 4 lists every claim; `PAPER` lines are known inconsistencies.
 - **Views:** expanding `paper.slim.md` must reproduce `paper.md` exactly, and every `index.json` range must
   start at its heading or object.
@@ -644,6 +722,9 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     skipped with the reason (no transcription, no image). A figure with no text layer is checked instead for the
     "read off the image" note, and the words Tesseract reads in a 300 dpi render (those also printed elsewhere in
     the paper, which drops misread plot marks) are compared with the transcription; misses are warnings;
+  - a peak or minimum a figure note gives as a number ("peaks near 55") must match an end of a measured line, marker or
+    bar in one of the figure's panels (4% of the axis span, or 0.12 decades on a log axis). When a panel of the figure
+    has an axis that could not be measured, a value that matches nothing is a warning, since it may be read from there;
   - word-link figures (data JSON with `panels[].segments`): every published line must be a vector segment with the
     same end words and row positions, colour and opacity; every drawn segment must be published; and the
     transcription must have a row for each.

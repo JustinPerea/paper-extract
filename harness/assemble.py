@@ -13,6 +13,7 @@ from views import Views, auto_header, count_tokens
 
 P = pathlib.Path(sys.argv[1]).resolve()
 W, A, O = P / "work", P / "agent", P / "out"
+(O / "validation_report.md").unlink(missing_ok=True)      # it describes the text this run replaces
 shutil.rmtree(O / "figures", ignore_errors=True)  # regenerated in full: no images from earlier runs
 (O / "figures").mkdir(parents=True)
 # Agent-curated sidecars: plotted data (figure JSON) and executable code derived from the paper.
@@ -128,8 +129,11 @@ def pgfplots_in_transcription(f, body):
 
 
 def vector_text_block(f):
-    """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order."""
+    """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order, after the
+    labels the LaTeX sets around the panels."""
     out, srcs = [], f.get("sources") or []
+    if f.get("source_text"):
+        out.append(f"- around the panels (typed in the LaTeX): {f['source_text']}")
     paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
     if not paths:
         paths = [(0, f["id"], W / "charts" / f"{f['id']}.json")]

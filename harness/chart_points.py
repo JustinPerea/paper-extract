@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stage 4: recover data from vector (PDF) charts — no OCR, no pixel guessing.
 
-For each figure PDF: read tick labels + tick/grid line positions, fit a linear axis map
+For each figure PDF: read tick labels + tick/grid line positions, fit a linear or logarithmic axis map
 (residual reported), then convert every marker shape (circle/diamond/square paths) and
 every curve/arrow path endpoint into data coordinates. Solid straight segments and filled boxes are
 listed with colour, effective opacity (including alpha set outside Form XObjects) and the nearest word,
@@ -26,6 +26,44 @@ def parse_num(s):
         return None
     v = float(m.group(1).replace("−", "-").replace(",", ""))
     return v * {"k": 1e3, "K": 1e3, "m": 1e6, "M": 1e6}.get(m.group(2), 1)
+
+
+class PowerLabel(float):
+    """The value of a tick label printed as a power (10^{6}, 3 × 10^{6}, 2^{10}). Such an axis is logarithmic, which
+    two labels alone cannot show from their spacing."""
+
+
+def tick_numbers(words, swords):
+    """[(value, word)] for every word that can be a tick label, and {id(word): ids of the stored words it covers}.
+    The text layer stores 10^6 as "106", and 10^{−6} as "10" and "6" when the minus is drawn, so labels printed as
+    powers are read from script_words and take the place of the stored words they cover."""
+    nums, covers, taken = [], {}, set()
+
+    def before(b):
+        """The word printed just left of box b on the same line."""
+        h = b[3] - b[1]
+        c = [w for w in words if -1 <= b[0] - w[2] <= 0.5 * h and min(w[3], b[3]) - max(w[1], b[1]) > 0.5 * min(h, w[3] - w[1])]
+        return max(c, key=lambda w: w[2], default=None)
+    for m in swords:
+        t = re.fullmatch(r"([+-])?(10|2)\^\{([+-]?\d+)\}", m[4].replace("−", "-").replace("–", "-"))
+        # a label of the other axis can overlap this box at the corner of the plot: it is not part of this label
+        parts = [w for w in words if id(w) not in taken and w[4].replace("-", "−") in re.sub(r"[\^{}]", "", m[4]).replace("-", "−")
+                 and w[0] >= m[0] - 0.6 and w[2] <= m[2] + 0.6 and w[1] >= m[1] - 0.6 and w[3] <= m[3] + 0.6] if t else []
+        if not parts or abs(int(t.group(3))) > 300:
+            continue
+        v, x0 = float(t.group(2)) ** int(t.group(3)), m[0]
+        times = before(m)
+        mant = before(times) if times and times[4] in ("×", "·", "x") else None
+        if mant and parse_num(mant[4]) is not None:
+            v, x0, parts = v * parse_num(mant[4]), mant[0], parts + [times, mant]
+        rep = (x0, m[1], m[2], m[3], m[4])
+        taken |= {id(w) for w in parts}
+        covers[id(rep)] = {id(w) for w in parts}
+        nums.append((PowerLabel(-v if t.group(1) == "-" else v), rep))
+    for w in words:
+        if id(w) not in taken and (v := parse_num(w[4])) is not None:
+            nums.append((v, w))
+    return nums, covers
 
 
 def lines(page):
@@ -119,31 +157,89 @@ def segments_and_boxes(page, words, is_marker, plot_areas=()):
                           "nearest_text": near((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)[0]})
     return segs, boxes
 
+def _log_spaced(pos, vals):
+    """Whether three or more plain labels (2, 3, 4, 5, 6, 7) are spaced by their logarithm: the straight line misses
+    them, log10 does not. A straight axis measured to half a point misses its own line by less than 0.5% of its span."""
+    if len(vals) < 3 or min(vals) <= 0 or max(vals) == min(vals):
+        return False
+    def miss(v):
+        m, c = np.polyfit(pos, v, 1)
+        return float(np.abs(m * pos + c - v).max() / (v.max() - v.min()))
+    pos, vals = np.asarray(pos, float), np.asarray(vals, float)
+    lin, log = miss(vals), miss(np.log10(vals))
+    return lin > 0.005 and log <= 0.02 and log < 0.25 * lin
+
+
+def _resnap(pts, near):
+    """A curve can pass closer to a tick label than the tick does. When all the other ticks lie on one axis, linear or
+    logarithmic, and a drawn line stands where that axis puts this label, that line is its tick."""
+    if len(pts) < 4:
+        return pts
+    v, pos = np.array([p[0] for p in pts], float), np.array([p[1] for p in pts])
+    scales = [v] + ([np.log10(v)] if v.min() > 0 else [])
+    # labels over a narrow range (76 to 84) lie nearly on a logarithmic axis too, so test for a finished fit first
+    if any(np.abs(np.polyval(np.polyfit(t, pos, 1), t) - pos).max() < 0.1 for t in scales if len(set(t)) > 1):
+        return pts
+    for t in scales:
+        for k in range(len(pts)):
+            rest = np.arange(len(pts)) != k
+            if len(set(t[rest])) < 3:
+                continue
+            m, c = np.polyfit(t[rest], pos[rest], 1)
+            at = m * t[k] + c
+            if np.abs(m * t[rest] + c - pos[rest]).max() < 0.3 and abs(pos[k] - at) > 0.5:
+                line = min(near[k], key=lambda q: abs(q - at), default=None)
+                if line is not None and abs(line - at) <= 0.5:
+                    return pts[:k] + [(pts[k][0], line, True)] + pts[k + 1:]
+    return pts
+
+
 def fit_axis(labels, line_pos, along):
-    """labels: [(value, center_pos)]; snap each to nearest tick/grid line within 8pt."""
-    pts = []
+    """labels: [(value, center_pos)]; snap each to nearest tick/grid line within 8pt. Labels printed as powers make
+    the axis logarithmic; plain labels do when they fit log10 and not a straight line."""
+    pts, near = [], []
     for v, c in labels:
-        near = [p for p in line_pos if abs(p - c) < 8]
-        pos = min(near, key=lambda p: abs(p - c)) if near else c
-        pts.append((v, pos, bool(near)))
+        near.append([p for p in line_pos if abs(p - c) < 8])
+        pos = min(near[-1], key=lambda p: abs(p - c)) if near[-1] else c
+        pts.append((v, pos, bool(near[-1])))
+    pts = _resnap(pts, near)
     if len(pts) < 2 or len({p[0] for p in pts}) < 2:     # equal "ticks" are subscripts in a diagram, not an axis
+        return None
+    powers = any(isinstance(p[0], PowerLabel) for p in pts)
+    if powers and min(p[0] for p in pts) <= 0:            # a symmetric log axis: neither fit below describes it
         return None
     x = np.array([p[1] for p in pts]); v = np.array([p[0] for p in pts])
     m, c = np.polyfit(x, v, 1)
     resid = float(np.abs(m * x + c - v).max())
-    span = float(v.max() - v.min())
-    if len(pts) >= 3 and np.all(v > 0) and float(v.max() / v.min()) >= 10.0 and span > 0 and resid > 0.02 * span:
+    if powers or _log_spaced(x, v):
         lv = np.log10(v)
         lm, lc = np.polyfit(x, lv, 1)
         lresid = float(np.abs(lm * x + lc - lv).max())
         lspan = float(lv.max() - lv.min())
-        if lspan > 0 and lresid <= 0.02 * lspan:
+        if lspan > 0 and lresid <= (max(0.1, 0.02 * lspan) if powers else 0.02 * lspan):
             return {"axis": along, "scale": "log10", "slope": float(lm), "intercept": float(lc),
                     "max_residual": lresid, "snapped_to_lines": sum(p[2] for p in pts), "n_ticks": len(pts),
                     "ticks": [{"value": p[0], "pos": round(p[1], 2)} for p in pts]}
+    if powers:
+        return None
     return {"axis": along, "slope": float(m), "intercept": float(c), "max_residual": resid,
             "snapped_to_lines": sum(p[2] for p in pts), "n_ticks": len(pts),
             "ticks": [{"value": p[0], "pos": round(p[1], 2)} for p in pts]}
+
+
+def _off(fit):
+    """Whether a straight axis misses one of its own labels by more than 2% of their range."""
+    v = [t["value"] for t in fit["ticks"]]
+    return fit.get("scale") is None and fit["max_residual"] > 0.02 * (max(v) - min(v))
+
+
+def _without_one(yc, line_pos):
+    """The y axis without the one label that contradicts all the others (a misprint, or two overlapping labels stored as
+    one word: "0.5" and "1" as "0.51"). None when no single label, or more than one choice, explains it."""
+    labels = [(v, (w[1] + w[3]) / 2) for v, w in yc]
+    fits = [fit_axis(labels[:k] + labels[k + 1:], line_pos, "y") for k in range(len(labels))] if len(labels) > 3 else []
+    fits = [f for f in fits if f and not _off(f)]
+    return fits[0] if len(fits) == 1 else None
 
 
 def _clusters(items, key, tol):
@@ -163,7 +259,9 @@ def tick_runs(nums, axis, H, V):
     back (the next panel starts), and a run whose labels are not evenly spaced for their values is split at its
     widest gap until each part is (a linear axis; 0, 5, 10, 20 with 20 twice as far is one run). A run must be
     drawn as an axis: a spine along it, or tick marks lined up with at least two of its labels (labels of different
-    panels can share an edge or a baseline by chance)."""
+    panels can share an edge or a baseline by chance). Labels printed as powers are spaced by their logarithm, may run
+    the other way when all of the column or row does (a reversed axis), and are left out next to a 0 (a symmetric log
+    axis, which _fit_script_log_x reads)."""
     if axis == "y":
         groups, pos = _clusters(nums, lambda n: n[1][2], 2.5), lambda n: (n[1][1] + n[1][3]) / 2
     else:
@@ -172,6 +270,10 @@ def tick_runs(nums, axis, H, V):
     runs = []
     for g in groups:
         g = sorted(g, key=pos)
+        if len(g) >= 3 and all(isinstance(n[0], PowerLabel) for n in g) \
+                and all(sign * (b[0] - a[0]) < 0 and pos(b) - pos(a) >= 1 for a, b in zip(g, g[1:])):
+            runs.append(g)
+            continue
         cur = g[:1]
         for a, b in zip(g, g[1:]):
             if sign * (b[0] - a[0]) <= 0 or pos(b) - pos(a) < 1:
@@ -184,10 +286,11 @@ def tick_runs(nums, axis, H, V):
         if len(r) < 3:
             return True
         p = np.array([pos(n) for n in r]); v = np.array([n[0] for n in r])
+        powers = any(isinstance(n[0], PowerLabel) for n in r)
         m, c = np.polyfit(p, v, 1)
-        if np.abs(m * p + c - v).max() <= 0.02 * (v.max() - v.min()):
+        if not powers and np.abs(m * p + c - v).max() <= 0.02 * (v.max() - v.min()):
             return True
-        if np.all(v > 0) and float(v.max() / v.min()) >= 10.0:
+        if np.all(v > 0):
             lv = np.log10(v)
             lm, lc = np.polyfit(p, lv, 1)
             return np.abs(lm * p + lc - lv).max() <= 0.02 * (lv.max() - lv.min())
@@ -200,7 +303,9 @@ def tick_runs(nums, axis, H, V):
             if any(x1 - 1 <= l[0] <= x1 + 15 and l[1] <= lo + 2 and l[2] >= hi - 2 for l in V):
                 return True
             return sum(any(abs(l[0] - pos(n)) < 2.5 and x1 - 1 <= l[1] <= x1 + 15 for l in H) for n in r) >= 2
-        y0, lo, hi = min(w[1] for w in ws), min(pos(n) for n in r), max(pos(n) for n in r)
+        # the box of a label with an exponent starts higher than its digits and can reach over the axis line
+        y0 = min(w[1] + (0.2 * (w[3] - w[1]) if isinstance(v, PowerLabel) else 0) for v, w in r)
+        lo, hi = min(pos(n) for n in r), max(pos(n) for n in r)
         if any(y0 - 15 <= l[0] <= y0 + 1 and l[1] <= lo + 2 and l[2] >= hi - 2 for l in H):
             return True
         return sum(any(abs(l[0] - pos(n)) < 2.5 and y0 - 15 <= l[2] <= y0 + 1 for l in V) for n in r) >= 2
@@ -208,7 +313,8 @@ def tick_runs(nums, axis, H, V):
     keep = []
     while runs:
         r = runs.pop()
-        if len(r) < 2:
+        if len(r) < 2 or any(isinstance(b[0], PowerLabel) and a[0] <= 0 or isinstance(a[0], PowerLabel) and b[0] <= 0
+                             for a, b in zip(r, r[1:])):
             continue
         if linear(r):
             if drawn(r):
@@ -412,7 +518,8 @@ def _axes(page, ycols, xrows, H, V):
         yx0, yx1 = min(w[0] for _, w in yc), max(w[2] for _, w in yc)
         ys = [(w[1] + w[3]) / 2 for _, w in yc]
         top, bot = min(ys), max(ys)
-        spine = [l for l in V if yx1 - 1 <= l[0] <= yx1 + 15 and l[1] <= top + 2 and l[2] >= bot - 2]
+        spine = [l for l in V if yx1 - 1 <= l[0] <= yx1 + 15 and l[1] <= top + 2 and l[2] >= bot - 2
+                 and l[1] >= page.rect.y0 - 2 and l[2] <= page.rect.y1 + 2]      # a stroke cut off by the page is no spine
         left = min(spine, key=lambda l: l[0]) if spine else None
         if left:
             top, bot = min(top, left[1]), max(bot, left[2])
@@ -430,7 +537,14 @@ def _axes(page, ycols, xrows, H, V):
             nxt = [min(w[0] for _, w in c) for c in ycols if c is not yc and min(w[0] for _, w in c) > yx1 + 10
                    and min((w[1] + w[3]) / 2 for _, w in c) < bot and max((w[1] + w[3]) / 2 for _, w in c) > top]
             right = min(nxt) - 5 if nxt else page.rect.width
-        found.append((yc, xr, yx0, pymupdf.Rect(xl, top - 2, right + 2, bot + 2)))
+        region = pymupdf.Rect(xl, top - 2, right + 2, bot + 2)
+        # two y columns on one plot area are one axis with a misprinted or misread label (6, 4, 5, 3, 2): each part
+        # alone would give its own wrong scale
+        twin = next((i for i, f in enumerate(found) if max(abs(a - b) for a, b in zip(f[3], region)) < 0.5), None)
+        if twin is None:
+            found.append((yc, xr, yx0, region))
+        else:
+            found[twin] = (found[twin][0] + yc, *found[twin][1:])
     return found
 
 
@@ -441,7 +555,8 @@ def panels(page, words, H, V):
     common baseline, with the category word printed under them and the legend entry of their colour), lines
     (stroked polylines) and, for marks under 2 pt (scatter clouds), only their count and range. A panel with both
     axes but no vector marks is kept (its data is an embedded image: measure it with the fits)."""
-    nums = [(v, w) for w in words if (v := parse_num(w[4])) is not None]
+    swords = script_words(page)
+    nums, covers = tick_numbers(words, swords)
     # an x-axis "0" printed under the y-axis "0" can join that column: words of x rows of 3+ labels are not y ticks;
     # two y labels of side-by-side panels can sit on one baseline: an x row using a y column's words is dropped
     xrows = tick_runs(nums, "x", H, V)
@@ -449,7 +564,8 @@ def panels(page, words, H, V):
     ycols = tick_runs([n for n in nums if id(n[1]) not in on_x], "y", H, V)
     on_y = {id(w) for c in ycols for _, w in c}
     xrows = [r for r in xrows if not any(id(w) in on_y for _, w in r)]
-    plain = [w for w in words if parse_num(w[4]) is None]
+    in_axis = {i for r in xrows + ycols for _, w in r for i in covers.get(id(w), ())}
+    plain = [w for w in words if parse_num(w[4]) is None and id(w) not in in_axis]
     drawings = page.get_drawings()
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
     page_area = page.rect.get_area()
@@ -462,7 +578,6 @@ def panels(page, words, H, V):
         hold = [c for c in clips if c.x0 - 0.5 <= r.x0 and c.y0 - 0.5 <= r.y0 and r.x1 <= c.x1 + 0.5 and r.y1 <= c.y1 + 0.5
                 and min(abs(c.x0 - r.x0), abs(c.y0 - r.y0), abs(c.x1 - r.x1), abs(c.y1 - r.y1)) < 0.3]
         return max(hold, key=lambda c: c.get_area()) if hold else None
-    swords = script_words(page)
     found = _axes(page, ycols, xrows, H, V)
     regions = [f[3] for f in found]
     swatches, vbars = [], []                  # (x, y, colour, dashes, label) and (x, y_top, y_bottom, colour)
@@ -519,8 +634,13 @@ def panels(page, words, H, V):
         # ticks snap only to strokes that touch the axis (tick marks, grid lines): a flat stretch of a data curve near
         # a label would otherwise win
         yfit = fit_axis([(v, (w[1] + w[3]) / 2) for v, w in yc], [l[0] for l in H if l[1] <= xl + 6 and l[2] >= xl - 6], "y")
+        if yfit and _off(yfit):
+            yfit = _without_one(yc, [l[0] for l in H if l[1] <= xl + 6 and l[2] >= xl - 6])
         xfit = fit_axis([(v, (w[0] + w[2]) / 2) for v, w in xr], [l[0] for l in V if l[1] <= bot + 6 and l[2] >= bot - 6], "x") \
-            if xr else _fit_script_log_x(swords, region, V)
+            if xr else None
+        script = _fit_script_log_x(swords, region, V)
+        if xfit is None or script and script["scale"] == "symlog":     # xr can be one half of a symmetric log axis
+            xfit = script
         tx = (lambda px: _map_x(xfit, px)) if xfit else (lambda px: None)
         ty = (lambda py: _map_x(yfit, py)) if yfit else (lambda py: None)
         markers, boxes, lines_, cloud, bands = [], [], [], [], []
@@ -1260,7 +1380,7 @@ def analyse(path):
     _vertical(page)
     words = page.get_text("words")
     W, Hh = page.rect.width, page.rect.height
-    nums = [(parse_num(w[4]), w) for w in words if parse_num(w[4]) is not None]
+    nums, covers = tick_numbers(words, script_words(page))
     # x tick labels: numeric words sharing (approximately) the same baseline in the lower part
     rows = {}
     for v, w in nums:
@@ -1275,9 +1395,15 @@ def analyse(path):
     H, V = lines(page)
     xfit = fit_axis([(v, (w[0] + w[2]) / 2) for v, w in xrow], [l[0] for l in V], "x")
     yfit = fit_axis([(v, (w[1] + w[3]) / 2) for v, w in ycol], [l[0] for l in H], "y")
-    tx = lambda px: xfit["slope"] * px + xfit["intercept"] if xfit else None
-    ty = lambda py: yfit["slope"] * py + yfit["intercept"] if yfit else None
-    label_words = [w for w in words if parse_num(w[4]) is None]
+    def to_data(fit, p):
+        if fit is None:
+            return None
+        v = fit["slope"] * p + fit["intercept"]
+        return 10.0 ** v if fit.get("scale") == "log10" else v
+    tx = lambda px: to_data(xfit, px)
+    ty = lambda py: to_data(yfit, py)
+    covered = set().union(*covers.values())
+    label_words = [w for w in words if parse_num(w[4]) is None and id(w) not in covered]
 
     def nearest_text(cx, cy, k=2):
         ds = sorted(label_words, key=lambda w: (cx - (w[0] + w[2]) / 2) ** 2 + (cy - (w[1] + w[3]) / 2) ** 2)

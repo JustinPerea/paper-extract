@@ -61,7 +61,14 @@ STRIKE = {"cancel", "bcancel", "xcancel", "sout", "cancelto"}
 UNKNOWN_COMMANDS = set()   # commands tex_to_text had no rule for (written as their name); callers may report them
 STYLE_PASSTHRU = {"mathrm", "text", "textrm", "operatorname", "mathit", "textit", "mathsf",
                   "texttt", "textnormal", "mbox", "emph", "textsf", "boldsymbol", "bm", "textsc", "textup",
-                  "hbox", "mathnormal", "textmd", "ensuremath"}
+                  "hbox", "mathnormal", "textmd", "ensuremath",
+                  # spacing classes, which print only their argument: \mathord{\sim} is ∼
+                  "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner"}
+# \baselineskip=11pt, \parindent 0pt: settings of the page that print nothing, though pandoc and the text-mode reader
+# would keep the "=11pt"
+_LENGTH = r"[-+]?[\d.]+\s*(?:pt|em|ex|cm|mm|in|pc|bp|sp|fil+)(?![A-Za-z])"
+PAGE_SETTING = re.compile(r"(?<![\d.])\\(?:baselineskip|parindent|parskip|lineskip|leftskip|rightskip|topskip|hangindent|hsize|textwidth|tabcolsep"
+                          rf"|arraycolsep|(?:above|below)displayskip)\s*(?:=?\s*{_LENGTH}(?:\s*(?:plus|minus)\s*{_LENGTH})*|=\s*[-+]?[\d.]*\\[A-Za-z]+)[ \t]*")
 BOLD = {"mathbf", "textbf"}
 SCRIPT = {c: s for c, s in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
           "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵")}
@@ -81,9 +88,14 @@ DROP_NOARG = {"small", "tiny", "scriptsize", "footnotesize", "normalsize", "larg
               "xspace", "selectfont", "bf", "it", "rm", "tt", "sc", "sf", "em", "centering", "raggedright",
               "raggedleft", "arraybackslash", "hfill", "vfill", "noindent", "par", "relax", "protect", "null",
               "strut", "cal", "smallskip", "medskip", "bigskip", "newline", "linebreak", "allowbreak", "nobreak", "unboldmath",
-              "limits", "nolimits", "scriptstyle", "textstyle", "scriptscriptstyle"}
+              "limits", "nolimits", "scriptstyle", "textstyle", "scriptscriptstyle", "sl", "bfseries", "mdseries", "itshape",
+              "slshape", "scshape", "upshape", "rmfamily", "sffamily", "ttfamily", "normalfont", "boldmath", "smaller", "larger",
+              "leavevmode", "indent", "hfil", "break", "nolinebreak", "newpage", "clearpage", "ignorespaces", "unskip"}
 DROP_ARGS = {"tag": 1, "vspace": 1, "hspace": 1, "vskip": 0, "label": 1, "fontsize": 2, "phantom": 1, "hphantom": 1,
              "vphantom": 1, "rule": 2, "color": 1}
+
+
+EXTENSIBLE_ARROWS = {"xrightarrow": "→", "xleftarrow": "←", "xleftrightarrow": "↔", "xRightarrow": "⇒", "xLeftarrow": "⇐", "xmapsto": "↦"}
 
 
 def find_group(s, i):
@@ -137,9 +149,13 @@ def _wrap_script(text):
 
 def tex_to_text(s):
     s = re.sub(r"\\penalty-?\d+\s*", "", s)
+    # {\cal S} and \cal{S} are \mathcal{S}: 𝒮 and S can name different things in one paper
+    s = re.sub(r"\{\s*\\cal\s*([A-Z])\s*\}|\\cal\s*(?:\{\s*([A-Z])\s*\}|([A-Z])(?![A-Za-z]))",
+               lambda m: "\\mathcal{" + (m[1] or m[2] or m[3]) + "}", s)
     s = re.sub(r"\\\\\*?\s*\[[^\]]*\]", r"\\\\", s)   # \\[2mm], \\*[2mm]: drop the spacing argument of a line break
     s = re.sub(r"\\\\\*", r"\\\\", s)
     out, i = [], 0
+    operators = set()       # places in out that hold an operator name (log, max, \operatorname{rank})
     while i < len(s):
         c = s[i]
         if c == "\\":
@@ -156,12 +172,23 @@ def tex_to_text(s):
                 pa = ta if re.fullmatch(r"[\w.]+", ta) else f"({ta})"
                 atomic = re.fullmatch(r"[\w.]+", tb) or (tb.startswith("√(") and tb.endswith(")") and tb.count("(") == tb.count(")") and tb.find(")") == len(tb) - 1 - (tb.count(")") - 1))
                 pb = tb if atomic else f"({tb})"
-                # an operator name takes the whole fraction as its argument: \log\frac{a}{b} is log(a/b), not log a / b
-                out.append(f"({pa}/{pb})" if out and out[-1] in FUNC_NAMES else f"{pa}/{pb}")
+                # an operator name takes the whole fraction as its argument: \log_2\!\frac{a}{b} is log_2(a/b), not log_2 a / b
+                before = next((k for k in range(len(out) - 1, -1, -1) if out[k].strip() and out[k][0] not in "_^"), None)
+                out.append(f"({pa}/{pb})" if before in operators else f"{pa}/{pb}")
+            elif name in ("binom", "dbinom", "tbinom"):
+                a, i = _read_arg(s, i)
+                b, i = _read_arg(s, i)
+                out.append(f"C({tex_to_text(a).strip()}, {tex_to_text(b).strip()})")
             elif name in ("underset", "overset", "stackrel"):     # \underset{a}{b}: b with a set below (printed like b_a)
                 a, i = _read_arg(s, i)
                 b, i = _read_arg(s, i)
                 out.append(tex_to_text(b).strip() + ("_" if name == "underset" else "^") + _wrap_script(tex_to_text(a).strip()))
+            elif name in EXTENSIBLE_ARROWS:                       # \xrightarrow[below]{above}
+                low = re.compile(r"\s*\[([^\]]*)\]").match(s, i)
+                i = low.end() if low else i
+                a, i = _read_arg(s, i)
+                scripts = [("^", tex_to_text(a).strip()), ("_", tex_to_text(low.group(1)).strip() if low else "")]
+                out.append(EXTENSIBLE_ARROWS[name] + "".join(mark + _wrap_script(x) for mark, x in scripts if x))
             elif name == "sqrt":
                 while i < len(s) and s[i] in " \t":
                     i += 1
@@ -198,6 +225,12 @@ def tex_to_text(s):
                 one = re.fullmatch(r"\w[\u0300-\u036f\u20d0-\u20ff]*(?:[_^](?:\{[^{}]*\}|\w)(?:[_^](?:\{[^{}]*\}|\w))?)?", t)
                 k = len(re.match(r"\w[\u0300-\u036f\u20d0-\u20ff]*", t).group(0)) if one else 0
                 out.append(t[:k] + ACCENT[name] + t[k:] if one else f"{name}({t})")
+            elif name == "operatorname":
+                a, i = _read_arg(s, i + s.startswith("*", i))
+                if out and re.search(r"\w$", out[-1]):
+                    out.append(" ")
+                operators.add(len(out))
+                out.append(tex_to_text(a))
             elif name in STYLE_PASSTHRU:
                 a, i = _read_arg(s, i)
                 out.append(tex_to_text(a))
@@ -255,6 +288,8 @@ def tex_to_text(s):
             elif name in SYMBOLS:
                 if name in FUNC_NAMES and out and re.search(r"\w$", out[-1]):
                     out.append(" ")
+                if name in FUNC_NAMES:
+                    operators.add(len(out))
                 out.append(SYMBOLS[name])
                 if name in FUNC_NAMES and i < len(s) and s[i] not in "_^({[\\":
                     out.append(" ")
@@ -292,7 +327,13 @@ def tex_to_text(s):
         else:
             out.append(c)
             i += 1
-    text = "".join(out)
+    text, operator = "", False          # operator: the text ends with an operator name, or its scripts
+    for k, piece in enumerate(out):
+        if operator and piece[:1].isalnum():
+            text += " "                 # \log\bar{C}, \log_2\alpha
+        text += piece
+        if piece:
+            operator = k in operators or operator and piece[0] in "_^"
     # a line break in the source is a space; only a row break ("; ") may keep the line break after it
     text = re.sub(r"(?<![;\s])[ \t]*\n\s*", " ", text)
     text = re.sub(r"[ \t]{2,}", lambda m: m.group(0) if len(m.group(0)) >= 3 else " ", text)
@@ -301,7 +342,7 @@ def tex_to_text(s):
 
 def cell_to_text(s, bold_markdown=True):
     """Convert a LaTeX text-mode snippet (table cell, caption) to plain text with inline math converted."""
-    s = re.sub(r"\\penalty-?\d+\s*|\\footnotemark(?:\[[^\]]*\])?", "", s)
+    s = PAGE_SETTING.sub("", re.sub(r"\\penalty-?\d+\s*|\\footnotemark(?:\[[^\]]*\])?", "", s))
     res, i = [], 0
     while i < len(s):
         if s[i] == "$":
@@ -405,7 +446,8 @@ def cell_to_text(s, bold_markdown=True):
                 _, i = _read_arg(s, i)
                 a, i = _read_arg(s, i)
                 res.append(cell_to_text(a, bold_markdown))
-            elif name in ("emph", "textit", "textsc", "textrm", "mbox", "shortstack", "makecell"):
+            elif name in ("emph", "textit", "textsc", "textrm", "mbox", "shortstack", "makecell", "textsf", "textsl", "textmd",
+                          "textup", "textnormal", "underline", "uline", "hbox", "fbox", "ensuremath"):
                 if name in ("shortstack", "makecell"):
                     while i < len(s) and s[i] in " \t":
                         i += 1

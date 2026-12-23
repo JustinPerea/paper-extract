@@ -15,6 +15,35 @@ except ImportError:  # rough fallback; index.json records which one was used
     TOKENIZER = "chars/4 estimate"
 
 
+_EXPLANATION = re.compile(
+    r"(?m)(?P<quote>^>[ \t]*)?(?P<mark>\*{1,2}|_{1,2})(?:Explanation added during extraction \(not paper text\)|Extraction note):?"
+    r"(?P=mark):?(?P<same>[^\n]*)(?:\n|\Z)")
+_BULLETS = re.compile(r"\n*(?:[ \t]*[-*•] .*(?:\n|\Z)(?:[ \t]+\S.*(?:\n|\Z))*)+")
+_PARAGRAPH = re.compile(r"\n*(?:(?!#|```|<!--|\||\*\*Eq\.|\*\*Unnumbered)\S.*(?:\n|\Z))+")
+
+
+def without_explanations(text):
+    """The text with every labelled explanation or extraction note blanked, line count kept.
+
+    What a label covers: the whole blockquote it opens; else the rest of its line; else (label alone on its line) the
+    paragraph below it and the bullet list below that, or the bullet list alone.
+    """
+    out, pos = [], 0
+    for m in _EXPLANATION.finditer(text):
+        if m.start() < pos:
+            continue
+        end = m.end()
+        if m["quote"]:
+            end = re.compile(r"(?:>.*(?:\n|\Z))*").match(text, end).end()
+        elif not m["same"].strip():
+            for block in (_BULLETS,) if _BULLETS.match(text, end) else (_PARAGRAPH, _BULLETS):
+                below = block.match(text, end)
+                end = below.end() if below else end
+        out += [text[pos:m.start()], "\n" * text.count("\n", m.start(), end)]
+        pos = end
+    return "".join(out) + text[pos:]
+
+
 class Views:
     def __init__(self, O, meta, man):
         self.O, self.meta, self.man = O, meta, man
@@ -34,16 +63,22 @@ class Views:
         "Do not cite extractor-computed values as results reported by the paper."
     )
 
+    def with_note(self, doc):
+        """The provenance note directly after the first H1 title line (or at the top), so both views carry it."""
+        if self.PROVENANCE_NOTE in doc:
+            return doc
+        m_h1 = re.match(r"(# [^\n]+\n+)", doc)
+        k = m_h1.end() if m_h1 else 0
+        return doc[:k] + self.PROVENANCE_NOTE + "\n\n" + doc[k:]
+
+    def expand(self, doc):
+        """The text with every registered block written out in full."""
+        return re.sub(r"ZZPART(\w+)ZZ", lambda m: self.parts[m.group(1)][0], doc)
+
     def write(self, doc):
         """paper.md (full), paper.slim.md (pointers) and index.json (line/byte ranges, token counts)."""
         O, parts, man, meta = self.O, self.parts, self.man, self.meta
-        if self.PROVENANCE_NOTE not in doc:
-            # Place directly after the first H1 title line (or at the top) so both full and slim views carry it
-            m_h1 = re.match(r"(# [^\n]+\n+)", doc)
-            if m_h1:
-                doc = doc[:m_h1.end()] + self.PROVENANCE_NOTE + "\n\n" + doc[m_h1.end():]
-            else:
-                doc = self.PROVENANCE_NOTE + "\n\n" + doc
+        doc = self.with_note(doc)
         rx = re.compile(r"ZZPART(\w+)ZZ")
         full, spans, pos = [], {}, 0
         for m in rx.finditer(doc):
