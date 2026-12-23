@@ -1,0 +1,71 @@
+# paper-extract: notes for agents
+
+paper-extract converts research papers into Markdown, CSV and JSON and checks the result against the PDF. Read `README.md` for what
+it does, and `harness/README.md` before changing a stage or an agent file.
+
+## Setup
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -e . -c constraints.txt
+.venv/bin/paper-extract doctor
+```
+
+The 20 test papers live in a second repository, outside this checkout (set
+`PAPER_EXTRACT_CORPUS`). A fresh clone of it lacks the papers' own PDFs and LaTeX; its README has the one command that downloads
+them again.
+
+Run Python as `.venv/bin/python`. The system `python3` has no numpy.
+
+## Tests
+
+```bash
+.venv/bin/python harness/tests/run_all.py --fast           # over 15 minutes on a busy Mac; not timed on an idle one
+.venv/bin/python harness/tests/run_all.py                  # much longer; not yet timed
+.venv/bin/python -m unittest discover -s harness/qa -p 'test_*.py'   # reading-test runners and grader, no model calls
+```
+
+- `--fast` runs the unit, command-line, local-PDF and planted-error tests. The full run adds two parts over all 20 papers: validate
+  each one, and convert each one again from `raw/` and `agent/` and require the same `paper.md`.
+- Without the papers' sources, the parts that need them are skipped and named, and the run ends with `EVERY TEST THAT RAN PASSED,
+  N SKIPPED`. Only `ALL TESTS PASSED` is a full result.
+- Regression tests for the checks and the converter go in `harness/tests/test_source_checks.py`, which `run_all.py` runs too.
+- `harness/tests/plant_errors.py` measures which single errors a passing run hides, and `planted_table.py` makes one table of the saved
+  results. It took 31 minutes for one paper on a busy Mac. Run it after changing a check.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `harness/cli.py` | The `paper-extract` command: `run`, `worklist`, `decompose`, `read`, `extract`, `doctor` |
+| `harness/fetch.py`, `build_tex.py`, `prepare_tex.py`, `latex_tables.py`, `texmath.py`, `assemble.py` | The route for papers with LaTeX source |
+| `harness/assemble_pdf.py`, `pdftext.py`, `glyphs.py`, `eqlayout.py`, `ocr_pdf.py`, `scan.py` | The route for PDFs and scans |
+| `harness/chart_points.py`, `raster_chart.py`, `crop_read.py` | Charts: from the drawing, from pixels, from two models |
+| `harness/validate.py`, `meaning.py`, `tablecheck.py`, `agentnums.py`, `numtrace.py` | The checks and the report |
+| `harness/extract_table.py` | `extract`: a table of facts across papers, with quotes |
+| `harness/sandbox.py` | Runs LaTeX, model readers and agents without access to the rest of the computer |
+| `harness/run.sh` | The same steps as a shell script |
+| `harness/qa/` | Reading tests: runners, grader and results |
+| `papers/` | Your own conversions. Git ignores it |
+
+## Rules that matter
+
+1. **`out/` is generated. Never edit it.** Fix the converter, or a file in the paper's `agent/` folder, and convert again.
+2. **The paper's own text is the source.** Models propose; a proposal is used only when it matches what the page prints.
+3. **Do not loosen a check to get a `PASS`.** When a check fails, look at the page first. It is usually right.
+4. **`PASS` is not proof.** Agent notes, letters that look alike and scans are only partly checked. Compare a correction with the
+   page or the chart data before you accept it, also when the paper still passes.
+5. **After changing the converter,** convert the affected papers again, read every changed line with `git diff` in the corpus, run the
+   full tests, and commit both repositories together. Also convert a copy without its `agent/` folder: that is the state a new
+   paper starts in. Neither command below calls a model or downloads anything:
+
+   ```bash
+   P=$(.venv/bin/python -c 'from harness.corpus import papers_root; print(papers_root())'); .venv/bin/paper-extract run $P/1706.03762 --dir $P/1706.03762   # again, in place
+   mkdir -p /tmp/new; cp -R $P/1706.03762 /tmp/new/; rm -r /tmp/new/1706.03762/agent                 # as a new paper
+   .venv/bin/paper-extract run /tmp/new/1706.03762 --dir /tmp/new/1706.03762
+   ```
+6. **Do not edit `harness/` or a paper's files while a run is using them.** Three audits were lost that way.
+7. **To test on a copy of a paper, copy `raw/` too.** A symlinked `raw/` stops with "path escapes the paper directory".
+8. **Every fix gets a regression test** that fails without the fix.
+9. **Ask before anything that costs money.** These call paid models: `paper-extract extract`, `harness/qa/run_track_d.py`,
+   `harness/qa/run_single_query.py`. `decompose`, its `--audit` and the chart readers use the subscription of an installed agent.

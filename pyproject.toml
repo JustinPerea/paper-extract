@@ -7,7 +7,7 @@ name = "paper-extract"
 version = "0.2.0"
 description = "Verified extraction of research papers into agent-readable Markdown, CSV/JSON tables, calibrated vector chart series, and Unicode equations"
 readme = "harness/README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "pymupdf>=1.24",
     "numpy>=1.26",
