@@ -21,7 +21,7 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 
 ```bash
 .venv/bin/python harness/tests/run_all.py --fast           # over 15 minutes on a busy Mac; not timed on an idle one
-.venv/bin/python harness/tests/run_all.py                  # much longer; not yet timed
+.venv/bin/python harness/tests/run_all.py                  # about 9 minutes on Linux with 4 processors
 .venv/bin/python -m unittest discover -s harness/qa -p 'test_*.py'   # reading-test runners and grader, no model calls
 ```
 
@@ -31,7 +31,7 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
   N SKIPPED`. Only `ALL TESTS PASSED` is a full result.
 - Regression tests for the checks and the converter go in `harness/tests/test_source_checks.py`, which `run_all.py` runs too.
 - `harness/tests/plant_errors.py` measures which single errors a passing run hides, and `planted_table.py` makes one table of the saved
-  results. It took 31 minutes for one paper on a busy Mac. Run it after changing a check.
+  results. One paper took 31 minutes on a busy Mac and 2 to 15 minutes on Linux with 4 processors. Run it after changing a check.
 
 ## Layout
 
