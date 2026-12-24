@@ -1067,6 +1067,24 @@ def test_no_font_tool_starts(td):
     assert not list(td.glob("started_*")), list(td.glob("started_*"))
 
 
+def test_no_format_from_the_paper(td):
+    """TeX never loads a compiled format from the paper's folder: not one that LaTeX writes there in the first pass, nor a link to one."""
+    main = ("\\documentclass{article}\n%s\\begin{document}\nA river.\n\\newwrite\\f\\immediate\\openout\\f=%s.fmt "
+            "\\immediate\\write\\f{not a format}\\immediate\\closeout\\f\n\\end{document}\n")
+    for engine, package in (("pdflatex", ""), ("xelatex", "\\usepackage{fontspec}\n")):
+        if not can_run(shutil.which(engine), f"{engine} loads no format from the paper", f"{engine} is not installed"):
+            continue
+        cp, text = _build(td / engine, {"main.tex": main % (package, engine)})
+        assert (td / engine / "build" / f"{engine}.fmt").exists() and cp.returncode == 0 and "A river" in text, cp.stdout + cp.stderr
+        assert json.loads(cp.stdout.splitlines()[-1])["exit_codes"] == [0] * (4 if engine == "xelatex" else 3), cp.stdout
+    P = td / "link"
+    (P / "raw/src").mkdir(parents=True)
+    (P / "raw/src/notes.txt").write_text("not a format")
+    (P / "raw/src/pdflatex.fmt").symlink_to("notes.txt")
+    cp, text = _build(P, {"main.tex": "\\documentclass{article}\n\\begin{document}\nA river.\n\\end{document}\n"})
+    assert cp.returncode == 0 and "A river" in text and not (P / "build/pdflatex.fmt").is_symlink(), cp.stdout + cp.stderr
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"

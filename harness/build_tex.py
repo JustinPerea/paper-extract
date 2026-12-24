@@ -72,6 +72,8 @@ EPS_SETUP = (r"\makeatletter"
              r"\AddToHook{package/graphics/after}{\ifdefined\XeTeXversion\else\AtBeginDocument{\pe@loadeps}\fi}"
              r"\makeatother")
 NO_FONT_TOOLS = {tool: "0" for tool in ("MKTEXPK", "MKTEXTFM", "MKTEXMF", "MKTEXFMT", "MKTEXTEX", "MKOCP", "MKOFM")}
+# Where TeX looks for its compiled formats: TeX Live's own folders, never the folder it runs in (a paper can write there in the first pass)
+TEXFORMATS = os.pathsep.join(f"${tree}/web2c{sub}" for tree in ("TEXMFSYSVAR", "TEXMFSYSCONFIG", "TEXMFLOCAL", "TEXMFDIST") for sub in ("/$engine", ""))
 _SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
 
 
@@ -88,6 +90,7 @@ def _tex_env(openin_mode="p", tmp_dir=None, texmf_var=None):
     env["shell_escape"] = "f"
     env["shell_escape_commands"] = ""
     env.update(NO_FONT_TOOLS)
+    env["TEXFORMATS"] = TEXFORMATS
     return env
 
 
@@ -290,14 +293,14 @@ def main(paper_dir, force=False):
     # Remove any symlink inside BUILD that points outside BUILD before invoking TeX
     build_root = BUILD.resolve()
     for p in list(BUILD.rglob("*")):
-        if p.is_symlink():
+        if p.suffix.lower() == ".fmt" and not p.is_dir():     # TeX would load the paper's pdflatex.fmt instead of its own (see TEXFORMATS)
+            p.unlink()
+        elif p.is_symlink():
             try:
                 if not p.resolve().is_relative_to(build_root):
                     p.unlink()
             except OSError:
                 p.unlink()
-        elif p.suffix.lower() == ".fmt" and p.is_file():     # TeX would load the paper's pdflatex.fmt instead of its own
-            p.unlink()
     if not (BUILD / main_rel).resolve().is_relative_to(build_root):
         stop(f"main TeX file escapes build dir: {main_name!r}")
 
