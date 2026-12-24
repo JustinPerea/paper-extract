@@ -238,6 +238,8 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
                 fb_file.parent.mkdir(parents=True, exist_ok=True)
                 log = {"log": "build/l1.log"} if label == "1b build TeX" else {}
                 error = (out_v.strip().splitlines() or [""])[-1][:300]
+                if label == "1b build TeX" and (P / "build/error.txt").exists():
+                    error = (P / "build/error.txt").read_text().strip()[:300]
                 fb_file.write_text(json.dumps({"stage": label, "exit_code": rc, **log, **({"error": error} if error else {})}, indent=1))
                 if not quiet:
                     print(f"WARNING: TeX stage {label!r} failed (exit {rc}); falling back automatically to the PDF route")

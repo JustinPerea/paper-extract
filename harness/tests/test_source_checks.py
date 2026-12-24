@@ -819,6 +819,98 @@ A river.
     assert "not installed" in failed["figures/tree.eps"], failed
 
 
+def _build(P, files, main="main.tex", env=None):
+    """Compile a paper made of `files` ({name: text}) without an OS sandbox. (finished process, text of the PDF or None)"""
+    for name, text in files.items():
+        (P / "raw/src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (P / "raw/src" / name).write_text(text)
+    cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P), "--force"], capture_output=True, text=True,
+                        env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none", **(env or {})})
+    pdf = P / "build" / (pathlib.Path(main).stem + ".pdf")
+    return cp, "".join(p.get_text() for p in pymupdf.open(pdf)) if cp.returncode == 0 else None
+
+
+def test_paper_starts_no_program(td):
+    """Without an OS sandbox, a paper starts no program with pdfLaTeX, XeLaTeX or LuaLaTeX: not by LaTeX, a file name, a figure or Lua."""
+    marker = td / "started"
+    pipe = EPS + f"(%pipe%touch {marker}_figure) (w) file closefile showpage\n"
+    doc = lambda body, font="": f"\\documentclass{{article}}\n{font}\\usepackage{{graphicx}}\n\\begin{{document}}\nA river. {body}\n\\end{{document}}\n"
+    fontspec = "\\usepackage{fontspec}\n"
+    tries = (f"\\immediate\\write18{{touch {marker}_write}}\\IfFileExists{{|touch {marker}_pipe}}{{}}{{}}"
+             f"\\openin5=\"|touch {marker}_open\" ")
+    font = f"\\font\\x=\"zz;touch ../../started_font\" "       # TeX looks for a missing font with its script mktextfm, and then stops
+    lua = "".join(f"\\directlua{{pcall(function() {call} end)}}" for call in (
+        f"os.execute('touch {marker}_execute')", f"io.popen('touch {marker}_popen'):read('*a')", f"os.spawn{{'touch','{marker}_spawn'}}",
+        f"require('ffi').cdef('int system(const char*);') require('ffi').C.system('touch {marker}_ffi')", f"os.exec{{'touch','{marker}_exec'}}"))
+    started = lambda: sorted(f.name for f in td.rglob("started_*"))
+    assert subprocess.run(["sh", "-c", f"touch {marker}_x"]).returncode == 0 and started() == ["started_x"], "the marker itself does not work"
+    (td / "started_x").unlink()
+
+    # a stand-in for the script with which xdvipdfmx starts Ghostscript
+    (td / "bin").mkdir()
+    (td / "bin/rungs").write_text(f"#!/bin/sh\ntouch {marker}_rungs\nexit 1\n")
+    (td / "bin/rungs").chmod(0o755)
+    env = {"PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+
+    cp, text = _build(td / "pdf", {"main.tex": doc(tries), "pdflatex.fmt": "not a format"}, env=env)
+    assert text and "A river" in text and not started(), (started(), cp)
+    cp, _ = _build(td / "font", {"main.tex": doc(font)}, env=env)
+    assert cp.returncode and not started(), (started(), cp)
+
+    if can_run(shutil.which("xelatex") and shutil.which("gs"), "XeLaTeX starts no program", "xelatex or ghostscript is not installed"):
+        cp, _ = _build(td / "xe_font", {"main.tex": doc(font, fontspec)}, env=env)
+        assert cp.returncode and not started(), (started(), cp)
+        cp, text = _build(td / "xe", {"main.tex": doc(tries + "\\includegraphics[width=5cm]{figs/tree.eps}", fontspec), "figs/tree.eps": EPS + "showpage\n"}, env=env)
+        assert text and "A river" in text and "shallow channel" in text and not started(), (started(), cp)       # our PDF of the figure
+        # figures that nobody converted: the driver would hand them to Ghostscript, with the paper's name in its command line
+        quoted = "x' --permit-file-all --permit-file-write=%pipe%* 'y"
+        named = "{\\catcode`\\%=12 \\gdef\\name{" + quoted + "}}\\includegraphics{\\name.foo}"
+        rule = "\\DeclareGraphicsRule{.foo}{eps}{.foo}{}"
+        for e in (env, {}):     # with the stand-in, and with the real Ghostscript
+            cp, _ = _build(td / f"xe{len(e)}", {"main.tex": doc(rule + named, fontspec), "x": "%!PS\n", "y.foo": pipe, quoted + ".foo": pipe}, env=e)
+            assert not started() and cp.returncode and "xdvipdfmx stopped" in cp.stderr and "y.foo" in cp.stderr, (started(), cp)
+        # XeLaTeX passes the name of the main file to a shell
+        name = "m$(touch $PWD.started_main).tex"
+        cp, text = _build(td / "xe_main", {name: doc("", fontspec)}, main=name)
+        assert text and "A river" in text and not list(td.rglob("*started_main")), cp
+
+    if can_run(shutil.which("lualatex"), "LuaLaTeX starts no program", "lualatex is not installed"):
+        # build_tex.py never runs it without a sandbox; its command is run here as it would be inside one
+        work = td / "lua"
+        work.mkdir()
+        (work / "main.tex").write_text(doc(tries + lua))
+        subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td),
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+        assert "A river" in "".join(p.get_text() for p in pymupdf.open(work / "main.pdf")) and not started(), started()
+
+
+def test_figure_names_with_quotes(td):
+    """A figure file whose name holds a quote or a control character stops the build, and the report says which one."""
+    P = td / "2401.00003"
+    lines = [f"We measured the flow of the {name} in spring and again in autumn, and both times the gauge at the bridge agreed with the weir."
+             for name in ("Alder", "Birch", "Cedar", "Dogwood", "Elder")]
+    main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n" + "\n\n".join(lines) + "\n\\end{document}\n"
+    for name in ("a'b.eps", 'a"b.PDF', "a`b.png", "a\nb.jpg", "it's/plot.pdf"):
+        cp, text = _build(td / "q", {"main.tex": main, name: "x"})
+        assert text is None and "quotes or control characters (1)" in cp.stderr and repr(name) in cp.stderr, (name, cp)
+        (td / "q/raw/src" / name).unlink()
+    cp, text = _build(td / "q", {"main.tex": main, "Bob's notes.txt": "x", "plot (1)_é.pdf": "x"})
+    assert text and "Alder" in text, cp
+
+    (P / "raw").mkdir(parents=True)
+    shutil.copy(td / "q/build/main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00003v1", "title": "Rivers", "authors": ["Ada Brook"], "abstract": "",
+                                                     "published": "2024-01-02T00:00:00Z", "updated": "2024-01-02T00:00:00Z"}))
+    (P / "raw/src").mkdir()
+    (P / "raw/src/main.tex").write_text(main)
+    (P / "raw/src/a'b.eps").write_text(EPS)
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = cli_mod.run_pipeline(str(P), route="auto", ocr="off", quiet=False)
+    report = (P / "out/validation_report.md").read_text()
+    assert res["fallback_from_tex"] and "quotes or control characters" in report and "a'b.eps" in report, report[:2000]
+
+
+
 def test_chart_file_without_figure(td):
     """After a fallback to the PDF, chart files of a figure that this conversion does not have give a report that says so and fails."""
     P = td / "2401.00002"

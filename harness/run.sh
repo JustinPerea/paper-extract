@@ -41,7 +41,8 @@ if ! "$PY" build_tex.py "$P"; then
   fi
   echo "WARNING: TeX build failed; falling back automatically to the PDF route (see $P/build/l1.log)" >&2
   mkdir -p "$P/work"
-  printf '{"stage":"1b build TeX","log":"build/l1.log"}\n' > "$P/work/tex_fallback.json"
+  log=build/l1.log; if [ -f "$P/build/error.txt" ]; then log=build/error.txt; fi
+  printf '{"stage":"1b build TeX","log":"%s"}\n' "$log" > "$P/work/tex_fallback.json"
   echo "== 1c OCR check";   "$PY" ocr_pdf.py "$P"
   echo "== 2 PDF route";    "$PY" assemble_pdf.py "$P"
   echo "== 4 chart points"; "$PY" chart_points.py --paper "$P"

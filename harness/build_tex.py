@@ -8,8 +8,16 @@ reliable than re-implementing LaTeX numbering or natbib/biblatex formatting.
 Supports pdflatex, xelatex, and lualatex (auto-detected from magic comments / packages, with
 automatic retry on fontspec/XeTeX/LuaTeX errors) as well as bibtex and biber (biblatex).
 Copies raw/src to <paper_dir>/build, runs engine -> bibtex/biber -> engine x2, then compares
-the page count with raw/paper.pdf. LaTeX may not start programs, so EPS figures are converted to PDF
-before it runs (convert_eps). Skips work if build/<stem>.aux already exists unless --force.
+the page count with raw/paper.pdf. Skips work if build/<stem>.aux already exists unless --force.
+
+A paper must not be able to start a program:
+- Shell escape is off, so \\write18, piped \\input and Lua's os.execute and io.popen do nothing.
+- EPS figures are converted to PDF before LaTeX runs (convert_eps), by a fixed command that sees no name from the paper.
+- XeLaTeX stops at its .xdv file. On its own it would pass the paper's file name through a shell to xdvipdfmx, and xdvipdfmx would
+  start Ghostscript with the names of the figures. We run xdvipdfmx ourselves, with a configuration that has no conversion command.
+- LuaLaTeX runs only inside an OS sandbox.
+What can still start: TeX's own scripts that make a missing bitmap font (mktextfm, mktexpk). TeX passes them only font names made of
+letters, digits and + - . _ / and never through a shell.
 usage: build_tex.py <paper_dir> [--force]
 """
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile
@@ -22,6 +30,16 @@ EPS_TIMEOUT = 60
 # The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
 EPS_COMMAND = ["gs", "-dSAFER", "-P-", "-dBATCH", "-dNOPAUSE", "-q", "-dEPSCrop", "-dAutoRotatePages=/None", "-sDEVICE=pdfwrite",
                "-sOutputFile=out.pdf", "in.eps"]
+# What xdvipdfmx reads instead of TeX Live's dvipdfmx.cfg: the same settings without D, the command that converts figures.
+DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\n"
+FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg")
+# TeX code that runs before the paper's own file, which stays as it is. XeLaTeX: the converted PDF takes the place of an EPS figure
+# and keeps the size that LaTeX read from the EPS file.
+TEX_SETUP = (r"\makeatletter"
+             r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"
+             r"\IfFileExists{\pe@pdf}{\pe@includeeps{\pe@pdf}}{\pe@includeeps{#1}}}"
+             r"\AddToHook{package/graphics/after}{\ifdefined\XeTeXversion\let\pe@includeeps\Ginclude@eps\let\Ginclude@eps\pe@eps\fi}"
+             r"\makeatother")
 _SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
 
 
@@ -60,14 +78,39 @@ def _seed_luatex_cache(texmf_var: pathlib.Path):
                 continue
 
 
+def tex_command(engine, main_name):
+    """The command that compiles the paper's main file. It starts no other program; XeLaTeX leaves a .xdv file for driver_command."""
+    stop_at_xdv = ["-no-pdf"] if engine == "xelatex" else []
+    return [engine, "-no-shell-escape", *stop_at_xdv, "-interaction=nonstopmode", "-halt-on-error", f"-jobname={pathlib.Path(main_name).stem}",
+            "--", TEX_SETUP + r"\input{" + main_name + "}"]
+
+
+def driver_command(stem, tmp_dir, env):
+    """The command and environment that turn XeLaTeX's .xdv file into the PDF, without a program that converts figures or makes fonts.
+
+    The configuration goes in through its search path: with openin_any=p, `xdvipdfmx -i <file>` refuses a file outside the paper's folder
+    and goes on with the default one, which starts Ghostscript."""
+    folder = pathlib.Path(tmp_dir) / "driver"
+    folder.mkdir(exist_ok=True)
+    (folder / "dvipdfmx.cfg").write_text(DRIVER_CONFIG)
+    return (["xdvipdfmx", "-v", "-E", "-o", f"./{stem}.pdf", f"./{stem}.xdv"],
+            {**env, "DVIPDFMXINPUTS": str(folder), "MKTEXPK": "0", "MKTEXTFM": "0", "MKTEXMF": "0"})
+
+
+def unsafe_figure_names(folder):
+    """Figure files whose name or folder holds a quote or a control character. No arXiv source has one: arXiv does not accept them."""
+    return sorted(str(f.relative_to(folder)) for f in folder.rglob("*")
+                  if f.suffix.lower() in FIGURE_SUFFIXES and re.search(r"""['"`\x00-\x1f\x7f-\x9f]""", str(f.relative_to(folder))))
+
+
 def convert_eps(folder, backend):
-    """Convert every EPS figure below `folder` to the PDF that pdfLaTeX looks for (x.eps -> x-eps-converted-to.pdf).
+    """Convert every EPS figure below `folder` to the PDF that the engines look for (x.eps -> x-eps-converted-to.pdf).
 
     Each one is copied to a fixed name in an empty temporary folder and converted there by one fixed Ghostscript command, inside
     the same sandbox as LaTeX when there is one. Returns {file: why it was not converted}."""
     failed = {}
     for eps in sorted(f for f in folder.rglob("*") if f.suffix.lower() == ".eps" and f.is_file()):
-        pdf = eps.with_name(eps.stem + "-eps-converted-to.pdf")
+        pdf = eps.with_name(f"{eps.stem}-{eps.suffix[1:]}-converted-to.pdf")
         if pdf.exists():     # shipped with the source
             continue
         name = str(eps.relative_to(folder))
@@ -122,10 +165,18 @@ def main(paper_dir, force=False):
     sys.path.insert(0, str(pathlib.Path(__file__).parent))
     from texmath import find_main
 
+    def stop(why):
+        """End without a build. The reason also goes to a file, because the report of the PDF route quotes it."""
+        BUILD.mkdir(exist_ok=True)
+        (BUILD / "error.txt").write_text(why + "\n")
+        sys.exit(why)
+
     main_name = find_main(SRC)
     main_rel = pathlib.Path(main_name)
-    if main_rel.is_absolute() or ".." in main_rel.parts or main_name.startswith("-"):
-        sys.exit(f"unsafe main TeX path: {main_name!r}")
+    if main_rel.is_absolute() or ".." in main_rel.parts or main_name.startswith("-") or main_rel.stem.startswith("-"):
+        stop(f"unsafe main TeX path: {main_name!r}")
+    if re.search(r"""[%#{}\\~^"'`|\x00-\x1f\x7f-\x9f]""", main_name):
+        stop(f"the name of the main TeX file holds a quote, a control character or a character that TeX reads as a command: {main_name!r}")
     stem = main_rel.stem
 
     if (BUILD / f"{stem}.aux").exists() and not force:
@@ -133,6 +184,8 @@ def main(paper_dir, force=False):
         return 0
     if BUILD.exists():
         shutil.rmtree(BUILD)
+    if bad := unsafe_figure_names(SRC):
+        stop(f"LaTeX was not run, because figure file names hold quotes or control characters ({len(bad)}): {', '.join(map(repr, bad[:3]))}")
     shutil.copytree(SRC, BUILD, symlinks=True)
     # Remove any symlink inside BUILD that points outside BUILD before invoking TeX
     build_root = BUILD.resolve()
@@ -143,8 +196,10 @@ def main(paper_dir, force=False):
                     p.unlink()
             except OSError:
                 p.unlink()
+        elif p.suffix.lower() == ".fmt" and p.is_file():     # TeX would load the paper's pdflatex.fmt instead of its own
+            p.unlink()
     if not (BUILD / main_rel).resolve().is_relative_to(build_root):
-        sys.exit(f"main TeX file escapes build dir: {main_name!r}")
+        stop(f"main TeX file escapes build dir: {main_name!r}")
 
     sb_backend = sb_mod.resolve_backend()
 
@@ -153,7 +208,7 @@ def main(paper_dir, force=False):
         texmf_var = tex_tmp / "texmf-var"
         texmf_var.mkdir(parents=True, exist_ok=True)
 
-        def run(cmd, log, timeout=TEX_TIMEOUT):
+        def run(cmd, log, timeout=TEX_TIMEOUT, env=None):
             is_lua = bool(cmd and pathlib.Path(cmd[0]).name == "lualatex")
             if is_lua:
                 if sb_backend == "none":
@@ -162,7 +217,7 @@ def main(paper_dir, force=False):
                 _seed_luatex_cache(texmf_var)
                 cmd_env = _tex_env(openin_mode="r", tmp_dir=tex_tmp, texmf_var=texmf_var)
             else:
-                cmd_env = _tex_env(openin_mode="p", tmp_dir=tex_tmp)
+                cmd_env = env or _tex_env(openin_mode="p", tmp_dir=tex_tmp)
             wrapped, _ = sb_mod.wrap_command(
                 cmd,
                 mode="tex",
@@ -207,7 +262,7 @@ def main(paper_dir, force=False):
             shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
 
         def compile_cmd(eng):
-            return [eng, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "--", main_name]
+            return tex_command(eng, main_name)
 
         eps_failed = convert_eps(BUILD, sb_backend)
         for name, why in eps_failed.items():
@@ -250,11 +305,20 @@ def main(paper_dir, force=False):
             bib_mode = "bibtex"
 
         codes += [run(compile_cmd(engine), "l2.log"), run(compile_cmd(engine), "l3.log")]
+        driver_said = ""
+        if (BUILD / f"{stem}.xdv").exists():
+            cmd, env = driver_command(stem, tex_tmp, _tex_env(tmp_dir=tex_tmp))
+            codes.append(run(cmd, "x.log", env=env))
+            if codes[-1]:       # it stops at the first figure it cannot place, and leaves no usable PDF
+                pdf_part = BUILD / f"{stem}.pdf"
+                pdf_part.unlink(missing_ok=True)
+                fatal = re.findall(r"xdvipdfmx:fatal: (.+)", (BUILD / "x.log").read_text(errors="replace"))
+                driver_said = f"; xdvipdfmx stopped, see {BUILD}/x.log: " + (fatal[0][:160] if fatal else f"exit {codes[-1]}")
 
     pdf = BUILD / f"{stem}.pdf"
     if not pdf.exists():
-        sys.exit(f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log"
-                 + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
+        stop(f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log{driver_said}"
+             + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
 
     def pages(path):
         if not path.exists():
