@@ -88,6 +88,8 @@ for an open-access or arXiv mirror (with DNS-pinned public-IP connections to blo
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
 agent workers run inside an OS sandbox (`harness/sandbox.py`: macOS Seatbelt by default on Darwin, or `--sandbox docker`
 with the repo-root `Dockerfile` on Linux/CI), and `pandoc` runs with `--sandbox`.
+LaTeX may not start programs. EPS figures are therefore converted to PDF before it runs, by one fixed Ghostscript command on a copy with a
+fixed name in an empty folder (`convert_eps` in `build_tex.py`).
 
 **Paper folders.** A paper's folder is named after its arXiv id, DOI or file name. When that folder already holds a
 different paper (two files both called `paper.pdf`), the second one gets `<name>-<8 hex digits>`; `fetch.py` refuses
@@ -599,6 +601,10 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
   table's page in the same order, beside the row's label and under their columns, and every cell of the CSV must equal
   its Markdown cell. A row that is not found that way fails the run.
+- **Figure files** (section 1b). A figure's file is found whatever the case of its letters, as LaTeX does. When only files that differ in
+  case fit and there is more than one, none is used and the run fails (`figure files`). The run also fails when a file in
+  `work/charts/` is about a figure this conversion does not have, for example after a fallback to the PDF (`chart files without a
+  figure`).
 - **Agent text.** Every agent-written file must appear in `paper.md` word for word, so an edit to `paper.md` alone fails.
 - **Agent-written numbers** (section 4b). Overviews, headers, figure notes and equation notes are written by an agent, and
   no text check covers them. Each number in them is traced to the paper (a passage with the same words nearby, a label,

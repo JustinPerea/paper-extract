@@ -21,7 +21,7 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 
 ```bash
 .venv/bin/python harness/tests/run_all.py --fast           # over 15 minutes on a busy Mac; not timed on an idle one
-.venv/bin/python harness/tests/run_all.py                  # about 9 minutes on Linux with 4 processors
+.venv/bin/python harness/tests/run_all.py                  # about 10 minutes on Linux with 4 processors
 .venv/bin/python -m unittest discover -s harness/qa -p 'test_*.py'   # reading-test runners and grader, no model calls
 ```
 
