@@ -289,10 +289,11 @@ def _from_build(name):
 
 
 def _aux_text(name, seen=()):
-    """An .aux file with the .aux files of its \\include'd parts in their places."""
+    """An .aux file with the .aux files of its \\include'd parts in their places, each between two lines that say so. LaTeX writes a part's
+    pages into the part's own file. A file without them is left over from an earlier build, because \\includeonly leaves the part out now."""
     if name in seen:
         return ""
-    return re.sub(r"^\\@input\{([^{}]*)\}[ \t]*$", lambda m: _aux_text(m.group(1), (*seen, name)), _from_build(name), flags=re.M)
+    return re.sub(r"^\\@input\{([^{}]*)\}[ \t]*$", lambda m: f"% paper-extract part\n{_aux_text(m.group(1), (*seen, name))}\n% paper-extract part", _from_build(name), flags=re.M)
 
 
 aux = _aux_text(f"{stem}.aux")
@@ -315,12 +316,13 @@ for _k, _c in Counter(re.findall(r"\\newlabel\{([^}]*)\}", aux)).items():
 # it gets None, and later stages look for the page that prints it. (The target of a hyperref link is no substitute: LaTeX keeps only the
 # first of two targets with one name, and the target of a heading can stay on the page before it.)
 _built = json.loads(_from_build("paper_extract.json") or "{}")
-_shipped = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(r"^% paper-extract page: (\d+) printed (.*)$", aux, re.M)]
+_shipped = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(r"^% paper-extract (?:page: (\d+) printed (.*)|part)$", aux, re.M)]
+_last_page = next((s[1] for s in reversed(_shipped) if s[1]), None)
 no_pages = None
-if not _shipped:
+if not _last_page:
     no_pages = "the LaTeX build did not record its pages"
-elif int(_shipped[-1][1]) != _built.get("pages_built"):
-    no_pages = f"the build recorded {_shipped[-1][1]} pages and its PDF has {_built.get('pages_built')}"
+elif int(_last_page) != _built.get("pages_built"):
+    no_pages = f"the build recorded {_last_page} pages and its PDF has {_built.get('pages_built')}"
 elif _built.get("pages_arxiv") not in (None, _built.get("pages_built")):
     no_pages = f"our build has {_built['pages_built']} pages and the published PDF has {_built['pages_arxiv']}"
 for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
@@ -330,7 +332,7 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
     lab["printed_page"] = printed = lab.get("printed_page", lab["page"])
     at = next((s for s in reversed(_shipped) if s[0] < m.start()), None)
     # the second part of a label is its printed page, which can hold braces and spaces of its own: {{number}{\textbf  {2}}...}
-    same = at and re.match(r"\{\{(?:[^{}]|\{[^{}]*\})*\}\{" + re.escape("".join(at[2].split())) + r"\}", "".join(m.group(2).split()))
+    same = at and at[1] and re.match(r"\{\{(?:[^{}]|\{[^{}]*\})*\}\{" + re.escape("".join(at[2].split())) + r"\}", "".join(m.group(2).split()))
     lab["page"] = at[1] if same and not no_pages else None
     # hyperref anchors ("table.caption.3", "section.2") say what kind of object a label points to
     if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):

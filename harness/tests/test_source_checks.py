@@ -914,6 +914,19 @@ A river.
     assert "not installed" in failed["figures/tree.eps"], failed
 
 
+def test_label_of_a_part_left_out(td):
+    """With \\includeonly a part keeps the .aux file of an earlier build. Its labels give their numbers, but no page: this PDF lacks the part."""
+    part = lambda name: f"Part {name}. \\begin{{equation}}a = b\\label{{eq:{name}}}\\end{{equation}}\n"
+    P = td / "p"
+    (P / "raw/src/parts").mkdir(parents=True)
+    for name in ("one", "two", "three"):
+        (P / f"raw/src/parts/{name}.tex").write_text(part(name))
+    (P / "raw/src/parts/two.aux").write_text("\\relax \n\\newlabel{eq:two}{{2}{1}{}{equation.0.2}{}}\n\\@setckpt{parts/two}{\\setcounter{page}{2}\\setcounter{equation}{2}}\n")
+    pages, said = _label_pages(P, "\\documentclass{article}\n\\usepackage{hyperref}\n\\includeonly{parts/one,parts/three}\n\\begin{document}\n\\include{parts/one}\n"
+                               "\\include{parts/two}\n\\include{parts/three}\nBack to \\ref{eq:two}. " + part("last") + "\\end{document}\n")
+    assert pages == {"eq:one": "1", "eq:two": None, "eq:three": "2", "eq:last": "3"} and "1 of 4 labels: eq:two" in said, (pages, said)
+
+
 def _build(P, files, main="main.tex", env=None):
     """Compile a paper made of `files` ({name: text}) without an OS sandbox. (finished process, text of the PDF or None)"""
     for name, text in files.items():
