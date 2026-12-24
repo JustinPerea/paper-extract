@@ -188,7 +188,7 @@ def venue_lines(pdf):
 
 def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     """Header from arXiv or PDF metadata when no agent/header.md has been written."""
-    pdf_pages = re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", str(P / "raw/paper.pdf")],
+    pdf_pages = re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", "--", str(P / "raw/paper.pdf")],
                                                               capture_output=True, text=True).stdout)
     is_non_arxiv = meta.get("source_type") in ("local_pdf", "url_pdf")
     if is_non_arxiv:

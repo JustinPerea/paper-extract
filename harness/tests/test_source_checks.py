@@ -1183,6 +1183,16 @@ def test_compressed_figure_names_with_quotes(td):
     assert build_tex.unsafe_figure_names(td) == []
 
 
+def test_page_count_of_a_folder_that_starts_with_a_dash(td):
+    """pdfinfo takes the path of a paper as a file, also when it begins like an option."""
+    (td / "-v/raw").mkdir(parents=True)
+    _pdf(td / "-v/raw/paper.pdf", "A river")
+    code = ("import pathlib, sys\nsys.path.insert(0, sys.argv[1])\nimport views\n"
+            "print(views.auto_header(pathlib.Path('-v'), {'id': '2401.00001', 'title': 'T', 'authors': ['A B']}, {}))")
+    cp = subprocess.run([PY, "-B", "-c", code, str(HARNESS)], cwd=td, capture_output=True, text=True)
+    assert "1 PDF pages" in cp.stdout, cp
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"
