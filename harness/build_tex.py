@@ -9,7 +9,7 @@ Supports pdflatex, xelatex, and lualatex (auto-detected from magic comments / pa
 automatic retry on fontspec/XeTeX/LuaTeX errors) as well as bibtex and biber (biblatex).
 Copies raw/src to <paper_dir>/build, runs engine -> bibtex/biber -> engine x2, then compares
 the page count with raw/paper.pdf. EPS figures that LaTeX asked for and that are not in the finished PDF go into
-build/paper_extract.json; the validator fails the run with them. Skips work if build/ was made by this version of the
+build/paper_extract.json, and so do drawings in PostScript code that it leaves out; the validator fails the run with them. Skips work if build/ was made by this version of the
 script, unless --force.
 
 A paper must not be able to start a program:
@@ -24,6 +24,10 @@ A paper must not be able to start a program:
 - TeX's own scripts that make a missing font, format or input file (mktexpk, mktextfm, mktexmf, mktexfmt ...) are switched off. They
   read font sources from the paper's folder, and for some fonts they start Ghostscript without -dSAFER. A font that exists only as a
   bitmap borrows the shapes of cmr10 in our build (borrow_shapes). Its widths, and so the pages, stay as they are.
+Known limits:
+- Biber can start programs inside the OS sandbox. The sandbox limits what they can read and write, not that they start.
+- Ghostscript itself reads the EPS files, and versions before 10.08.0 have known holes that let a crafted file run commands (see GS_FIXED).
+- PSTricks drawings lose their lines and the place of their text, because nothing calculates them; the report says so.
 usage: build_tex.py <paper_dir> [--force]
 """
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
