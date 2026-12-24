@@ -925,6 +925,22 @@ def test_eps_figures_with_an_old_driver(td):
 
 
 
+def test_doctor_names_an_old_ghostscript(td):
+    """doctor warns about a Ghostscript that a crafted EPS figure can break out of; a package with the fix in it is fine."""
+    flaw = build_tex.ghostscript_flaw
+    assert not any(map(flaw, ("10.08.0", "10.08.1", "10.10.0", "11.00.0")))
+    assert all("10.08.0" in flaw(v) and "CVE-2026-101258" in flaw(v) for v in ("10.05.1", "10.07.1", "9.55.0", "10.05.1", "no version"))
+    assert not flaw("10.05.1", "10.05.1~dfsg-1+deb13u3") and flaw("10.05.1", "10.05.1~dfsg-1+deb13u2") and flaw("10.05.1", "10.05.1~dfsg-1")
+    assert not flaw("10.02.1", "10.02.1~dfsg1-0ubuntu7.10") and flaw("10.02.1", "10.02.1~dfsg1-0ubuntu7.9")
+    for number, status in (("10.05.1", "warn"), ("10.08.0", "ok")):
+        (td / "gs").write_text(f"#!/bin/sh\necho {number}\n")
+        (td / "gs").chmod(0o755)
+        cp = subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "doctor", "--json"], capture_output=True, text=True,
+                            env={**os.environ, "PATH": f"{td}{os.pathsep}{os.environ['PATH']}"})
+        found = next(c for c in json.loads(cp.stdout)["checks"] if c["name"] == "gs")
+        assert found["status"] == status and number in found["detail"] and ("CVE" in found["detail"]) == (status == "warn"), found
+
+
 def test_eps_time_limit(td):
     """All EPS figures of a paper share one time limit; the figures it leaves out are named with that reason."""
     (td / "bin").mkdir()

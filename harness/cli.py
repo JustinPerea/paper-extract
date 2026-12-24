@@ -34,6 +34,7 @@ except ImportError:
     PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 
 sys.path.insert(0, str(HARNESS))
+import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 
@@ -1596,7 +1597,11 @@ def run_doctor():
 
     gs = shutil.which("gs")
     if gs:
-        add("optional", "gs", "ok", False, f"{gs} ({probe_version(gs, ('--version',))[1]})")
+        version = probe_version(gs, ("--version",))[1]
+        packaged = str(pathlib.Path(gs).resolve()).startswith("/usr/bin/") and shutil.which("dpkg-query")
+        package = probe_version("dpkg-query", ("-W", "-f=${Version}", "ghostscript"))[1] if packaged else ""
+        flaw = build_mod.ghostscript_flaw(version, package)
+        add("optional", "gs", "warn" if flaw else "ok", False, f"{gs} ({package or version})" + (f": {flaw}" if flaw else ""))
     else:
         add("optional", "gs", "warn", False, "not found (papers with EPS figures fall back to the PDF route; install ghostscript)")
 

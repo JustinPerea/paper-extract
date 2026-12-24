@@ -36,6 +36,12 @@ EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
 # The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
 EPS_COMMAND = ["gs", "-dSAFER", "-P-", "-dBATCH", "-dNOPAUSE", "-q", "-dEPSCrop", "-dAutoRotatePages=/None", "-sDEVICE=pdfwrite",
                "-sOutputFile=out.pdf", "in.eps"]
+# Ghostscript before 10.08.0: a crafted EPS file can get past -dSAFER and run commands (CVE-2026-101258, CVE-2026-125396).
+# Debian and Ubuntu put the fix into older versions; from their pages about these two flaws, read on 24 December 2026:
+# https://security-tracker.debian.org/tracker/CVE-2026-101258 and https://ubuntu.com/security/CVE-2026-101258
+GS_FIXED = (10, 8, 0)
+GS_FIXED_PACKAGES = (("10.05.1~dfsg-1+deb13u", 3), ("10.0.0~dfsg-11+deb12u", 9),
+                     ("10.07.1~dfsg-1ubuntu2.", 1), ("10.06.0~dfsg-3ubuntu1.", 2), ("10.02.1~dfsg1-0ubuntu7.", 10), ("9.55.0~dfsg1-0ubuntu5.", 15))
 # What xdvipdfmx reads instead of TeX Live's dvipdfmx.cfg: the same settings without D, the command that converts figures.
 DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\n"
 FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg")
@@ -100,6 +106,18 @@ def _seed_luatex_cache(texmf_var: pathlib.Path):
                 return
             except OSError:
                 continue
+
+
+def ghostscript_flaw(version, package=""):
+    """What is wrong with this Ghostscript, or "". `version` is what gs --version prints, `package` its Debian or Ubuntu package version."""
+    number = tuple(int(n) for n in re.findall(r"\d+", version)[:3])
+    if number and number >= GS_FIXED:
+        return ""
+    for start, fix in GS_FIXED_PACKAGES:
+        if package.startswith(start) and (m := re.match(r"\d+", package[len(start):])) and int(m.group()) >= fix:
+            return ""
+    return ("a crafted EPS figure can get past -dSAFER and run commands (CVE-2026-101258, CVE-2026-125396); update to "
+            f"{'.'.join(f'{n:02d}' if i == 1 else str(n) for i, n in enumerate(GS_FIXED))} or to a package with the fix")
 
 
 def tex_command(engine, main_name, has_eps=False):
