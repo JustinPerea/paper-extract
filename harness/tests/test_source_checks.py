@@ -797,6 +797,17 @@ def test_label_pages(td):
     assert "not known for 3 of 3 labels, because our build has 2 pages" in validate(P)[2]
 
 
+def test_labels_of_included_files(td):
+    """A reference to a label in a file read with \\include prints its number, and the label has its page."""
+    P = td / "p"
+    (P / "raw/src/parts").mkdir(parents=True)
+    (P / "raw/src/parts/one.tex").write_text("One. \\begin{equation}a = b\\label{eq:one}\\end{equation}\n")
+    pages, _ = _label_pages(P, "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\nSee Eq.~\\ref{eq:one} and Eq.~\\ref{eq:two}.\n"
+                            "\\include{parts/one}\nTwo. \\begin{equation}c = d\\label{eq:two}\\end{equation}\n\\end{document}\n")
+    assert pages == {"eq:one": "2", "eq:two": "3"}, pages
+    assert "See Eq. 1 and Eq. 2." in (P / "work/body.tex").read_text(), (P / "work/body.tex").read_text()[:300]
+
+
 EPS = """%!PS-Adobe-3.0 EPSF-3.0
 %%BoundingBox: 0 0 200 100
 /Helvetica findfont 14 scalefont setfont 20 40 moveto (shallow channel) show

@@ -281,7 +281,14 @@ def expand_arg_macros(text):
 
 
 # ---------- aux: labels and citations ----------
-aux = (BUILD / f"{stem}.aux").read_text(errors="ignore")
+def _aux_text(path, seen=()):
+    """An .aux file with the .aux files of its \\include'd parts in their places."""
+    if path in seen or seen and not (_safe_under(BUILD.resolve(), path) and path.is_file()):      # the paper's own .aux file must be there
+        return ""
+    return re.sub(r"^\\@input\{([^{}]*)\}[ \t]*$", lambda m: _aux_text(BUILD / m.group(1), (*seen, path)), path.read_text(errors="ignore"), flags=re.M)
+
+
+aux = _aux_text(BUILD / f"{stem}.aux")
 labels = {}
 # \newlabel{key}{{number}{page}...}; a \tag'd number is braced once more ({{{HAM1}}{5}...})
 for m in re.finditer(r"\\newlabel\{([^}]*)\}\{\{\{?([^{}]*)\}?\}\{([^}]*)\}", aux):
