@@ -1085,6 +1085,27 @@ def test_no_format_from_the_paper(td):
     assert cp.returncode == 0 and "A river" in text and not (P / "build/pdflatex.fmt").is_symlink(), cp.stdout + cp.stderr
 
 
+def test_build_leaves_the_users_tex_folder_alone(td):
+    """Every engine and bibtex get a temporary folder for TeX's caches, also when the user's own is set in the environment."""
+    mine = td / "mine"
+    (td / "bin").mkdir()
+    for tool in ("pdflatex", "xelatex", "bibtex"):
+        if shutil.which(tool):
+            (td / "bin" / tool).write_text(f'#!/bin/sh\necho "{tool} $TEXMFVAR $TEXMFCACHE" >> "{td}/seen"\nPATH="{os.environ["PATH"]}" exec {tool} "$@"\n')
+            (td / "bin" / tool).chmod(0o755)
+    env = {**os.environ, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}", "TEXMFVAR": str(mine), "TEXMFCACHE": str(mine)}
+    doc = "\\documentclass{article}\n%s\\begin{document}\nA river \\cite{a}.\\bibliographystyle{plain}\\bibliography{r}\n\\end{document}\n"
+    bib = "@article{a,title={Rivers},author={Ada Brook},journal={River J},year=2020}\n"
+    for name, package in (("pdf", ""), ("xe", "\\usepackage{fontspec}\n")):
+        if name == "xe" and not can_run(shutil.which("xelatex"), "XeLaTeX leaves the user's TeX folder alone", "xelatex is not installed"):
+            continue
+        cp, text = _build(td / name, {"main.tex": doc % package, "r.bib": bib}, env=env)
+        assert cp.returncode == 0 and "Ada Brook" in text, cp.stdout + cp.stderr
+    seen = [l.split() for l in (td / "seen").read_text().splitlines()]
+    assert {s[0] for s in seen} >= {"pdflatex", "bibtex"} and all("pe_tex_" in s[1] and s[1] == s[2] for s in seen), seen
+    assert not mine.exists()
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"

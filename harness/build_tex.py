@@ -74,14 +74,17 @@ EPS_SETUP = (r"\makeatletter"
 NO_FONT_TOOLS = {tool: "0" for tool in ("MKTEXPK", "MKTEXTFM", "MKTEXMF", "MKTEXFMT", "MKTEXTEX", "MKOCP", "MKOFM")}
 # Where TeX looks for its compiled formats: TeX Live's own folders, never the folder it runs in (a paper can write there in the first pass)
 TEXFORMATS = os.pathsep.join(f"${tree}/web2c{sub}" for tree in ("TEXMFSYSVAR", "TEXMFSYSCONFIG", "TEXMFLOCAL", "TEXMFDIST") for sub in ("/$engine", ""))
-_SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
+_SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFCONFIG")
 
 
 def _tex_env(openin_mode="p", tmp_dir=None, texmf_var=None):
-    """Scrubbed environment that disables shell-escape and confines TeX/BibTeX/Biber file I/O."""
+    """Scrubbed environment that disables shell-escape and confines TeX/BibTeX file I/O. (Biber does not follow openin_any and openout_any.)
+
+    TeX's own caches go to `texmf_var`, by default a folder in `tmp_dir`, never to the user's TeX folder."""
     env = {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
     if tmp_dir is not None:
         env["TMPDIR"] = str(tmp_dir)
+        texmf_var = texmf_var or pathlib.Path(tmp_dir) / "texmf-var"
     if texmf_var is not None:
         env["TEXMFVAR"] = str(texmf_var)
         env["TEXMFCACHE"] = str(texmf_var)
