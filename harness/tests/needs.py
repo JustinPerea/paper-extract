@@ -3,8 +3,10 @@ reason at the end of the run, and the run does not end with ALL TESTS PASSED.
 
 Git holds a paper's results but not its raw/, build/ and most of work/, so in a fresh
 checkout a test that needs those is skipped, and works once the missing files are supplied."""
+import os
 import pathlib
 import sys
+import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from corpus import papers_root  # noqa: E402
@@ -12,6 +14,7 @@ from corpus import papers_root  # noqa: E402
 PAPERS = papers_root(pathlib.Path(__file__).resolve().parent.parent.parent)
 SKIPPED = []     # (what was skipped, paper): its sources are not here
 CANNOT_RUN = []  # (what was skipped, reason): this computer cannot run it
+FAILED = []      # (test, what went wrong): it stopped there, and what comes later in the same test did not run
 
 
 class Skip(Exception):
@@ -39,12 +42,31 @@ def can_run(ok, what, reason):
     return bool(ok)
 
 
+def attempt(test, *args):
+    """Run one test. A failure is printed and recorded, and the tests after it still run. True when it passed."""
+    env, cwd = dict(os.environ), os.getcwd()
+    try:
+        test(*args)
+        return True
+    except Skip:
+        raise
+    except (Exception, SystemExit) as ex:      # SystemExit: a stage of the harness that a test calls ends its run this way
+        traceback.print_exc(file=sys.stdout)
+        FAILED.append((test.__name__, " ".join(f"{type(ex).__name__}: {ex}".split())[:300]))
+        print(f"  FAILED  {test.__name__}")
+        os.environ.clear()
+        os.environ.update(env)
+        os.chdir(cwd)
+        return False
+
+
 def summary():
-    """The last lines of a run: whether everything ran, what did not and why, and how to run it."""
+    """The last lines of a run: what failed, whether everything ran, what did not and why, and how to run it."""
     n = len(SKIPPED) + len(CANNOT_RUN)
-    if not n:
+    if not n and not FAILED:
         return "ALL TESTS PASSED"
-    lines = [f"EVERY TEST THAT RAN PASSED, {n} SKIPPED"] + [f"  SKIPPED  {what}: {reason}" for what, reason in CANNOT_RUN]
+    lines = [f"{len(FAILED)} FAILED, {n} SKIPPED" if FAILED else f"EVERY TEST THAT RAN PASSED, {n} SKIPPED"]
+    lines += [f"  FAILED  {test}: {why}" for test, why in FAILED] + [f"  SKIPPED  {what}: {reason}" for what, reason in CANNOT_RUN]
     if SKIPPED:
         ids = sorted({pid for _, pid in SKIPPED})
         lines += [f"  SKIPPED  {len(SKIPPED)} that need the sources of {', '.join(ids)}, which are not in this checkout. To run them:",

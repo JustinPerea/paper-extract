@@ -29,7 +29,7 @@ import glyphs  # noqa: E402
 import meaning  # noqa: E402
 import scan  # noqa: E402
 import tablecheck  # noqa: E402
-from needs import PAPERS, SKIPPED, Skip, can_run, restored, summary  # noqa: E402
+from needs import FAILED, PAPERS, SKIPPED, Skip, attempt, can_run, restored, summary  # noqa: E402
 from numtrace import Pool, parse  # noqa: E402
 from texmath import cell_to_text, tex_to_text  # noqa: E402
 from views import without_explanations  # noqa: E402
@@ -709,6 +709,24 @@ def test_skips_are_named(td):
         assert out.returncode == 0 and "2 SKIPPED" in out.stdout and "LuaLaTeX" in out.stdout and "containment verified" not in out.stdout, out
 
 
+def test_failures_do_not_stop_the_run(td):
+    """After a test fails the others still run, every failure is listed at the end, and the exit code says so."""
+    code = ("import os, sys, run_all, test_source_checks as checks\n"
+            "def one():\n    os.environ['LEFT'] = 'x'\n    assert False, 'the first reason'\n"
+            "def two():\n    assert 'LEFT' not in os.environ\n    print('two ran')\n"
+            "def three():\n    sys.exit('the third reason')\n"
+            "def inner_a(td):\n    raise KeyError('inner reason')\n"
+            "def inner_b(td):\n    print('inner b ran')\n"
+            "checks.TESTS = [inner_a, inner_b]\n"
+            "run_all.SECTIONS, run_all.CORPUS_SECTIONS = (one, two, three, checks.main), ()\n"
+            "sys.exit(run_all.main())")
+    out = subprocess.run([PY, "-B", "-c", code], cwd=HARNESS / "tests", capture_output=True, text=True)
+    end = out.stdout.split("3 FAILED, 0 SKIPPED")
+    assert out.returncode == 1 and len(end) == 2 and "two ran" in end[0] and "inner b ran" in end[0], out
+    assert all(why in end[1] for why in ("one: AssertionError: the first reason", "three: SystemExit: the third reason", "inner_a: KeyError")), end[1]
+    assert "PASSED" not in out.stdout, out.stdout
+
+
 def _prepared(P, tex, files):
     """(manifest, printed lines) of prepare_tex.py on a small source folder; `files` are written as one-page PDFs with their name."""
     for sub in ("raw/src", "build", "work"):
@@ -1117,14 +1135,16 @@ def main():
     for t in TESTS:
         with tempfile.TemporaryDirectory(prefix="pe_test_") as td:
             try:
-                t(pathlib.Path(td).resolve())
+                passed = attempt(t, pathlib.Path(td).resolve())
             except Skip as ex:
                 SKIPPED.append((t.__name__, str(ex)))
                 print(f"  SKIPPED  {t.__name__}, from the point where it needs {ex}: no raw/ or work/ in this checkout")
                 continue
-        print(f"  ok  {t.__name__}: {' '.join((t.__doc__ or 'hidden text over or under a page image').split())}")
+        if passed:
+            print(f"  ok  {t.__name__}: {' '.join((t.__doc__ or 'hidden text over or under a page image').split())}")
 
 
 if __name__ == "__main__":
     main()
     print("\n" + summary())
+    sys.exit(1 if FAILED else 0)

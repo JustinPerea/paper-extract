@@ -34,7 +34,7 @@ HARNESS = TESTS_DIR.parent
 REPO = HARNESS.parent
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(TESTS_DIR))
-from needs import PAPERS, SKIPPED, can_run, has_sources, restored, summary  # noqa: E402
+from needs import FAILED, PAPERS, SKIPPED, attempt, can_run, has_sources, restored, summary  # noqa: E402
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 CLI = str(HARNESS / "cli.py")
 
@@ -2027,33 +2027,21 @@ def test_round38_track4_telemetry_and_hardening():
     print(f"  ok  corpus.papers_root() resolution verified (active corpus: {PAPERS})")
 
 
+SECTIONS = (test_chart_panels, test_fetch_resolve, test_crop_read_tiebreaker, test_meaning_figure_extrema, test_round28_fixes,
+            test_round28_6_fixes, test_round28_7_gaps, test_round28_8_remaining_gaps, test_track_a_hardening,
+            test_round32_general_fixes, test_round34_crop_fallback_and_cli_guards, test_round34b_scanned_pdf_fixes,
+            test_round36_independent_audit_passes, test_round36_extract_table, test_source_checks, test_converter_sandbox,
+            test_round37_security_sandboxing, test_round38_track4_telemetry_and_hardening, test_local_pdf_e2e, test_mutations)
+CORPUS_SECTIONS = (test_all_papers, test_saved_text_is_current)
+
+
 def main():
-    fast = "--fast" in sys.argv[1:]
-    test_chart_panels()
-    test_fetch_resolve()
-    test_crop_read_tiebreaker()
-    test_meaning_figure_extrema()
-    test_round28_fixes()
-    test_round28_6_fixes()
-    test_round28_7_gaps()
-    test_round28_8_remaining_gaps()
-    test_track_a_hardening()
-    test_round32_general_fixes()
-    test_round34_crop_fallback_and_cli_guards()
-    test_round34b_scanned_pdf_fixes()
-    test_round36_independent_audit_passes()
-    test_round36_extract_table()
-    test_source_checks()
-    test_converter_sandbox()
-    test_round37_security_sandboxing()
-    test_round38_track4_telemetry_and_hardening()
-    test_local_pdf_e2e()
-    test_mutations()
-    if not fast:
-        test_all_papers()
-        test_saved_text_is_current()
+    """Every section runs, also after one fails. The end lists what failed, and the exit code is then 1."""
+    for test in SECTIONS + (() if "--fast" in sys.argv[1:] else CORPUS_SECTIONS):
+        attempt(test)
     print("\n" + summary())
+    return 1 if FAILED else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
