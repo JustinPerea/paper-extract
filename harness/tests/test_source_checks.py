@@ -1211,6 +1211,8 @@ def test_xdvipdfmx_finds_no_program(td):
     env = {"PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
     main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nA river.\\special{PST: 45 RotBegin} It turns.\\special{PST: RotEnd}\n\\end{document}\n"
     P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    shutil.copy2(td / "bin/gs", P / "raw/src/gs")      # an empty PATH would mean the paper's own folder
     cp, text = _build(P, {"main.tex": main}, env=env)
     started = lambda: sorted(f.name for f in td.glob("started_*"))
     assert "It turns" in text and cp.returncode == 0 and not started(), (started(), cp)
@@ -1218,6 +1220,7 @@ def test_xdvipdfmx_finds_no_program(td):
     work = td / "container"
     work.mkdir()
     (work / "main.tex").write_text(main)
+    shutil.copy2(td / "bin/gs", work / "gs")
     subprocess.run(build_tex.tex_command("xelatex", "main.tex"), cwd=work, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
     (td / "driver").mkdir()
     cmd, _ = build_tex.driver_command("main", td / "driver", {}, (), "docker")
