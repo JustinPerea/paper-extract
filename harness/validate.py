@@ -24,6 +24,7 @@ import meaning
 import raster_chart
 import scan
 import tablecheck
+from labelpages import labels_said
 from pdftext import MATHFONT, footnote_marks, text_dict
 from texmath import tex_to_text
 from views import without_explanations
@@ -1703,11 +1704,7 @@ if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "
                        f"({_fbd.get('error') or 'see ' + _fbd.get('log', 'the output of that stage')})")
 if man.get("labels_without_page"):
-    _lp = man["labels_without_page"]
-    warnings.append(f"the page in the PDF is not known for {len(_lp['labels'])} of {_lp['of']} labels"
-                    + (f", because {_lp['why']}" if _lp.get("why") else f": {', '.join(_lp['labels'][:5])}")
-                    + (f" (the published PDF breaks its pages at another place near {len(_lp['other_page_break'])} of them)" if _lp.get("other_page_break") else "")
-                    + "; none was guessed")
+    warnings.append(labels_said(man["labels_without_page"]))
 mf = P / "work/missing_agent_files.json"
 if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "

@@ -30,7 +30,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
-BUILD_VERSION = 4       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 5       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -51,12 +51,17 @@ FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jp
 # 1. Every figure file that LaTeX places is named in the .aux file, in a comment.
 # 2. Before each page is finished, its number in the PDF and its printed number go into the .aux file, in a comment. LaTeX writes the
 #    labels of a page while it finishes that page, so the labels after such a line are on that page (prepare_tex.py reads them).
-# 3. XeLaTeX: the converted PDF takes the place of an EPS figure and keeps the size that LaTeX read from the EPS file.
+# 3. Each label writes its place on the page, right before its own line (labelpages.py reads it). This changes no line or page break,
+#    because LaTeX already writes something at that spot.
+# 4. XeLaTeX: the converted PDF takes the place of an EPS figure and keeps the size that LaTeX read from the EPS file.
 TEX_SETUP = (r"\makeatletter"
              r"\def\pe@setfile#1#2#3{\ifGin@draft\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract figure: #3}\fi\fi"
              r"\pe@orgsetfile{#1}{#2}{#3}}"
              r"\AddToHook{shipout/before}{\if@filesw\begingroup\let\protect\noexpand\immediate\write\@auxout{\@percentchar\space "
              r"paper-extract page: \the\numexpr\ReadonlyShipoutCounter+1\relax\space printed \thepage}\endgroup\fi}"
+             r"\ifdefined\pdfsavepos\let\pe@savepos\pdfsavepos\let\pe@x\pdflastxpos\let\pe@y\pdflastypos"
+             r"\else\let\pe@savepos\savepos\let\pe@x\lastxpos\let\pe@y\lastypos\fi"
+             r"\AddToHook{label}{\if@filesw\pe@savepos\write\@auxout{\@percentchar\space paper-extract at: \the\pe@x\space\the\pe@y}\fi}"
              r"\AddToHook{package/graphics/after}{\let\pe@orgsetfile\Gin@setfile\let\Gin@setfile\pe@setfile}"
              r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"
              r"\IfFileExists{\pe@pdf}{\pe@includeeps{\pe@pdf}}{\pe@includeeps{#1}}}"

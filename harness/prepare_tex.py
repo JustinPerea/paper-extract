@@ -9,7 +9,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
 import json, os, re, sys, pathlib
 from collections import Counter
 from build_tex import BUILD_VERSION
-from labelpages import labels_not_there
+from labelpages import labels_not_there, labels_said
 from texmath import PAGE_SETTING, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -338,20 +338,24 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
     # the second part of a label is its printed page, which can hold braces and spaces of its own: {{number}{\textbf  {2}}...}
     same = at and at[1] and re.match(r"\{\{(?:[^{}]|\{[^{}]*\})*\}\{" + re.escape("".join(at[2].split())) + r"\}", "".join(m.group(2).split()))
     lab["page"] = at[1] if same and not no_pages else None
+    # the line right before the label says where on its page it is
+    where = re.search(r"^% paper-extract at: (-?\d+) (-?\d+)\n\Z", aux[aux.rfind("\n", 0, max(m.start() - 1, 0)) + 1:m.start()])
+    lab["at"] = (int(where.group(1)), int(where.group(2))) if where else None
     # hyperref anchors ("table.caption.3", "section.2") say what kind of object a label points to
     if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):
         lab["kind"] = kind.group(1)
-# as many pages do not prove the same page breaks: the published page must print the text around the label
+# as many pages do not prove the same page breaks: the published page must print the text at the label
 _not_there = []
 if (P / "raw/paper.pdf").is_file() and _safe_under(BUILD.resolve(), BUILD / f"{stem}.pdf") and (BUILD / f"{stem}.pdf").is_file():
     _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf", {k: lab for k, lab in labels.items() if lab["page"]})
     for k in _not_there:
         labels[k]["page"] = None
+for lab in labels.values():
+    lab.pop("at", None)
 _unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)
+_no_page = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {}), **({"not_confirmed": sorted(_not_there)} if _not_there else {})}
 if _unsure:
-    print(f"WARNING: the page is not known for {len(_unsure)} of {len(labels)} labels"
-          + (f", because {no_pages}" if no_pages else f": {', '.join(_unsure[:5])}")
-          + (f" (the published PDF breaks its pages at another place near {len(_not_there)} of them)" if _not_there else ""))
+    print(f"WARNING: {labels_said(_no_page)}")
 # cleveref writes \newlabel{key@cref}{{[type][...]...}...}, giving the exact counter type for custom boxes/theorems
 for m in re.finditer(r"\\newlabel\{([^}]*)@cref\}\{\{\[([^\]]+)\]", aux):
     if m.group(1) in labels:
@@ -1872,8 +1876,7 @@ if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
     print("WARNING figure files that differ only in the case of letters, none used:", "; ".join(manifest["figure_file_problems"]))
 if _unsure:
-    manifest["labels_without_page"] = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {}),
-                                       **({"other_page_break": sorted(_not_there)} if _not_there else {})}
+    manifest["labels_without_page"] = _no_page
 if _built.get("missing_figures"):
     manifest["missing_figures"] = _built["missing_figures"]
 (WORK / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))

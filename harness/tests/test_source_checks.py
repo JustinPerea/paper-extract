@@ -808,7 +808,7 @@ def test_label_pages(td):
     # a label that LaTeX did not write while it finished a page, here on page 2 before that page is finished
     pages, said = _label_pages(td / "immediate", "\\documentclass{article}\n\\begin{document}\nA.\\label{a}\\newpage\nB.\\label{b}\n\\makeatletter"
                                "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{2}}}\\makeatother\n\\end{document}\n")
-    assert pages == {"a": "1", "b": "2", "early": None} and "not known for 1 of 3 labels: early" in said, (pages, said)
+    assert pages == {"a": "1", "b": "2", "early": None} and "not known for 1 of 3 labels. None was guessed: early" in said, (pages, said)
 
     # a build with another number of pages than the published PDF says nothing about the pages of that PDF
     shutil.copy(td / "pdf/build/main.pdf", td / "immediate/raw/paper.pdf")
@@ -843,14 +843,88 @@ def test_label_pages_of_the_published_pdf(td):
     shutil.copy(td / "other/build/main.pdf", P / "raw/paper.pdf")
     pages, said = _label_pages(P, main("0pt"))
     assert {k for k in pages if pages[k] is None} == moved and all(pages[k] in (None, other[k]) for k in pages), (pages, other)
-    assert f"not known for {len(moved)} of {len(ours)} labels" in said and "at another place" in said, said
-    assert json.loads((P / "work/manifest.json").read_text())["labels_without_page"]["other_page_break"] == sorted(moved)
+    assert f"not known for {len(moved)} of {len(ours)} labels" in said and "could not be confirmed" in said, said
+    record = json.loads((P / "work/manifest.json").read_text())["labels_without_page"]
+    assert record["not_confirmed"] == sorted(moved)
+    # the build and the report name every label, however many there are
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00005", "title": "Rivers", "authors": ["Ada Brook"], "source_type": "arxiv"}))
+    names = [f"eq:{i}" for i in range(12)]
+    manifest = json.loads((P / "work/manifest.json").read_text())
+    for stage in ("latex_tables.py", "assemble.py"):
+        assert subprocess.run([PY, "-B", str(HARNESS / stage), str(P)], capture_output=True).returncode == 0, stage
+    (P / "work/manifest.json").write_text(json.dumps({**manifest, "labels_without_page": {"labels": names, "of": 17, "not_confirmed": names}}))
+    subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True)
+    assert ", ".join(names) in (P / "out/validation_report.md").read_text() and ", ".join(sorted(moved)) in said, said
 
-    # another equation of the page mentions the number: that is no proof
-    words = lambda text: [(w, i) for i, w in enumerate(text.split())]
+
+def test_label_number_elsewhere_on_the_page(td):
+    """The number of a label also stands elsewhere on its page. When the label itself is on another page of the published PDF, that number proves nothing."""
+    fancy = "\\usepackage{fancyhdr}\\pagestyle{fancy}\\fancyhead{}\\fancyfoot{}\\fancyhead[L]{%s}\n"
+    cases = {        # name: (preamble, text at the top of the page, the labelled object at its bottom)
+        "tag": ("\\pagestyle{empty}\\makeatletter\\def\\tagform@#1{\\maketag@@@{[#1]}}\\makeatother", "The balance is known (1) from many gauges of the river.", "\\begin{equation}q = w h\\label{x}\\end{equation}"),
+        "figure": ("\\renewcommand{\\figurename}{Supplementary Figure}\\setcounter{figure}{1}", "\\begin{enumerate}\\setcounter{enumi}{1}\\item The river carries sand and gravel.\\end{enumerate}",
+                   "\\begin{figure}[h]\\centering\\rule{2cm}{5pt}\\caption{The channel and its banks.}\\label{x}\\end{figure}"),
+        "table": (fancy % "\\thepage\\ Rivers and sand of the north" + "\\renewcommand{\\tablename}{Extended Data Table}\\setcounter{table}{1}\\setcounter{page}{2}", "The river carries sand.",
+                  "\\begin{table}[h]\\caption{Loads of the river.}\\label{x}\\begin{tabular}{l}sand\\end{tabular}\\end{table}"),
+        "heading": (fancy % "2 Methods of the survey" + "\\setcounter{section}{1}", "\\section{Methods of the survey}", "\\subsection*{Data from the gauges}\\label{x}Every gauge was read twice."),
+        "running text": ("\\pagestyle{empty}\\setcounter{section}{1}", "\\section{Methods of the survey}", "Every gauge\\label{x} was read twice."),
+    }
+    for name, (preamble, top, bottom) in cases.items():
+        main = lambda margin: ("\\documentclass{article}\n\\usepackage{amsmath}\n%s\n\\addtolength{\\topmargin}{%s}\\addtolength{\\textheight}{-%s}\n" % (preamble, margin, margin)
+                               + "\\begin{document}\n" + top + "\n\nThe first words after it are the same in both.\n\n\\vspace{%dpt}\n\n" % 330
+                               + "Here the water is deep.\n\n\\vspace{%dpt}\n\n" % 70 + bottom + "\n\n\\vspace{100pt}\n\nThe last words.\n\\end{document}\n")
+        P = td / name.replace(" ", "_")
+        ours, _ = _label_pages(P, main("0pt"))
+        other, _ = _label_pages(td / "other" / P.name, main("100pt"))
+        count = [len(pymupdf.open(p / "build/main.pdf")) for p in (P, td / "other" / P.name)]
+        assert (ours["x"], other["x"], count) == ("1", "2", [2, 2]), (name, ours, other, count)
+        shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+        assert _label_pages(P, main("0pt"))[0] == ours, name
+        shutil.copy(td / "other" / P.name / "build/main.pdf", P / "raw/paper.pdf")
+        pages, said = _label_pages(P, main("0pt"))
+        assert pages["x"] is None and "could not be confirmed" in said, (name, pages, said)
+
+
+def test_page_check_rules(td):
+    """Each rule of labelpages.py by itself: a run of five words, every word of the line, the whole page for a label without a place, no page without text."""
     import labelpages
-    assert labelpages._printed_at(words("see (B20) and q = w (B20)"), "B20", "equation") == [1, 6]
-    assert not all(labelpages._found(words("see (B20) and q = w (B20)"), words("see (B20) and more"))), "the tag has moved away"
+
+    def pdf(name, *pages):
+        doc = pymupdf.open()
+        for lines in pages:
+            page = doc.new_page(width=600, height=800)
+            for y, text in lines:
+                page.insert_text((60, y), text, fontsize=10)
+        doc.save(str(td / name))
+        return td / name
+
+    at = lambda y: (int(60 * labelpages.SP), int((800 - y) * labelpages.SP))
+    lost = lambda a, b, place: labelpages.labels_not_there(a, b, {"x": {"page": "1", "number": "7", "at": place}}) == ["x"]
+    top, last = (100, "The river carries sand and gravel to the sea"), (700, "Every gauge was read twice in this survey")
+    ours = pdf("ours.pdf", [top, (400, "deep water of silt"), last])
+    assert not lost(ours, ours, at(400)) and not lost(ours, ours, None), "the same page"
+    # a label without a place needs the whole page; one with a place needs the text there
+    changed = pdf("changed.pdf", [top, (400, "deep water of silt"), (700, "Every gauge was read once in another survey")])
+    assert lost(ours, changed, None) and not lost(ours, changed, at(100)) and not lost(ours, changed, at(400))
+    # four equal words are chance, and so is a part of the line
+    assert lost(ours, pdf("two.pdf", [(100, "Nothing here is like it"), (400, "deep water of silt"), (700, "but these words")]), at(400)), "only four words are equal"
+    assert lost(ours, pdf("part.pdf", [top, (400, "deep water of silt"), (700, "Every gauge was read twice before noon")]), at(700)), "a part of the line is equal"
+    assert not lost(ours, pdf("moved.pdf", [top, (300, "deep water of silt"), last, (720, "One more line")]), at(700))
+    # a label at the left edge of the second column belongs to the line in that column, also when the first column's line is closer
+    side = lambda name, *more: pdf(name, [top, (400, "Every line of this column ends here"), *more])
+    page = pymupdf.open(side("one.pdf"))
+    page[0].insert_text((250, 412), "deep water of silt", fontsize=10)
+    page.save(str(td / "columns.pdf"))
+    x, y = at(403)
+    assert labelpages.labels_not_there(td / "columns.pdf", td / "one.pdf", {"x": {"page": "1", "at": (int(248 * labelpages.SP), y)}}) == ["x"]
+    # nothing near the label, or only a header that every page has
+    assert lost(ours, changed, at(250)), "no text near it"
+    heads = pdf("heads.pdf", [(40, "7 Rivers of the far north and south"), last], [(40, "8 Rivers of the far north and south"), top])
+    other = pdf("heads2.pdf", [(40, "7 Rivers of the far north and south"), top], [(40, "8 Rivers of the far north and south"), last])
+    assert lost(heads, other, at(45)) and lost(heads, other, at(700))
+    # a page without text proves nothing, on either side
+    empty = pdf("empty.pdf", [])
+    assert lost(empty, empty, None) and lost(empty, empty, at(400)) and lost(ours, empty, at(400)) and lost(empty, ours, at(400))
 
 
 def test_labels_of_included_files(td):
@@ -942,7 +1016,7 @@ def test_label_of_a_part_left_out(td):
     (P / "raw/src/parts/two.aux").write_text("\\relax \n\\newlabel{eq:two}{{2}{1}{}{equation.0.2}{}}\n\\@setckpt{parts/two}{\\setcounter{page}{2}\\setcounter{equation}{2}}\n")
     pages, said = _label_pages(P, "\\documentclass{article}\n\\usepackage{hyperref}\n\\includeonly{parts/one,parts/three}\n\\begin{document}\n\\include{parts/one}\n"
                                "\\include{parts/two}\n\\include{parts/three}\nBack to \\ref{eq:two}. " + part("last") + "\\end{document}\n")
-    assert pages == {"eq:one": "1", "eq:two": None, "eq:three": "2", "eq:last": "3"} and "1 of 4 labels: eq:two" in said, (pages, said)
+    assert pages == {"eq:one": "1", "eq:two": None, "eq:three": "2", "eq:last": "3"} and "1 of 4 labels. None was guessed: eq:two" in said, (pages, said)
 
 
 def _build(P, files, main="main.tex", env=None):
