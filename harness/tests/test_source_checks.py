@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -1840,6 +1841,17 @@ def test_read_prints_chart_values(td):
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
     assert "506 values" in read("unnumbered1").stdout and read("7").returncode != 0
+
+
+def test_no_private_paths_in_public_files(td):
+    """Code, messages and docs name no personal folder, no wrapper script with a key's label and no link to a chat session."""
+    private = re.compile(r"(?i)/Users/[\w.-]+|/home/(?!(?-i:user)/)[\w.-]+|~/\.[a-z]+/scripts|\bwith-(?:[\w-]*key)\b|claude\.ai/(?:code/session|share|chat)")
+    found = []
+    for top in ("harness", "docs", "explainer", "paper", "README.md", "AGENTS.md", "Dockerfile", "pyproject.toml"):
+        for f in [REPO / top] if (REPO / top).is_file() else sorted((REPO / top).rglob("*")):
+            if f.suffix in (".py", ".md", ".sh", ".html", ".json", ".tex", ".toml", "") and f.is_file() and f != pathlib.Path(__file__).resolve():
+                found += [f"{f.relative_to(REPO)}:{n}: {l.strip()[:120]}" for n, l in enumerate(f.read_text(errors="replace").splitlines(), 1) if private.search(l)]
+    assert not found, "\n".join(found)
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

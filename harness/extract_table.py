@@ -1816,7 +1816,7 @@ def run_cli(args: argparse.Namespace) -> int:
     if not api_key:
         raise SystemExit(
             f"extract: environment variable {args.api_key_env} is not set "
-            "(set it before calling a paid model)."
+            "(set it to an API key of your own; `extract` calls a paid model)."
         )
 
     if not args.json:

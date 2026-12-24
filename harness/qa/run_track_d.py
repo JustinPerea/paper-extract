@@ -239,7 +239,7 @@ def _answer_openrouter(
 ) -> dict:
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
-        raise RuntimeError("OPENROUTER_API_KEY is not set")
+        raise RuntimeError("OPENROUTER_API_KEY is not set (set it to an OpenRouter API key; this run calls paid models)")
 
     allow_images = (cond == "multimodal")
     expected_ids = [q["id"] for q in questions]

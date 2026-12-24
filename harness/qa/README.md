@@ -211,8 +211,8 @@ What changed in the four papers of the 120-question set (Tracks B, D and E):
   rebuilt since, so their *full*, *slim* and *deterministic-only* rows have the same caveat.
 
 The saved QA data and the two analysis scripts are separate from this checkout.
-The commands need `OPENROUTER_API_KEY`. The costs are
-what the same rows cost last time, without failed attempts:
+The commands need the environment variable
+`OPENROUTER_API_KEY`, set to an OpenRouter API key. The costs are what the same rows cost last time, without failed attempts:
 
 ```bash
 # Track D, 3 readers x 3 rows: about $40 (Claude $29.55, GPT $5.83, Gemini $4.97)
