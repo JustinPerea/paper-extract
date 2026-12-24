@@ -20,8 +20,9 @@ A paper must not be able to start a program:
 - LuaLaTeX and biber run only inside an OS sandbox. LuaLaTeX runs Lua code of the paper. Biber evaluates text of the paper as Perl:
   the replacements in \\DeclareSourcemap or a biber.conf, sort keys, the sorting locale and the type of a .bib file. That is too much
   to filter. Without a sandbox the .bbl file that comes with the paper is used.
-What can still start: TeX's own scripts that make a missing bitmap font (mktextfm, mktexpk). TeX passes them only font names made of
-letters, digits and + - . _ / and never through a shell.
+- TeX's own scripts that make a missing font, format or input file (mktexpk, mktextfm, mktexmf, mktexfmt ...) are switched off. They
+  read font sources from the paper's folder, and for some fonts they start Ghostscript without -dSAFER. A font that exists only as a
+  bitmap borrows the shapes of cmr10 in our build (borrow_shapes). Its widths, and so the pages, stay as they are.
 usage: build_tex.py <paper_dir> [--force]
 """
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
@@ -43,7 +44,7 @@ GS_FIXED = (10, 8, 0)
 GS_FIXED_PACKAGES = (("10.05.1~dfsg-1+deb13u", 3), ("10.0.0~dfsg-11+deb12u", 9),
                      ("10.07.1~dfsg-1ubuntu2.", 1), ("10.06.0~dfsg-3ubuntu1.", 2), ("10.02.1~dfsg1-0ubuntu7.", 10), ("9.55.0~dfsg1-0ubuntu5.", 15))
 # What xdvipdfmx reads instead of TeX Live's dvipdfmx.cfg: the same settings without D, the command that converts figures.
-DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\n"
+DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\nf borrowed.map\n"
 FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg")
 # TeX code that runs before the paper's own file, which stays as it is. It typesets nothing.
 # 1. Every figure file that LaTeX places is named in the .aux file, in a comment.
@@ -70,6 +71,7 @@ EPS_SETUP = (r"\makeatletter"
              r"\@ifundefined{ETE@suffix}{}{\def\ETE@outdir{}\def\ETE@suffix{-\SourceExt-converted-to}}}}}{}}"
              r"\AddToHook{package/graphics/after}{\ifdefined\XeTeXversion\else\AtBeginDocument{\pe@loadeps}\fi}"
              r"\makeatother")
+NO_FONT_TOOLS = {tool: "0" for tool in ("MKTEXPK", "MKTEXTFM", "MKTEXMF", "MKTEXFMT", "MKTEXTEX", "MKOCP", "MKOFM")}
 _SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
 
 
@@ -85,6 +87,7 @@ def _tex_env(openin_mode="p", tmp_dir=None, texmf_var=None):
     env["openout_any"] = "p"
     env["shell_escape"] = "f"
     env["shell_escape_commands"] = ""
+    env.update(NO_FONT_TOOLS)
     return env
 
 
@@ -120,23 +123,47 @@ def ghostscript_flaw(version, package=""):
             f"{'.'.join(f'{n:02d}' if i == 1 else str(n) for i, n in enumerate(GS_FIXED))} or to a package with the fix")
 
 
-def tex_command(engine, main_name, has_eps=False):
+def missing_bitmap_font(log):
+    """The font that stopped the engine or xdvipdfmx, because it exists only as a bitmap that nobody made, or ""."""
+    log = log.replace("\n", "")       # TeX breaks its lines after 79 characters
+    m = (re.search(r"\(file ([A-Za-z0-9-]+)\)(?: \(type 3\))?: font \1 at \d+ not found", log, re.I)
+         or re.search(r'Font file name "([A-Za-z0-9-]+)" was assumed but failed to locate', log))
+    return m.group(1) if m else ""
+
+
+def font_sizes(font):
+    """A font and its other usual sizes (bbm10: bbm5 to bbm17, ecrm1000: ecrm0500 to ecrm3583), so that one more pass is enough for all."""
+    name, size = re.fullmatch(r"(.*?)(\d*)", font).groups()
+    sizes = {1: range(5, 18), 2: range(5, 18), 4: ("0500", "0600", "0700", "0800", "0900", "1000", "1095", "1200", "1440", "1728",
+                                                   "2074", "2488", "2986", "3583")}.get(len(size), ())
+    return sorted({font, *(f"{name}{s}" for s in sizes)})
+
+
+def borrow_shapes(fonts):
+    """TeX code that gives these fonts the shapes of cmr10. A + entry never replaces one that TeX Live has."""
+    entries = "".join(r"\pe@map{+%s CMR10 <cmr10.pfb}" % f for f in fonts)
+    return (r"\makeatletter\ifdefined\pdfmapline\let\pe@map\pdfmapline\else\ifdefined\pdfextension\def\pe@map#1{\pdfextension mapline{#1}}"
+            r"\else\def\pe@map#1{}\fi\fi" + entries + r"\makeatother") if fonts else ""
+
+
+def tex_command(engine, main_name, has_eps=False, borrowed=()):
     """The command that compiles the paper's main file. It starts no other program; XeLaTeX leaves a .xdv file for driver_command."""
     stop_at_xdv = ["-no-pdf"] if engine == "xelatex" else []
     return [engine, "-no-shell-escape", *stop_at_xdv, "-interaction=nonstopmode", "-halt-on-error", f"-jobname={pathlib.Path(main_name).stem}",
-            "--", TEX_SETUP + (EPS_SETUP if has_eps else "") + r"\input{" + main_name + "}"]
+            "--", TEX_SETUP + (EPS_SETUP if has_eps else "") + borrow_shapes(borrowed) + r"\input{" + main_name + "}"]
 
 
-def driver_command(stem, tmp_dir, env):
-    """The command and environment that turn XeLaTeX's .xdv file into the PDF, without a program that converts figures or makes fonts.
+def driver_command(stem, tmp_dir, env, borrowed=()):
+    """The command and environment that turn XeLaTeX's .xdv file into the PDF, without a program that converts figures.
 
     The configuration goes in through its search path: with openin_any=p, `xdvipdfmx -i <file>` refuses a file outside the paper's folder
     and goes on with the default one, which starts Ghostscript."""
     folder = pathlib.Path(tmp_dir) / "driver"
     folder.mkdir(exist_ok=True)
     (folder / "dvipdfmx.cfg").write_text(DRIVER_CONFIG)
+    (folder / "borrowed.map").write_text("".join(f"{f} default cmr10.pfb\n" for f in borrowed))
     return (["xdvipdfmx", "-v", "-E", "-o", f"./{stem}.pdf", f"./{stem}.xdv"],
-            {**env, "DVIPDFMXINPUTS": str(folder), "MKTEXPK": "0", "MKTEXTFM": "0", "MKTEXMF": "0"})
+            {**env, "DVIPDFMXINPUTS": str(folder), "TEXFONTMAPS": f"{folder}{os.pathsep}"})
 
 
 def unsafe_figure_names(folder):
@@ -338,15 +365,27 @@ def main(paper_dir, force=False):
             # arXiv sources often ship the .bbl under the .bib's name, sometimes next to a stale empty <main>.bbl
             shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
 
-        def compile_cmd(eng):
-            return tex_command(eng, main_name, has_eps)
+        borrowed = []
+
+        def until_no_font_is_missing(command, log, env=None):
+            """Run command(); when it stops at a font that exists only as a bitmap, borrow shapes for that font and run it again."""
+            for _ in range(20):
+                code = run(command(), log, env=env)
+                font = missing_bitmap_font((BUILD / log).read_text(errors="ignore")) if code else ""
+                if not font or font in borrowed:
+                    break
+                borrowed.extend(f for f in font_sizes(font) if f not in borrowed)
+            return code
+
+        def compile_paper(log):
+            return until_no_font_is_missing(lambda: tex_command(engine, main_name, has_eps, borrowed), log)
 
         eps_failed = convert_eps(BUILD, sb_backend)
         for name, why in eps_failed.items():
             print(f"WARNING: EPS figure {name!r} not converted: {why}")
         has_eps = any(f.name.lower().endswith("-eps-converted-to.pdf") for f in BUILD.rglob("*"))
 
-        codes = [run(compile_cmd(engine), "l1.log")]
+        codes = [compile_paper("l1.log")]
         # If pdflatex failed because an included package/class requires XeTeX or LuaTeX, retry automatically
         if codes[0] != 0 and engine == "pdflatex":
             log1 = (BUILD / "l1.log").read_text(errors="ignore")
@@ -357,7 +396,7 @@ def main(paper_dir, force=False):
                 retry_eng = "xelatex" if shutil.which("xelatex") else ("lualatex" if shutil.which("lualatex") and sb_backend != "none" else None)
             if retry_eng:
                 engine = retry_eng
-                codes = [run(compile_cmd(engine), "l1.log")]
+                codes = [compile_paper("l1.log")]
 
         aux = (BUILD / f"{stem}.aux").read_text(errors="ignore") if (BUILD / f"{stem}.aux").exists() else ""
         bib_mode = "shipped .bbl" if use_shipped else "inline/none"
@@ -384,11 +423,11 @@ def main(paper_dir, force=False):
             codes.append(run(["bibtex", stem], "b.log"))
             bib_mode = "bibtex"
 
-        codes += [run(compile_cmd(engine), "l2.log"), run(compile_cmd(engine), "l3.log")]
+        codes += [compile_paper("l2.log"), compile_paper("l3.log")]
         driver_said = ""
         if (BUILD / f"{stem}.xdv").exists():
-            cmd, env = driver_command(stem, tex_tmp, _tex_env(tmp_dir=tex_tmp))
-            codes.append(run(cmd, "x.log", env=env))
+            env = driver_command(stem, tex_tmp, _tex_env(tmp_dir=tex_tmp))[1]
+            codes.append(until_no_font_is_missing(lambda: driver_command(stem, tex_tmp, env, borrowed)[0], "x.log", env))
             if codes[-1]:       # it stops at the first figure it cannot place, and leaves no usable PDF
                 pdf_part = BUILD / f"{stem}.pdf"
                 pdf_part.unlink(missing_ok=True)
@@ -415,7 +454,7 @@ def main(paper_dir, force=False):
         print(f"WARNING: figure missing from the compiled paper: {m}")
     undefined = len(re.findall(r"undefined", (BUILD / f"{stem}.log").read_text(errors="ignore")))
     print(json.dumps({"main": main_name, "engine": engine, "bibliography": bib_mode,
-                      "exit_codes": codes, "pages_built": ours, "pages_arxiv": theirs, "undefined_warnings": undefined}))
+                      "exit_codes": codes, "pages_built": ours, "pages_arxiv": theirs, "undefined_warnings": undefined, **({"fonts_with_borrowed_shapes": borrowed} if borrowed else {})}))
     if theirs is not None and ours != theirs:
         print("WARNING: page count differs from the arXiv PDF; numbering may still be fine, "
               "but check that the build used the same packages/fonts")

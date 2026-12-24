@@ -1038,6 +1038,35 @@ def test_paper_starts_no_program(td):
         assert "A river" in "".join(p.get_text() for p in pymupdf.open(work / "main.pdf")) and not started(), started()
 
 
+def test_no_font_tool_starts(td):
+    """A font without a ready file starts none of TeX's font tools, with any engine; a font that exists only as a bitmap still builds."""
+    tools = ("mktexpk", "mktextfm", "mktexmf", "mktexfmt", "mktextex", "mf", "mf-nowin", "gsftopk")
+    (td / "bin").mkdir()
+    for tool in tools:
+        (td / "bin" / tool).write_text(f"#!/bin/sh\n: > '{td}/started_{tool}'\nexit 1\n")
+        (td / "bin" / tool).chmod(0o755)
+    path = f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"
+    papers = {"bitmap": "\\documentclass{article}\n%s\\usepackage{bbm}\n\\begin{document}\nShapes $\\mathbbm{1}_{\\mathbbm{1}}$ and {\\Large $\\mathbbm{1}$}.\\end{document}\n",
+              "metrics": "\\documentclass{article}\n%s\\begin{document}\n\\font\\none=nosuchfont10 \\none Text.\n\\end{document}\n"}
+    for engine in ("pdflatex", "xelatex", "lualatex"):
+        if not can_run(shutil.which(engine), f"{engine} starts no font tool", f"{engine} is not installed"):
+            continue
+        for name, main in papers.items():
+            work = td / f"{engine}_{name}"
+            work.mkdir()
+            (work / "main.tex").write_text(main % "")
+            env = {**build_tex._tex_env(openin_mode="r" if engine == "lualatex" else "p", tmp_dir=td), "PATH": path}
+            subprocess.run(build_tex.tex_command(engine, "main.tex"), cwd=work, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    started = sorted(f.name for f in td.glob("started_*"))
+    assert not started, f"TeX started a font tool: {started}"
+    for name, package in (("pdf", ""), ("xe", "\\usepackage{fontspec}\n")):
+        if name == "xe" and not can_run(shutil.which("xelatex"), "bitmap fonts with XeLaTeX", "xelatex is not installed"):
+            continue
+        cp, _ = _build(td / name, {"main.tex": papers["bitmap"] % package}, env={**os.environ, "PATH": path})
+        assert cp.returncode == 0 and "Shapes" in pymupdf.open(td / name / "build/main.pdf")[0].get_text(), cp.stdout + cp.stderr
+    assert not list(td.glob("started_*")), list(td.glob("started_*"))
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"
