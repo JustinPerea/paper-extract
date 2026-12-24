@@ -47,6 +47,7 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 | `harness/fetch.py`, `build_tex.py`, `prepare_tex.py`, `latex_tables.py`, `texmath.py`, `assemble.py` | The route for papers with LaTeX source |
 | `harness/assemble_pdf.py`, `pdftext.py`, `glyphs.py`, `eqlayout.py`, `ocr_pdf.py`, `scan.py` | The route for PDFs and scans |
 | `harness/chart_points.py`, `raster_chart.py`, `crop_read.py` | Charts: from the drawing, from pixels, from two models |
+| `harness/chart_values.py` | Collects what those three measured into `out/charts/`, one CSV and one JSON per figure |
 | `harness/validate.py`, `meaning.py`, `tablecheck.py`, `agentnums.py`, `numtrace.py` | The checks and the report |
 | `harness/extract_table.py` | `extract`: a table of facts across papers, with quotes |
 | `harness/sandbox.py` | Runs LaTeX, model readers and agents without access to the rest of the computer |

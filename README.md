@@ -60,6 +60,7 @@ Summary: PASS | accounted=100.0% exact=97.71% | route=tex | missing_agent_files=
 .venv/bin/paper-extract read papers/1706.03762 --index               # sections and objects, with token counts
 .venv/bin/paper-extract read papers/1706.03762 --table 2             # one table, as Markdown and CSV
 .venv/bin/paper-extract read papers/1706.03762 --equation 1
+.venv/bin/paper-extract read papers/1810.04805 --figure 5            # its note and the values measured in the chart
 .venv/bin/paper-extract read papers/1706.03762 --search warmup_steps
 ```
 
@@ -82,7 +83,8 @@ Everything is in `papers/<id>/out/`:
 | `parts/` | The pieces those pointers lead to, one Markdown file each |
 | `index.json` | Where each section and object starts, its page and its token count |
 | `tables/` | Each table as CSV and JSON |
-| `figures/` | Each figure as an image, and its data as JSON when it could be measured |
+| `figures/` | Each figure as an image, with data an agent curated as JSON |
+| `charts/` | The values measured in each chart, as CSV and JSON. Each value says how it was obtained: from the drawing, from pixels, or read by a model |
 | `equations.json`, `references.json` | Every display equation and reference |
 | `validation_report.md` | The checks: what passed, what did not, and which numbers in the notes could not be traced to the paper |
 

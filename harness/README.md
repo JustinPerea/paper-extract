@@ -81,7 +81,7 @@ Every `decompose` run records per-round, audit-pass, and total wall-clock, token
 bundles with deterministic verbatim-quote verification and emits JSON, CSV, and an interactive self-contained HTML evidence matrix.
 An extracted number counts as supported only when its quote (or the lines around it) prints the same number with the
 same sign, unit scale and at least its precision (`numtrace.py`). Each quote is marked `paper_verbatim` (the paper's text
-and tables, appendices included), `chart_measurement` (values measured from a drawing) or `agent_note` (written during
+and tables, appendices included), `chart_measurement` (values measured in a figure; a row of `charts/*.csv` says how) or `agent_note` (written during
 extraction, by comparing its lines with the files in `agent/`).
 When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API
 for an open-access or arXiv mirror (with DNS-pinned public-IP connections to block DNS-rebinding SSRF).
@@ -152,6 +152,10 @@ the `failures: [...]` list.
      page and box. `out/figures/<id>.png` is a render of the crop. A figure stored as a PNG/JPEG is measured by
      `raster_chart.py` when its axes can be read: `work/charts/<id>_raster.json` and the overlay `<id>_raster.png`,
      and read by a model (stage 4c): `work/charts/<id>_reading.json`;
+   - Both routes: **take plotted values from `out/charts/<figure id>.csv`** (or `paper-extract read <paper> --figure <id>`). It holds
+     everything the stages measured in that figure, under the figure's id, and says for each value how it was obtained. The files
+     in `work/charts/` are what the stages work with: use them for the printed labels (`text_blocks`), the overlays and the
+     `clipped_vertices`;
    - PDF route: `raw/paper.pdf`, `work/figures_hires/figN.png` (each figure at 300 dpi; `out/figures` is
      150 dpi), `work/figsrc/figN.pdf` and `work/charts/figN.json` (vector figures only),
      `work/charts/figN_raster.json` and `figN_raster.png` (raster charts whose axes could be read),
@@ -175,6 +179,7 @@ the `failures: [...]` list.
 | 4b | `raster_chart.py --paper <paper_dir>` (or `<paper_dir> <fig id> [--color '#rrggbb']`) | raster figures (PNG/JPEG sources, or the image on the PDF page) | `work/charts/<id>_raster.json` + overlay `<id>_raster.png`, only for figures whose axes it read |
 | 4c | `crop_read.py --paper <paper_dir>` (or `<paper_dir> <name>`; `--compare` from saved answers) | each `work/charts/<name>_raster.json` and its image | `work/reading/<name>/` (figure and panel crops, prompts, answers), `work/charts/<name>_reading.json` |
 | 5 | `assemble.py <paper_dir>` | `work/`, `agent/`, `out/tables` | `out/paper.md`, `paper.slim.md`, `parts/`, `index.json` + sidecars |
+| 5b | `chart_values.py <paper_dir>` (both routes, last step before the checks) | `work/charts/`, `work/reading/`, `work/manifest.json` | `out/charts/<figure id>.csv` and `.json` (rebuilt from scratch), their names in `index.json` |
 | 6 | `validate.py <paper_dir>` (calls `meaning.py`, `tablecheck.py`, `agentnums.py` and, on scans, `scan.py`) | `raw/paper.pdf` (via PyMuPDF), `raw/src`, `work/`, `out/`, `agent/` | `out/validation_report.md`, `work/overlays/`, `work/agent_numbers.json` |
 
 `assemble.py`, `assemble_pdf.py` and `validate.py` delete `out/validation_report.md` when they start, so a run that
@@ -182,7 +187,7 @@ crashes leaves no report rather than the last run's verdict.
 
 PDF route: `fetch.py` → `assemble_pdf.py <paper_dir>` (replaces stages 1b–3 and 5; calls `glyphs.py` to repair
 the text layer into `work/text.pdf`; writes `work/manifest.json`, `work/figsrc/` and the same `out/` files, plus
-`out/equations/eqN.png` crops) → `chart_points.py --paper` → `raster_chart.py --paper` → `crop_read.py --paper` → `validate.py`. `pdftext.py` holds the footnote-mark
+`out/equations/eqN.png` crops) → `chart_points.py --paper` → `raster_chart.py --paper` → `crop_read.py --paper` → `chart_values.py` → `validate.py`. `pdftext.py` holds the footnote-mark
 detection both routes share.
 
 `texmath.py` is a shared module (`tex_to_text`, `cell_to_text`, `find_group`, `find_main`) for converting
@@ -343,7 +348,7 @@ more TeX papers (revtex, A&A, econ and ML styles):
   pixels agree within 0.5% of the y span and 2 pixels), `runs agree` (no pixel value there), `one run` (only one
   run gave the point, usually because the runs split the series differently, and the pixels do not disagree) or
   `check` (runs or pixels disagree; with the reasons). Only `confirmed` and `runs agree` count as agreement
-  for the validator. Nothing is copied into `paper.md`: use the values in the transcription or a data JSON, say they
+  for the validator. Nothing is copied into `paper.md`; the values are in `out/charts/<figure id>.csv`. Use them in the transcription or a data JSON, say they
   were read off the image, and look at every `check` point. Two runs of one model share its mistakes: on
   2611.32326 Figure 5 both runs put an overlapping grey line 0.5 units off (1.25% of the span), and two Sonnet
   runs agreed on two 2611.32084 Figure 6 values 1.3% and 2.9% off. Opus paired with Sonnet left no value more than
@@ -530,7 +535,7 @@ For a new conversion, put the files below in your paper's `agent/` directory.
 |---|---|---|
 | `header.md` | Title, authors, affiliations, contact emails as printed, arXiv/DOI/code/licence lines | From metadata and the title page only; include everything the title page prints, word for word (the validator checks it). If the page prints no affiliation or e-mail, say so. Code or funding lines printed elsewhere may be added if labelled with where they are printed. The licence is in `raw/metadata.json` (`license`, from arXiv's OAI-PMH record) |
 | `overview.md` | "About this file", map of the paper, one-paragraph summary, key numbers with locations, setup, notation, abbreviations, paper inconsistencies | Every number must come from the paper, with its location |
-| `figures/figN.md` | Figure type, axes and ticks, legend, data table or structured diagram (exact PDF strings), short reading | No heading line: the assembler prints `**Figure N.** caption` above it. Plotted values come from `chart_points.py`, `raster_chart.py` and `crop_read.py` (raster charts: say the values are measured or read from the image, with the axis precision, and look at every `check` point of the reading) or your own measurement of the drawing (state the method and precision), never from eyeballing. Label inferences as such. When the figure has no text layer (a raster image, or a vector figure whose text is drawn as outlines), the file must say the labels were "read off the image" (the run fails otherwise) |
+| `figures/figN.md` | Figure type, axes and ticks, legend, data table or structured diagram (exact PDF strings), short reading | No heading line: the assembler prints `**Figure N.** caption` above it. Plotted values come from `out/charts/figN.csv` (raster charts: say the values are measured or read from the image, with the axis precision, and look at every row whose `agreement` is `check`) or your own measurement of the drawing (state the method and precision), never from eyeballing. Label inferences as such. When the figure has no text layer (a raster image, or a vector figure whose text is drawn as outlines), the file must say the labels were "read off the image" (the run fails otherwise) |
 | `equations/eqN.md` | Heading, a `text` block with Unicode math and the number, then `*Explanation added during extraction (not paper text):*` and bullets | PDF route: the block must hold the characters the page prints for the display (`glyphs` in `out/equations.json`, crop in `out/equations/eqN.png`), letter for letter, with words in printed order; layout is yours to restore. Heading is `**Eq. (N): title**`, `**Eq. (13) to (14): title**` for a display with several numbers (tag each row `(13)`, `(14)`), or `**Unnumbered equation (eqN): title**` with **no** `(N)` tag in the block. Explain every symbol; give parameter values the paper uses. Explanation bullets are scanned for leftover LaTeX too, so write symbols, not commands |
 | `glyphs.json` (PDF route) | `{"<font xref>:<hex code>": "<character>"}` for glyphs listed in `work/glyphs/unmapped.json` | One character per key, read off `work/glyphs/sheetN.png` and the page around it (a stretched bracket is `(`, a summation sign `∑`, a hat accent `ˆ`). Only needed when `paper.md` has an **Unknown glyphs** note |
 | `table_overrides.json` | `{"N": {"header_rows": k, "columns": [...], "notes": "> **Extraction note:** ..."}}`; PDF route also `"merge_columns": [[a, b]]` and `"merge_rows": [[a, b]]` (0-based, inclusive, indices of the CSV written without overrides) | Use only when automatic headers or structure are wrong or need context. `header_rows` is how many tabular rows form the header (joined per column with " / "). `columns` on the TeX route replaces the whole header with one name per tabular column, empty spacer columns included (they are then kept); on the PDF route it renames the first `len(columns)` columns of the header row. Merges join cell text with spaces; cells cannot be edited; a wrong cell is a converter bug |
@@ -597,6 +602,14 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `paper.md` exactly (checked on every run).
 - `index.json`: every section and object with its line range in `paper.md`, token count, page and sidecar
   files (equations also carry their `eqN` id), so an agent can load only what a question needs
+- `charts/<figure id>.csv|json`: the values measured in a figure, one CSV and one JSON per figure, however many panels or source files
+  it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `colour`, `mark`, `category`, `x`, `y`, `y_low`, `y_high`,
+  `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
+  `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
+  unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
+  `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. An axis
+  without numbers leaves its column empty; a panel whose value axis could not be read has no values, and the JSON and the report say so. The folder is
+  made again on every run, and the run fails when it differs from what `work/charts/` holds
 - `tables/tableNN.csv|json` (JSON adds bold cells and merged-cell spans), `figures/figN.png|json`,
   `equations.json` (LaTeX + plain text; PDF route: glyphs, engine proposal and its check), `equations/eqN.png`
   (PDF route: a crop of each display),

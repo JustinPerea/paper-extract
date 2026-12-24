@@ -28,6 +28,7 @@ if [ ! -d "$P/raw/src" ] || [ "${PAPER_ROUTE:-}" = "pdf" ]; then
   echo "== 4 chart points"; "$PY" chart_points.py --paper "$P"
   echo "== 4b raster charts"; "$PY" raster_chart.py --paper "$P"
   echo "== 4c chart readings"; "$PY" crop_read.py --paper "$P"
+  echo "== 5b chart values"; "$PY" chart_values.py "$P"
   echo "== 6 validate";     "$PY" validate.py "$P"
   echo "report: $P/out/validation_report.md"
   exit 0
@@ -48,6 +49,7 @@ if ! "$PY" build_tex.py "$P"; then
   echo "== 4 chart points"; "$PY" chart_points.py --paper "$P"
   echo "== 4b raster charts"; "$PY" raster_chart.py --paper "$P"
   echo "== 4c chart readings"; "$PY" crop_read.py --paper "$P"
+  echo "== 5b chart values"; "$PY" chart_values.py "$P"
   echo "== 6 validate";     "$PY" validate.py "$P"
   echo "report: $P/out/validation_report.md"
   exit 0
@@ -59,5 +61,6 @@ echo "== 4 chart points"
 echo "== 4b raster charts"; "$PY" raster_chart.py --paper "$P"
 echo "== 4c chart readings"; "$PY" crop_read.py --paper "$P"
 echo "== 5 assemble";     "$PY" assemble.py "$P"
+echo "== 5b chart values"; "$PY" chart_values.py "$P"
 echo "== 6 validate";     "$PY" validate.py "$P"
 echo "report: $P/out/validation_report.md"

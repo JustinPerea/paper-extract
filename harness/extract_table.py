@@ -99,10 +99,13 @@ def _list_bundle_files(out_dir: pathlib.Path, bundle: str = "slim") -> list[str]
     """List readable text/structured files inside a paper's out/ directory."""
     allowed_ext = {".md", ".txt", ".json", ".csv"}
     files = []
-    for p in sorted(out_dir.rglob("*")):
+    # measured chart values come last, so that their many rows do not fill a search before the text is reached
+    for p in sorted(out_dir.rglob("*"), key=lambda p: (p.relative_to(out_dir).parts[0] == "charts", p)):
         if not p.is_file() or p.suffix.lower() not in allowed_ext:
             continue
         rel = str(p.relative_to(out_dir))
+        if rel.startswith("charts/") and rel.endswith(".json"):      # the same values as the CSV
+            continue
         if rel == "validation_report.md":
             continue
         if bundle == "slim" and rel == "paper.md":
@@ -113,7 +116,7 @@ def _list_bundle_files(out_dir: pathlib.Path, bundle: str = "slim") -> list[str]
 
 def _read_bundle_file(out_dir: pathlib.Path, rel: str, offset: int = 1, limit: int = 250, bundle: str = "slim") -> str:
     if bundle == "slim" and rel.lstrip("/") == "paper.md":
-        return "ERROR: paper.md is excluded in slim mode; read paper.slim.md, index.json, parts/*.md, tables/*.csv, or figures/*.json."
+        return "ERROR: paper.md is excluded in slim mode; read paper.slim.md, index.json, parts/*.md, tables/*.csv, figures/*.json, or charts/*.csv."
     p = _safe_path(out_dir, rel)
     if not p.is_file():
         return f"ERROR: file not found: {rel}"
@@ -275,6 +278,8 @@ def _classify_source_kind(
     out_dir: pathlib.Path | None = None,
 ) -> str:
     """Tag where a matched quote sits: printed paper text/tables, a chart measurement, or text an agent wrote."""
+    if rel.startswith("charts/"):
+        return "chart_measurement"
     if rel.startswith("figures/"):
         agent_copy = out_dir is not None and (pathlib.Path(out_dir).resolve().parent / "agent/data" / pathlib.Path(rel).name).exists()
         return "agent_note" if agent_copy else "chart_measurement"
@@ -715,9 +720,11 @@ def extract_paper(
 
     entry = (
         "Start by reading `paper.slim.md` (the verified concise bundle) and `index.json`. "
-        "Whenever you need exact table rows, figure numbers, or section details, inspect `parts/*.md`, `tables/*.csv`, `figures/*.json`, or `equations.json`."
+        "Whenever you need exact table rows, figure numbers, or section details, inspect `parts/*.md`, `tables/*.csv`, `figures/*.json`, or `equations.json`. "
+        "`charts/*.csv` holds values measured in the figures; use them only for what the paper does not state."
         if bundle == "slim"
-        else "Start by reading `index.json` or `paper.md`, and inspect `parts/*.md`, `tables/*.csv`, or `figures/*.json` as needed."
+        else "Start by reading `index.json` or `paper.md`, and inspect `parts/*.md`, `tables/*.csv`, or `figures/*.json` as needed. "
+        "`charts/*.csv` holds values measured in the figures; use them only for what the paper does not state."
     )
     cols_block = "\n".join(
         f"- `{c['id']}` ({c['label']}, type={c.get('type', 'text')}): {c['description']}"

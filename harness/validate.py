@@ -20,6 +20,7 @@ usage: validate.py <paper_dir>
 import ast, bisect, csv, functools, json, math, operator, pathlib, re, sys, unicodedata
 import pymupdf
 import agentnums
+import chart_values
 import meaning
 import raster_chart
 import scan
@@ -1685,6 +1686,9 @@ _num_rep, _num_warn = agentnums.run(P, man, evidence, _claim_recomputed_vals, _d
 report += _num_rep
 
 report += mrep
+_cv_rep, _cv_fail = chart_values.report(P, O, man)
+report += _cv_rep
+failures += _cv_fail
 warnings = list(meaning.WARNINGS) + _tbl_warn
 warnings += _num_warn
 _hidden = scan.hidden_text_pages(_doc)

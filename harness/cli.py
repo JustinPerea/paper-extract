@@ -206,6 +206,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         ("4 chart points", [PY, str(HARNESS / "chart_points.py"), "--paper", str(P)]),
         ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
         ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
+        ("5b chart values", [PY, str(HARNESS / "chart_values.py"), str(P)]),
         ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
     ]
     tex_stages = [
@@ -216,6 +217,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         ("4b raster charts", [PY, str(HARNESS / "raster_chart.py"), "--paper", str(P)]),
         ("4c chart readings", [PY, str(HARNESS / "crop_read.py"), "--paper", str(P)]),
         ("5 assemble", [PY, str(HARNESS / "assemble.py"), str(P)]),
+        ("5b chart values", [PY, str(HARNESS / "chart_values.py"), str(P)]),
         ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
     ]
 
@@ -337,6 +339,7 @@ def build_worklist(P):
                 if cj.exists():
                     ev.append(str(cj))
         for cand in [
+            P / f"out/charts/{fid}.csv",
             P / f"work/charts/{fid}.json",
             P / f"work/charts/{fid}_raster.json",
             P / f"work/charts/{fid}_reading.json",
@@ -354,7 +357,7 @@ def build_worklist(P):
             "evidence": ev,
             "instructions": (
                 "Transcribe every printed label verbatim, describe axes/panels/series, and report calibrated values "
-                "from work/charts/*.json (never eyeball when calibrated vector or reading JSON exists). For raster "
+                "from out/charts/<id>.csv (every value measured in the figure and how it was obtained; never eyeball what is there). For raster "
                 "or outlined-text figures with no text layer, explicitly note that labels were 'read off the image'."
             ),
         })
@@ -478,6 +481,7 @@ def _omitted_plot_figures(P, man, warnings):
         seen.add(fid)
         ev = []
         for cand in (
+            P / f"out/charts/{fid}.csv",
             P / f"work/charts/{fid}_reading.json",
             P / f"work/reading/{fid}",
             P / f"work/figures_hires/{fid}.png",
@@ -563,9 +567,9 @@ def _write_decompose_prompt(P, wl, round_num):
         "- Do NOT use `#` or `##` headings inside `agent/figures/*.md` or `agent/equations/*.md` (Markdown headings are reserved for paper sections and `agent/header.md`).",
         "- For `agent/equations/eqN.md`: line 1 MUST be `**Eq. (N): <short title>**` (numbered), `**Eq. (A) to (B): <short title>**` (multi-numbered), or `**Unnumbered equation (eqN): <short title>**` (unnumbered), followed by a ```` ```text ```` fenced code block holding the Unicode display equation (every printed symbol from `out/equations.json`; for numbered equations end the display line with `  (N)`, and for unnumbered equations omit `(N)`), then `*Explanation added during extraction (not paper text):*` defining each symbol.",
         "- For `agent/claims.json` (when required): write a JSON array of objects with exact keys `{\"claim\": str, \"where\": str, \"stated\": number|list, \"expr\": str|list, \"op\": \"==\", \"tol\": 0.01}` using 1-based `cell('table01', row, col)` / `col('table01', col)` helpers (`col()` returns numeric values in that column).",
-        "- For every vector chart with a `work/charts/*.json` file, transcribe ALL printed text labels verbatim from its `texts` array AND report exact calibrated axis ranges, series trends, and peak/endpoint values from its `series` data (do not eyeball from the PNG).",
+        "- For every vector chart with a `work/charts/*.json` file, transcribe ALL printed text labels verbatim from its `texts` array AND report exact calibrated axis ranges, series trends, and peak/endpoint values from `out/charts/<figure id>.csv` (do not eyeball from the PNG).",
         "- For every figure whose text has no text layer (raster or outlined vector text), explicitly state that labels were `read off the image` and include all printed words so OCR checks pass.",
-        "- Do NOT omit plotted values for quantitative charts: use `work/charts/*_reading.json` or panel crops in `work/reading/` when available, or carefully transcribe key series/bar/peak values from the high-res image.",
+        "- Do NOT omit plotted values for quantitative charts: use `out/charts/<figure id>.csv` (its rows say how each value was obtained; look at every `check` row) or panel crops in `work/reading/` when available, or carefully transcribe key series/bar/peak values from the high-res image.",
         "- Mark all interpretation clearly (e.g. `Explanation added during extraction (not paper text)`).",
         "",
         f"## Current status: Verdict = {wl['verdict']} (accounted = {wl['accounted']}%)",
@@ -583,7 +587,7 @@ def _write_decompose_prompt(P, wl, round_num):
             ev_s = ", ".join(f"`{e}`" for e in of["evidence"]) if of.get("evidence") else "(see figure image)"
             lines.append(
                 f"- **`{of['target']}`** (Figure {of['number']}): replace omitted-value placeholders with digitized "
-                f"series/panel values (using `*_reading.json` if present, otherwise panel crops). Evidence: {ev_s}"
+                f"series/panel values (using `out/charts/<figure id>.csv` if present, otherwise panel crops). Evidence: {ev_s}"
             )
     if wl["items"]:
         lines += ["", f"### Missing agent files ({len(wl['items'])})"]
@@ -612,9 +616,9 @@ AUDIT_SPECS = {
     "figures": {
         "title": "Figure & Chart Coverage Audit",
         "checklist": [
-            "Compare every `agent/figures/*.md` against `work/manifest.json`, `work/charts/*.json` / `*_raster.json` / `*_reading.json`, and `out/figures/*.png`.",
+            "Compare every `agent/figures/*.md` against `work/manifest.json`, `out/charts/*.csv` (measured values), `work/charts/*.json` (printed labels), and `out/figures/*.png`.",
             "Confirm every printed label (axis titles, tick labels, legend series, panel headers, in-plot annotations) is transcribed verbatim.",
-            "Confirm no quantitative chart leaves placeholder text ('omitted', 'not digitized', 'shown visually'): calibrated values from `work/charts/*.json` or `*_reading.json` must match reported extrema, endpoints, and trends (never eyeballed when calibrated JSON exists).",
+            "Confirm no quantitative chart leaves placeholder text ('omitted', 'not digitized', 'shown visually'): measured values from `out/charts/*.csv` must match reported extrema, endpoints, and trends (never eyeballed when a value was measured).",
             "Confirm raster or outlined-text figures with no text layer explicitly state labels were `read off the image`.",
             "Confirm no figure transcription contradicts its caption or nearby prose in `out/paper.md`.",
             _TRACE_ITEM.format("figures/"),
@@ -678,7 +682,7 @@ def _audit_evidence_files(P, focus):
     if focus == "figures":
         add(P / "work/manifest.json")
         add(P / "out/validation_report.md")
-        for pat in ("agent/figures/*.md", "work/charts/*.json", "out/figures/*.png"):
+        for pat in ("agent/figures/*.md", "out/charts/*.csv", "work/charts/*.json", "out/figures/*.png"):
             for p in sorted(P.glob(pat))[:30]:
                 add(p)
     elif focus == "tables":
@@ -1130,6 +1134,8 @@ def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
         cmd.append("--omitted")
     rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
     after_readings = {f.name for f in charts_dir.glob("*_reading.json")} if charts_dir.is_dir() else set()
+    if after_readings - before_readings:
+        _run_stage([PY, str(HARNESS / "chart_values.py"), str(P)], HARNESS, env, quiet=quiet)     # what the agent reads next
     return rc == 0 and bool(after_readings - before_readings)
 
 
@@ -1432,13 +1438,19 @@ def cmd_read(args):
 
     if args.figure:
         key = args.figure if args.figure.startswith("fig") else f"fig{args.figure}"
+        if not (O / "parts" / f"{key}.md").exists() and _confined(O / "charts", f"{args.figure}.json").exists():
+            key = args.figure          # an id without "fig" in front, such as unnumbered1
         pf = _confined(O / "parts", f"{key}.md")
         if pf.exists():
             print(pf.read_text())
         jf = _confined(O / "figures", f"{key}.json")
         if jf.exists():
             print(f"\n--- sidecar: {jf} ---\n" + jf.read_text())
-        if not pf.exists() and not jf.exists():
+        cf = _confined(O / "charts", f"{key}.json")
+        if cf.exists():
+            import chart_values as chart_values_mod  # local import
+            print("\n" + chart_values_mod.text(json.loads(cf.read_text()), cf.with_suffix(".csv"), cf))
+        if not pf.exists() and not jf.exists() and not cf.exists():
             raise SystemExit(f"figure {args.figure!r} not found in {O}")
         return 0
 
@@ -1729,7 +1741,7 @@ def main(argv=None):
     p_rd.add_argument("--index", action="store_true", help="Show section and object index (default)")
     p_rd.add_argument("--slim", action="store_true", help="Print paper.slim.md")
     p_rd.add_argument("--part", help="Print parts/<id>.md")
-    p_rd.add_argument("--figure", help="Print figure transcription and JSON sidecar")
+    p_rd.add_argument("--figure", help="Print a figure's transcription, its data JSON and the values measured in it (all of them are in out/charts/<id>.csv and .json)")
     p_rd.add_argument("--table", help="Print table Markdown and CSV sidecar")
     p_rd.add_argument("--equation", help="Print equation JSON entry by id or number")
     p_rd.add_argument("--section", help="Print first section whose heading matches query")

@@ -23,7 +23,9 @@ REPO = HARNESS.parent
 sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
 import agentnums  # noqa: E402
 import build_tex  # noqa: E402
+import chart_values  # noqa: E402
 import cli as cli_mod  # noqa: E402
+import extract_table  # noqa: E402
 import fetch  # noqa: E402
 import glyphs  # noqa: E402
 import meaning  # noqa: E402
@@ -1668,6 +1670,176 @@ def test_chart_file_without_figure(td):
     assert not (P / "work/charts/figB3_reading.json").exists(), "a reading was written for a figure that is not there"
     (P / "work/charts/figB3_raster.json").unlink()
     assert "chart files without a figure" not in validate(P)[1]
+
+
+def _chart_rows(P, fid):
+    return list(csv.DictReader(io.StringIO((P / f"out/charts/{fid}.csv").read_text())))
+
+
+def test_chart_values_are_published(td):
+    """The values measured in a chart are in out/charts/ after a conversion on either route, one CSV and one JSON per figure; a figure that
+    is gone leaves none, and a changed file fails the run."""
+    synth = (HARNESS / "tests/chart_panels/synth.pdf").read_bytes()
+    text = "\n\n".join(f"We measured the flow of the {n} in spring and again in autumn, and both times the gauge agreed with the weir."
+                       for n in ("Alder", "Birch", "Cedar", "Dogwood", "Elder"))
+    figure = ("\\begin{figure}\\centering\\includegraphics[width=.45\\textwidth]{left}\n\n\\includegraphics[width=.45\\textwidth]{right}"
+              "\\caption{Flow of five rivers.}\\end{figure}\n")
+    main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n%s" + text + "\n\\end{document}\n"
+    P = td / "2401.00004"
+    (P / "raw/src").mkdir(parents=True)
+    for name in ("left", "right"):
+        (P / f"raw/src/{name}.pdf").write_bytes(synth)
+    (P / "raw/src/main.tex").write_text(main % figure)
+    cp = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-output-directory", str(td), "main.tex"], cwd=P / "raw/src", capture_output=True)
+    assert cp.returncode == 0, cp.stdout[-2000:]
+    shutil.copy(td / "main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00004v1", "title": "Rivers", "authors": ["Ada Brook"], "abstract": "",
+                                                     "published": "2024-01-02T00:00:00Z", "updated": "2024-01-02T00:00:00Z"}))
+    shutil.copytree(P, td / "pdf_route")
+    for paper, route, files in ((P, "tex", ("left.json", "right.json")), (td / "pdf_route", "pdf", ("fig1.json",))):
+        with contextlib.redirect_stdout(io.StringIO()):
+            res = cli_mod.run_pipeline(str(paper), route=route, ocr="off", quiet=True)
+        report = (paper / "out/validation_report.md").read_text()
+        assert res["route"] == route and res["verdict"] == "PASS", (route, res, report[:3000])
+        assert sorted(f.name for f in (paper / "out/charts").iterdir()) == ["fig1.csv", "fig1.json"], route
+        assert "- Figure 1: `charts/fig1.csv`" in report, report
+        assert "charts/fig1.csv" in next(o for o in json.loads((paper / "out/index.json").read_text())["objects"] if o["kind"] == "figure")["sidecars"]
+        # every mark of work/charts/ is there with the same number, and every row says how it was obtained and from which panel
+        want = []
+        for name in files:
+            for p in json.loads((paper / "work/charts" / name).read_text())["panels"]:
+                want += [(m["x"], m["y"]) for m in p["markers"]] + [(None, b["value"]) for b in p["bars"]]
+                want += [tuple(q) for l in p["lines"] for q in l["points"]] + [tuple(q) for q in p.get("point_cloud", {}).get("points", [])]
+        rows, num = _chart_rows(paper, "fig1"), lambda v: float(v) if v else None
+        assert len(want) > 100 and sorted(((num(r["x"]) if r["mark"] != "bar" else None, num(r["y"])) for r in rows), key=str) == sorted(want, key=str), route
+        assert {r["how_obtained"] for r in rows} == {"from the drawing"} and all(r["panel"] for r in rows)
+        data = json.loads((paper / "out/charts/fig1.json").read_text())
+        assert sum(len(s["points"]) for q in data["panels"] for m in q["measurements"] for s in m["series"]) == len(rows)
+        y = data["panels"][0]["measurements"][0]["axes"]["y"]
+        assert y["scale"] == "linear" and y["calibrated"] and y["printed_ticks"] and y["largest_tick_label_error"] is not None, y
+    assert {q["name"].split(":")[0] for q in json.loads((P / "out/charts/fig1.json").read_text())["panels"]} == {"left", "right"}
+
+    # a changed value fails the run, and so does a file of a figure that is not there; converting again repairs both
+    replace_once(P / "out/charts/fig1.csv", "from the drawing", "from pixels")
+    (P / "out/charts/fig9.csv").write_text("panel\n")
+    code, verdict, report = validate(P)
+    assert code == 1 and "chart values" in verdict and "fig1.csv, fig9.csv" in report, (verdict, report[-1500:])
+    # the source without its figure: nothing is left of it
+    (P / "raw/src/main.tex").write_text(main % "")
+    with contextlib.redirect_stdout(io.StringIO()):
+        subprocess.run([PY, str(HARNESS / "build_tex.py"), str(P), "--force"], capture_output=True, check=True)
+        cli_mod.run_pipeline(str(P), route="tex", ocr="off", quiet=True)
+    assert not (P / "out/charts").exists() and "chart values" not in (P / "out/validation_report.md").read_text().split("\n**Warnings")[0]
+
+
+def _measured_paper(P):
+    """A paper folder with one image chart, measured in pixels (one panel, a second whose y axis was not read) and read by a model."""
+    axis = lambda ticks: {"ticks": [[t, 10.0 * t] for t in ticks], "units_per_pixel": 0.25, "max_tick_residual": 0.01}
+    ink = lambda **k: {"color": "#ff0000", "bars": [], "markers": [], "dotted_line_dots": [], "horizontal_lines_y": [], "vertical_lines_x": [], "curves": [], **k}
+    raster = {"figure": "fig2", "image": {"source": "plots/two.png"}, "unread_regions": [{"letter": "c", "box_px": [0, 0, 9, 9]}], "panels": [
+        {"panel": 1, "letter": "a", "x_axis": axis([0, 5, 10]), "y_axis": axis([0, 50, 100]), "series": [
+            ink(markers=[{"x": 1.25, "y": 40.123456789, "px": [1, 1]}], curves=[[[2.5, 41.5], [3.5, 42.5]]])]},
+        {"panel": 2, "letter": "b", "x_axis": None, "y_axis": axis([0, 1]), "series": [
+            ink(bars=[{"x": None, "category": "Stock", "top": 0.75, "px": [0, 0, 1, 1]}], curves=[[[133, 0.5]]])]},
+        {"panel": 3, "x_axis": axis([0, 5]), "y_axis": None, "series": [ink(markers=[{"x": 3.0, "y": 777.0, "px": [1, 1]}])]}]}
+    point = lambda x, y, status, **k: {"x": x, "y": y, "runs": [y, y], "status": status, **k}
+    reading = {"figure": "fig2", "name": "fig2", "panels": [
+        {"panel": 1, "letter": "a", "runs": 2, "series": [{"name": "Trout", "colour": "red", "style": "solid", "points": [
+            point(1.0, 40.0, "confirmed", pixel=40.1), point(9.0, 88.0, "check", why=["runs differ by 9.0% of the y span"])]}]},
+        {"panel": "c", "letter": "c", "runs": 2, "value_axis": "x (horizontal chart: points are [category, value])", "series": [
+            {"name": "Mass", "colour": "grey", "style": "bars", "points": [point("Pike", 3.5, "one run")]}]}]}
+    man = {"figures": [{"id": "fig1", "number": "1", "caption": "A diagram.", "sources": ["d.pdf"]}, {"id": "fig2", "number": "2", "caption": "Fish.", "sources": ["plots/two.png"]}]}
+    for rel, what in (("work/manifest.json", man), ("work/charts/fig2_raster.json", raster), ("work/charts/fig2_reading.json", reading),
+                      ("out/index.json", {"paper": "Fish", "objects": []})):
+        (P / rel).parent.mkdir(parents=True, exist_ok=True)
+        (P / rel).write_text(json.dumps(what))
+    for run in (1, 2):
+        (P / "work/reading/fig2").mkdir(parents=True, exist_ok=True)
+        (P / f"work/reading/fig2/panel1.run{run}.txt").write_text(json.dumps({"x_axis": {"label": "Time (s)"}, "y_axis": {"label": f"Fish {run}"}, "series": []}))
+    return man
+
+
+def test_chart_values_say_how_they_were_obtained(td):
+    """Pixels, a model's reading and a scale that was not read: each row names its source, and a panel without a scale has no values."""
+    man = _measured_paper(td)
+    chart_values.main(td)
+    rows = _chart_rows(td, "fig2")
+    got = [(r["panel"], r["panel_name"], r["series"], r["category"], r["x"], r["y"], r["how_obtained"], r["agreement"]) for r in rows]
+    assert got == [
+        ("1", "a", "", "", "1.25", "40.123456789", "from pixels", ""), ("1", "a", "", "", "2.5", "41.5", "from pixels", ""),
+        ("1", "a", "", "", "3.5", "42.5", "from pixels", ""),
+        ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
+        ("2", "b", "", "Stock", "", "0.75", "from pixels", ""), ("2", "b", "", "", "", "0.5", "from pixels", ""),
+        ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
+    assert "runs differ" in rows[4]["note"] and "image column 133" in rows[6]["note"], rows
+    data = json.loads((td / "out/charts/fig2.json").read_text())
+    pixels, model = data["panels"][0]["measurements"]
+    assert (pixels["axes"]["x"]["label"], pixels["axes"]["x"]["unit"], pixels["axes"]["x"]["one_pixel"]) == ("Time (s)", "s", 0.25), pixels["axes"]
+    assert pixels["axes"]["y"]["label"] is None, "the two runs read different labels"
+    assert model["axes"]["y"]["calibrated"] and not data["panels"][2]["measurements"][0]["axes"]["x"]["calibrated"]
+    assert "777" not in json.dumps(data["panels"]), "a value from a panel whose y axis was not read"
+    report, failures = chart_values.report(td, td / "out", man)
+    said = "\n".join(report)
+    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 3 panels; 5 from pixels, 3 read by a model" in said, said
+    assert "- Figure 2, panel 3: no values from pixels: the scale of its y axis could not be read" in said and "found in Figure 1:" in said, said
+
+    # someone compared the image with the bar and found the measurement wrong: the value stays, marked
+    (td / "agent").mkdir()
+    (td / "agent/measure_disputes.json").write_text(json.dumps({"fig2": ["Stock"]}))
+    chart_values.main(td)
+    assert [r["category"] for r in _chart_rows(td, "fig2") if "disputed" in r["note"]] == ["Stock"]
+
+
+def test_chart_values_of_files_with_one_name(td):
+    """work/charts/ holds one file for a/plot.pdf and b/plot.pdf. Its values go only to the figure whose file was measured."""
+    axis = {"slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 0.0, "pos": 0}, {"value": 9.0, "pos": 9}]}
+    chart = {"file": "/old/place/raw/src/b/plot.pdf", "panels": [{"title": "T", "x_axis": axis, "y_axis": {**axis, "scale": "log10"}, "bars": [],
+             "markers": [], "lines": [{"stroke": [1, 0, 0], "series": "S", "points": [[1.0, 2.0], [9.0, 10.0]], "clipped_vertices": [1],
+                                       "error_bars": [{"x": 1.0, "y": 2.0, "lo": 1.5, "hi": 2.5}]}]}]}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/charts/plot.json").write_text(json.dumps(chart))
+    man = {"figures": [{"id": f"fig{n}", "number": str(n), "caption": "", "sources": [s]} for n, s in ((1, "a/plot.pdf"), (2, "b/plot.pdf"))]}
+    (td / "work/manifest.json").write_text(json.dumps(man))
+    chart_values.main(td)
+    assert sorted(f.name for f in (td / "out/charts").iterdir()) == ["fig2.csv", "fig2.json"]
+    first, second = _chart_rows(td, "fig2")
+    assert (first["y_low"], first["y_high"], first["series"], first["colour"]) == ("1.5", "2.5", "S", "#ff0000") and "limit of the axis" in second["note"]
+    assert json.loads((td / "out/charts/fig2.json").read_text())["panels"][0]["measurements"][0]["axes"]["y"]["scale"] == "log10"
+    assert "- Figure 1, `a/plot.pdf`: no values" in "\n".join(chart_values.report(td, td / "out", man)[0])
+
+
+def test_extract_treats_chart_values_as_measurements(td):
+    """`extract` searches the chart values last, reads them once, and calls a number quoted from them a measurement, not text of the paper."""
+    _measured_paper(td)
+    chart_values.main(td)
+    O = td / "out"
+    (O / "paper.md").write_text("# Fish\n\nThe trout weighed 41.5 grams in spring.\n")
+    files = extract_table._list_bundle_files(O, bundle="full")
+    assert files[-1] == "charts/fig2.csv" and "charts/fig2.json" not in files and "paper.md" in files, files
+    row = next(l for l in (O / "charts/fig2.csv").read_text().splitlines() if "40.123456789" in l)
+    got = extract_table.verify_quote(O, row, "charts/fig2.csv", "40.123456789")
+    assert (got["verified"], got["source_kind"], got["matched_file"]) == (True, "chart_measurement", "charts/fig2.csv"), got
+    assert extract_table.verify_quote(O, "The trout weighed 41.5 grams", "paper.md", "41.5")["source_kind"] == "paper_verbatim"
+
+
+def test_read_prints_chart_values(td):
+    """`read --figure` prints the measured values with their source, says how many rows it left out, and names both files."""
+    _measured_paper(td)
+    f = td / "work/charts/fig2_raster.json"
+    raster = json.loads(f.read_text())
+    raster["panels"][0]["series"][0]["curves"] = [[[k / 10, k / 7] for k in range(500)]]
+    f.write_text(json.dumps(raster))
+    chart_values.main(td)
+    (td / "out/parts").mkdir()
+    (td / "out/parts/fig2.md").write_text("The note about fish.\n")
+    read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True)
+    out = read("2").stdout
+    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 506 values (503 from pixels, 3 read by a model) ---"), out[:600]
+    assert str(td / "out/charts/fig2.csv") in out and str(td / "out/charts/fig2.json") in out
+    assert "| Stock | 0.75 |" in out and "(12 of 500 rows, evenly spaced)" in out and "18 of 506 rows are printed here" in out, out
+    assert len(out.splitlines()) < 100
+    (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
+    assert "506 values" in read("unnumbered1").stdout and read("7").returncode != 0
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

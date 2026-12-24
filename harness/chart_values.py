@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Stage 5b: publish the values measured in charts as out/charts/<figure id>.csv and .json.
+
+The chart stages leave what they measure in work/charts/, one file per source file, in the form each stage needs. This stage
+collects it per figure, under the figure's id as the rest of out/ uses it. It measures nothing and rounds nothing: every value
+is copied as it stands in work/charts/.
+
+  CSV   one row per value: panel, series, x, y and what a bar, a category or an error bar needs (COLUMNS below).
+  JSON  the same rows by panel and series, with the axes (label, unit, scale, printed tick labels), whether each axis could be
+        calibrated, and how exact the values are.
+
+Every row says how its value was obtained:
+  from the drawing   chart_points.py converted the coordinates of the PDF's own lines and marks
+  from pixels        raster_chart.py measured the chart in an image
+  read by a model    crop_read.py: models looked at the image; "agreement" says whether they agree with each other and the pixels
+A panel without a readable value axis gets no values and is listed under "panels_without_values" with the reason.
+
+out/charts/ is made again from nothing on every run, so a figure that is gone leaves no file.
+usage: chart_values.py <paper_dir>
+"""
+import csv, io, json, pathlib, re, shutil, sys
+
+DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
+COLUMNS = ["panel", "panel_name", "series", "colour", "mark", "category", "x", "y", "y_low", "y_high", "baseline",
+           "how_obtained", "agreement", "note", "x_label", "y_label"]
+METHODS = {
+    DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels",
+    PIXELS: "raster_chart.py: positions in the image, converted with a scale fitted to the printed tick labels, which were read with OCR",
+    MODEL: "crop_read.py: a model looked at a crop of the image and estimated each value; with several runs the value is their median. "
+           "agreement: confirmed = the runs and the pixel measurement agree; runs agree = no pixel measurement at that x; one run = only "
+           "one run gave the value; check = the runs or the pixels disagree, so look at the figure before using it",
+}
+_UNIT_WORD = (r"(?:%|‰|°|°?[CFK]|[kMGTPµμmnpfcdhd]?(?:s|m|g|L|l|Hz|eV|V|A|W|J|Pa|bar|N|T|mol|M|B|b|Da|pc|K)|sec|secs|seconds?|mins?|minutes?|h|hrs?|"
+              r"hours?|d|days?|weeks?|months?|yrs?|years?|Å|AU|au|M_?[⊙☉]|dB|px|pixels?|[KMGT]i?B|bits?|bytes?|tokens?|kcal|cal|USD|\$|rpm|"
+              r"a\.u\.|arb\. units|dex|mag|nats?|FLOPs?)")
+_UNIT = re.compile(rf"(?:10\^?\{{?[−-]?\d+\}}?\s*)?{_UNIT_WORD}(?:\^?\{{?[−-]?[\d⁻⁰¹²³]+\}}?)?"
+                   rf"(?:\s*[/·* ]\s*{_UNIT_WORD}(?:\^?\{{?[−-]?[\d⁻⁰¹²³]+\}}?)?)*")
+
+
+def unit_of(label):
+    """The unit an axis label prints in its last brackets, "Time (ms)" or "Flux [erg/s]"; None when what stands there is no unit."""
+    m = re.search(r"[(\[]([^()\[\]]+)[)\]]\s*$", label or "")
+    return m.group(1).strip() if m and _UNIT.fullmatch(m.group(1).strip()) else None
+
+
+def _hex(c):
+    """A PDF colour (0 to 1 per channel) as #rrggbb; None when it is not one."""
+    c = [c[0]] * 3 if isinstance(c, (list, tuple)) and len(c) == 1 else c
+    if not isinstance(c, (list, tuple)) or len(c) != 3:
+        return None
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(255 * v))) for v in c)
+
+
+def _axis(label, scale, ticks, **more):
+    return {"label": label or None, "unit": unit_of(label), "scale": scale, "calibrated": bool(ticks), "printed_ticks": ticks, **more}
+
+
+def _series(name, colour, mark, points, **more):
+    points = [{k: v for k, v in p.items() if v is not None} for p in points]
+    return {"name": name or None, "colour": colour, "mark": mark, **{k: v for k, v in more.items() if v}, "points": points}
+
+
+def _clean(series):
+    """The series without points that have no value, and without empty series. A line whose x axis has no numbers keeps its y."""
+    held = lambda s, p: any(k in p for k in ("y", "y_low", "y_high", "x_end")) or "x" in p and ("category" in p or s["mark"] == "reference line")
+    for s in series:
+        s["points"] = [p for p in s["points"] if held(s, p)]
+    return [s for s in series if s["points"]]
+
+
+# ---------- the three kinds of files in work/charts/ ----------
+def _drawn_axis(fit, label):
+    if not fit:
+        return _axis(label, None, [])
+    scale = fit.get("scale") or "linear"
+    err = "in units of the axis" if scale == "linear" else "in powers of ten"
+    return _axis(label, scale, [t["value"] for t in fit.get("ticks") or []],
+                 largest_tick_label_error=fit.get("max_residual"), error_given=err)
+
+
+def _drawn_series(p):
+    out = []
+    for l in p.get("lines") or []:
+        cut, bars = set(l.get("clipped_vertices") or []), {(e["x"], e["y"]): e for e in l.get("error_bars") or []}
+        right = l.get("points_y2") or []
+        pts = []
+        for k, (x, y) in enumerate(l["points"]):
+            e = bars.get((x, y)) or {}
+            pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"),
+                        "y_right_axis": right[k][1] if k < len(right) else None,
+                        "note": "the line is cut at the edge of the plot here: this is the limit of the axis, not a value" if k in cut else None})
+        out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dashes=l.get("dashes") if l.get("dashes") != "[] 0" else None))
+    by = {}
+    for m in p.get("markers") or []:
+        by.setdefault((_hex(m.get("fill") or m.get("stroke")), m.get("shape")), []).append({"x": m.get("x"), "y": m.get("y")})
+    out += [_series(None, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (colour, shape), pts in by.items()]
+    by = {}
+    for b in p.get("bars") or []:
+        by.setdefault((b.get("series"), _hex(b.get("fill"))), []).append(
+            {"category": b.get("category_word"), "y": b.get("value"), "baseline": b.get("baseline_value")})
+    out += [_series(name, colour, "bar", pts) for (name, colour), pts in by.items()]
+    for b in p.get("bands") or []:
+        out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"]} for q in b["points"]]))
+    if p.get("point_cloud"):
+        out.append(_series(None, None, "dot", [{"x": x, "y": y} for x, y in p["point_cloud"]["points"]]))
+    for h in p.get("header_bars") or []:
+        out.append(_series(None, None, "strip above the plot", [{"x": g.get("x0"), "x_end": g.get("x1"), "colour": _hex(g.get("fill"))} for g in h["segments"]]))
+    return out
+
+
+def _from_drawing(P, rel, source):
+    """The panels of one chart_points.py file."""
+    ch = json.loads((P / rel).read_text())
+    outlined = ch.get("axis_calibration") == "ocr_vector"
+    for k, p in enumerate(ch.get("panels") or []):
+        axes = {"x": _drawn_axis(p.get("x_axis"), p.get("x_label")), "y": _drawn_axis(p.get("y_axis"), p.get("y_label"))}
+        if p.get("y2_axis"):
+            axes["y_right"] = _drawn_axis(p["y2_axis"], None)
+        why = None
+        if not axes["y"]["calibrated"]:
+            why = "the scale of its y axis could not be read"
+        elif p.get("image_only"):
+            why = "its data is an image inside the drawing"
+        series = [] if why else _clean(_drawn_series(p))
+        yield {"name": p.get("title"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series,
+               "exactness": "the positions are exact to the rounding in the PDF (dots under 2 points wide: to 5 digits); what is uncertain is the scale: largest_tick_label_error is "
+                            "the most by which it misses a printed tick label"
+                            + (". The tick labels are drawn as shapes and were read with OCR" if outlined else ""),
+               **({"why": why or "no marks were found in its plot area"} if not series else {})}
+
+
+def _pixel_series(p):
+    out, has_x = [], bool(p.get("x_axis"))
+    for s in p.get("series") or []:
+        c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
+        out.append(_series(None, c, "bar", [{"category": b.get("category"), "x": b.get("x"), "y": b["top"]} for b in s.get("bars") or []], **more))
+        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"]} for m in s.get("markers") or []], **more))
+        out.append(_series(None, c, "dot of a dotted line", [{"x": m.get("x"), "y": m["y"]} for m in s.get("dotted_line_dots") or []], **more))
+        for t in s.get("curves") or []:
+            # without an x axis raster_chart.py gives the column of the image, which is no value of the chart
+            out.append(_series(None, c, "line", [{"x": x, "y": y} if has_x else {"y": y, "image_column": x} for x, y in t], **more))
+        out.append(_series(None, c, "reference line", [{"y": y} for y in s.get("horizontal_lines_y") or []]
+                           + [{"x": x} for x in s.get("vertical_lines_x") or [] if has_x], **more))
+    for b in p.get("bands") or []:
+        for edge in ("upper", "lower"):
+            out.append(_series(None, b.get("color"), f"{edge} edge of a band", [{"x": x, "y": y} if has_x else {"y": y, "image_column": x} for x, y in b.get(edge) or []]))
+    return out
+
+
+def _from_pixels(P, rel, source, labels):
+    """The panels of one raster_chart.py file."""
+    ch = json.loads((P / rel).read_text())
+    for p in ch.get("panels") or []:
+        k, axes = p["panel"], {}
+        for a in ("x", "y"):
+            A = p.get(f"{a}_axis")
+            axes[a] = _axis(labels.get((k, a)), "linear" if A else None, [t[0] for t in A["ticks"]] if A else [],
+                            **({"one_pixel": A["units_per_pixel"], "largest_tick_label_error": A["max_tick_residual"], "error_given": "in units of the axis"} if A else {}),
+                            **({"label_read_by": "a model"} if labels.get((k, a)) else {}))
+        series = _clean(_pixel_series(p)) if axes["y"]["calibrated"] else []
+        yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series,
+               "exactness": "about one pixel (one_pixel, in units of the axis), more where lines touch or the image is blurred",
+               **({"why": "the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "no bars, markers or lines were found in its plot area"}
+                  if not series else {})}
+
+
+def _reading_labels(P, name, k):
+    """{"x": label, "y": label} as every run of the model read them; a label they disagree about is left out."""
+    import crop_read
+    got = []
+    for f in sorted((P / "work/reading" / name).glob(f"{crop_read.stem(k)}.run*.txt")):
+        a = crop_read.parse_answer(f.read_text())
+        if a:
+            got.append({x: " ".join(str((a.get(f"{x}_axis") or {}).get("label") or "").split()) for x in ("x", "y")})
+    return {x: got[0][x] for x in ("x", "y") if got and got[0][x] and len({re.sub(r"\W+", "", g[x]).lower() for g in got}) == 1}
+
+
+def _from_model(P, rel, source, axes_of):
+    """The panels of one crop_read.py file. axes_of: the pixel measurement's axes of the same panel."""
+    rd = json.loads((P / rel).read_text())
+    for p in rd.get("panels") or []:
+        k, sideways, series = p["panel"], "value_axis" in p, []
+        for s in p.get("series") or []:
+            pts = []
+            for q in s["points"]:
+                # a horizontal chart's reading is [category, value]: its values lie on the x axis
+                val = {"category": str(q["x"]), "x": q["y"]} if sideways else {"category": q["x"], "y": q["y"]} if isinstance(q["x"], str) else {"x": q["x"], "y": q["y"]}
+                pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"),
+                            "note": "; ".join(q.get("why") or []) or ("the value is printed in the figure" if q.get("printed") else None)})
+            name = " / ".join(map(str, s["name"])) if isinstance(s["name"], list) else s["name"]
+            series.append(_series(name, s.get("colour"), s.get("style") or "series", pts, follows_in_pixels=s.get("pixel_track")))
+        axes = axes_of.get(k)
+        labels = _reading_labels(P, rd["name"], k)
+        if not axes:
+            axes = {a: _axis(labels.get(a), None, [], **({"label_read_by": "a model"} if labels.get(a) else {})) for a in ("x", "y")}
+        axes = {a: {f: v for f, v in A.items() if f != "one_pixel"} for a, A in axes.items()}
+        yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": MODEL, "axes": axes,
+               "readers": p.get("runs"), "series": _clean(series),
+               "exactness": "an estimate by eye. confirmed values are within 0.5% of the length of the y axis (or 2 pixels) of the pixel measurement; "
+                            "runs agree means the runs are that close to each other, which a shared mistake survives; for the others there is no bound",
+               **({"why": "the model gave no values for it"} if not any(s["points"] for s in series) else {})}
+
+
+# ---------- one figure ----------
+def _work_file(P, name):
+    return f"work/charts/{name}" if (P / "work/charts" / name).exists() else None
+
+
+def _drawn_files(P, man, f):
+    """[(chart file, its source file as the paper names it)] of a figure's vector drawings, and what is wrong with the others."""
+    out, bad = [], []
+    pdfs = [s for s in f.get("sources") or [] if s.lower().endswith(".pdf")]
+    for s in pdfs:
+        rel = _work_file(P, f"{pathlib.PurePosixPath(s).stem}.json")
+        if not rel:
+            continue
+        # chart files are named after the last part of the source's path, so two sources in different folders can share one
+        measured = pathlib.PurePosixPath(json.loads((P / rel).read_text()).get("file") or "")
+        want = pathlib.PurePosixPath(s)
+        if measured.parts[-len(want.parts):] == want.parts:
+            out.append((rel, s))
+        else:
+            bad.append({"source": s, "reason": f"another file with the same name was measured ({measured.name})"})
+    if f.get("drawn_in_tex") and not pdfs and (rel := _work_file(P, f"{f['id']}.json")):
+        out.append((rel, None))
+    return out, bad
+
+
+def figure_values(P, man, f):
+    """Everything measured for one figure, or None when no stage found a chart in it."""
+    fid, (drawn, missing) = f["id"], _drawn_files(P, man, f)
+    natural = lambda q: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", q.name)]
+    about = lambda suffix: [q for q in sorted((P / "work/charts").glob(f"*{suffix}"), key=natural) if json.loads(q.read_text()).get("figure") == fid]
+    found = [m for rel, s in drawn for m in _from_drawing(P, rel, s)]
+    rasters = {q.name[:-len("_raster.json")]: q for q in about("_raster.json")}
+    readings = {json.loads(q.read_text()).get("name") or q.name[:-len("_reading.json")]: q for q in about("_reading.json")}
+    for name in sorted({*rasters, *readings}, key=lambda n: natural(pathlib.PurePath(n))):
+        source, axes_of = None, {}
+        labels = {}
+        if name in readings:
+            for p in json.loads(readings[name].read_text()).get("panels") or []:
+                labels.update({(p["panel"], a): v for a, v in _reading_labels(P, name, p["panel"]).items()})
+        if name in rasters:
+            im = json.loads(rasters[name].read_text()).get("image") or {}
+            source = im.get("source") or im.get("vector_render")
+            got = list(_from_pixels(P, f"work/charts/{rasters[name].name}", source, labels))
+            axes_of = {m["index"]: m["axes"] for m in got}
+            found += got
+        if name in readings:
+            found += _from_model(P, f"work/charts/{readings[name].name}", source, axes_of)
+    if not found and not missing:
+        return None
+    # one number per panel of the figure: the pixel measurement and the model's reading of one panel share it
+    several, disputed = len({m["source"] for m in found}) > 1, _disputed(P, fid)
+    panels = {}
+    for m in found:
+        base = re.sub(r"_(?:raster|reading)\.json$", "", m["file"])
+        q = panels.setdefault((base, m["how"] == DRAWING, str(m["index"])), {"panel": len(panels) + 1, "name": None, "source_file": m["source"], "measurements": []})
+        name = [pathlib.PurePosixPath(m["source"]).stem if several and m["source"] else None, m.get("letter"), m["name"]]
+        q["name"] = q["name"] or ": ".join(t for t in name if t) or None
+        for s in m["series"]:
+            for p in s["points"]:
+                if {p.get("category"), s["name"]} & disputed:
+                    p["note"] = "; ".join(t for t in (p.get("note"), "disputed: someone compared it with the image and found it wrong") if t)
+        q["measurements"].append({"how_obtained": m["how"], "measured_in": m["file"], "panel_there": m["index"], "axes": m["axes"],
+                                  "exactness": m["exactness"], "series": m["series"], **({"why": m["why"]} if m.get("why") else {})})
+    without = [{"panel": q["panel"], "name": q["name"], "reason": f"{m['how_obtained']}: {m['why']}"} for q in panels.values() for m in q["measurements"] if m.get("why")]
+    with_values = [{**q, "measurements": [m for m in q["measurements"] if m["series"]]} for q in panels.values()]
+    with_values = [q for q in with_values if q["measurements"]]
+    counts = {}
+    for q in with_values:
+        for m in q["measurements"]:
+            counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"])
+    return {"figure": fid, "number": f.get("number"), "caption": f.get("caption"), "page": f.get("page"),
+            "about": "Values measured in the figure during extraction. The paper does not state them as text; how_obtained and exactness say how far to trust each one.",
+            "csv": f"charts/{fid}.csv", "values": counts, "methods": {h: METHODS[h] for h in counts},
+            "panels": with_values, "panels_without_values": without + missing}
+
+
+def _disputed(P, fid):
+    f = P / "agent/measure_disputes.json"
+    return set(json.loads(f.read_text()).get(fid) or []) if f.exists() else set()
+
+
+def rows(fig):
+    """The CSV rows of a figure, one dict per value."""
+    for q in fig["panels"]:
+        for m in q["measurements"]:
+            for s in m["series"]:
+                for p in s["points"]:
+                    note = [p.get("note"), f"right-hand y axis: {p['y_right_axis']}" if "y_right_axis" in p else None,
+                            f"reaches to x = {p['x_end']}" if "x_end" in p else None,
+                            f"no x scale; image column {p['image_column']}" if "image_column" in p else None]
+                    yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "mark": s["mark"],
+                           **{k: p.get(k) for k in ("category", "x", "y", "y_low", "y_high", "baseline")},
+                           "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
+                           "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
+
+
+def as_csv(fig):
+    out = io.StringIO()
+    w = csv.DictWriter(out, COLUMNS, lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows(fig))
+    return out.getvalue()
+
+
+def as_json(fig):
+    """Indented, with one point per line: a chart can have thousands."""
+    held = []
+
+    def flat(o):
+        held.append(json.dumps(o, ensure_ascii=False))
+        return f"\0{len(held) - 1}\0"
+
+    def hold(o, key=None):
+        if key == "points":
+            return [flat(p) for p in o]
+        if key == "printed_ticks":
+            return flat(o)
+        if isinstance(o, dict):
+            return {k: hold(v, k) for k, v in o.items()}
+        return [hold(v) for v in o] if isinstance(o, list) else o
+    text = json.dumps(hold(fig), indent=1, ensure_ascii=False)
+    return re.sub(r'"\\u0000(\d+)\\u0000"', lambda m: held[int(m.group(1))], text) + "\n"
+
+
+# ---------- the folder, the index and the report ----------
+def build(P, man=None):
+    """{figure id: values} for every figure with a chart that a stage looked at, in the order of the paper."""
+    man = man or json.loads((P / "work/manifest.json").read_text())
+    got = {f["id"]: figure_values(P, man, f) for f in man.get("figures") or [] if f.get("id")}
+    return {fid: v for fid, v in got.items() if v}
+
+
+def files(figs):
+    """{file name in out/charts/: text} for the figures that have values."""
+    return {name: text for fid, v in figs.items() if v["panels"] for name, text in ((f"{fid}.csv", as_csv(v)), (f"{fid}.json", as_json(v)))}
+
+
+def _same(a, b):
+    """Two files with the same text and the same numbers, up to the last digits, in which two computers can differ."""
+    num = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+    if a == b:
+        return True
+    x, y = [float(v) for v in num.findall(a)], [float(v) for v in num.findall(b)]
+    return num.sub("#", a) == num.sub("#", b) and all(p == q or abs(p - q) <= 1e-9 * max(abs(p), abs(q)) for p, q in zip(x, y))
+
+
+def report(P, O, man):
+    """(report lines, failures) for validation_report.md: which figures have values in out/charts/, and which charts have none."""
+    figs, C = build(P, man), O / "charts"
+    name = lambda v: f"Figure {v['number']}" if v["number"] else f"unnumbered figure `{v['figure']}`"
+    lines, want = ["", "## 5b. Values measured in charts", ""], files(figs)
+    have = [v for v in figs.values() if v["panels"]]
+    if have:
+        lines.append(f"{len(have)} of {len(man['figures'])} figures have measured values in `out/charts/`. They are measurements, not text of the paper.")
+    else:
+        lines.append(f"- no measured values: no chart with a readable scale was found in the {len(man['figures'])} figures")
+    for v in have:
+        lines.append(f"- {name(v)}: `charts/{v['figure']}.csv` and `.json`; {len(v['panels'])} panel{'s' * (len(v['panels']) != 1)}; "
+                     + ", ".join(f"{n} {h}" for h, n in v["values"].items()))
+    for v in figs.values():
+        for q in v["panels_without_values"]:
+            where = f"panel {q['panel']}" + (f" ({q['name']})" if q.get("name") else "") if "panel" in q else f"`{q['source']}`"
+            lines.append(f"- {name(v)}, {where}: no values {q['reason']}")
+    rest = [name({"number": f.get("number"), "figure": f["id"]}) for f in man["figures"] if f["id"] not in figs]
+    if rest:
+        lines.append(f"- no scale was found in {', '.join(rest)}: a diagram, a picture, or a chart whose axes could not be read")
+    saved = {f.name: f.read_text() for f in C.glob("*") if f.is_file()} if C.is_dir() else {}
+    bad = [n for n in sorted({*want, *saved}) if n not in saved or n not in want or not _same(want[n], saved[n])]
+    if bad:
+        lines.append(f"- FAIL: {len(bad)} file{'s' * (len(bad) != 1)} in `out/charts/` missing, left over or different from what `work/charts/` holds "
+                     f"(convert again): {', '.join(bad[:12])}")
+    return lines, ["chart values"] if bad else []
+
+
+def text(fig, csv_path, json_path):
+    """The values of a figure's JSON for `read --figure`: every series with its count and range, and some of its rows."""
+    lengths = [len(s["points"]) for q in fig["panels"] for m in q["measurements"] for s in m["series"]]
+    # as many rows per series as keep the whole at about 150: short series such as bars come out complete first
+    most = next((n for n in range(12, 1, -1) if sum(min(n, k) for k in lengths) <= 150), 0)
+    total = sum(fig["values"].values())
+    out = [f"--- chart values of {fig['figure']}: {len(fig['panels'])} panel{'s' * (len(fig['panels']) != 1)}, {total} values "
+           f"({', '.join(f'{n} {h}' for h, n in fig['values'].items())}) ---",
+           "Measured in the figure during extraction; the paper does not state them as text.",
+           f"All values: {csv_path}", f"With axes and exactness: {json_path}"]
+    out += [f"How exact, {h}: {t}." for h, t in {m["how_obtained"]: m["exactness"] for q in fig["panels"] for m in q["measurements"]}.items()]
+
+    def axis(a, A):
+        if not A["calibrated"]:
+            return f"{a}: {A['label'] or 'no label'}, no scale read"
+        t = A["printed_ticks"]
+        return (f"{a}: {A['label'] or 'no label'}, {A['scale']}, printed labels {min(t):g} to {max(t):g}"
+                + (f", one pixel is {A['one_pixel']:.3g}" if "one_pixel" in A else ""))
+    shown = 0
+    for q in fig["panels"]:
+        for m in q["measurements"]:
+            out += ["", f"Panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f", {m['how_obtained']}. "
+                    + "; ".join(axis(a.replace("y_right", "right-hand y"), A) for a, A in m["axes"].items())]
+            for s in m["series"]:
+                pts, cols = s["points"], [c for c in ("category", "x", "x_end", "y", "y_low", "y_high", "baseline", "y_right_axis", "agreement", "note")
+                                          if any(c in p for p in s["points"])]
+                span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in pts if isinstance(p.get(c), (int, float))])]
+                out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}: {len(pts)} value{'s' * (len(pts) != 1)}, {', '.join(span)}"]
+                keep = range(len(pts)) if len(pts) <= most else sorted({round(k * (len(pts) - 1) / (most - 1)) for k in range(most)}) if most else []
+                if keep:
+                    out += ["", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+                    out += ["| " + " | ".join(str(pts[k].get(c, "")).replace("|", "\\|") for c in cols) + " |" for k in keep]
+                    if len(keep) < len(pts):
+                        out.append(f"({len(keep)} of {len(pts)} rows, evenly spaced)")
+                shown += len(keep)
+    for q in fig["panels_without_values"]:
+        out += ["", f"No values for {'panel ' + str(q['panel']) if 'panel' in q else q['source']}" + (f" ({q['name']})" if q.get("name") else "") + f": {q['reason']}"]
+    if shown < total:
+        out += ["", f"{shown} of {total} rows are printed here. The rest: {csv_path}"]
+    return "\n".join(out)
+
+
+def main(paper):
+    P = pathlib.Path(paper).resolve()
+    O, C = P / "out", P / "out/charts"
+    shutil.rmtree(C, ignore_errors=True)          # generated: a figure that is gone must not leave a file
+    out = files(build(P))
+    if out:
+        C.mkdir(parents=True)
+    for name, text in out.items():
+        (C / name).write_text(text)
+    # index.json is written before this stage: name the files with their figure, as it does with a table's CSV
+    ix = O / "index.json"
+    if ix.exists():
+        index = json.loads(ix.read_text())
+        ids = {f.get("number"): f["id"] for f in json.loads((P / "work/manifest.json").read_text())["figures"] if f.get("number")}
+        for o in index.get("objects") or []:
+            if o["kind"] == "figure":
+                fid = ids.get(o.get("number"))
+                o["sidecars"] = [s for s in o["sidecars"] if not s.startswith("charts/")] + [f"charts/{fid}.{e}" for e in ("csv", "json") if f"{fid}.{e}" in out]
+        ix.write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
+    print(f"chart_values: {len(out) // 2} figures with measured values in out/charts/")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
