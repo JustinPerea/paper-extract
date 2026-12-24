@@ -1703,6 +1703,8 @@ if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     _fbd = json.loads((P / "work/tex_fallback.json").read_text())
     warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "
                        f"({_fbd.get('error') or 'see ' + _fbd.get('log', 'the output of that stage')})")
+if man.get("pstricks"):
+    warnings.append(man["pstricks"])
 if man.get("labels_without_page"):
     warnings.append(labels_said(man["labels_without_page"]))
 mf = P / "work/missing_agent_files.json"

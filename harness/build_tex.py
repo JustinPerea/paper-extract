@@ -16,7 +16,8 @@ A paper must not be able to start a program:
 - Shell escape is off, so \\write18, piped \\input and Lua's os.execute and io.popen do nothing.
 - EPS figures are converted to PDF before LaTeX runs (convert_eps), by a fixed command that sees no name from the paper.
 - XeLaTeX stops at its .xdv file. On its own it would pass the paper's file name through a shell to xdvipdfmx, and xdvipdfmx would
-  start Ghostscript with the names of the figures. We run xdvipdfmx ourselves, with a configuration that has no conversion command.
+  start Ghostscript with the names of the figures, and also to calculate PSTricks drawings. We run xdvipdfmx ourselves, with a configuration
+  that has no conversion command and with a PATH on which it finds no program (driver_command).
 - LuaLaTeX and biber run only inside an OS sandbox. LuaLaTeX runs Lua code of the paper. Biber evaluates text of the paper as Perl:
   the replacements in \\DeclareSourcemap or a biber.conf, sort keys, the sorting locale and the type of a .bib file. That is too much
   to filter. Without a sandbox the .bbl file that comes with the paper is used.
@@ -194,17 +195,34 @@ def tex_command(engine, main_name, has_eps=False, borrowed=()):
             "--", TEX_SETUP + (EPS_SETUP if has_eps else "") + borrow_shapes(borrowed) + r"\input{" + main_name + "}"]
 
 
-def driver_command(stem, tmp_dir, env, borrowed=()):
-    """The command and environment that turn XeLaTeX's .xdv file into the PDF, without a program that converts figures.
+def driver_command(stem, folder, env, borrowed=(), backend="none"):
+    """The command and environment that turn XeLaTeX's .xdv file into the PDF. `folder` is a new one that only this command uses.
 
-    The configuration goes in through its search path: with openin_any=p, `xdvipdfmx -i <file>` refuses a file outside the paper's folder
-    and goes on with the default one, which starts Ghostscript."""
-    folder = pathlib.Path(tmp_dir) / "driver"
-    folder.mkdir(exist_ok=True)
+    xdvipdfmx starts Ghostscript in two ways. The first is the conversion command of its configuration, which ours does not have. The
+    configuration goes in through its search path: with openin_any=p, `xdvipdfmx -i <file>` refuses a file outside the paper's folder and goes
+    on with the default one. The second is built in: for the calculations of a PSTricks drawing (\\special{PST: ...}) it runs `gs` through a shell.
+    So it gets a PATH with one empty folder and finds no program there. It is itself started by its full path; in Docker the container looks it up."""
+    folder = pathlib.Path(folder)
+    (folder / "nothing").mkdir(exist_ok=True)
     (folder / "dvipdfmx.cfg").write_text(DRIVER_CONFIG)
     (folder / "borrowed.map").write_text("".join(f"{f} default cmr10.pfb\n" for f in borrowed))
-    return (["xdvipdfmx", "-v", "-E", "-o", f"./{stem}.pdf", f"./{stem}.xdv"],
-            {**env, "DVIPDFMXINPUTS": str(folder), "TEXFONTMAPS": f"{folder}{os.pathsep}"})
+    own = {"PATH": str(folder / "nothing"), "DVIPDFMXINPUTS": str(folder), "TEXFONTMAPS": f"{folder}{os.pathsep}"}
+    options = ["-v", "-E", "-o", f"./{stem}.pdf", f"./{stem}.xdv"]
+    if backend == "docker":     # the environment of this process does not reach the container
+        find = 'x=$(command -v xdvipdfmx) && p=$1 && d=$2 && m=$3 && shift 3 && exec env "PATH=$p" "DVIPDFMXINPUTS=$d" "TEXFONTMAPS=$m" "$x" "$@"'
+        return ["sh", "-c", find, "sh", *own.values(), *options], env
+    return [shutil.which("xdvipdfmx", path=env.get("PATH")) or "xdvipdfmx", *options], {**env, **own}
+
+
+PSTRICKS_LOST = ("this paper draws with PSTricks, and our build starts no program that could draw it. Lines and shapes are missing from the built PDF, "
+                 "and text that PSTricks rotates or places stands at a wrong spot there, but no text is lost. Compare these drawings with raw/paper.pdf")
+
+
+def draws_with_pstricks(xdv):
+    """Whether XeLaTeX's output holds a PSTricks drawing, not only the settings that loading the package writes. The words are those for which
+    xdvipdfmx would start Ghostscript."""
+    return bool(re.search(rb"pst: |PST: [^\0]{0,2000}?(?:RotBegin|RotEnd|LPut|HPutPos|PutBegin|PutEnd|NewNode|InitNC|Glbx|NAngle|TMatrix|TextPathShow|"
+                          rb"NewtonSolving|tx@LightThreeDDict|rotAngle)", xdv))
 
 
 def unsafe_figure_names(folder):
@@ -489,10 +507,14 @@ def main(paper_dir, force=False):
             bib_mode = "bibtex"
 
         codes += [compile_paper("l2.log"), compile_paper("l3.log")]
-        driver_said = ""
+        driver_said = pstricks = ""
         if engine == "xelatex" and (BUILD / f"{stem}.xdv").exists():
-            env = driver_command(stem, tex_tmp, _tex_env(tmp_dir=tex_tmp))[1]
-            codes.append(until_no_font_is_missing(lambda: driver_command(stem, tex_tmp, env, borrowed)[0], "x.log", env))
+            if draws_with_pstricks((BUILD / f"{stem}.xdv").read_bytes()):
+                print(f"WARNING: {(pstricks := PSTRICKS_LOST)}")
+            folder = tempfile.mkdtemp(prefix="driver_", dir=tex_tmp)       # new, because biber could have put something into a known one
+            plain = _tex_env(tmp_dir=tex_tmp)
+            env = driver_command(stem, folder, plain, (), sb_backend)[1]
+            codes.append(until_no_font_is_missing(lambda: driver_command(stem, folder, plain, borrowed, sb_backend)[0], "x.log", env))
             if codes[-1]:       # it stops at the first figure it cannot place, and leaves no usable PDF
                 pdf_part = BUILD / f"{stem}.pdf"
                 pdf_part.unlink(missing_ok=True)
@@ -515,7 +537,8 @@ def main(paper_dir, force=False):
         return int(m.group(1)) if m else None
 
     ours, theirs = pages(pdf), pages(P / "raw/paper.pdf")
-    write_new(record, json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs}, indent=1) + "\n")
+    write_new(record, json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs,
+                                  **({"pstricks": pstricks} if pstricks else {})}, indent=1) + "\n")
     for m in missing:
         print(f"WARNING: figure missing from the compiled paper: {m}")
     undefined = len(re.findall(r"undefined", (BUILD / f"{stem}.log").read_text(errors="ignore")))

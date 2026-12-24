@@ -1199,6 +1199,43 @@ def test_paper_starts_no_program(td):
         assert "A river" in "".join(p.get_text() for p in pymupdf.open(work / "main.pdf")) and not started(), started()
 
 
+def test_xdvipdfmx_finds_no_program(td):
+    """xdvipdfmx has a second, built-in way to start Ghostscript: for the calculations of a PSTricks drawing. It finds none, also in a container,
+    and the report says what the drawing lost."""
+    if not can_run(shutil.which("xelatex"), "PSTricks starts no Ghostscript", "xelatex is not installed"):
+        return
+    (td / "bin").mkdir()
+    for tool in ("gs", "rungs", "mktexpk"):
+        (td / "bin" / tool).write_text(f"#!/bin/sh\n: > '{td}/started_{tool}'\nexit 1\n")
+        (td / "bin" / tool).chmod(0o755)
+    env = {"PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nA river.\\special{PST: 45 RotBegin} It turns.\\special{PST: RotEnd}\n\\end{document}\n"
+    P = td / "p"
+    cp, text = _build(P, {"main.tex": main}, env=env)
+    started = lambda: sorted(f.name for f in td.glob("started_*"))
+    assert "It turns" in text and cp.returncode == 0 and not started(), (started(), cp)
+    # as the container would run it: the command looks up xdvipdfmx itself, and nothing of our environment is needed
+    work = td / "container"
+    work.mkdir()
+    (work / "main.tex").write_text(main)
+    subprocess.run(build_tex.tex_command("xelatex", "main.tex"), cwd=work, capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    (td / "driver").mkdir()
+    cmd, _ = build_tex.driver_command("main", td / "driver", {}, (), "docker")
+    cp = subprocess.run(cmd, cwd=work, env={**os.environ, **env}, capture_output=True, text=True, errors="replace")
+    assert cp.returncode == 0 and "It turns" in pymupdf.open(work / "main.pdf")[0].get_text() and not started(), (started(), cp)
+    assert not any(str(shutil.which("xdvipdfmx")) in part for part in cmd), cmd
+
+    # the build and the report say it; a paper that only loads PSTricks has nothing to say
+    assert "WARNING: this paper draws with PSTricks" in _build(P, {}, env=env)[0].stdout
+    shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00006", "title": "Rivers", "authors": ["Ada Brook"], "source_type": "arxiv"}))
+    cp = subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P)], capture_output=True, text=True,
+                        env={**os.environ, **env, "PAPER_EXTRACT_SANDBOX": "none"})
+    assert "draws with PSTricks" in (P / "out/validation_report.md").read_text(), cp
+    assert not build_tex.draws_with_pstricks(b"PST: tx@Dict begin  gsave STV CP T /ps@rot 0 def grestore  end")
+    assert build_tex.draws_with_pstricks(b"PST: tx@Dict begin { 28 28 } InitNC end") and build_tex.draws_with_pstricks(b"pst:  tx@Dict begin STP newpath")
+
+
 def test_no_font_tool_starts(td):
     """A font without a ready file starts none of TeX's font tools, with any engine; a font that exists only as a bitmap still builds."""
     tools = ("mktexpk", "mktextfm", "mktexmf", "mktexfmt", "mktextex", "mf", "mf-nowin", "gsftopk")
