@@ -925,6 +925,25 @@ def test_eps_figures_with_an_old_driver(td):
 
 
 
+def test_eps_time_limit(td):
+    """All EPS figures of a paper share one time limit; the figures it leaves out are named with that reason."""
+    (td / "bin").mkdir()
+    (td / "bin/gs").write_text("#!/bin/sh\nexec sleep 1\n")
+    (td / "bin/gs").chmod(0o755)
+    (td / "src").mkdir()
+    for i in range(8):
+        (td / f"src/{i}.eps").write_text(EPS)
+    path, limit = os.environ["PATH"], getattr(build_tex, "EPS_TOTAL_TIMEOUT", None)
+    start = time.monotonic()
+    try:
+        os.environ["PATH"], build_tex.EPS_TOTAL_TIMEOUT = f"{td / 'bin'}{os.pathsep}{path}", 1.5
+        failed = build_tex.convert_eps(td / "src", "none")
+    finally:
+        os.environ["PATH"], build_tex.EPS_TOTAL_TIMEOUT = path, limit
+    assert time.monotonic() - start < 5 and len(failed) == 8, (time.monotonic() - start, failed)
+    assert "Ghostscript stopped" in failed["0.eps"] and all("1.5 seconds together" in failed[f"{i}.eps"] for i in range(1, 8)), failed
+
+
 def test_paper_starts_no_program(td):
     """Without an OS sandbox, a paper starts no program with pdfLaTeX, XeLaTeX or LuaLaTeX: not by LaTeX, a file name, a figure or Lua."""
     marker = td / "started"

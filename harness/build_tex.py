@@ -24,14 +24,15 @@ What can still start: TeX's own scripts that make a missing bitmap font (mktextf
 letters, digits and + - . _ / and never through a shell.
 usage: build_tex.py <paper_dir> [--force]
 """
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
 BUILD_VERSION = 3       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
-EPS_TIMEOUT = 60
+EPS_TIMEOUT = 60          # seconds for one EPS figure
+EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
 # The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
 EPS_COMMAND = ["gs", "-dSAFER", "-P-", "-dBATCH", "-dNOPAUSE", "-q", "-dEPSCrop", "-dAutoRotatePages=/None", "-sDEVICE=pdfwrite",
                "-sOutputFile=out.pdf", "in.eps"]
@@ -132,6 +133,7 @@ def convert_eps(folder, backend):
     Each one is copied to a fixed name in an empty temporary folder and converted there by one fixed Ghostscript command, inside
     the same sandbox as LaTeX when there is one. Returns {file: why it was not converted}."""
     failed = {}
+    end = time.monotonic() + EPS_TOTAL_TIMEOUT
     for eps in sorted(f for f in folder.rglob("*") if f.suffix.lower() == ".eps" and f.is_file()):
         pdf = eps.with_name(f"{eps.stem}-{eps.suffix[1:]}-converted-to.pdf")
         if pdf.exists():     # shipped with the source
@@ -140,15 +142,20 @@ def convert_eps(folder, backend):
         if not shutil.which("gs"):
             failed[name] = "Ghostscript (gs) is not installed"
             continue
+        left = end - time.monotonic()
+        if left <= 0:
+            failed[name] = f"the EPS figures of this paper took over {EPS_TOTAL_TIMEOUT} seconds together"
+            continue
         with tempfile.TemporaryDirectory(prefix="pe_eps_") as td:
             tmp = pathlib.Path(td).resolve()
             shutil.copyfile(eps, tmp / "in.eps")
             cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False)
             try:
                 r = subprocess.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
-                                   stdin=subprocess.DEVNULL, timeout=EPS_TIMEOUT)
+                                   stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
             except subprocess.TimeoutExpired:
-                failed[name] = f"Ghostscript took over {EPS_TIMEOUT} seconds"
+                failed[name] = (f"Ghostscript took over {EPS_TIMEOUT} seconds" if left > EPS_TIMEOUT else
+                                f"the EPS figures of this paper took over {EPS_TOTAL_TIMEOUT} seconds together")
                 continue
             out = tmp / "out.pdf"
             if r.returncode or not out.is_file() or out.is_symlink() or not out.stat().st_size:
