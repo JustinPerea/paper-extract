@@ -29,7 +29,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
-BUILD_VERSION = 2       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 3       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60
 # The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
@@ -40,10 +40,14 @@ DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\n"
 FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg")
 # TeX code that runs before the paper's own file, which stays as it is. It typesets nothing.
 # 1. Every figure file that LaTeX places is named in the .aux file, in a comment.
-# 2. XeLaTeX: the converted PDF takes the place of an EPS figure and keeps the size that LaTeX read from the EPS file.
+# 2. Before each page is finished, its number in the PDF and its printed number go into the .aux file, in a comment. LaTeX writes the
+#    labels of a page while it finishes that page, so the labels after such a line are on that page (prepare_tex.py reads them).
+# 3. XeLaTeX: the converted PDF takes the place of an EPS figure and keeps the size that LaTeX read from the EPS file.
 TEX_SETUP = (r"\makeatletter"
              r"\def\pe@setfile#1#2#3{\ifGin@draft\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract figure: #3}\fi\fi"
              r"\pe@orgsetfile{#1}{#2}{#3}}"
+             r"\AddToHook{shipout/before}{\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract page: "
+             r"\the\numexpr\ReadonlyShipoutCounter+1\relax\space printed \thepage}\fi}"
              r"\AddToHook{package/graphics/after}{\let\pe@orgsetfile\Gin@setfile\let\Gin@setfile\pe@setfile}"
              r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"
              r"\IfFileExists{\pe@pdf}{\pe@includeeps{\pe@pdf}}{\pe@includeeps{#1}}}"
@@ -373,10 +377,6 @@ def main(paper_dir, force=False):
 
     missing = [f"{name}: {eps_failed[name]}" if name in eps_failed else f"{name}: converted, but LaTeX did not put it into the PDF"
                for name in missing_eps_figures(BUILD, stem)]
-    record.write_text(json.dumps({"version": BUILD_VERSION, "missing_figures": missing}, indent=1) + "\n")
-    for m in missing:
-        print(f"WARNING: figure missing from the compiled paper: {m}")
-
     def pages(path):
         if not path.exists():
             return None
@@ -385,6 +385,9 @@ def main(paper_dir, force=False):
         return int(m.group(1)) if m else None
 
     ours, theirs = pages(pdf), pages(P / "raw/paper.pdf")
+    record.write_text(json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs}, indent=1) + "\n")
+    for m in missing:
+        print(f"WARNING: figure missing from the compiled paper: {m}")
     undefined = len(re.findall(r"undefined", (BUILD / f"{stem}.log").read_text(errors="ignore")))
     print(json.dumps({"main": main_name, "engine": engine, "bibliography": bib_mode,
                       "exit_codes": codes, "pages_built": ours, "pages_arxiv": theirs, "undefined_warnings": undefined}))

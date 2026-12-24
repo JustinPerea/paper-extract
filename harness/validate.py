@@ -1701,6 +1701,10 @@ if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
     _fbd = json.loads((P / "work/tex_fallback.json").read_text())
     warnings.insert(0, f"TeX stage {_fbd.get('stage', '1b build TeX')!r} failed; fell back automatically to the PDF route "
                        f"({_fbd.get('error') or 'see ' + _fbd.get('log', 'the output of that stage')})")
+if man.get("labels_without_page"):
+    _lp = man["labels_without_page"]
+    warnings.append(f"the page in the PDF is not known for {len(_lp['labels'])} of {_lp['of']} labels"
+                    + (f", because {_lp['why']}" if _lp.get("why") else f": {', '.join(_lp['labels'][:5])}") + "; none was guessed")
 mf = P / "work/missing_agent_files.json"
 if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "

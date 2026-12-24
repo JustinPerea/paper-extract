@@ -294,32 +294,33 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}\{\{([^}]*)\}\{([^}]*)\}", aux):
 for _k, _c in Counter(re.findall(r"\\newlabel\{([^}]*)\}", aux)).items():
     if _c > 1 and _k in labels:
         labels[_k]["duplicate"] = True
-# hyperref anchors ("table.caption.3", "section.2") say what kind of object a label points to
-# .aux pages are printed page numbers, which restart in many appendices; the anchor's named destination
-# in the compiled PDF gives the physical page.
-try:
-    import pymupdf
-    _dests = pymupdf.open(BUILD / f"{stem}.pdf").resolve_names()
-except Exception:
-    _dests = {}
-# A paper that sets a counter back makes two targets with one name. LaTeX keeps the first and says so in its log, so that name's
-# page is wrong for every later label; such a label gets the page of another label with the same printed page number, if they agree.
-_log = (BUILD / f"{stem}.log").read_text(errors="ignore").replace("\n", "") if (BUILD / f"{stem}.log").exists() else ""
-_repeated = set(re.findall(r"name\{([^{}]*)\}\)\s*has been already used", _log)) | set(re.findall(r"duplicate destination with the name '([^']*)'", _log))
-_physical, _unsure = {}, []      # printed page number -> pages of the PDF that carry it
-for m in re.finditer(r"\\newlabel\{([^}]*)\}.*\{(([A-Za-z@]+)\.[^{}]*)\}\{[^{}]*\}\}\s*$", aux, re.M):
-    if m.group(1) in labels:
-        lab = labels[m.group(1)]
-        lab["kind"] = m.group(3)
-        lab["printed_page"] = lab["page"]
-        if m.group(2) in _repeated:
-            _unsure.append(lab)
-        elif m.group(2) in _dests:
-            lab["page"] = str(_dests[m.group(2)]["page"] + 1)
-            _physical.setdefault(lab["printed_page"], set()).add(lab["page"])
-for lab in _unsure:
-    at = _physical.get(lab["printed_page"], ())
-    lab["page"] = next(iter(at)) if len(at) == 1 else None      # None: later stages look for the page that prints it
+# .aux pages are printed page numbers, which restart in many appendices. The build writes a line before the labels of each page with the
+# number of that page in the PDF and its printed number. A label without such a line, or with another printed number, has no certain page:
+# it gets None, and later stages look for the page that prints it. (The target of a hyperref link is no substitute: LaTeX keeps only the
+# first of two targets with one name, and the target of a heading can stay on the page before it.)
+_built = json.loads((BUILD / "paper_extract.json").read_text()) if (BUILD / "paper_extract.json").exists() else {}
+_shipped = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(r"^% paper-extract page: (\d+) printed (.*)$", aux, re.M)]
+no_pages = None
+if not _shipped:
+    no_pages = "the LaTeX build did not record its pages"
+elif int(_shipped[-1][1]) != _built.get("pages_built"):
+    no_pages = f"the build recorded {_shipped[-1][1]} pages and its PDF has {_built.get('pages_built')}"
+elif _built.get("pages_arxiv") not in (None, _built.get("pages_built")):
+    no_pages = f"our build has {_built['pages_built']} pages and the published PDF has {_built['pages_arxiv']}"
+for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
+    lab = labels.get(m.group(1))
+    if lab is None:
+        continue
+    lab["printed_page"] = printed = lab.get("printed_page", lab["page"])
+    at = next((s for s in reversed(_shipped) if s[0] < m.start()), None)
+    lab["page"] = at[1] if at and at[2].strip() == printed.strip() and not no_pages else None
+    # hyperref anchors ("table.caption.3", "section.2") say what kind of object a label points to
+    if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):
+        lab["kind"] = kind.group(1)
+_unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)
+if _unsure:
+    print(f"WARNING: the page is not known for {len(_unsure)} of {len(labels)} labels"
+          + (f", because {no_pages}" if no_pages else f": {', '.join(_unsure[:5])}"))
 # cleveref writes \newlabel{key@cref}{{[type][...]...}...}, giving the exact counter type for custom boxes/theorems
 for m in re.finditer(r"\\newlabel\{([^}]*)@cref\}\{\{\[([^\]]+)\]", aux):
     if m.group(1) in labels:
@@ -1843,7 +1844,8 @@ doc = doc.replace("~", " ")
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
     print("WARNING figure files that differ only in the case of letters, none used:", "; ".join(manifest["figure_file_problems"]))
-_built = json.loads((BUILD / "paper_extract.json").read_text()) if (BUILD / "paper_extract.json").exists() else {}
+if _unsure:
+    manifest["labels_without_page"] = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {})}
 if _built.get("missing_figures"):
     manifest["missing_figures"] = _built["missing_figures"]
 (WORK / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))

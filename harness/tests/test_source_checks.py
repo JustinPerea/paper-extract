@@ -749,30 +749,52 @@ def test_figure_file_letter_case(td):
     assert code and "figure files" in verdict and "SLOPE.pdf" in report, verdict
 
 
-def test_repeated_link_targets(td):
-    """An equation whose number was used before gets the page it is printed on, not the page of the first one with that number."""
-    P = td / "p"
-    (P / "raw/src").mkdir(parents=True)
-    (P / "raw/src/main.tex").write_text(r"""\documentclass{article}
-\usepackage{amsmath,hyperref}
-\begin{document}
-\section{Model}\label{sec:model}
-First. \begin{equation}a = b\label{eq:first}\end{equation}
-\newpage
-\section{More}\label{sec:more}
-\setcounter{equation}{0}\renewcommand{\theequation}{A\arabic{equation}}
-Second. \begin{equation}c = d\label{eq:again}\end{equation}
-\newpage
-\setcounter{equation}{0}\renewcommand{\theequation}{B\arabic{equation}}
-Third, on a page with no other label. \begin{equation}e = f\label{eq:alone}\end{equation}
-\end{document}
-""")
-    for script in ("build_tex.py", "prepare_tex.py"):
-        cp = subprocess.run([PY, "-B", str(HARNESS / script), str(P)], capture_output=True, text=True)
-        assert cp.returncode == 0, cp.stdout + cp.stderr
-    labels = json.loads((P / "work/manifest.json").read_text())["labels"]
-    pages = {k: labels[k]["page"] for k in ("eq:first", "eq:again", "eq:alone", "sec:more")}
-    assert pages == {"eq:first": "1", "eq:again": "2", "eq:alone": None, "sec:more": "2"}, pages
+def _label_pages(P, main, env=None):
+    """{label: its page in the manifest}, and what prepare_tex.py printed, for a paper with this main file."""
+    cp, _ = _build(P, {"main.tex": main}, env=env)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    cp = subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(P)], capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    return {k: v["page"] for k, v in json.loads((P / "work/manifest.json").read_text())["labels"].items()}, cp.stdout
+
+
+def test_label_pages(td):
+    """A label has the page of the PDF that prints it, also when equations and pages are numbered from 1 again; without proof it has none."""
+    eq = lambda name: f"\\begin{{equation}}a = b\\label{{eq:{name}}}\\end{{equation}}\n"
+    main = lambda packages="": ("\\documentclass{article}\n" + packages + "\\usepackage{amsmath,hyperref}\n\\begin{document}\n"
+        "\\section{Model}\\label{sec:model}\nFirst. " + eq("first") + "\\newpage\nSecond. " + eq("second") + "\\newpage\nThird. " + eq("third")
+        + "\\newpage\n\\setcounter{equation}{0}\\setcounter{page}{1}\\section{Supplement}\\label{sec:supplement}\nFourth. " + eq("again") + "\\newpage\n"
+        "Fifth. " + eq("alone") + "\\newpage\n\\renewcommand{\\thepage}{S\\arabic{page}}\\setcounter{equation}{0}\nSixth. " + eq("sixth") + "\\end{document}\n")
+    right = {"sec:model": "1", "eq:first": "1", "eq:second": "2", "eq:third": "3", "sec:supplement": "4", "eq:again": "4", "eq:alone": "5", "eq:sixth": "6"}
+    pages, said = _label_pages(td / "pdf", main())
+    assert pages == right and "WARNING: the page" not in said, (pages, said)
+    if can_run(shutil.which("xelatex"), "pages of labels with XeLaTeX", "xelatex is not installed"):
+        pages, _ = _label_pages(td / "xe", main("\\usepackage{fontspec}\n"))
+        assert pages == right, pages
+
+    # a heading at the top of a page: the target of its link stays on the page before
+    filler = "\\vspace*{0.93\\textheight}\nA line.\n\n"
+    pages, _ = _label_pages(td / "heading", "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n" + filler
+                            + "\\section{Next}\\label{sec:next}\nText.\n\n\\section{Last}\\label{sec:last}\nText.\n\\end{document}\n")
+    printed = [i for i, p in enumerate(pymupdf.open(td / "heading/build/main.pdf"), 1) if "Next" in p.get_text()]
+    assert [pages["sec:next"]] == [str(i) for i in printed] == ["2"], (pages, printed)
+
+    # a label that LaTeX did not write while it finished a page, here on page 2 before that page is finished
+    pages, said = _label_pages(td / "immediate", "\\documentclass{article}\n\\begin{document}\nA.\\label{a}\\newpage\nB.\\label{b}\n\\makeatletter"
+                               "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{2}}}\\makeatother\n\\end{document}\n")
+    assert pages == {"a": "1", "b": "2", "early": None} and "not known for 1 of 3 labels: early" in said, (pages, said)
+
+    # a build with another number of pages than the published PDF says nothing about the pages of that PDF
+    shutil.copy(td / "pdf/build/main.pdf", td / "immediate/raw/paper.pdf")
+    pages, said = _label_pages(td / "immediate", (td / "immediate/raw/src/main.tex").read_text())
+    assert set(pages.values()) == {None} and "our build has 2 pages and the published PDF has 6" in said, (pages, said)
+    man = json.loads((td / "immediate/work/manifest.json").read_text())
+    assert man["labels_without_page"]["labels"] == ["a", "b", "early"], man["labels_without_page"]
+    P = clone("2611.34624", td)
+    real = json.loads((P / "work/manifest.json").read_text())
+    real["labels_without_page"] = man["labels_without_page"]
+    (P / "work/manifest.json").write_text(json.dumps(real))
+    assert "not known for 3 of 3 labels, because our build has 2 pages" in validate(P)[2]
 
 
 EPS = """%!PS-Adobe-3.0 EPSF-3.0
