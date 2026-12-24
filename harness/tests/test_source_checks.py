@@ -1288,6 +1288,26 @@ def test_pages_with_little_text_start_no_ocrmypdf(td):
     assert "OCR" in json.loads((P / "work/manifest.json").read_text())["ocr"]
 
 
+def test_biber_that_does_not_start(td):
+    """A biber that is installed but does not start is told apart from one that fails on the paper: by the build, by doctor and by the tests."""
+    P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    (P / "raw/src/main.tex").write_text(BIBLATEX)
+    (P / "raw/src/r.bib").write_text("@article{a,title={Rivers},author={Ada Brook},journal={River J},year=2020}\n")
+    code, said = _with_stand_in_biber(td, "echo 'lipo: cannot unpack' >&2\nexit 1\n", P)
+    assert code == 0 and "biber was not run: it is installed but does not start (exit 1: lipo: cannot unpack)" in said, said
+    env = {**os.environ, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    cp = subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "doctor", "--json"], capture_output=True, text=True, env=env)
+    found = next(c for c in json.loads(cp.stdout)["checks"] if c["name"] == "biber")
+    assert found["status"] == "warn" and "does not start: lipo: cannot unpack" in found["detail"], found
+    code = ("import pathlib, sys, needs, test_source_checks as t\nt.test_biber_needs_a_sandbox(pathlib.Path(sys.argv[1]))\nprint(needs.summary())")
+    cp = subprocess.run([PY, "-B", "-c", code, str(td)], cwd=HARNESS / "tests", capture_output=True, text=True, env=env)
+    assert cp.returncode == 0 and "1 SKIPPED" in cp.stdout and "installed but does not start" in cp.stdout, cp
+
+    code, said = _with_stand_in_biber(td, '[ "$1" = --version ] && exit 0\nexit 2\n', P)
+    assert code == 0 and "biber failed (exit 2" in said, said
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"
@@ -1298,6 +1318,10 @@ def test_biber_needs_a_sandbox(td):
             "\\addbibresource{r.bib}\n\\begin{document}\nA river \\cite{a}. \\printbibliography\n\\end{document}\n")
     files = {"main.tex": main, "biber.conf": conf, "r.bib": "@article{a,title={Rivers},author={Ada Brook},journal={River J},year=2020}\n"}
     if not can_run(shutil.which("biber"), "biber is not started without a sandbox", "biber is not installed"):
+        return
+    cp = subprocess.run(["biber", "--version"], capture_output=True, text=True, errors="replace")
+    broken = build_tex.why_it_does_not_start(cp.returncode, cp.stdout + cp.stderr)
+    if not can_run(not broken, "biber is not started without a sandbox", f"biber: {broken}"):
         return
     cp, text = _build(td / "none", files)
     assert "A river" in text and not list(td.rglob("started_*")), (list(td.rglob("started_*")), cp)
@@ -1313,7 +1337,7 @@ def test_biber_needs_a_sandbox(td):
     assert "Ada Brook" in text and "using shipped .bbl" in cp.stdout and not list(td.rglob("started_*")), (text, cp)
 
     # a biber that fails deletes the .bbl file
-    code, said = _with_stand_in_biber(td, "rm -f main.bbl\nexit 2\n", td / "bbl")
+    code, said = _with_stand_in_biber(td, "[ \"$1\" = --version ] && exit 0\nrm -f main.bbl\nexit 2\n", td / "bbl")
     assert code == 0 and "biber failed (exit 2" in said and "Ada Brook" in "".join(p.get_text() for p in pymupdf.open(td / "bbl/build/main.pdf")), said
 
 

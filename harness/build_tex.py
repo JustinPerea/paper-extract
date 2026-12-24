@@ -121,6 +121,12 @@ def write_new(path, text):
         f.write(text if isinstance(text, bytes) else text.encode(errors="replace"))
 
 
+def why_it_does_not_start(code, said):
+    """What to say about an installed program whose --version call fails, or "" when it works."""
+    first = next((l.strip() for l in said.splitlines() if l.strip()), "it prints nothing")
+    return "" if code == 0 else f"it is installed but does not start (exit {code}: {first[:160]})"
+
+
 def _seed_luatex_cache(texmf_var: pathlib.Path):
     """Copy existing read-only luatex font-name cache into the sandboxed TEXMFVAR to avoid a multi-second rebuild."""
     dst = texmf_var / "luatex-cache"
@@ -455,8 +461,12 @@ def main(paper_dir, force=False):
             if bcf.exists() and shutil.which("biber"):
                 brc = run(["biber", stem], "b.log")
                 codes.append(brc)
-                biber_said = ("biber was not run: it needs an OS sandbox, and this computer has none" if brc == 125 and sb_backend == "none"
-                              else f"biber failed (exit {brc}; see build/b.log)")
+                if brc == 125 and sb_backend == "none":
+                    biber_said = "biber was not run: it needs an OS sandbox, and this computer has none"
+                elif brc and (no_start := why_it_does_not_start(run(["biber", "--version"], "bv.log"), (BUILD / "bv.log").read_text(errors="replace"))):
+                    biber_said = f"biber was not run: {no_start}"
+                else:
+                    biber_said = f"biber failed (exit {brc}; see build/b.log)"
                 if brc == 0:
                     bib_mode = "biber"
                 elif shipped_bbl:

@@ -1590,8 +1590,11 @@ def run_doctor():
     for exe, req in (("pdflatex", True), ("bibtex", True), ("xelatex", False), ("lualatex", False), ("biber", False)):
         p = shutil.which(exe)
         if p:
-            _, ver = probe_version(p, ("--version",))
-            add("tex", exe, "ok", req, f"{p} ({ver})")
+            starts, ver = probe_version(p, ("--version",))
+            if starts:
+                add("tex", exe, "ok", req, f"{p} ({ver})")
+            else:
+                add("tex", exe, "fail" if req else "warn", req, f"{p} is installed but does not start: {ver}")
         else:
             add("tex", exe, "fail" if req else "warn", req, "not found on PATH")
 
