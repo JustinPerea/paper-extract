@@ -1294,6 +1294,10 @@ _agent_problems = json.loads((P / "work/agent_problems.json").read_text()) if (P
 if _agent_problems:
     report += [f"- agent files that could not be applied: FAIL ({len(_agent_problems)})"] + [f"  - {b}" for b in _agent_problems]
     failures.append("agent files not applied")
+if man.get("figure_file_problems"):
+    report += ["- figure files that differ only in the case of letters: FAIL; the LaTeX names none of them exactly, so none was used"] + [
+        f"  - {b}" for b in man["figure_file_problems"]]
+    failures.append("figure files")
 if OCR_SOURCE and man.get("scan"):
     _rep_lines, _rep_bad = scan.check_repairs(P, md, published)
     report += ["", "### Repairs read from the page images", ""] + _rep_lines

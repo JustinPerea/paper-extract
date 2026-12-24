@@ -1000,13 +1000,38 @@ IMG_EXT = (".pdf", ".png", ".jpg", ".jpeg", ".eps")
 graphics_dirs = [d for g in re.findall(r"\\graphicspath\{((?:\{[^}]*\})+)\}", tex) for d in re.findall(r"\{([^}]*)\}", g)]
 
 
+figure_file_problems = {}    # {name in the LaTeX: files that differ from it, and from each other, only in the case of letters}
+
+
+def _any_case(path):
+    """The files whose path below raw/src is `path` when the case of letters is ignored, as LaTeX and macOS find them."""
+    parts = pathlib.Path(os.path.normpath(path.relative_to(SRC))).parts
+    if ".." in parts:
+        return []
+    found = [SRC_ROOT]
+    for part in parts:
+        found = [e for d in found if _safe_under(SRC_ROOT, d) and d.is_dir() for e in sorted(d.iterdir()) if e.name.casefold() == part.casefold()]
+    return [rc for f in found if (rc := _safe_under(SRC_ROOT, f)) and rc.is_file()]
+
+
 def resolve_image(name):
+    """The figure file `name` means, relative to raw/src. A file with exactly this name wins. If there is none, the case of letters is
+    ignored; when several files then fit, none is picked, and the validator fails the run with their names."""
+    tries = []
     for d in graphics_dirs + [""]:
         base = SRC / d / name.strip()
-        for c in ([base] if base.suffix.lower() in IMG_EXT else []) + [base.with_name(base.name + e) for e in IMG_EXT]:
-            rc = _safe_under(SRC_ROOT, c)
-            if rc and rc.is_file():
-                return str(rc.relative_to(SRC_ROOT))
+        tries += ([base] if base.suffix.lower() in IMG_EXT else []) + [base.with_name(base.name + e) for e in IMG_EXT]
+    for c in tries:
+        rc = _safe_under(SRC_ROOT, c)
+        if rc and rc.is_file():
+            return str(rc.relative_to(SRC_ROOT))
+    for c in tries:
+        fits = _any_case(c) if c.is_relative_to(SRC) else []
+        if len(fits) > 1:
+            figure_file_problems[name.strip()] = [str(f.relative_to(SRC_ROOT)) for f in fits]
+            return None
+        if fits:
+            return str(fits[0].relative_to(SRC_ROOT))
     return None
 
 
@@ -1804,6 +1829,9 @@ doc = re.sub(r"\\(?:small|med|big)(?:skip|break)(?![A-Za-z])|\\(?:goodbreak|filb
 doc = doc.replace("~", " ")
 
 (WORK / "body.tex").write_text(doc)
+if figure_file_problems:
+    manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
+    print("WARNING figure files that differ only in the case of letters, none used:", "; ".join(manifest["figure_file_problems"]))
 (WORK / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))
 print(f"main={main_name} citation_style={style} figures={len(manifest['figures'])} tables={len(manifest['tables'])} "
       f"equations={len(manifest['equations'])} prompts={len(manifest['prompts'])} citations={len(cites)} bib={len(bib)} "

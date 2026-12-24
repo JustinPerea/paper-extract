@@ -28,7 +28,7 @@ import glyphs  # noqa: E402
 import meaning  # noqa: E402
 import scan  # noqa: E402
 import tablecheck  # noqa: E402
-from needs import PAPERS, SKIPPED, Skip, restored, summary  # noqa: E402
+from needs import PAPERS, SKIPPED, Skip, can_run, restored, summary  # noqa: E402
 from numtrace import Pool, parse  # noqa: E402
 from texmath import cell_to_text, tex_to_text  # noqa: E402
 from views import without_explanations  # noqa: E402
@@ -706,6 +706,46 @@ def test_skips_are_named(td):
         code = "import run_all, needs\nrun_all.test_round37_security_sandboxing()\nprint(needs.summary())"
         out = subprocess.run([PY, "-B", "-c", code], cwd=HARNESS / "tests", capture_output=True, text=True)
         assert out.returncode == 0 and "2 SKIPPED" in out.stdout and "LuaLaTeX" in out.stdout and "containment verified" not in out.stdout, out
+
+
+def _prepared(P, tex, files):
+    """(manifest, printed lines) of prepare_tex.py on a small source folder; `files` are written as one-page PDFs with their name."""
+    for sub in ("raw/src", "build", "work"):
+        (P / sub).mkdir(parents=True)
+    (P / "raw/src/main.tex").write_text("\\documentclass{article}\n\\usepackage{graphicx}\n" + tex)
+    (P / "build/main.aux").write_text("\\relax\n")
+    for f in files:
+        (P / "raw/src" / f).parent.mkdir(parents=True, exist_ok=True)
+        _pdf(P / "raw/src" / f, f)
+    cp = subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(P)], capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    return json.loads((P / "work/manifest.json").read_text()), cp.stdout
+
+
+def test_figure_file_letter_case(td):
+    """A figure file is found whatever the case of its letters; of two that differ only in case the exact name wins, else both are reported."""
+    fig = lambda name: "\\begin{figure}\\includegraphics{" + name + "}\\caption{Flow in " + name.replace("_", " ") + ".}\\end{figure}\n"
+    body = lambda *names: "\\begin{document}\nText.\n" + "".join(map(fig, names)) + "\\end{document}\n"
+    man, out = _prepared(td / "one", "\\graphicspath{{Plots/}}\n" + body("Riskspread.pdf", "deep", "PLOTS/Low", "gone.pdf"),
+                         ["plots/RiskSpread.pdf", "plots/Deep.PDF", "plots/low.pdf"])
+    got = [f["sources"] for f in man["figures"]]
+    assert [s[0].lower() for s in got] == ["plots/riskspread.pdf", "plots/deep.pdf", "plots/low.pdf", "gone.pdf"], (got, out)
+    assert all((td / "one/raw/src" / s[0]).is_file() for s in got[:3]) and "figure_file_problems" not in man, (got, out)
+
+    (td / "a").write_text("")
+    if not can_run(not (td / "A").exists(), "two figure files that differ only in case", "this disk ignores the case of letters"):
+        return
+    man, out = _prepared(td / "two", body("Flow.pdf", "Slope.pdf"), ["Flow.pdf", "flow.pdf", "slope.pdf", "SLOPE.pdf"])
+    assert man["figures"][0]["sources"] == ["Flow.pdf"], man["figures"]
+    assert len(man["figure_file_problems"]) == 1 and all(f in man["figure_file_problems"][0] for f in ("Slope.pdf", "slope.pdf", "SLOPE.pdf")), man
+    assert man["figures"][1]["sources"] == ["Slope.pdf"] and "WARNING" in out, (man["figures"], out)      # neither file was picked
+
+    P = clone("2611.34624", td)
+    man = json.loads((P / "work/manifest.json").read_text())
+    man["figure_file_problems"] = ["Slope.pdf: slope.pdf, SLOPE.pdf"]
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    code, verdict, report = validate(P)
+    assert code and "figure files" in verdict and "SLOPE.pdf" in report, verdict
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
