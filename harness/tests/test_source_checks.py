@@ -1328,6 +1328,33 @@ BIBLATEX = ("\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\
             "\\begin{document}\n\\tableofcontents\nA river \\cite{a}. \\printbibliography\n\\end{document}\n")
 
 
+def test_tool_that_runs_too_long(td):
+    """A tool that reaches the time limit ends in a log that names the limit and a clear stop, whatever it printed before, not in a crash."""
+    limit, path = build_tex.TEX_TIMEOUT, os.environ["PATH"]
+    (td / "bin").mkdir()
+    tool = td / "bin/pdflatex"
+    cases = {"out": "echo 'a line é'\n", "err": "echo 'a line é' >&2\n", "both": "echo 'a line é'\necho more >&2\n", "nothing": ""}
+    try:
+        os.environ["PATH"], build_tex.TEX_TIMEOUT = f"{td / 'bin'}{os.pathsep}{path}", 0.4
+        for name, says in cases.items():
+            P = td / name
+            (P / "raw/src").mkdir(parents=True)
+            (P / "raw/src/main.tex").write_text("\\documentclass{article}\n\\begin{document}\nA river.\n\\end{document}\n")
+            # it leaves the start of a PDF, as pdfLaTeX does
+            tool.write_text("#!/bin/sh\n" + says + "echo '%PDF-1.5' > main.pdf\nexec sleep 5\n")
+            tool.chmod(0o755)
+            try:
+                build_tex.main(P, force=True)
+                why = "it did not stop"
+            except SystemExit as ex:
+                why = str(ex)
+            log = (P / "build/l1.log").read_text()
+            assert "[TIMEOUT after 0.4s]" in log and ("a line é" in log) == bool(says) and ("more" in log) == (name == "both"), (name, log)
+            assert "pdflatex was stopped after 0.4 seconds" in why and why.strip() == (P / "build/error.txt").read_text().strip(), (name, why)
+    finally:
+        os.environ["PATH"], build_tex.TEX_TIMEOUT = path, limit
+
+
 def test_no_link_out_of_the_build_folder(td):
     """A link that a tool makes in build/ is gone after it, our own files there never follow one, and later stages read none."""
     secret, victim = td / "secret.txt", td / "victim.txt"

@@ -415,9 +415,8 @@ def main(paper_dir, force=False):
                                    errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
                 return r.returncode, r.stdout + r.stderr
             except subprocess.TimeoutExpired as ex:
-                out = (ex.stdout or "") + (ex.stderr or "")
-                if isinstance(out, bytes):
-                    out = out.decode("utf-8", "replace")
+                # what it had printed comes as bytes, also with text=True, or as None
+                out = "".join(part.decode("utf-8", "replace") if isinstance(part, bytes) else part or "" for part in (ex.stdout, ex.stderr))
                 return 124, out + f"\n[TIMEOUT after {timeout}s]\n"
 
         main_src = (BUILD / main_rel).read_text(errors="ignore")
@@ -508,6 +507,10 @@ def main(paper_dir, force=False):
 
         codes += [compile_paper("l2.log"), compile_paper("l3.log")]
         driver_said = pstricks = ""
+        if codes[-1] == 124:        # stopped while it wrote: what is there is not the whole paper
+            driver_said = f"; {engine} was stopped after {TEX_TIMEOUT} seconds"
+            for part in (f"{stem}.pdf", f"{stem}.xdv"):
+                (BUILD / part).unlink(missing_ok=True)
         if engine == "xelatex" and (BUILD / f"{stem}.xdv").exists():
             if draws_with_pstricks((BUILD / f"{stem}.xdv").read_bytes()):
                 print(f"WARNING: {(pstricks := PSTRICKS_LOST)}")
@@ -519,7 +522,7 @@ def main(paper_dir, force=False):
                 pdf_part = BUILD / f"{stem}.pdf"
                 pdf_part.unlink(missing_ok=True)
                 fatal = re.findall(r"xdvipdfmx:fatal: (.+)", (BUILD / "x.log").read_text(errors="replace"))
-                driver_said = f"; xdvipdfmx stopped, see {BUILD}/x.log: " + (fatal[0][:160] if fatal else f"exit {codes[-1]}")
+                driver_said = f"; xdvipdfmx stopped, see {BUILD}/x.log: " + (fatal[0][:160] if fatal else f"stopped after {TEX_TIMEOUT} seconds" if codes[-1] == 124 else f"exit {codes[-1]}")
 
     pdf = BUILD / f"{stem}.pdf"
     if not pdf.exists():
