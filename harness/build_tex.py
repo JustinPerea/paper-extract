@@ -318,7 +318,8 @@ def main(paper_dir, force=False):
     shutil.copytree(SRC, BUILD, symlinks=True)
     build_root = BUILD.resolve()
     for p in list(BUILD.rglob("*")):
-        if p.suffix.lower() == ".fmt" and not p.is_dir():     # TeX would load the paper's pdflatex.fmt instead of its own (see TEXFORMATS)
+        # TeX would load the paper's pdflatex.fmt instead of its own (see TEXFORMATS), and a paper's .xdv file is no output of ours
+        if p.suffix.lower() in (".fmt", ".xdv") and not p.is_dir():
             p.unlink()
     drop_outside_links(BUILD)
     if not (BUILD / main_rel).resolve().is_relative_to(build_root):
@@ -451,7 +452,7 @@ def main(paper_dir, force=False):
 
         codes += [compile_paper("l2.log"), compile_paper("l3.log")]
         driver_said = ""
-        if (BUILD / f"{stem}.xdv").exists():
+        if engine == "xelatex" and (BUILD / f"{stem}.xdv").exists():
             env = driver_command(stem, tex_tmp, _tex_env(tmp_dir=tex_tmp))[1]
             codes.append(until_no_font_is_missing(lambda: driver_command(stem, tex_tmp, env, borrowed)[0], "x.log", env))
             if codes[-1]:       # it stops at the first figure it cannot place, and leaves no usable PDF

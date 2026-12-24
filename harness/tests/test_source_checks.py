@@ -1158,6 +1158,20 @@ def test_no_link_out_of_the_build_folder(td):
     assert cp.returncode and "a link out of build/" in cp.stderr, cp
 
 
+def test_xdv_file_of_the_paper(td):
+    """xdvipdfmx runs only after XeLaTeX and only on XeLaTeX's own output, never on an .xdv file that came with the paper or that LaTeX wrote."""
+    (td / "bin").mkdir()
+    (td / "bin/xdvipdfmx").write_text(f"#!/bin/sh\ntouch '{td}/started'\nexit 1\n")
+    (td / "bin/xdvipdfmx").chmod(0o755)
+    env = {**os.environ, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    doc = "\\documentclass{article}\n\\begin{document}\nA river.%s\n\\end{document}\n"
+    writes = "\\newwrite\\f\\immediate\\openout\\f=main.xdv \\immediate\\write\\f{x}\\immediate\\closeout\\f"
+    for name, files in (("shipped", {"main.tex": doc % "", "main.xdv": "x"}), ("written", {"main.tex": doc % writes})):
+        cp, text = _build(td / name, files, env=env)
+        assert cp.returncode == 0 and "A river" in text and not (td / "started").exists(), (name, cp)
+    assert not (td / "shipped/build/main.xdv").exists()
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"
