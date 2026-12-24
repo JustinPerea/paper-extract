@@ -1126,6 +1126,28 @@ def test_figure_placed_with_epsfbox(td):
     assert cp.returncode and "figures missing from the build" in report and "tree.eps" in report, (cp, report)
 
 
+def test_drawing_in_raw_postscript(td):
+    """A drawing that the paper gives as PostScript code is reported when it is not in the built PDF, with each engine."""
+    main = "\\documentclass{article}\n%s\\begin{document}\nA river.\\special{%s}\n\\end{document}\n"
+    simple, hard = '" 0 0 moveto 50 50 lineto 100 0 lineto closepath fill', '" 0 1 5 { 10 mul 0 moveto 0 50 rlineto stroke } for'
+    missing = lambda P: json.loads((P / "build/paper_extract.json").read_text())["missing_figures"]
+    cp, _ = _build(td / "pdf", {"main.tex": main % ("", simple)})
+    assert cp.returncode == 0 and len(missing(td / "pdf")) == 1 and "PostScript code" in missing(td / "pdf")[0], cp
+    _build(td / "none", {"main.tex": main % ("", "color push gray 0")})
+    assert missing(td / "none") == []
+    if can_run(shutil.which("xelatex"), "raw PostScript with XeLaTeX", "xelatex is not installed"):
+        for name, code in (("simple", simple), ("hard", hard)):
+            cp, _ = _build(td / name, {"main.tex": main % ("\\usepackage{fontspec}\n", code)})
+            drawn = len(pymupdf.open(td / name / "build/main.pdf")[0].get_drawings())
+            assert cp.returncode == 0 and bool(drawn) == (name == "simple") and len(missing(td / name)) == (0 if drawn else 1), (name, drawn, missing(td / name))
+    if can_run(shutil.which("lualatex"), "raw PostScript with LuaLaTeX", "lualatex is not installed"):
+        work = td / "lua"        # its command is run here as it would be inside a sandbox
+        work.mkdir()
+        (work / "main.tex").write_text(main % ("", simple))
+        subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
+        assert build_tex.raw_postscript(work, "main") == 1
+
+
 def test_eps_time_limit(td):
     """All EPS figures of a paper share one time limit; the figures it leaves out are named with that reason."""
     (td / "bin").mkdir()

@@ -297,6 +297,17 @@ def ignored_figures(build, stem):
     return sorted(names)
 
 
+def raw_postscript(build, stem):
+    """Drawings in PostScript code of the paper (\\special{" ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
+    after XeLaTeX draws only simple ones. How many the logs show, with 1 where they do not say."""
+    log = (build / f"{stem}.log").read_text(errors="ignore")
+    left_out = len(re.findall(r'special ignored!?\s*<special>\s*"', log))
+    if not left_out and re.search(r"special ignored!(?!\s*<special>)", log):      # LuaLaTeX does not say what it ignored
+        left_out = int(any(re.search(r'\\special\s*\{\s*"', re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))) for f in build.rglob("*.tex")))
+    driver = (build / "x.log").read_text(errors="ignore") if (build / "x.log").exists() else ""
+    return left_out + driver.count("Interpreting PS code failed")
+
+
 def missing_eps_figures(build, stem):
     """EPS figures that LaTeX placed, by the comments TEX_SETUP writes into the .aux files, and that are not in the finished PDF."""
     asked = {}
@@ -537,6 +548,8 @@ def main(paper_dir, force=False):
     missing = [f"{name}: {eps_failed[name]}" if name in eps_failed else f"{name}: converted, but LaTeX did not put it into the PDF"
                for name in missing_eps_figures(BUILD, stem)]
     missing += [f"{name}: placed with a PostScript command such as \\epsfbox, which {engine} leaves out" for name in ignored_figures(BUILD, stem)]
+    if count := raw_postscript(BUILD, stem):
+        missing.append(f"a drawing in PostScript code (\\special{{\" ...}}), which {engine} leaves out ({count} such place{'s' if count > 1 else ''})")
     def pages(path):
         if not path.exists():
             return None
