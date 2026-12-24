@@ -118,8 +118,8 @@ The build can also fail the run or warn:
   when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
 - **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
 - **The page of a label is given only when it is proven.** The build records which label is on which of its pages, and the text around the label must be
-  on the same page of `raw/paper.pdf` (`labelpages.py`): the whole page has the same letters, or every word of the label's own line is there. A number
-  alone proves nothing. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the manifest). How many there are
+  on the same page of `raw/paper.pdf` (`labelpages.py`): the whole page has the same letters, or every word of the label's own line is there, in a run of words that each PDF prints
+  only once. A number alone proves nothing. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the manifest). How many there are
   depends on the computer's TeX, which can set lines a little differently.
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]` and stops the build.
 - **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.
