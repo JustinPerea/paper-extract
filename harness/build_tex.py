@@ -97,6 +97,29 @@ def _tex_env(openin_mode="p", tmp_dir=None, texmf_var=None):
     return env
 
 
+def drop_outside_links(folder):
+    """Remove every link below `folder` that leads out of it, and every file that has a second name somewhere (a hard link).
+    A paper can bring the first kind, and biber or LuaLaTeX can make both."""
+    root = folder.resolve()
+    for p in list(folder.rglob("*")):
+        if p.is_symlink():
+            try:
+                inside = p.resolve().is_relative_to(root)
+            except (OSError, RuntimeError):
+                inside = False
+            if not inside:
+                p.unlink()
+        elif p.is_file() and p.stat().st_nlink > 1:
+            p.unlink()
+
+
+def write_new(path, text):
+    """Write a file of ours into the build folder. A link that stands there is replaced, never followed."""
+    path.unlink(missing_ok=True)
+    with open(path, "xb") as f:
+        f.write(text if isinstance(text, bytes) else text.encode(errors="replace"))
+
+
 def _seed_luatex_cache(texmf_var: pathlib.Path):
     """Copy existing read-only luatex font-name cache into the sandboxed TEXMFVAR to avoid a multi-second rebuild."""
     dst = texmf_var / "luatex-cache"
@@ -272,7 +295,7 @@ def main(paper_dir, force=False):
     def stop(why):
         """End without a build. The reason also goes to a file, because the report of the PDF route quotes it."""
         BUILD.mkdir(exist_ok=True)
-        (BUILD / "error.txt").write_text(why + "\n")
+        write_new(BUILD / "error.txt", why + "\n")
         sys.exit(why)
 
     main_name = find_main(SRC)
@@ -293,17 +316,11 @@ def main(paper_dir, force=False):
     if bad := unsafe_figure_names(SRC):
         stop(f"LaTeX was not run, because figure file names hold quotes or control characters ({len(bad)}): {', '.join(map(repr, bad[:3]))}")
     shutil.copytree(SRC, BUILD, symlinks=True)
-    # Remove any symlink inside BUILD that points outside BUILD before invoking TeX
     build_root = BUILD.resolve()
     for p in list(BUILD.rglob("*")):
         if p.suffix.lower() == ".fmt" and not p.is_dir():     # TeX would load the paper's pdflatex.fmt instead of its own (see TEXFORMATS)
             p.unlink()
-        elif p.is_symlink():
-            try:
-                if not p.resolve().is_relative_to(build_root):
-                    p.unlink()
-            except OSError:
-                p.unlink()
+    drop_outside_links(BUILD)
     if not (BUILD / main_rel).resolve().is_relative_to(build_root):
         stop(f"main TeX file escapes build dir: {main_name!r}")
 
@@ -315,16 +332,21 @@ def main(paper_dir, force=False):
         texmf_var.mkdir(parents=True, exist_ok=True)
 
         def run(cmd, log, timeout=TEX_TIMEOUT, env=None):
+            """Run one tool in the build folder and keep what it printed in `log`. Links out of the folder that it made are removed."""
+            code, said = run_tool(cmd, timeout, env)
+            drop_outside_links(BUILD)
+            write_new(BUILD / log, said)
+            return code
+
+        def run_tool(cmd, timeout, env):
             is_lua = bool(cmd and pathlib.Path(cmd[0]).name == "lualatex")
             if is_lua:
                 if sb_backend == "none":
-                    (BUILD / log).write_text("refusing lualatex without an active OS sandbox (openin_any=p breaks luaotfload)\n")
-                    return 125
+                    return 125, "refusing lualatex without an active OS sandbox (openin_any=p breaks luaotfload)\n"
                 _seed_luatex_cache(texmf_var)
                 cmd_env = _tex_env(openin_mode="r", tmp_dir=tex_tmp, texmf_var=texmf_var)
             elif sb_backend == "none" and cmd[0] == "biber":
-                (BUILD / log).write_text("refusing biber without an active OS sandbox (it runs Perl code that a paper can supply)\n")
-                return 125
+                return 125, "refusing biber without an active OS sandbox (it runs Perl code that a paper can supply)\n"
             else:
                 cmd_env = env or _tex_env(openin_mode="p", tmp_dir=tex_tmp)
             wrapped, _ = sb_mod.wrap_command(
@@ -338,14 +360,12 @@ def main(paper_dir, force=False):
             try:
                 r = subprocess.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,
                                    errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
-                (BUILD / log).write_text(r.stdout + r.stderr)
-                return r.returncode
+                return r.returncode, r.stdout + r.stderr
             except subprocess.TimeoutExpired as ex:
                 out = (ex.stdout or "") + (ex.stderr or "")
                 if isinstance(out, bytes):
                     out = out.decode("utf-8", "replace")
-                (BUILD / log).write_text(out + f"\n[TIMEOUT after {timeout}s]\n")
-                return 124
+                return 124, out + f"\n[TIMEOUT after {timeout}s]\n"
 
         main_src = (BUILD / main_rel).read_text(errors="ignore")
         engine = detect_engine(main_src)
@@ -369,7 +389,7 @@ def main(paper_dir, force=False):
         use_shipped = bool(bibs) and not have_bib and bool(shipped_bbl)
         if use_shipped and shipped[0].name != f"{stem}.bbl":
             # arXiv sources often ship the .bbl under the .bib's name, sometimes next to a stale empty <main>.bbl
-            shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
+            write_new(BUILD / f"{stem}.bbl", shipped_bbl)
 
         borrowed = []
 
@@ -416,7 +436,7 @@ def main(paper_dir, force=False):
                 if brc == 0:
                     bib_mode = "biber"
                 elif shipped_bbl:
-                    (BUILD / f"{stem}.bbl").write_bytes(shipped_bbl)
+                    write_new(BUILD / f"{stem}.bbl", shipped_bbl)
                     bib_mode = "shipped .bbl"
                     print(f"WARNING: {biber_said}; using shipped .bbl")
                 else:
@@ -455,7 +475,7 @@ def main(paper_dir, force=False):
         return int(m.group(1)) if m else None
 
     ours, theirs = pages(pdf), pages(P / "raw/paper.pdf")
-    record.write_text(json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs}, indent=1) + "\n")
+    write_new(record, json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs}, indent=1) + "\n")
     for m in missing:
         print(f"WARNING: figure missing from the compiled paper: {m}")
     undefined = len(re.findall(r"undefined", (BUILD / f"{stem}.log").read_text(errors="ignore")))

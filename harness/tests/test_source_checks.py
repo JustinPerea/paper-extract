@@ -1106,6 +1106,58 @@ def test_build_leaves_the_users_tex_folder_alone(td):
     assert not mine.exists()
 
 
+def _with_stand_in_biber(td, script, paper):
+    """build_tex.main() on `paper` with this shell script as biber, as if inside a sandbox that lets everything through. (exit code, what it printed)"""
+    (td / "bin").mkdir(exist_ok=True)
+    (td / "bin/biber").write_text("#!/bin/sh\n" + script)
+    (td / "bin/biber").chmod(0o755)
+    path, wrap, backend = os.environ["PATH"], build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend
+    try:
+        os.environ["PATH"] = f"{td / 'bin'}{os.pathsep}{path}"
+        build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend = lambda cmd, **kw: (cmd, "stand-in"), lambda *a: "stand-in"
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = build_tex.main(paper, force=True)
+    finally:
+        os.environ["PATH"] = path
+        build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend = wrap, backend
+    return code, said.getvalue()
+
+
+BIBLATEX = ("\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{r.bib}\n"
+            "\\begin{document}\n\\tableofcontents\nA river \\cite{a}. \\printbibliography\n\\end{document}\n")
+
+
+def test_no_link_out_of_the_build_folder(td):
+    """A link that a tool makes in build/ is gone after it, our own files there never follow one, and later stages read none."""
+    secret, victim = td / "secret.txt", td / "victim.txt"
+    secret.write_text("\\contentsline {section}{SECRETWORD}{1}{}%\n")
+    victim.write_text("mine")
+    P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    (P / "raw/src/main.tex").write_text(BIBLATEX)
+    (P / "raw/src/r.bib").write_text("@article{a,title={Rivers},author={Ada Brook},journal={River J},year=2020}\n")
+    code, said = _with_stand_in_biber(td, f"ln -s '{secret}' main.bbl\nln -s '{secret}' extra.toc\nln '{secret}' hard.lof\n"
+                                          f"for f in b.log l2.log l3.log paper_extract.json error.txt; do rm -f $f; ln -s '{victim}' $f; done\n", P)
+    left = [f.name for f in (P / "build").rglob("*") if f.is_symlink() or f.is_file() and f.stat().st_nlink > 1]
+    assert code == 0 and not left and victim.read_text() == "mine" and "SECRETWORD" in secret.read_text(), (left, victim.read_text(), said)
+
+    # a build/ with links in it, whoever made them
+    prepare = lambda: subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(P)], capture_output=True, text=True)
+    for ext in ("bbl", "toc", "lof", "lot", "brf"):
+        (P / f"build/main.{ext}").unlink(missing_ok=True)
+        (P / f"build/main.{ext}").symlink_to(secret)
+    cp = prepare()
+    assert cp.returncode == 0 and "SECRETWORD" not in (P / "work/body.tex").read_text() + cp.stdout + cp.stderr, cp
+    aux = (P / "build/main.aux").read_text()
+    (P / "build/main.aux").write_text(f"{aux}\n\\@input{{{secret}}}\n\\@input{{../../secret.txt}}\n")
+    assert prepare().returncode == 0
+    (P / "build/main.aux").unlink()
+    secret.write_text(aux)
+    (P / "build/main.aux").symlink_to(secret)
+    cp = prepare()
+    assert cp.returncode and "a link out of build/" in cp.stderr, cp
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"
@@ -1131,19 +1183,8 @@ def test_biber_needs_a_sandbox(td):
     assert "Ada Brook" in text and "using shipped .bbl" in cp.stdout and not list(td.rglob("started_*")), (text, cp)
 
     # a biber that fails deletes the .bbl file
-    (td / "bin").mkdir()
-    (td / "bin/biber").write_text("#!/bin/sh\nrm -f main.bbl\nexit 2\n")
-    (td / "bin/biber").chmod(0o755)
-    path, wrap, backend = os.environ["PATH"], build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend
-    try:
-        os.environ["PATH"] = f"{td / 'bin'}{os.pathsep}{path}"
-        build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend = lambda cmd, **kw: (cmd, "stand-in"), lambda *a: "stand-in"
-        with contextlib.redirect_stdout(io.StringIO()) as said:
-            assert build_tex.main(td / "bbl", force=True) == 0
-    finally:
-        os.environ["PATH"] = path
-        build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend = wrap, backend
-    assert "biber failed (exit 2" in said.getvalue() and "Ada Brook" in "".join(p.get_text() for p in pymupdf.open(td / "bbl/build/main.pdf")), said.getvalue()
+    code, said = _with_stand_in_biber(td, "rm -f main.bbl\nexit 2\n", td / "bbl")
+    assert code == 0 and "biber failed (exit 2" in said and "Ada Brook" in "".join(p.get_text() for p in pymupdf.open(td / "bbl/build/main.pdf")), said
 
 
 def test_figure_names_with_quotes(td):

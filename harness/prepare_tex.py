@@ -281,14 +281,22 @@ def expand_arg_macros(text):
 
 
 # ---------- aux: labels and citations ----------
-def _aux_text(path, seen=()):
+def _from_build(name):
+    """A file that the build left, or "" when it is not there or is a link out of build/."""
+    path = BUILD / name
+    return path.read_text(errors="ignore") if _safe_under(BUILD.resolve(), path) and path.is_file() else ""
+
+
+def _aux_text(name, seen=()):
     """An .aux file with the .aux files of its \\include'd parts in their places."""
-    if path in seen or seen and not (_safe_under(BUILD.resolve(), path) and path.is_file()):      # the paper's own .aux file must be there
+    if name in seen:
         return ""
-    return re.sub(r"^\\@input\{([^{}]*)\}[ \t]*$", lambda m: _aux_text(BUILD / m.group(1), (*seen, path)), path.read_text(errors="ignore"), flags=re.M)
+    return re.sub(r"^\\@input\{([^{}]*)\}[ \t]*$", lambda m: _aux_text(m.group(1), (*seen, name)), _from_build(name), flags=re.M)
 
 
-aux = _aux_text(BUILD / f"{stem}.aux")
+aux = _aux_text(f"{stem}.aux")
+if not aux:
+    sys.exit(f"build/{stem}.aux is missing, empty or a link out of build/: run build_tex.py --force")
 labels = {}
 # \newlabel{key}{{number}{page}...}; a \tag'd number is braced once more ({{{HAM1}}{5}...})
 for m in re.finditer(r"\\newlabel\{([^}]*)\}\{\{\{?([^{}]*)\}?\}\{([^}]*)\}", aux):
@@ -305,7 +313,7 @@ for _k, _c in Counter(re.findall(r"\\newlabel\{([^}]*)\}", aux)).items():
 # number of that page in the PDF and its printed number. A label without such a line, or with another printed number, has no certain page:
 # it gets None, and later stages look for the page that prints it. (The target of a hyperref link is no substitute: LaTeX keeps only the
 # first of two targets with one name, and the target of a heading can stay on the page before it.)
-_built = json.loads((BUILD / "paper_extract.json").read_text()) if (BUILD / "paper_extract.json").exists() else {}
+_built = json.loads(_from_build("paper_extract.json") or "{}")
 _shipped = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(r"^% paper-extract page: (\d+) printed (.*)$", aux, re.M)]
 no_pages = None
 if not _shipped:
@@ -444,7 +452,7 @@ def cite_text(keys, cmd, notes):
 
 
 # If biblatex was used, .aux has \abx@aux@cite instead of \bibcite; pre-populate cites from biblatex .bbl entries
-_bbl_pre = (BUILD / f"{stem}.bbl").read_text(errors="ignore") if (BUILD / f"{stem}.bbl").exists() else ""
+_bbl_pre = _from_build(f"{stem}.bbl")
 _biblatex_entries = []
 if not cites and "\\entry{" in _bbl_pre:
     _is_num_bl = bool(re.search(r"\\usepackage\[[^\]]*style=(?:numeric|ieee|nature|science)", tex))
@@ -614,8 +622,7 @@ def _expand_bbl_cmd(s, cmd, nargs=1, keep=1):
     return "".join(out)
 
 
-bbl_f = BUILD / f"{stem}.bbl"
-bbl = bbl_f.read_text(errors="ignore") if bbl_f.exists() else ""
+bbl = _bbl_pre
 # Strip BibTeX %\n line-wrap continuations (including inside wrapped \url{...}),
 # then strip TeX % comments outside \url/\nolinkurl/\href so percent-encoded URLs (%20) survive.
 bbl = re.sub(r"(?<!\\)%\r?\n[ \t]*", "", bbl)
@@ -639,9 +646,9 @@ for _name in sorted((n for n in PAPER_MACROS if PAPER_MACROS[n][0] == 0 and n no
     bbl = re.sub(r"\\" + _name + r"(?![A-Za-z])(\{\})?", macros[_name][1].replace("\\", "\\\\"), bbl)
 # backref: the pages citing each entry, printed after it
 backrefs = {}
-_brf = BUILD / f"{stem}.brf"
-if _brf.exists() and re.search(r"\\usepackage\[[^\]]*\b(?:hyperpageref|pagebackref)\b[^\]]*\]\{(?:backref|hyperref)\}", tex):
-    for bm in re.finditer(r"\\backcite\s*\{([^}]*)\}\{\{([^{}]*)\}", _brf.read_text(errors="ignore")):
+_brf = _from_build(f"{stem}.brf")
+if _brf and re.search(r"\\usepackage\[[^\]]*\b(?:hyperpageref|pagebackref)\b[^\]]*\]\{(?:backref|hyperref)\}", tex):
+    for bm in re.finditer(r"\\backcite\s*\{([^}]*)\}\{\{([^{}]*)\}", _brf):
         for k in bm.group(1).split(","):
             lst = backrefs.setdefault(k.strip(), [])
             if bm.group(2) not in lst:
@@ -942,10 +949,7 @@ TOC_LEVEL = {"part": 0, "chapter": 0, "section": 1, "subsection": 2, "subsubsect
 
 def contents_list(ext, title):
     """\\tableofcontents and its kin as printed: the entries LaTeX wrote to the .toc/.lof/.lot file."""
-    f = BUILD / f"{stem}.{ext}"
-    if not f.exists():
-        return ""
-    src, rows = f.read_text(errors="ignore"), []
+    src, rows = _from_build(f"{stem}.{ext}"), []
     for cm in re.finditer(r"\\contentsline\s*\{(\w+)\}\{", src):
         if TOC_LEVEL.get(cm.group(1), 9) > (TOCDEPTH if ext == "toc" else 1):
             continue

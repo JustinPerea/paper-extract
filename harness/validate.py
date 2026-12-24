@@ -1188,6 +1188,7 @@ def _printed_part(li):
 # and "footnote" themselves.
 if (P / "raw/src").is_dir():
     _tex_names = {n for ext in ("*.tex", "*.sty", "*.bbl") for f in [*(P / "raw/src").rglob(ext), *(P / "build").glob(ext)]
+                  if f.is_file() and f.resolve().is_relative_to(P.resolve())
                   for n in re.findall(r"\\([A-Za-z]{3,})", f.read_text(errors="ignore"))} - {"caption", "footnote"}
     _pdf_flat = unicodedata.normalize("NFKC", pdf)
     _pdf_letters = {w.lower() for w in re.findall(r"[A-Za-z]+", _pdf_flat)}
