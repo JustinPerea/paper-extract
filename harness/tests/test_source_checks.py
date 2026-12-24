@@ -694,6 +694,20 @@ def test_agent_numbers(td):
     assert agentnums._arithmetic("weights: 2 × (3·3) = 18", parse("weights: 2 × (3·3) = 18")[-1])
 
 
+def test_skips_are_named(td):
+    """A test this computer cannot run is named with its reason, and the run does not end with ALL TESTS PASSED."""
+    code = ("import needs\nassert needs.summary() == 'ALL TESTS PASSED'\nassert needs.can_run(True, 'a', 'b') and needs.summary() == 'ALL TESTS PASSED'\n"
+            "assert not needs.can_run(None, 'the lock holds', 'no lock here')\nprint(needs.summary())")
+    out = subprocess.run([PY, "-B", "-c", code], cwd=HARNESS / "tests", capture_output=True, text=True)
+    last = out.stdout.split("EVERY TEST THAT RAN PASSED, 1 SKIPPED")
+    assert len(last) == 2 and "the lock holds: no lock here" in last[1] and "ALL TESTS PASSED" not in out.stdout, out
+    # the sandbox tests must report what they skip: with no sandbox-exec, nothing of them may read as verified
+    if not pathlib.Path("/usr/bin/sandbox-exec").exists():
+        code = "import run_all, needs\nrun_all.test_round37_security_sandboxing()\nprint(needs.summary())"
+        out = subprocess.run([PY, "-B", "-c", code], cwd=HARNESS / "tests", capture_output=True, text=True)
+        assert out.returncode == 0 and "2 SKIPPED" in out.stdout and "LuaLaTeX" in out.stdout and "containment verified" not in out.stdout, out
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

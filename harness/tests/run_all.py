@@ -34,7 +34,7 @@ HARNESS = TESTS_DIR.parent
 REPO = HARNESS.parent
 sys.path.insert(0, str(HARNESS))
 sys.path.insert(0, str(TESTS_DIR))
-from needs import PAPERS, SKIPPED, has_sources, restored, summary  # noqa: E402
+from needs import PAPERS, SKIPPED, can_run, has_sources, restored, summary  # noqa: E402
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 CLI = str(HARNESS / "cli.py")
 
@@ -633,12 +633,12 @@ def test_round28_7_gaps():
         )
         assert build_tex.detect_engine((tp / "raw/src/main.tex").read_text()) == "xelatex"
         assert build_tex.detect_engine("%!TEX program = lualatex\n\\documentclass{article}\n\\begin{document}Hi\\end{document}\n") == "lualatex"
-        if shutil.which("xelatex") or pathlib.Path("/Library/TeX/texbin/xelatex").exists():
+        if can_run(shutil.which("xelatex") or pathlib.Path("/Library/TeX/texbin/xelatex").exists(), "compile a XeLaTeX paper", "xelatex is not installed"):
             cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(tp)], capture_output=True, text=True)
             assert cp.returncode == 0, f"xelatex build failed:\n{cp.stdout}\n{cp.stderr}"
             info = json.loads(cp.stdout.strip().splitlines()[-1])
             assert info["engine"] == "xelatex" and info["pages_built"] == 1, info
-    print("  ok  build_tex xelatex/lualatex detection + compile verified")
+    print("  ok  build_tex xelatex/lualatex detection verified")
 
     # 2. biblatex .bbl parsing + \parencite/\textcite/\printbibliography
     with tempfile.TemporaryDirectory() as td:
@@ -742,7 +742,7 @@ def test_round28_8_remaining_gaps():
     import chart_points, cli as cli_mod, fetch, pymupdf
 
     # 1. Scanned / image-only PDF OCR pre-pass E2E (when tesseract is installed)
-    if shutil.which("tesseract") or pathlib.Path("/opt/homebrew/bin/tesseract").exists():
+    if can_run(shutil.which("tesseract") or pathlib.Path("/opt/homebrew/bin/tesseract").exists(), "OCR of a scanned PDF", "tesseract is not installed"):
         with tempfile.TemporaryDirectory() as td:
             td = pathlib.Path(td)
             src = pymupdf.open()
@@ -775,7 +775,7 @@ def test_round28_8_remaining_gaps():
 
     # 2. Auto reader env + header.md in worklist & missing_agent_files
     env_r = cli_mod._auto_reader_env({})
-    if shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists():
+    if can_run(shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists(), "choice of the claude chart reader", "claude is not installed"):
         assert "claude_reader.py" in env_r.get("PAPER_EXTRACT_READER", ""), env_r
     with tempfile.TemporaryDirectory() as td:
         tp = pathlib.Path(td)
@@ -1630,7 +1630,8 @@ def test_round36_independent_audit_passes():
                 "(pathlib.Path(sys.argv[1]) / 'out/paper.md').write_text('tampered by reviewer\\n')"
             )
             tamper_cmd = f"{shlex.quote(sys.executable)} -c {shlex.quote(tamper_script)} {{paper_dir}}"
-            if cli_mod.pathlib.Path("/usr/bin/sandbox-exec").exists() and sys.platform == "darwin":
+            if can_run(cli_mod.pathlib.Path("/usr/bin/sandbox-exec").exists() and sys.platform == "darwin",
+                       "the sandbox stops an agent that writes to out/", "needs the macOS sandbox (sandbox-exec); this computer has none"):
                 ns_sb = argparse.Namespace(
                     input=str(tp), out=None, dir=str(tp), route="pdf", ocr="off",
                     max_rounds=2, agent="auto", agent_cmd=tamper_cmd, model=None,
@@ -1783,7 +1784,8 @@ def test_round37_security_sandboxing():
 
     # 3. OS sandbox tests (macOS Seatbelt): worker write/read confinement + lualatex containment
     backend = sb_mod.resolve_backend("auto")
-    if backend == "seatbelt":
+    why = f"needs the macOS sandbox (sandbox-exec); the sandbox on this computer is: {backend}"
+    if can_run(backend == "seatbelt", "the sandbox stops an agent's writes outside agent/ and its reads of private files", why):
         with tempfile.TemporaryDirectory() as td:
             tp = pathlib.Path(td).resolve()
             (tp / "raw").mkdir()
@@ -1832,8 +1834,9 @@ def test_round37_security_sandboxing():
             finally:
                 canary.unlink(missing_ok=True)
 
-        # Sandboxed lualatex compiles cleanly AND blocks \directlua io.open on /etc/hosts and canary
-        if shutil.which("lualatex"):
+    # Sandboxed lualatex compiles cleanly AND blocks \directlua io.open on /etc/hosts and canary
+    if can_run(backend == "seatbelt", "the sandbox stops LuaLaTeX from reading files outside the paper", why):
+        if can_run(shutil.which("lualatex"), "the sandbox stops LuaLaTeX from reading files outside the paper", "lualatex is not installed"):
             with tempfile.TemporaryDirectory() as td:
                 tp = pathlib.Path(td).resolve()
                 (tp / "raw/src").mkdir(parents=True)
@@ -1859,7 +1862,8 @@ def test_round37_security_sandboxing():
                     assert "BLOCKEDHOSTS" in txt and "BLOCKEDCANARY" in txt and "LEAK" not in txt, txt
                 finally:
                     canary.unlink(missing_ok=True)
-    print(f"  ok  OS sandbox ({backend}), lualatex Lua io.open containment, DNS-pinned fetch, and claude_reader confinement verified")
+    print("  ok  DNS-pinned fetch and claude_reader confinement verified"
+          + (f", OS sandbox ({backend}) and lualatex Lua io.open containment verified" if backend == "seatbelt" else ""))
 
     # 4. meaning.py dispute/misread warning surfacing and silent omitted-plot detection
     import meaning as mn_mod
@@ -1952,12 +1956,12 @@ def test_round38_track4_telemetry_and_hardening():
         tp = pathlib.Path(td)
         pf = tp / "prompt.md"
         pf.write_text("hello")
-        if shutil.which("codex"):
+        if can_run(shutil.which("codex"), "flags of the codex worker", "codex is not installed"):
             cmd_ext, _ = cli_mod._build_builtin_worker("codex", tp, pf, external_sandbox=True)
             cmd_int, _ = cli_mod._build_builtin_worker("codex", tp, pf, external_sandbox=False)
             assert "--dangerously-bypass-approvals-and-sandbox" in cmd_ext and "--json" in cmd_ext and "--ephemeral" in cmd_ext, cmd_ext
             assert "-s" in cmd_int and "workspace-write" in cmd_int and "--dangerously-bypass-approvals-and-sandbox" not in cmd_int, cmd_int
-        if shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists():
+        if can_run(shutil.which("claude") or (pathlib.Path.home() / ".local/bin/claude").exists(), "flags of the claude worker", "claude is not installed"):
             cmd_cl, _ = cli_mod._build_builtin_worker("claude", tp, pf)
             assert "--restricted" in cmd_cl and "--setting-sources" in cmd_cl and "--output-format" in cmd_cl and "json" in cmd_cl, cmd_cl
     print("  ok  _parse_worker_telemetry (claude/codex/droid/fallback) and _build_builtin_worker flags verified")
