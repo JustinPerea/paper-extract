@@ -830,6 +830,60 @@ def _build(P, files, main="main.tex", env=None):
     return cp, "".join(p.get_text() for p in pymupdf.open(pdf)) if cp.returncode == 0 else None
 
 
+def _driver_of_2022(td):
+    """The installed pdftex.def, changed back to what it did until April 2024: epstopdf-base only when LaTeX may start programs."""
+    path = subprocess.run(["kpsewhich", "pdftex.def"], capture_output=True, text=True).stdout.strip()
+    text = pathlib.Path(path).read_text()
+    if "\\ifnum\\pdfshellescape>0" in text:
+        return text
+    start, load = "\\edef\\Gin@extensions{\\Gin@extensions,.eps}%", "\\RequirePackage{epstopdf-base}[2009/07/12]%"
+    assert text.count(start) == 1 and text.count(load) == 1, f"{path} has changed; look for the place where it loads epstopdf-base"
+    return text.replace(start, "\\ifnum\\pdfshellescape>0 %\n" + start).replace(load, load + "\n\\fi")
+
+
+def test_eps_figures_with_an_old_driver(td):
+    """An EPS figure is in the compiled paper also with the pdftex.def of 2022, on the same pages; one that LaTeX leaves out fails the run."""
+    if not can_run(shutil.which("gs"), "EPS figures with an old pdftex.def", "ghostscript (gs) is not installed"):
+        return
+    lines = [f"We measured the flow of the {name} in spring and again in autumn, and both times the gauge at the bridge agreed with the weir."
+             for name in ("Alder", "Birch", "Cedar", "Dogwood", "Elder")]
+    def files(preamble, old=True):
+        doc = ("\\documentclass{article}\n" + preamble + "\\begin{document}\n" + "\n\n".join(lines)
+               + "\n\\begin{figure}[h]\\includegraphics{figs/tree.eps}\\caption{A tree.}\\end{figure}\n\\newpage\nThe end.\n\\end{document}\n")
+        return {"main.tex": doc, "figs/tree.eps": EPS + "showpage\n", **({"pdftex.def": _driver_of_2022(td)} if old else {})}
+
+    pages = lambda P: [" ".join(p.get_text().split()) for p in pymupdf.open(P / "build/main.pdf")]
+    graphicx = "\\usepackage{graphicx}\n"
+    _, text = _build(td / "new", files(graphicx, old=False))
+    assert "shallow channel" in text and len(pages(td / "new")) == 2, text
+    for name, preamble in {"plain": graphicx, "epstopdf": graphicx + "\\usepackage{epstopdf}\n",
+                           "folder": graphicx + "\\usepackage[update,outdir=./elsewhere/]{epstopdf}\n"}.items():
+        cp, text = _build(td / name, files(preamble))
+        assert text and pages(td / name) == pages(td / "new"), (name, text, cp)
+        assert json.loads((td / name / "build/paper_extract.json").read_text())["missing_figures"] == [], cp
+    drawn = pages(td / "plain")
+
+    # this paper tells the driver not to use converted figures: LaTeX prints a box with the file name and exits 0
+    P = td / "2401.00004"
+    cp, text = _build(P, files("\\newcommand{\\DoNotLoadEpstopdf}{}\n" + graphicx))
+    assert cp.returncode == 0 and "shallow channel" not in text and "figs/tree.eps" in cp.stdout, cp
+    shutil.copy(td / "new/build/main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00004v1", "title": "Rivers", "authors": ["Ada Brook"], "abstract": "",
+                                                     "published": "2024-01-02T00:00:00Z", "updated": "2024-01-02T00:00:00Z"}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = cli_mod.run_pipeline(str(P), route="auto", ocr="off", quiet=True)
+    report = (P / "out/validation_report.md").read_text()
+    assert res["verdict"] == "FAIL" and "figures missing from the build" in res["failures"] and not res["fallback_from_tex"], res
+    assert "figs/tree.eps: converted, but LaTeX did not put it into the PDF" in report, report[:3000]
+
+    # a build folder of an older version of the script is not used again
+    (P / "build/paper_extract.json").unlink()
+    (P / "raw/src/main.tex").write_text(files(graphicx)["main.tex"])
+    build = lambda: subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True).stdout
+    assert "build exists" not in build() and pages(P) == drawn and "build exists" in build()
+
+
+
 def test_paper_starts_no_program(td):
     """Without an OS sandbox, a paper starts no program with pdfLaTeX, XeLaTeX or LuaLaTeX: not by LaTeX, a file name, a figure or Lua."""
     marker = td / "started"

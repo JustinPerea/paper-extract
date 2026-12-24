@@ -8,7 +8,9 @@ reliable than re-implementing LaTeX numbering or natbib/biblatex formatting.
 Supports pdflatex, xelatex, and lualatex (auto-detected from magic comments / packages, with
 automatic retry on fontspec/XeTeX/LuaTeX errors) as well as bibtex and biber (biblatex).
 Copies raw/src to <paper_dir>/build, runs engine -> bibtex/biber -> engine x2, then compares
-the page count with raw/paper.pdf. Skips work if build/<stem>.aux already exists unless --force.
+the page count with raw/paper.pdf. EPS figures that LaTeX asked for and that are not in the finished PDF go into
+build/paper_extract.json; the validator fails the run with them. Skips work if build/ was made by this version of the
+script, unless --force.
 
 A paper must not be able to start a program:
 - Shell escape is off, so \\write18, piped \\input and Lua's os.execute and io.popen do nothing.
@@ -27,6 +29,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
+BUILD_VERSION = 2       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60
 # The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
@@ -35,12 +38,26 @@ EPS_COMMAND = ["gs", "-dSAFER", "-P-", "-dBATCH", "-dNOPAUSE", "-q", "-dEPSCrop"
 # What xdvipdfmx reads instead of TeX Live's dvipdfmx.cfg: the same settings without D, the command that converts figures.
 DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\n"
 FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg")
-# TeX code that runs before the paper's own file, which stays as it is. XeLaTeX: the converted PDF takes the place of an EPS figure
-# and keeps the size that LaTeX read from the EPS file.
+# TeX code that runs before the paper's own file, which stays as it is. It typesets nothing.
+# 1. Every figure file that LaTeX places is named in the .aux file, in a comment.
+# 2. XeLaTeX: the converted PDF takes the place of an EPS figure and keeps the size that LaTeX read from the EPS file.
 TEX_SETUP = (r"\makeatletter"
+             r"\def\pe@setfile#1#2#3{\ifGin@draft\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract figure: #3}\fi\fi"
+             r"\pe@orgsetfile{#1}{#2}{#3}}"
+             r"\AddToHook{package/graphics/after}{\let\pe@orgsetfile\Gin@setfile\let\Gin@setfile\pe@setfile}"
              r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"
              r"\IfFileExists{\pe@pdf}{\pe@includeeps{\pe@pdf}}{\pe@includeeps{#1}}}"
              r"\AddToHook{package/graphics/after}{\ifdefined\XeTeXversion\let\pe@includeeps\Ginclude@eps\let\Ginclude@eps\pe@eps\fi}"
+             r"\makeatother")
+# pdfLaTeX and LuaLaTeX look for the converted PDF only when epstopdf-base is loaded. Drivers before April 2024 (pdftex.def v1.2c) load it
+# only when LaTeX may start programs; without it LaTeX prints a box with the file name and reports no error. This loads it at the point
+# and under the conditions of the newer drivers, and only for a paper with converted figures. A paper's own settings for the folder and
+# name of the converted files are set back, because convert_eps does not follow them.
+EPS_SETUP = (r"\makeatletter"
+             r"\def\pe@loadeps{\@ifundefined{DoNotLoadEpstopdf}{\@ifpackageloaded{pst-pdf}{}{\@ifpackageloaded{pdftricks}{}{"
+             r"\@ifpackageloaded{epstopdf-base}{}{\edef\Gin@extensions{\Gin@extensions,.eps}\RequirePackage{epstopdf-base}}"
+             r"\@ifundefined{ETE@suffix}{}{\def\ETE@outdir{}\def\ETE@suffix{-\SourceExt-converted-to}}}}}{}}"
+             r"\AddToHook{package/graphics/after}{\ifdefined\XeTeXversion\else\AtBeginDocument{\pe@loadeps}\fi}"
              r"\makeatother")
 _SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
 
@@ -80,11 +97,11 @@ def _seed_luatex_cache(texmf_var: pathlib.Path):
                 continue
 
 
-def tex_command(engine, main_name):
+def tex_command(engine, main_name, has_eps=False):
     """The command that compiles the paper's main file. It starts no other program; XeLaTeX leaves a .xdv file for driver_command."""
     stop_at_xdv = ["-no-pdf"] if engine == "xelatex" else []
     return [engine, "-no-shell-escape", *stop_at_xdv, "-interaction=nonstopmode", "-halt-on-error", f"-jobname={pathlib.Path(main_name).stem}",
-            "--", TEX_SETUP + r"\input{" + main_name + "}"]
+            "--", TEX_SETUP + (EPS_SETUP if has_eps else "") + r"\input{" + main_name + "}"]
 
 
 def driver_command(stem, tmp_dir, env):
@@ -138,6 +155,29 @@ def convert_eps(folder, backend):
     return failed
 
 
+def missing_eps_figures(build, stem):
+    """EPS figures that LaTeX placed, by the comments TEX_SETUP writes into the .aux files, and that are not in the finished PDF."""
+    asked = {}
+    for aux in build.rglob("*.aux"):
+        for name in re.findall(r"^% paper-extract figure: (.+)$", aux.read_text(errors="ignore"), re.M):
+            name = os.path.normpath(name.replace('"', ""))
+            if m := re.fullmatch(r"(.+)-(eps)-converted-to\.pdf", name, re.I):
+                asked[name] = f"{m.group(1)}.{m.group(2)}"
+            elif m := re.fullmatch(r"(.+)\.(eps)", name, re.I):
+                asked[f"{m.group(1)}-{m.group(2)}-converted-to.pdf"] = name
+    if not asked:
+        return []
+    import pymupdf
+    doc = pymupdf.open(build / f"{stem}.pdf")
+    # pdfTeX and LuaTeX write the file name into the PDF, unless the paper switches that off, and into the log; xdvipdfmx writes its own log
+    placed = {os.path.normpath(doc.xref_get_key(x, "PTEX.FileName")[1].replace('"', "")) for x in range(1, doc.xref_length())}
+    log = (build / f"{stem}.log").read_text(errors="ignore").replace("\n", "").replace('"', "")
+    driver = (build / "x.log").read_text(errors="ignore") if (build / "x.log").exists() else ""
+    return sorted(source for pdf, source in asked.items()
+                  if pdf not in placed and not any(f"<{lead}{pdf}{end}" in log for lead in ("", "./") for end in "> ")
+                  and not any(f"(Image:{lead}{pdf}[" in driver for lead in ("", "./")))
+
+
 def detect_engine(main_src):
     """Choose pdflatex, xelatex, or lualatex from TeX magic comments or Unicode/font packages."""
     m = re.search(r"^\s*%\s*!TEX\s+(?:TS-)?program\s*=\s*(pdflatex|xelatex|lualatex)\b", main_src[:1024], re.I | re.M)
@@ -181,7 +221,9 @@ def main(paper_dir, force=False):
         stop(f"the name of the main TeX file holds a quote, a control character or a character that TeX reads as a command: {main_name!r}")
     stem = main_rel.stem
 
-    if (BUILD / f"{stem}.aux").exists() and not force:
+    record = BUILD / "paper_extract.json"
+    current = record.is_file() and json.loads(record.read_text()).get("version") == BUILD_VERSION
+    if (BUILD / f"{stem}.aux").exists() and current and not force:
         print(f"build exists ({BUILD}); use --force to rebuild")
         return 0
     if BUILD.exists():
@@ -268,11 +310,12 @@ def main(paper_dir, force=False):
             shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
 
         def compile_cmd(eng):
-            return tex_command(eng, main_name)
+            return tex_command(eng, main_name, has_eps)
 
         eps_failed = convert_eps(BUILD, sb_backend)
         for name, why in eps_failed.items():
             print(f"WARNING: EPS figure {name!r} not converted: {why}")
+        has_eps = any(f.name.lower().endswith("-eps-converted-to.pdf") for f in BUILD.rglob("*"))
 
         codes = [run(compile_cmd(engine), "l1.log")]
         # If pdflatex failed because an included package/class requires XeTeX or LuaTeX, retry automatically
@@ -327,6 +370,12 @@ def main(paper_dir, force=False):
     if not pdf.exists():
         stop(f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log{driver_said}"
              + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
+
+    missing = [f"{name}: {eps_failed[name]}" if name in eps_failed else f"{name}: converted, but LaTeX did not put it into the PDF"
+               for name in missing_eps_figures(BUILD, stem)]
+    record.write_text(json.dumps({"version": BUILD_VERSION, "missing_figures": missing}, indent=1) + "\n")
+    for m in missing:
+        print(f"WARNING: figure missing from the compiled paper: {m}")
 
     def pages(path):
         if not path.exists():

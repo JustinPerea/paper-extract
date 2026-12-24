@@ -1843,6 +1843,9 @@ doc = doc.replace("~", " ")
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
     print("WARNING figure files that differ only in the case of letters, none used:", "; ".join(manifest["figure_file_problems"]))
+_built = json.loads((BUILD / "paper_extract.json").read_text()) if (BUILD / "paper_extract.json").exists() else {}
+if _built.get("missing_figures"):
+    manifest["missing_figures"] = _built["missing_figures"]
 (WORK / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False))
 print(f"main={main_name} citation_style={style} figures={len(manifest['figures'])} tables={len(manifest['tables'])} "
       f"equations={len(manifest['equations'])} prompts={len(manifest['prompts'])} citations={len(cites)} bib={len(bib)} "

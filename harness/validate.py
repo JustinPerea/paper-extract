@@ -1305,6 +1305,10 @@ if man.get("figure_file_problems"):
     report += ["- figure files that differ only in the case of letters: FAIL; the LaTeX names none of them exactly, so none was used"] + [
         f"  - {b}" for b in man["figure_file_problems"]]
     failures.append("figure files")
+if man.get("missing_figures"):
+    report += [f"- figures that LaTeX was asked to place and that are not in the compiled paper: FAIL ({len(man['missing_figures'])})"] + [
+        f"  - {b}" for b in man["missing_figures"]]
+    failures.append("figures missing from the build")
 if OCR_SOURCE and man.get("scan"):
     _rep_lines, _rep_bad = scan.check_repairs(P, md, published)
     report += ["", "### Repairs read from the page images", ""] + _rep_lines
