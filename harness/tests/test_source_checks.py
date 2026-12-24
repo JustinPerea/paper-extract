@@ -1399,6 +1399,29 @@ def test_no_link_out_of_the_build_folder(td):
     assert "a file with a second name" in prepare().stderr
 
 
+def test_ocr_reads_only_images(td):
+    """A figure file that is no image never reaches Tesseract, which would read it as a list of image files elsewhere. The report names the file."""
+    import meaning
+    if not can_run(meaning._tesseract(), "OCR reads only images", "tesseract is not installed"):
+        return
+    page = pymupdf.open().new_page(width=400, height=100)
+    page.insert_text((20, 60), "Riverbank gravel", fontsize=36)
+    page.get_pixmap(dpi=150).save(td / "secret.png")
+    page.get_pixmap(dpi=150, colorspace=pymupdf.csCMYK).save(td / "cmyk.jpg")
+    before = len(meaning.WARNINGS)
+    for f in td.glob("*.[jp][pn]g"):
+        assert {"riverbank", "gravel"} <= set(meaning._ocr_scan(f)["words"]), f
+    assert len(meaning.WARNINGS) == before
+    (td / "fig1.png").write_text(f"{td / 'secret.png'}\n")
+    exe = meaning._tesseract()
+    cp = subprocess.run([exe, str(td / "fig1.png"), "stdout", "--psm", "11"], capture_output=True, text=True)
+    assert "gravel" in cp.stdout, "Tesseract no longer follows such a list, so this test proves nothing"
+    assert meaning._ocr_scan(td / "fig1.png") is None and meaning._ocr_scan(td / "fig1.png", td / "cache") is None
+    said = meaning.WARNINGS[before:]
+    del meaning.WARNINGS[before:]
+    assert len(said) == 2 and all("fig1.png` is not an image" in w for w in said), said
+
+
 def test_link_in_a_closed_folder(td):
     """A folder without permissions hides no link: it is opened first. Pipes and other special files go too."""
     build = td / "build"

@@ -820,6 +820,21 @@ def _ocr_scan(img, cache=None):
     exe = _tesseract()
     if not exe or not img:
         return None
+    # Tesseract reads a file that is no image as a list of image files, wherever they are. So the paper's file is decoded here, and Tesseract
+    # gets a PNG that we wrote.
+    try:
+        pix = pymupdf.Pixmap(str(img))
+        if pix.colorspace is None or pix.colorspace.n > 3:      # a mask, or CMYK, which PNG does not have
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix) if pix.colorspace else pymupdf.Pixmap(pymupdf.csGRAY, pix.width, pix.height, pix.samples, 0)
+        data = pix.tobytes("png")
+        at = data.find(b"pHYs", 0, data.find(b"IDAT"))
+        if (pix.xres, pix.yres) == (96, 96) and at > 0:     # what PyMuPDF writes when the file says nothing; Tesseract then estimates it itself
+            data = data[:at - 4] + data[at + 17:]
+        png = _scratch_png()
+        png.write_bytes(data)
+    except Exception as ex:
+        WARNINGS.append(f"`{img}` is not an image that can be decoded ({' '.join(str(ex).split())[:120]}); the OCR checks of that figure did not run")
+        return None
     key = None
     if cache:
         digest = hashlib.sha1(Path(img).read_bytes()).hexdigest()
@@ -827,8 +842,8 @@ def _ocr_scan(img, cache=None):
         if key_v2.exists():
             return json.loads(key_v2.read_text())
         key = key_v2
-    # a resolved path: Leptonica cannot open some symlinked paths (/tmp on macOS) when Tesseract runs from Python
-    r = subprocess.run([exe, str(Path(img).resolve()), "stdout", "--psm", "11", "tsv"], capture_output=True,
+    # _scratch_png gives a resolved path: Leptonica cannot open some symlinked paths (/tmp on macOS) when Tesseract runs from Python
+    r = subprocess.run([exe, str(png), "stdout", "--psm", "11", "tsv"], capture_output=True,
                        stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         err = r.stderr.decode("utf-8", "replace").strip().splitlines()
