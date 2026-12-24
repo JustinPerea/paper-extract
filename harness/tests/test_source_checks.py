@@ -748,6 +748,32 @@ def test_figure_file_letter_case(td):
     assert code and "figure files" in verdict and "SLOPE.pdf" in report, verdict
 
 
+def test_repeated_link_targets(td):
+    """An equation whose number was used before gets the page it is printed on, not the page of the first one with that number."""
+    P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    (P / "raw/src/main.tex").write_text(r"""\documentclass{article}
+\usepackage{amsmath,hyperref}
+\begin{document}
+\section{Model}\label{sec:model}
+First. \begin{equation}a = b\label{eq:first}\end{equation}
+\newpage
+\section{More}\label{sec:more}
+\setcounter{equation}{0}\renewcommand{\theequation}{A\arabic{equation}}
+Second. \begin{equation}c = d\label{eq:again}\end{equation}
+\newpage
+\setcounter{equation}{0}\renewcommand{\theequation}{B\arabic{equation}}
+Third, on a page with no other label. \begin{equation}e = f\label{eq:alone}\end{equation}
+\end{document}
+""")
+    for script in ("build_tex.py", "prepare_tex.py"):
+        cp = subprocess.run([PY, "-B", str(HARNESS / script), str(P)], capture_output=True, text=True)
+        assert cp.returncode == 0, cp.stdout + cp.stderr
+    labels = json.loads((P / "work/manifest.json").read_text())["labels"]
+    pages = {k: labels[k]["page"] for k in ("eq:first", "eq:again", "eq:alone", "sec:more")}
+    assert pages == {"eq:first": "1", "eq:again": "2", "eq:alone": None, "sec:more": "2"}, pages
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

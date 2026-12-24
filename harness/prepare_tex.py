@@ -302,13 +302,24 @@ try:
     _dests = pymupdf.open(BUILD / f"{stem}.pdf").resolve_names()
 except Exception:
     _dests = {}
+# A paper that sets a counter back makes two targets with one name. LaTeX keeps the first and says so in its log, so that name's
+# page is wrong for every later label; such a label gets the page of another label with the same printed page number, if they agree.
+_log = (BUILD / f"{stem}.log").read_text(errors="ignore").replace("\n", "") if (BUILD / f"{stem}.log").exists() else ""
+_repeated = set(re.findall(r"name\{([^{}]*)\}\)\s*has been already used", _log)) | set(re.findall(r"duplicate destination with the name '([^']*)'", _log))
+_physical, _unsure = {}, []      # printed page number -> pages of the PDF that carry it
 for m in re.finditer(r"\\newlabel\{([^}]*)\}.*\{(([A-Za-z@]+)\.[^{}]*)\}\{[^{}]*\}\}\s*$", aux, re.M):
     if m.group(1) in labels:
         lab = labels[m.group(1)]
         lab["kind"] = m.group(3)
         lab["printed_page"] = lab["page"]
-        if m.group(2) in _dests:
+        if m.group(2) in _repeated:
+            _unsure.append(lab)
+        elif m.group(2) in _dests:
             lab["page"] = str(_dests[m.group(2)]["page"] + 1)
+            _physical.setdefault(lab["printed_page"], set()).add(lab["page"])
+for lab in _unsure:
+    at = _physical.get(lab["printed_page"], ())
+    lab["page"] = next(iter(at)) if len(at) == 1 else None      # None: later stages look for the page that prints it
 # cleveref writes \newlabel{key@cref}{{[type][...]...}...}, giving the exact counter type for custom boxes/theorems
 for m in re.finditer(r"\\newlabel\{([^}]*)@cref\}\{\{\[([^\]]+)\]", aux):
     if m.group(1) in labels:
