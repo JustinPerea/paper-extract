@@ -922,6 +922,20 @@ def test_page_check_rules(td):
     heads = pdf("heads.pdf", [(40, "7 Rivers of the far north and south"), last], [(40, "8 Rivers of the far north and south"), top])
     other = pdf("heads2.pdf", [(40, "7 Rivers of the far north and south"), top], [(40, "8 Rivers of the far north and south"), last])
     assert lost(heads, other, at(45)) and lost(heads, other, at(700))
+    # text that the paper prints twice does not say which of the two it is: a table row here is on page 1 of the one PDF and page 2 of the other
+    row = "North gauge read 3 of 2 times"
+    ours = pdf("twice.pdf", [top, (400, row), last], [(100, row), (300, "The sea is far")])
+    assert lost(ours, pdf("twice2.pdf", [(100, row), (300, "Another page of words")], [top, (400, row), last]), at(400))
+    assert not lost(ours, pdf("twice3.pdf", [top, (400, row), last, (720, "One more line")], [(100, row), (300, "The sea is far")]), at(400)), "more text around it tells them apart"
+    # a line that only one PDF has, between two that both have, costs neither of them its page
+    ours = pdf("without.pdf", [top, last])
+    assert not lost(ours, pdf("with.pdf", [top, (400, "deep water of silt"), last]), at(100)) and not lost(ours, td / "with.pdf", at(700))
+    # words that stand together in one PDF only by chance are no run
+    apart = pdf("apart.pdf", [(100, "Nothing here is like it"), (300, "deep water"), (350, "and other words"), (400, "of silt"), (450, "Every"), (700, "but these")])
+    assert lost(pdf("together.pdf", [(400, "deep water of silt Every"), (500, "One line")]), apart, at(400))
+    # a page that holds only its number
+    blank = pdf("blank.pdf", [(40, "1")], [(40, "2"), top])
+    assert lost(blank, blank, None)
     # a page without text proves nothing, on either side
     empty = pdf("empty.pdf", [])
     assert lost(empty, empty, None) and lost(empty, empty, at(400)) and lost(ours, empty, at(400)) and lost(empty, ours, at(400))

@@ -5,7 +5,8 @@ page number from our build holds for the published PDF only when that page of it
 
 What counts is the text at the place where LaTeX put the label (build_tex.py records it), not the label's number: the number can stand
 elsewhere on the page too, as a citation, a list item, a page number, in a running header, or in the heading of the section that a label
-in running text belongs to."""
+in running text belongs to. Text that is printed twice proves nothing either."""
+import functools
 import re
 import unicodedata
 from collections import Counter
@@ -34,19 +35,17 @@ def _letters(words):
 
 
 def _found(a, b):
-    """For each word of our page, whether the published page has it in the same surroundings: in a run of at least RUN equal words."""
-    same = [False] * len(a)
+    """For each word of our page, the run of at least RUN equal words around it that the published page has too, as (start, end), or None."""
+    same, runs = [None] * len(a), []
     for op, i, j, k, l in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         if op == "equal" or op == "replace" and _letters(a[i:j]) and _letters(a[i:j]) == _letters(b[k:l]):
-            same[i:j] = [True] * (j - i)
-    i = 0
-    while i < len(a):
-        j = i
-        while j < len(a) and same[j]:
-            j += 1
-        if j - i < RUN:
-            same[i:j] = [False] * (j - i)
-        i = j + 1
+            if runs and runs[-1][1:] == (i, k):        # both pages go on without a word between
+                runs[-1] = (runs[-1][0], j, l)
+            else:
+                runs.append((i, j, l))
+    for i, j, _ in runs:
+        if j - i >= RUN:
+            same[i:j] = [(i, j)] * (j - i)
     return same
 
 
@@ -87,10 +86,14 @@ def labels_not_there(ours, theirs, labels):
     """The labels whose page in our PDF is not proven to be their page in the published one.
 
     `labels`: {name: {"page": its page in our PDF, "at": (x, y) in TeX's units from the lower left corner, or None}}. A label is proven when
-    both pages print the same letters and digits, or when the published page has every word of the line at the label."""
+    both pages print the same letters and digits, or when the published page has every word of the line at the label, in runs of words that
+    each PDF prints only once. The same table row or formula on two pages could otherwise speak for the wrong one."""
     ours, theirs = pymupdf.open(ours), pymupdf.open(theirs)
     lines = [_lines(page) for page in ours]
     running = _running(lines)
+    published = [_lines(page) for page in theirs]
+    texts = [[_letters([w for _, words in page for w in words]) for page in pdf] for pdf in (lines, published)]
+    once = functools.lru_cache(None)(lambda run: all(sum(page.count(run) for page in pdf) == 1 for pdf in texts))
     pages, missing = {}, []
     for name, lab in labels.items():
         n = int(lab["page"]) - 1
@@ -98,16 +101,17 @@ def labels_not_there(ours, theirs, labels):
             missing.append(name)
             continue
         if n not in pages:
-            a, b = ([w for _, words in page for w in words] for page in (lines[n], _lines(theirs[n])))
-            pages[n] = bool(_letters(a)) and _letters(a) == _letters(b), _found(a, b)
-        whole, found = pages[n]
+            a, b = ([w for _, words in page for w in words] for page in (lines[n], published[n]))
+            own = _letters([w for k, (_, words) in enumerate(lines[n]) if k not in running[n] for w in words])     # more than a page number
+            pages[n] = bool(own) and texts[0][n] == texts[1][n], _found(a, b), a
+        whole, found, words = pages[n]
         if whole:
             continue
         line = []
         for k in _at_label(lines[n], running[n], lab["at"][0] / SP, ours[n].rect.height - lab["at"][1] / SP) if lab.get("at") else ():
             first = sum(len(words) for _, words in lines[n][:k])
             line += found[first:first + len(lines[n][k][1])]
-        if not line or not all(line):
+        if not line or not all(line) or not all(once(_letters(words[i:j])) for i, j in set(line)):
             missing.append(name)
     return missing
 
