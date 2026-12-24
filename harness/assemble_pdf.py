@@ -5,7 +5,7 @@ Words come from the PDF text layer exactly as printed; PyMuPDF's layout model (p
 order and box classes (heading, text, caption, table, picture, formula, page header/footer). Engines are only
 proposers: an optional Docling adapter proposes LaTeX for display equations, and a proposal is used only if its
 letters, digits and operators match the glyphs the PDF prints for that display (meaning.glyph_check).
-Scanned PDFs (no text layer) are OCRed with ocrmypdf first; the report then says accounting is against OCR text.
+Scanned PDFs (no text layer) are OCRed by ocr_pdf.py (PyMuPDF and Tesseract, which start no program) first; the report then says accounting is against OCR text.
 Writes the same out/ formats as the TeX route (paper.md, paper.slim.md, parts/, index.json, equations.json,
 references.json, figures/, tables/) plus out/equations/eqN.png crops.
 usage: assemble_pdf.py <paper_dir>
@@ -17,6 +17,7 @@ from pymupdf4llm.helpers.document_layout import parse_document
 from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
 import scan
+from ocr_pdf import ocr_paper
 from pdftext import footnote_marks, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
@@ -58,23 +59,11 @@ def has_text_layer(pdf):
 
 src_pdf, text_pdf, ocr = R / "paper.pdf", "raw/paper.pdf", None
 _ocr_out, _ocr_meta = W / "ocr.pdf", W / "ocr_prepass.json"
+if not (_ocr_out.exists() and _ocr_meta.exists()) and not has_text_layer(src_pdf):      # too little text, which ocr_pdf.py alone had let pass
+    ocr_paper(P, force=True, keep_text=True)
 if _ocr_out.exists() and _ocr_meta.exists() and json.loads(_ocr_meta.read_text()).get("ran"):
     src_pdf, text_pdf = _ocr_out, "work/ocr.pdf"
     ocr = "PyMuPDF + Tesseract pre-pass (work/ocr.pdf) generated the text layer; every word below is OCR output, not text the PDF stored"
-elif not has_text_layer(src_pdf):
-    out = W / "ocr.pdf"
-    if True:
-        exe = os.environ.get("PAPER_EXTRACT_OCRMYPDF") or shutil.which("ocrmypdf") or str(pathlib.Path.home() / "miniconda3/bin/ocrmypdf")
-        if not pathlib.Path(exe).exists():
-            sys.exit("scanned PDF (no text layer) and ocrmypdf not found: install it (brew install ocrmypdf / pip install "
-                     "ocrmypdf) or set PAPER_EXTRACT_OCRMYPDF")
-        if not out.exists():
-            # ocrmypdf calls tesseract and ghostscript from PATH; keep its own bin directory on PATH too
-            env = dict(os.environ, PATH=f"{pathlib.Path(exe).parent}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '')}")
-            subprocess.run([exe, "--skip-text", "--output-type", "pdf", "--quiet", str(src_pdf), str(out)], check=True, env=env)
-        src_pdf, text_pdf = out, "work/ocr.pdf"
-        ver = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout.strip()
-        ocr = f"ocrmypdf {ver} (Tesseract) added the text layer; every word below is OCR output, not text the PDF stored"
 glyph_fix = {"unmapped": 0}
 if not ocr:      # glyphs the text layer maps to no character: work/text.pdf maps them (glyphs.py)
     fixed, glyph_fix = repair(src_pdf, P)

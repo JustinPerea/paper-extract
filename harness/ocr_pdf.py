@@ -51,7 +51,8 @@ def inspect_pdf(pdf_path):
     }
 
 
-def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
+def ocr_paper(paper_dir, force=False, dpi=300, lang="eng", keep_text=False):
+    """Add a text layer to a scan. `force` reads every page again; with `keep_text` a page that has words keeps them."""
     P = pathlib.Path(paper_dir)
     pdf = P / "raw/paper.pdf"
     marker = P / "work/ocr_prepass.json"
@@ -87,9 +88,11 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng"):
     out = pymupdf.open()
     meta = dict(src.metadata or {})
     pages_ocred = 0
+    if keep_text and all(len(re.findall(r"[A-Za-z0-9]{2,}", pg.get_text("text"))) >= 15 for pg in src):
+        return {"ran": False, **diag}
     for i, pg in enumerate(src):
         words = len(re.findall(r"[A-Za-z0-9]{2,}", pg.get_text("text")))
-        if words >= 15 and not force:
+        if words >= 15 and (keep_text or not force):
             out.insert_pdf(src, from_page=i, to_page=i)
             continue
         pix = pg.get_pixmap(dpi=dpi)

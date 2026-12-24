@@ -1193,6 +1193,32 @@ def test_page_count_of_a_folder_that_starts_with_a_dash(td):
     assert "1 PDF pages" in cp.stdout, cp
 
 
+def test_pages_with_little_text_start_no_ocrmypdf(td):
+    """A PDF without a real text layer that the OCR step let pass is read by our own OCR. ocrmypdf, which starts Ghostscript, never runs."""
+    if not can_run(shutil.which("tesseract"), "OCR of a PDF with little text", "tesseract is not installed"):
+        return
+    (td / "bin").mkdir()
+    (td / "bin/ocrmypdf").write_text(f"#!/bin/sh\ntouch '{td}/started'\nexit 1\n")
+    (td / "bin/ocrmypdf").chmod(0o755)
+    P = td / "p"
+    (P / "raw").mkdir(parents=True)
+    page = pymupdf.open().new_page()
+    for i in range(8):
+        page.insert_text((72, 90 + 24 * i), "The river carries sand and gravel to the sea", fontsize=16)
+    image = page.get_pixmap(dpi=200, clip=pymupdf.Rect(60, 60, 460, 290))      # words in a picture that covers a third of the page
+    doc = pymupdf.open()
+    doc.new_page().insert_image(pymupdf.Rect(60, 60, 460, 290), pixmap=image)
+    doc.save(str(P / "raw/paper.pdf"))
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "paper", "title": "Rivers", "authors": [], "source_type": "local_pdf", "source_file": "p.pdf"}))
+    env = {**os.environ, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}", "PAPER_EXTRACT_OCRMYPDF": str(td / "bin/ocrmypdf")}
+    for stage in ("ocr_pdf.py", "assemble_pdf.py"):
+        cp = subprocess.run([PY, "-B", str(HARNESS / stage), str(P)], capture_output=True, text=True, env=env)
+        assert cp.returncode == 0 and not (td / "started").exists(), (stage, cp)
+        assert stage != "ocr_pdf.py" or "skipped" in cp.stdout, cp      # that step alone does not see a scan here
+    assert "sand and gravel" in (P / "out/paper.md").read_text(), (P / "out/paper.md").read_text()
+    assert "OCR" in json.loads((P / "work/manifest.json").read_text())["ocr"]
+
+
 def test_biber_needs_a_sandbox(td):
     """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
     replace = "@{[system(q(touch started_NAME))]}"
