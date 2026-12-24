@@ -28,8 +28,12 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 - `--fast` runs the unit, command-line, local-PDF and planted-error tests. The full run adds two parts over all 20 papers: validate
   each one, and convert each one again from `raw/` and `agent/` and require the same `paper.md`.
 - A test that cannot run is skipped and named with its reason, and the run ends with `EVERY TEST THAT RAN PASSED, N SKIPPED`: a paper's
-  sources are missing, or the computer lacks something. On Linux the sandbox tests are always skipped, because they need macOS. Only
-  `ALL TESTS PASSED` is a full result.
+  sources are missing, or the computer lacks something. After a failure the other sections still run; the end then says `N FAILED`, lists
+  each one, and the exit code is 1.
+- `ALL TESTS PASSED` needs a disk that tells `A` from `a`, and an ordinary Mac disk does not. **On a Mac a full result is
+  `EVERY TEST THAT RAN PASSED, 1 SKIPPED`,** with all programs installed (`claude` and `codex` too), and the one skipped is "two figure files that differ only in case". That test runs on Linux. (To run it on a Mac,
+  point `TMPDIR` at a case-sensitive volume; nobody has tried this.) On Linux the three sandbox tests are always skipped, because they need macOS.
+  So a change is fully tested only when both systems have run it.
 - Regression tests for the checks and the converter go in `harness/tests/test_source_checks.py`, which `run_all.py` runs too.
 - `harness/tests/plant_errors.py` measures which single errors a passing run hides, and `planted_table.py` makes one table of the saved
   counts. The result files quote the papers: keep them in the corpus, never here. One paper took 31 minutes on a busy Mac and 2 to 15 minutes on Linux with 4 processors. Run it after changing a check.

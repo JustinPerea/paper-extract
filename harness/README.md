@@ -88,8 +88,16 @@ for an open-access or arXiv mirror (with DNS-pinned public-IP connections to blo
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
 agent workers run inside an OS sandbox (`harness/sandbox.py`: macOS Seatbelt by default on Darwin, or `--sandbox docker`
 with the repo-root `Dockerfile` on Linux/CI), and `pandoc` runs with `--sandbox`.
-LaTeX may not start programs. EPS figures are therefore converted to PDF before it runs, by one fixed Ghostscript command on a copy with a
-fixed name in an empty folder (`convert_eps` in `build_tex.py`).
+A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
+- converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
+- runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures. XeLaTeX would pass it the paper's file
+  name through a shell, and it would start Ghostscript with the names of the figures;
+- runs LuaLaTeX and biber only inside an OS sandbox, because both run code from the paper. Without a sandbox a paper that needs LuaLaTeX
+  takes the PDF route, and one that needs biber uses the `.bbl` file it came with, or has no bibliography and a warning;
+- refuses figure files with quotes or control characters in their names, and names them in the report.
+
+Two limits. The EPS files themselves still go through Ghostscript, and versions before 10.08.0 have flaws that a crafted file can use to
+run commands; `paper-extract doctor` warns about them. And TeX may start its own scripts for missing bitmap fonts, with font names made of plain characters.
 
 **Paper folders.** A paper's folder is named after its arXiv id, DOI or file name. When that folder already holds a
 different paper (two files both called `paper.pdf`), the second one gets `<name>-<8 hex digits>`; `fetch.py` refuses
