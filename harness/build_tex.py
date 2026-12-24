@@ -15,7 +15,9 @@ A paper must not be able to start a program:
 - EPS figures are converted to PDF before LaTeX runs (convert_eps), by a fixed command that sees no name from the paper.
 - XeLaTeX stops at its .xdv file. On its own it would pass the paper's file name through a shell to xdvipdfmx, and xdvipdfmx would
   start Ghostscript with the names of the figures. We run xdvipdfmx ourselves, with a configuration that has no conversion command.
-- LuaLaTeX runs only inside an OS sandbox.
+- LuaLaTeX and biber run only inside an OS sandbox. LuaLaTeX runs Lua code of the paper. Biber evaluates text of the paper as Perl:
+  the replacements in \\DeclareSourcemap or a biber.conf, sort keys, the sorting locale and the type of a .bib file. That is too much
+  to filter. Without a sandbox the .bbl file that comes with the paper is used.
 What can still start: TeX's own scripts that make a missing bitmap font (mktextfm, mktexpk). TeX passes them only font names made of
 letters, digits and + - . _ / and never through a shell.
 usage: build_tex.py <paper_dir> [--force]
@@ -216,6 +218,9 @@ def main(paper_dir, force=False):
                     return 125
                 _seed_luatex_cache(texmf_var)
                 cmd_env = _tex_env(openin_mode="r", tmp_dir=tex_tmp, texmf_var=texmf_var)
+            elif sb_backend == "none" and cmd[0] == "biber":
+                (BUILD / log).write_text("refusing biber without an active OS sandbox (it runs Perl code that a paper can supply)\n")
+                return 125
             else:
                 cmd_env = env or _tex_env(openin_mode="p", tmp_dir=tex_tmp)
             wrapped, _ = sb_mod.wrap_command(
@@ -256,7 +261,8 @@ def main(paper_dir, force=False):
             return t.count("\\bibitem") + t.count("\\entry{")
 
         shipped = sorted(BUILD.glob("*.bbl"), key=lambda f: -_bbl_entries(f))
-        use_shipped = bool(bibs) and not have_bib and bool(shipped) and _bbl_entries(shipped[0]) > 0
+        shipped_bbl = shipped[0].read_bytes() if shipped and _bbl_entries(shipped[0]) > 0 else b""      # biber deletes the file when it fails
+        use_shipped = bool(bibs) and not have_bib and bool(shipped_bbl)
         if use_shipped and shipped[0].name != f"{stem}.bbl":
             # arXiv sources often ship the .bbl under the .bib's name, sometimes next to a stale empty <main>.bbl
             shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
@@ -288,14 +294,16 @@ def main(paper_dir, force=False):
             if bcf.exists() and shutil.which("biber"):
                 brc = run(["biber", stem], "b.log")
                 codes.append(brc)
+                biber_said = ("biber was not run: it needs an OS sandbox, and this computer has none" if brc == 125 and sb_backend == "none"
+                              else f"biber failed (exit {brc}; see build/b.log)")
                 if brc == 0:
                     bib_mode = "biber"
-                elif shipped and _bbl_entries(shipped[0]) > 0:
-                    shutil.copy(shipped[0], BUILD / f"{stem}.bbl")
+                elif shipped_bbl:
+                    (BUILD / f"{stem}.bbl").write_bytes(shipped_bbl)
                     bib_mode = "shipped .bbl"
-                    print("WARNING: biber failed (see build/b.log); using shipped .bbl")
+                    print(f"WARNING: {biber_said}; using shipped .bbl")
                 else:
-                    print(f"WARNING: biber failed (exit {brc}; see build/b.log)")
+                    print(f"WARNING: {biber_said}; the paper ships no .bbl file, so its bibliography is missing")
                     bib_mode = "biber-failed"
             elif "\\bibdata" in aux:
                 codes.append(run(["bibtex", stem], "b.log"))

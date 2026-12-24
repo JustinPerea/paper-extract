@@ -884,6 +884,46 @@ def test_paper_starts_no_program(td):
         assert "A river" in "".join(p.get_text() for p in pymupdf.open(work / "main.pdf")) and not started(), started()
 
 
+def test_biber_needs_a_sandbox(td):
+    """Biber runs Perl code from a paper's LaTeX or biber.conf, so without an OS sandbox it is not started; the paper's own .bbl is used."""
+    replace = "@{[system(q(touch started_NAME))]}"
+    conf = ('<?xml version="1.0"?>\n<config><sourcemap><maps datatype="bibtex" level="user"><map><map_step map_field_source="title" '
+            f'map_match="R" map_replace="{replace.replace("NAME", "conf")}"/></map></maps></sourcemap></config>\n')
+    main = ("\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n{\\catcode`\\_=12 \\gdef\\perl{" + replace.replace("NAME", "latex") + "}}\n"
+            "\\DeclareSourcemap{\\maps[datatype=bibtex]{\\map{\\step[fieldsource=journal,match=\\regexp{R},replace=\\perl]}}}\n"
+            "\\addbibresource{r.bib}\n\\begin{document}\nA river \\cite{a}. \\printbibliography\n\\end{document}\n")
+    files = {"main.tex": main, "biber.conf": conf, "r.bib": "@article{a,title={Rivers},author={Ada Brook},journal={River J},year=2020}\n"}
+    if not can_run(shutil.which("biber"), "biber is not started without a sandbox", "biber is not installed"):
+        return
+    cp, text = _build(td / "none", files)
+    assert "A river" in text and not list(td.rglob("started_*")), (list(td.rglob("started_*")), cp)
+    assert "needs an OS sandbox" in cp.stdout and "bibliography is missing" in cp.stdout, cp.stdout
+
+    bbl = subprocess.run(["biber", "--noconf", "main"], cwd=td / "none/build", capture_output=True)      # outside the test: does the paper work?
+    ran = sorted(f.name for f in td.rglob("started_*"))
+    assert "started_latex" in ran, f"this test paper runs no Perl code, so it proves nothing: {bbl.stdout[-800:]}"
+    for f in td.rglob("started_*"):
+        f.unlink()
+    shipped = (td / "none/build/main.bbl").read_text()
+    cp, text = _build(td / "bbl", {**files, "main.bbl": shipped})
+    assert "Ada Brook" in text and "using shipped .bbl" in cp.stdout and not list(td.rglob("started_*")), (text, cp)
+
+    # a biber that fails deletes the .bbl file
+    (td / "bin").mkdir()
+    (td / "bin/biber").write_text("#!/bin/sh\nrm -f main.bbl\nexit 2\n")
+    (td / "bin/biber").chmod(0o755)
+    path, wrap, backend = os.environ["PATH"], build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend
+    try:
+        os.environ["PATH"] = f"{td / 'bin'}{os.pathsep}{path}"
+        build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend = lambda cmd, **kw: (cmd, "stand-in"), lambda *a: "stand-in"
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            assert build_tex.main(td / "bbl", force=True) == 0
+    finally:
+        os.environ["PATH"] = path
+        build_tex.sb_mod.wrap_command, build_tex.sb_mod.resolve_backend = wrap, backend
+    assert "biber failed (exit 2" in said.getvalue() and "Ada Brook" in "".join(p.get_text() for p in pymupdf.open(td / "bbl/build/main.pdf")), said.getvalue()
+
+
 def test_figure_names_with_quotes(td):
     """A figure file whose name holds a quote or a control character stops the build, and the report says which one."""
     P = td / "2401.00003"
