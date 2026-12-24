@@ -45,7 +45,8 @@ GS_FIXED_PACKAGES = (("10.05.1~dfsg-1+deb13u", 3), ("10.0.0~dfsg-11+deb12u", 9),
                      ("10.07.1~dfsg-1ubuntu2.", 1), ("10.06.0~dfsg-3ubuntu1.", 2), ("10.02.1~dfsg1-0ubuntu7.", 10), ("9.55.0~dfsg1-0ubuntu5.", 15))
 # What xdvipdfmx reads instead of TeX Live's dvipdfmx.cfg: the same settings without D, the command that converts figures.
 DRIVER_CONFIG = "V 5\nf pdftex.map\nf kanjix.map\nf ckx.map\nf borrowed.map\n"
-FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg")
+FIGURE_SUFFIXES = (".pdf", ".eps", ".ps", ".epsi", ".epsf", ".mps", ".png", ".jpg", ".jpeg", ".jp2", ".jpf", ".bmp", ".gif", ".tif", ".tiff", ".ai", ".svg",
+                   ".eps.gz", ".ps.gz")
 # TeX code that runs before the paper's own file, which stays as it is. It typesets nothing.
 # 1. Every figure file that LaTeX places is named in the .aux file, in a comment.
 # 2. Before each page is finished, its number in the PDF and its printed number go into the .aux file, in a comment. LaTeX writes the
@@ -198,7 +199,7 @@ def driver_command(stem, tmp_dir, env, borrowed=()):
 def unsafe_figure_names(folder):
     """Figure files whose name or folder holds a quote or a control character. No arXiv source has one: arXiv does not accept them."""
     return sorted(str(f.relative_to(folder)) for f in folder.rglob("*")
-                  if f.suffix.lower() in FIGURE_SUFFIXES and re.search(r"""['"`\x00-\x1f\x7f-\x9f]""", str(f.relative_to(folder))))
+                  if f.name.lower().endswith(FIGURE_SUFFIXES) and re.search(r"""['"`\x00-\x1f\x7f-\x9f]""", str(f.relative_to(folder))))
 
 
 def convert_eps(folder, backend):
