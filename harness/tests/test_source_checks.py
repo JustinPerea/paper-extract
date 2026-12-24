@@ -797,6 +797,12 @@ def test_label_pages(td):
     printed = [i for i, p in enumerate(pymupdf.open(td / "heading/build/main.pdf"), 1) if "Next" in p.get_text()]
     assert [pages["sec:next"]] == [str(i) for i in printed] == ["2"], (pages, printed)
 
+    # page numbers in another typeface or with an accent build as they do without us, and still give the page
+    for i, number in enumerate(("\\textbf{\\arabic{page}}", "\\'e--\\arabic{page}", "\\arabic{page} of 2")):
+        pages, _ = _label_pages(td / f"format{i}", "\\documentclass{article}\n\\renewcommand{\\thepage}{" + number + "}\n\\begin{document}\n"
+                                "First. " + eq("a") + "\\newpage\nSecond. " + eq("b") + "\\end{document}\n")
+        assert pages == {"eq:a": "1", "eq:b": "2"}, (number, pages)
+
     # a label that LaTeX did not write while it finished a page, here on page 2 before that page is finished
     pages, said = _label_pages(td / "immediate", "\\documentclass{article}\n\\begin{document}\nA.\\label{a}\\newpage\nB.\\label{b}\n\\makeatletter"
                                "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{2}}}\\makeatother\n\\end{document}\n")

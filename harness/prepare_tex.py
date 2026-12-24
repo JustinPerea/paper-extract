@@ -320,7 +320,9 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
         continue
     lab["printed_page"] = printed = lab.get("printed_page", lab["page"])
     at = next((s for s in reversed(_shipped) if s[0] < m.start()), None)
-    lab["page"] = at[1] if at and at[2].strip() == printed.strip() and not no_pages else None
+    # the second part of a label is its printed page, which can hold braces and spaces of its own: {{number}{\textbf  {2}}...}
+    same = at and re.match(r"\{\{(?:[^{}]|\{[^{}]*\})*\}\{" + re.escape("".join(at[2].split())) + r"\}", "".join(m.group(2).split()))
+    lab["page"] = at[1] if same and not no_pages else None
     # hyperref anchors ("table.caption.3", "section.2") say what kind of object a label points to
     if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):
         lab["kind"] = kind.group(1)
