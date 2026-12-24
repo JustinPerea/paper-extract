@@ -1486,12 +1486,16 @@ def test_compressed_figure_names_with_quotes(td):
 
 
 def test_page_count_of_a_folder_that_starts_with_a_dash(td):
-    """pdfinfo takes the path of a paper as a file, also when it begins like an option."""
+    """pdfinfo gets the path of a paper after "--", because some versions read "-v/raw/paper.pdf" as an option. The stand-in is such a version."""
+    (td / "bin").mkdir()
+    (td / "bin/pdfinfo").write_text('#!/bin/sh\n[ "$1" = -- ] || { echo "unknown option $1" >&2; exit 99; }\n[ -f "$2" ] && echo "Pages:           1"\n')
+    (td / "bin/pdfinfo").chmod(0o755)
+    env = {**os.environ, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
     (td / "-v/raw").mkdir(parents=True)
     _pdf(td / "-v/raw/paper.pdf", "A river")
     code = ("import pathlib, sys\nsys.path.insert(0, sys.argv[1])\nimport views\n"
             "print(views.auto_header(pathlib.Path('-v'), {'id': '2401.00001', 'title': 'T', 'authors': ['A B']}, {}))")
-    cp = subprocess.run([PY, "-B", "-c", code, str(HARNESS)], cwd=td, capture_output=True, text=True)
+    cp = subprocess.run([PY, "-B", "-c", code, str(HARNESS)], cwd=td, capture_output=True, text=True, env=env)
     assert "1 PDF pages" in cp.stdout, cp
 
 
