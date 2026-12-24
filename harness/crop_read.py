@@ -701,6 +701,11 @@ def main():
         P = pathlib.Path(args[0]).resolve()
         man = json.loads((P / "work/manifest.json").read_text())
         names = args[1:2]
+    for name, fid in raster_chart.files_without_figure(P, man).items():
+        if name in names:
+            names.remove(name)
+            print(f"WARNING crop_read: work/charts/{name}_raster.json is about {fid}, a figure this conversion does not have; "
+                  "not read (the validator fails the run)")
     cmd = shlex.split(os.environ.get("PAPER_EXTRACT_READER", ""))
     cmds = [cmd] + ([shlex.split(os.environ["PAPER_EXTRACT_READER_2"])] if cmd and os.environ.get("PAPER_EXTRACT_READER_2") else [])
     cmd3 = shlex.split(os.environ.get("PAPER_EXTRACT_READER_3", "")) or (cmds[-1] if cmds else [])

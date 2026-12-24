@@ -1420,6 +1420,14 @@ def figure_sources(P, man, fig, doc):
     return out
 
 
+def files_without_figure(P, man):
+    """{name: figure id} of the work/charts/<name>_raster.json files whose figure this conversion does not have. The LaTeX and the PDF
+    route name figures differently, so a chart measured on one route can be left over on the other."""
+    ids = {f.get("id") for f in man.get("figures") or []}
+    named = {j.name[:-len("_raster.json")]: json.loads(j.read_text()).get("figure") for j in sorted((P / "work/charts").glob("*_raster.json"))}
+    return {name: fid for name, fid in named.items() if fid not in ids}
+
+
 def run_figure(P, man, fig, doc, want=(), keep_empty=True):
     """Measure one figure; returns [(name, panels, markers, bars)] for the images written."""
     done = []

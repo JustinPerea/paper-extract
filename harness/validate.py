@@ -21,6 +21,7 @@ import ast, bisect, csv, functools, json, math, operator, pathlib, re, sys, unic
 import pymupdf
 import agentnums
 import meaning
+import raster_chart
 import scan
 import tablecheck
 from pdftext import MATHFONT, footnote_marks, text_dict
@@ -1294,6 +1295,12 @@ _agent_problems = json.loads((P / "work/agent_problems.json").read_text()) if (P
 if _agent_problems:
     report += [f"- agent files that could not be applied: FAIL ({len(_agent_problems)})"] + [f"  - {b}" for b in _agent_problems]
     failures.append("agent files not applied")
+_no_figure = raster_chart.files_without_figure(P, man)
+if _no_figure:
+    report += [f"- chart files of figures that this conversion does not have: FAIL ({len(_no_figure)}); the LaTeX and the PDF route name figures "
+               f"differently. If the route changed by accident, repair the LaTeX build; otherwise delete these files and convert again"] + [
+        f"  - `work/charts/{name}_raster.json` is about {fid}" for name, fid in _no_figure.items()]
+    failures.append("chart files without a figure")
 if man.get("figure_file_problems"):
     report += ["- figure files that differ only in the case of letters: FAIL; the LaTeX names none of them exactly, so none was used"] + [
         f"  - {b}" for b in man["figure_file_problems"]]

@@ -819,6 +819,35 @@ A river.
     assert "not installed" in failed["figures/tree.eps"], failed
 
 
+def test_chart_file_without_figure(td):
+    """After a fallback to the PDF, chart files of a figure that this conversion does not have give a report that says so and fails."""
+    P = td / "2401.00002"
+    src = P / "raw/src"
+    src.mkdir(parents=True)
+    lines = [f"We measured the flow of the {name} in spring and again in autumn, and both times the gauge at the bridge agreed with the weir."
+             for name in ("Alder", "Birch", "Cedar", "Dogwood", "Elder")]
+    (src / "main.tex").write_text("\\documentclass{article}\n\\begin{document}\n" + "\n\n".join(lines) + "\n\\end{document}\n")
+    cp = subprocess.run(["pdflatex", "-interaction=nonstopmode", f"-output-directory={td}", "main.tex"], cwd=src, capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout[-2000:]
+    shutil.copy(td / "main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00002v1", "title": "Rivers", "authors": ["Ada Brook"], "abstract": "",
+                                                     "published": "2024-01-02T00:00:00Z", "updated": "2024-01-02T00:00:00Z"}))
+    (src / "main.tex").write_text("\\documentclass{article}\n\\usepackage{not-a-package}\n\\begin{document}\nx\n\\end{document}\n")
+    (P / "work/charts").mkdir(parents=True)
+    (P / "work/charts/figB3_raster.json").write_text(json.dumps({"figure": "figB3", "panels": [], "unread_regions": []}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = cli_mod.run_pipeline(str(P), route="auto", ocr="off", quiet=True)
+    report = (P / "out/validation_report.md").read_text()
+    assert res["fallback_from_tex"] and res["verdict"] == "FAIL" and "chart files without a figure" in res["failures"], (res, report[:3000])
+    line = next(l for l in report.splitlines() if "figB3_raster.json" in l)
+    assert "figB3" in line and "1b build TeX" in report, line
+    cp = subprocess.run([PY, "-B", str(HARNESS / "crop_read.py"), "--paper", str(P)], capture_output=True, text=True)
+    assert cp.returncode == 0 and "figB3" in cp.stdout and "StopIteration" not in cp.stderr, cp
+    assert not (P / "work/charts/figB3_reading.json").exists(), "a reading was written for a figure that is not there"
+    (P / "work/charts/figB3_raster.json").unlink()
+    assert "chart files without a figure" not in validate(P)[1]
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 
