@@ -453,6 +453,7 @@ Ions such as \ce{H2+}, \ce{CH5+}, \ce{C++}, \ce{H-} and \ce{SO4^{2-}} form. Firs
 Then $b=\harbortime$ holds, {\renewcommand{\harbortime}{s_0} here $c=\harbortime$,} and after it $d=\harbortime$.
 \end{document}
 """)
+    (td / "build/paper_extract.json").write_text(json.dumps({"version": build_tex.BUILD_VERSION}))
     (td / "build/main.aux").write_text(r"\bibcite{brown}{{1}{2007}{{{Brown} \& {Bolina}}}{{}}}" + "\n")
     (td / "build/main.bbl").write_text("\\begin{thebibliography}{1}\n\\bibitem[{Brown} \\& {Bolina}(2007)]{brown} Brown, W. \\& Bolina, A. 2007.\n"
                                        "\\end{thebibliography}\n")
@@ -733,6 +734,7 @@ def _prepared(P, tex, files):
         (P / sub).mkdir(parents=True)
     (P / "raw/src/main.tex").write_text("\\documentclass{article}\n\\usepackage{graphicx}\n" + tex)
     (P / "build/main.aux").write_text("\\relax\n")
+    (P / "build/paper_extract.json").write_text(json.dumps({"version": build_tex.BUILD_VERSION}))
     for f in files:
         (P / "raw/src" / f).parent.mkdir(parents=True, exist_ok=True)
         _pdf(P / "raw/src" / f, f)
@@ -912,6 +914,22 @@ A river.
     finally:
         os.environ["PATH"] = path
     assert "not installed" in failed["figures/tree.eps"], failed
+
+
+def test_build_of_another_version(td):
+    """prepare_tex.py stops at a build/ that another version made, instead of writing a text without pages; build_tex.py makes it again."""
+    P, main = td / "p", "\\documentclass{article}\n\\begin{document}\nA river.\\label{a}\n\\end{document}\n"
+    assert _label_pages(P, main)[0] == {"a": "1"}
+    record = P / "build/paper_extract.json"
+    for old in ({"version": build_tex.BUILD_VERSION - 1}, None):
+        record.write_text(json.dumps(old)) if old else record.unlink()
+        before = (P / "work/manifest.json").read_text()
+        cp = subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(P)], capture_output=True, text=True)
+        assert cp.returncode and "made by another version" in cp.stderr and (P / "work/manifest.json").read_text() == before, cp
+        for stage in ("build_tex.py", "prepare_tex.py"):
+            cp = subprocess.run([PY, "-B", str(HARNESS / stage), str(P)], capture_output=True, text=True, env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
+            assert cp.returncode == 0 and "build exists" not in cp.stdout, (stage, cp)
+        assert json.loads((P / "work/manifest.json").read_text())["labels"]["a"]["page"] == "1"
 
 
 def test_label_of_a_part_left_out(td):

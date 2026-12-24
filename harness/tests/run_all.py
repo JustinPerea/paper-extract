@@ -40,6 +40,7 @@ CLI = str(HARNESS / "cli.py")
 
 sys.path.insert(0, str(HARNESS))
 import crop_read  # noqa: E402
+from build_tex import BUILD_VERSION  # noqa: E402
 import fetch  # noqa: E402
 import meaning  # noqa: E402
 
@@ -441,7 +442,8 @@ def test_saved_text_is_current():
             if subprocess.run(["cp", "-c", "-R", str(p), str(d)], capture_output=True).returncode:     # APFS clone
                 shutil.rmtree(d, ignore_errors=True)
                 shutil.copytree(p, d)
-            for stage in ("prepare_tex.py", "latex_tables.py", "assemble.py") if tex else ("assemble_pdf.py",):
+            # build_tex.py keeps a build/ of this version and makes an older one again
+            for stage in ("build_tex.py", "prepare_tex.py", "latex_tables.py", "assemble.py") if tex else ("assemble_pdf.py",):
                 cp = subprocess.run([PY, str(HARNESS / stage), str(d)], capture_output=True, text=True, cwd=HARNESS)
                 if cp.returncode:
                     return p.name, f"FAIL {stage}: {(cp.stderr.strip().splitlines() or ['no message'])[-1][:200]}"
@@ -583,6 +585,7 @@ def test_round28_6_fixes():
             "\\bibliography{refs}\n"
             "\\end{document}\n"
         )
+        (tp / "build/paper_extract.json").write_text(json.dumps({"version": BUILD_VERSION}))
         (tp / "build/main.aux").write_text(
             "\\bibcite{alpha2024}{{1}{2024}{{Alpha}}{{Alpha}}}\n"
             "\\newlabel{fig:main}{{1}{1}{Main plot}{figure.1}{}}\n"
@@ -649,6 +652,7 @@ def test_round28_7_gaps():
             "\\addbibresource{refs.bib}\n\\title{Biblatex Check}\n\\author{Ada}\n\\begin{document}\n\\maketitle\n"
             "See \\textcite{smith2024} and \\parencite{smith2024}.\n\\printbibliography\n\\end{document}\n"
         )
+        (tp / "build/paper_extract.json").write_text(json.dumps({"version": BUILD_VERSION}))
         (tp / "build/main.aux").write_text("\\abx@aux@cite{0}{smith2024}\n")
         (tp / "build/main.bbl").write_text(
             "\\entry{smith2024}{article}{}\n"
@@ -1216,6 +1220,7 @@ Always verify before reporting.
             r"\end{thebibliography}",
         ]) + "\n"
         (tp / "raw/src/main.tex").write_text(tex)
+        (tp / "build/paper_extract.json").write_text(json.dumps({"version": BUILD_VERSION}))
         (tp / "build/main.aux").write_text(aux)
         (tp / "build/main.bbl").write_text(bbl)
         (tp / "work/build.json").write_text(json.dumps({"main": "main.tex"}))

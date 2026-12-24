@@ -8,6 +8,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
 """
 import json, os, re, sys, pathlib
 from collections import Counter
+from build_tex import BUILD_VERSION
 from labelpages import labels_not_there
 from texmath import PAGE_SETTING, find_group, cell_to_text, find_main
 
@@ -296,6 +297,10 @@ def _aux_text(name, seen=()):
     return re.sub(r"^\\@input\{([^{}]*)\}[ \t]*$", lambda m: f"% paper-extract part\n{_aux_text(m.group(1), (*seen, name))}\n% paper-extract part", _from_build(name), flags=re.M)
 
 
+_built = json.loads(_from_build("paper_extract.json") or "{}")
+if _built.get("version") != BUILD_VERSION:
+    sys.exit(f"build/ was made by another version of build_tex.py ({_built.get('version', 'an old one without a number')}; this is {BUILD_VERSION}), so page "
+             f"numbers and missing figures would be wrong. Make it again: python {pathlib.Path(__file__).with_name('build_tex.py')} {P}")
 aux = _aux_text(f"{stem}.aux")
 if not aux:
     sys.exit(f"build/{stem}.aux is missing, empty or a link out of build/: run build_tex.py --force")
@@ -315,7 +320,6 @@ for _k, _c in Counter(re.findall(r"\\newlabel\{([^}]*)\}", aux)).items():
 # number of that page in the PDF and its printed number. A label without such a line, or with another printed number, has no certain page:
 # it gets None, and later stages look for the page that prints it. (The target of a hyperref link is no substitute: LaTeX keeps only the
 # first of two targets with one name, and the target of a heading can stay on the page before it.)
-_built = json.loads(_from_build("paper_extract.json") or "{}")
 _shipped = [(m.start(), m.group(1), m.group(2)) for m in re.finditer(r"^% paper-extract (?:page: (\d+) printed (.*)|part)$", aux, re.M)]
 _last_page = next((s[1] for s in reversed(_shipped) if s[1]), None)
 no_pages = None
