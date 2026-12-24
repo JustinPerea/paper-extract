@@ -821,6 +821,36 @@ def test_label_pages(td):
     assert "not known for 3 of 3 labels, because our build has 2 pages" in validate(P)[2]
 
 
+def test_label_pages_of_the_published_pdf(td):
+    """A label gets its page only when that page of the published PDF prints the text around it; as many pages prove nothing."""
+    line = lambda i: f"Reach {i} of the river carries sand number {i} to the {i}th gauge.\\\\\n"
+    eq = lambda i: f"The balance of reach {i} is\\begin{{equation}}q_{{{i}}} = {i} w h\\label{{eq:{i}}}\\end{{equation}}\n"
+    body = "".join(line(i) + (eq(i) if i % 2 == 0 else "") for i in range(1, 35))
+    main = lambda margin: ("\\documentclass{article}\n\\usepackage{hyperref}\n\\addtolength{\\topmargin}{%s}\\addtolength{\\textheight}{-%s}\n" % (margin, margin)
+                           + "\\begin{document}\n\\noindent " + body + "\\end{document}\n")
+    ours, _ = _label_pages(td / "ours", main("0pt"))
+    other, _ = _label_pages(td / "other", main("40pt"))
+    P = td / "ours"
+    moved = {k for k in ours if ours[k] != other[k]}
+    count = lambda p: len(pymupdf.open(p / "build/main.pdf"))
+    assert moved and moved != set(ours) and count(P) == count(td / "other"), (ours, other)
+
+    shutil.copy(td / "ours/build/main.pdf", P / "raw/paper.pdf")
+    pages, said = _label_pages(P, main("0pt"))
+    assert pages == ours and "WARNING: the page" not in said, (pages, said)
+    shutil.copy(td / "other/build/main.pdf", P / "raw/paper.pdf")
+    pages, said = _label_pages(P, main("0pt"))
+    assert {k for k in pages if pages[k] is None} == moved and all(pages[k] in (None, other[k]) for k in pages), (pages, other)
+    assert f"not known for {len(moved)} of {len(ours)} labels" in said and "at another place" in said, said
+    assert json.loads((P / "work/manifest.json").read_text())["labels_without_page"]["other_page_break"] == sorted(moved)
+
+    # another equation of the page mentions the number: that is no proof
+    words = lambda text: [(w, i) for i, w in enumerate(text.split())]
+    import labelpages
+    assert labelpages._printed_at(words("see (B20) and q = w (B20)"), "B20", "equation") == [1, 6]
+    assert not all(labelpages._found(words("see (B20) and q = w (B20)"), words("see (B20) and more"))), "the tag has moved away"
+
+
 def test_labels_of_included_files(td):
     """A reference to a label in a file read with \\include prints its number, and the label has its page."""
     P = td / "p"

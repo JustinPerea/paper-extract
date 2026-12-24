@@ -1705,7 +1705,9 @@ if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
 if man.get("labels_without_page"):
     _lp = man["labels_without_page"]
     warnings.append(f"the page in the PDF is not known for {len(_lp['labels'])} of {_lp['of']} labels"
-                    + (f", because {_lp['why']}" if _lp.get("why") else f": {', '.join(_lp['labels'][:5])}") + "; none was guessed")
+                    + (f", because {_lp['why']}" if _lp.get("why") else f": {', '.join(_lp['labels'][:5])}")
+                    + (f" (the published PDF breaks its pages at another place near {len(_lp['other_page_break'])} of them)" if _lp.get("other_page_break") else "")
+                    + "; none was guessed")
 mf = P / "work/missing_agent_files.json"
 if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "
