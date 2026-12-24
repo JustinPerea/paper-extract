@@ -1117,6 +1117,20 @@ def test_doctor_names_an_old_ghostscript(td):
         assert found["status"] == status and number in found["detail"] and ("CVE" in found["detail"]) == (status == "warn"), found
 
 
+def test_doctor_speaks_to_a_user(td):
+    """On a computer with nothing installed, doctor says for each missing program what does not work without it and how to get it. It names
+    no internal test and no private paper collection."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PAPER_EXTRACT_", "OPENROUTER"))}
+    env.update(PATH=str(td), HOME=str(td), PAPER_EXTRACT_CORPUS=str(td / "papers"))
+    cp = subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "doctor", "--json"], capture_output=True, text=True, env=env)
+    checks = {c["name"]: c for c in json.loads(cp.stdout)["checks"]}
+    missing = {n: c["detail"] for n, c in checks.items() if c["status"] != "ok"}
+    assert cp.returncode == 1 and {"pandoc --sandbox", "pdfinfo", "pdflatex", "bibtex", "biber", "gs", "docling", "headless-agent-cli", "OPENROUTER_API_KEY"} <= set(missing), cp.stdout
+    for name, detail in missing.items():
+        assert re.search(r"install|part of|https://|sandbox", detail, re.I) and len(detail) > 40, (name, detail)
+    assert not re.search(r"\bTrack\b|\bevals?\b|corpus|PATH$", cp.stdout), cp.stdout
+
+
 def test_figure_placed_with_epsfbox(td):
     """A figure that LaTeX leaves out because it is placed with a PostScript command is named, and the run fails."""
     long = "a_long_folder_name_for_the_figures_of_this_paper/the_tree_of_the_river_and_its_channels.eps"

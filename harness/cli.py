@@ -1530,6 +1530,22 @@ def cmd_read(args):
     return 0
 
 
+# what `doctor` says about a program that is not there: what does not work without it, and how to install it
+MISSING = {
+    "pandoc": "papers with LaTeX source cannot be converted without it; install it with `brew install pandoc` or from https://pandoc.org/installing.html",
+    "poppler": "nothing can be converted without it; install poppler (`brew install poppler`, `apt install poppler-utils`)",
+    "pdflatex": "papers with LaTeX source are read from their PDF instead; install TeX Live or MacTeX (https://tug.org/texlive/)",
+    "bibtex": "papers that need BibTeX have no reference list unless they bring a finished one; install TeX Live or MacTeX (https://tug.org/texlive/)",
+    "xelatex": "papers written for XeLaTeX are read from their PDF instead; it is part of a full TeX Live or MacTeX",
+    "lualatex": "papers written for LuaLaTeX are read from their PDF instead, or built with XeLaTeX; it is part of a full TeX Live or MacTeX",
+    "biber": "papers that use biblatex have no reference list unless they bring a finished one; it is part of a full TeX Live or MacTeX",
+    "gs": "papers with EPS figures are read from their PDF instead; install Ghostscript (`brew install ghostscript`, `apt install ghostscript`)",
+    "tesseract": "scans cannot be read, and charts stored as images are not measured; install it (`brew install tesseract`, `apt install tesseract-ocr`)",
+    "docling": "equations of papers without LaTeX source are printed from the PDF's characters, without a LaTeX version; install Docling (https://github.com/docling-project/docling) so that `docling` is on your PATH",
+    "agent": "`decompose` cannot write notes; `run` and `read` work. Install one of the command-line agents claude, codex or droid",
+}
+
+
 def run_doctor():
     """Probe local Python deps, system binaries, TeX engines, OS sandbox, agent CLIs, and API key presence."""
     import importlib
@@ -1580,7 +1596,7 @@ def run_doctor():
                 ver = getattr(m, "__version__", "")
             add("python", pkg, "ok", True, str(ver)[:60] if ver else "installed")
         except Exception as ex:
-            add("python", pkg, "fail", True, f"missing ({ex})")
+            add("python", pkg, "fail", True, f"not installed ({ex}); nothing works without it; run `pip install -e . -c constraints.txt` again")
 
     # 2. Core system binaries
     pandoc = shutil.which("pandoc")
@@ -1588,7 +1604,7 @@ def run_doctor():
         ok_sb, ver = probe_version(pandoc, ("--sandbox", "--version"))
         add("core", "pandoc --sandbox", "ok" if ok_sb else "fail", True, f"{pandoc} ({ver})")
     else:
-        add("core", "pandoc --sandbox", "fail", True, "not found on PATH")
+        add("core", "pandoc --sandbox", "fail", True, f"not found: {MISSING['pandoc']}")
 
     for exe, args in (("pdftotext", ("-v",)), ("pdftoppm", ("-v",)), ("pdfinfo", ("-v",))):
         p = shutil.which(exe)
@@ -1596,7 +1612,7 @@ def run_doctor():
             _, ver = probe_version(p, args)
             add("core", exe, "ok", True, f"{p} ({ver})")
         else:
-            add("core", exe, "fail", True, "not found on PATH (install poppler)")
+            add("core", exe, "fail", True, f"not found: {MISSING['poppler']}")
 
     # 3. TeX engines and bibliography tools (pdflatex/bibtex required for TeX route; xelatex/lualatex/biber optional)
     for exe, req in (("pdflatex", True), ("bibtex", True), ("xelatex", False), ("lualatex", False), ("biber", False)):
@@ -1608,7 +1624,7 @@ def run_doctor():
             else:
                 add("tex", exe, "fail" if req else "warn", req, f"{p} is installed but does not start: {ver}")
         else:
-            add("tex", exe, "fail" if req else "warn", req, "not found on PATH")
+            add("tex", exe, "fail" if req else "warn", req, f"not found: {MISSING[exe]}")
 
     gs = shutil.which("gs")
     if gs:
@@ -1618,7 +1634,7 @@ def run_doctor():
         flaw = build_mod.ghostscript_flaw(version, package)
         add("optional", "gs", "warn" if flaw else "ok", False, f"{gs} ({package or version})" + (f": {flaw}" if flaw else ""))
     else:
-        add("optional", "gs", "warn", False, "not found (papers with EPS figures fall back to the PDF route; install ghostscript)")
+        add("optional", "gs", "warn", False, f"not found: {MISSING['gs']}")
 
     # 4. Optional OCR and PDF-layout extras
     tess = shutil.which("tesseract")
@@ -1626,12 +1642,12 @@ def run_doctor():
         _, ver = probe_version(tess, ("--version",))
         add("optional", "tesseract", "ok", False, f"{tess} ({ver})")
     else:
-        add("optional", "tesseract", "warn", False, "not found (scanned-PDF OCR and raster text verification disabled)")
+        add("optional", "tesseract", "warn", False, f"not found: {MISSING['tesseract']}")
 
     docling_env = os.environ.get("PAPER_EXTRACT_DOCLING", "")
     docling_path = None
     if docling_env.lower() == "off":
-        add("optional", "docling", "warn", False, "disabled via PAPER_EXTRACT_DOCLING=off")
+        add("optional", "docling", "warn", False, "switched off by the environment variable PAPER_EXTRACT_DOCLING=off")
     else:
         for cand in (docling_env, shutil.which("docling"), str(pathlib.Path.home() / "miniconda3/bin/docling")):
             if cand and pathlib.Path(cand).exists():
@@ -1640,11 +1656,12 @@ def run_doctor():
         if docling_path:
             add("optional", "docling", "ok", False, docling_path)
         else:
-            add("optional", "docling", "warn", False, "not found (optional PDF-route display-equation LaTeX; pip install -e '.[pdf-layout]')")
+            add("optional", "docling", "warn", False, f"not found: {MISSING['docling']}")
 
     # 5. OS sandbox backend
     active_sb = sb_mod.resolve_backend("auto")
-    sb_detail = f"auto -> {active_sb} (platform={sys.platform}, sandbox-exec={'yes' if shutil.which('sandbox-exec') else 'no'}, docker={'yes' if shutil.which('docker') else 'no'})"
+    sb_detail = (f"LaTeX and agents run in the {active_sb} sandbox" if active_sb != "none" else
+                 "none on this computer: LaTeX and agents can read your files, so convert only papers you trust. macOS has a sandbox built in")
     add("sandbox", "os-sandbox", "ok" if active_sb != "none" else "warn", False, sb_detail)
 
     # 6. Headless agent CLIs (for decompose / --audit / raster readers)
@@ -1656,16 +1673,18 @@ def run_doctor():
     custom_agent = os.environ.get("PAPER_EXTRACT_AGENT")
     if custom_agent:
         found_agents.append("PAPER_EXTRACT_AGENT=set")
-    add("agents", "headless-agent-cli", "ok" if found_agents else "warn", False, ", ".join(found_agents) if found_agents else "none found (droid/claude/codex; needed for decompose)")
+    add("agents", "headless-agent-cli", "ok" if found_agents else "warn", False, ", ".join(found_agents) if found_agents else f"none found: {MISSING['agent']}")
 
     # 7. API credentials (presence only; never read or echo secret values)
     or_set = bool(os.environ.get("OPENROUTER_API_KEY"))
-    add("credentials", "OPENROUTER_API_KEY", "ok" if or_set else "warn", False, "set" if or_set else "unset (only required for `extract` and Track D/E evals)")
+    add("credentials", "OPENROUTER_API_KEY", "ok" if or_set else "warn", False, "set" if or_set else "not set: `extract` cannot run without it, everything else can. "
+        "Set it to an API key from https://openrouter.ai/keys; `extract` calls a paid model")
 
-    # 8. Corpus location (optional; local ./papers, a sibling checkout, or PAPER_EXTRACT_CORPUS)
+    # 8. Converted papers, when there are any
     c_root = corpus_mod.papers_root(REPO)
     c_count = sum(1 for p in c_root.iterdir() if p.is_dir() and (p / "out/paper.md").exists()) if c_root.is_dir() else 0
-    add("corpus", "paper-corpus", "ok" if c_count else "warn", False, f"{c_root} ({c_count} extracted paper(s))" if c_count else f"{c_root} (0 extracted papers; supply local inputs or set PAPER_EXTRACT_CORPUS)")
+    if c_count:
+        add("papers", "converted papers", "ok", False, f"{c_count} in {c_root}")
 
     failed_req = [c["name"] for c in checks if c["required"] and c["status"] != "ok"]
     warnings = [c["name"] for c in checks if not c["required"] and c["status"] != "ok"]
