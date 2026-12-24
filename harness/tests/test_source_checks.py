@@ -731,7 +731,7 @@ def test_failures_do_not_stop_the_run(td):
 def _prepared(P, tex, files):
     """(manifest, printed lines) of prepare_tex.py on a small source folder; `files` are written as one-page PDFs with their name."""
     for sub in ("raw/src", "build", "work"):
-        (P / sub).mkdir(parents=True)
+        (P / sub).mkdir(parents=True, exist_ok=True)
     (P / "raw/src/main.tex").write_text("\\documentclass{article}\n\\usepackage{graphicx}\n" + tex)
     (P / "build/main.aux").write_text("\\relax\n")
     (P / "build/paper_extract.json").write_text(json.dumps({"version": build_tex.BUILD_VERSION}))
@@ -1384,6 +1384,57 @@ def test_no_link_out_of_the_build_folder(td):
     (P / "build/main.aux").symlink_to(secret)
     cp = prepare()
     assert cp.returncode and "a link out of build/" in cp.stderr, cp
+
+    # the same with hard links, whose path is inside build/
+    (P / "build/main.aux").unlink()
+    (P / "build/main.aux").write_text(aux)
+    secret.write_text("\\contentsline {section}{SECRETWORD}{1}{}%\n")
+    for ext in ("bbl", "toc", "lof", "lot", "brf"):
+        (P / f"build/main.{ext}").unlink()
+        os.link(secret, P / f"build/main.{ext}")
+    cp = prepare()
+    assert cp.returncode == 0 and "SECRETWORD" not in (P / "work/body.tex").read_text() + (P / "work/manifest.json").read_text() + cp.stdout + cp.stderr, cp
+    (P / "build/main.aux").unlink()
+    os.link(victim, P / "build/main.aux")
+    assert "a file with a second name" in prepare().stderr
+
+
+def test_link_in_a_closed_folder(td):
+    """A folder without permissions hides no link: it is opened first. Pipes and other special files go too."""
+    build = td / "build"
+    (build / "open/closed/deep").mkdir(parents=True)
+    secret = td / "secret.txt"
+    secret.write_text("secret")
+    (build / "open/closed/deep/out.toc").symlink_to(secret)
+    (build / "open/closed/kept.toc").symlink_to(build / "main.aux")
+    (build / "main.aux").write_text("aux")
+    os.link(secret, build / "open/closed/hard.toc")
+    os.mkfifo(build / "open/pipe.tex")
+    for folder in ("open/closed/deep", "open/closed", "open"):
+        (build / folder).chmod(0)
+    if os.geteuid() == 0:        # root may read every folder, so do it as another user
+        td.chmod(0o755)
+        for p in (build, *build.rglob("*")):
+            os.chown(p, 65534, 65534, follow_symlinks=False)
+        os.seteuid(65534)
+    try:
+        build_tex.drop_outside_links(build)
+        left = sorted(str(p.relative_to(build)) for p in build.rglob("*") if not p.is_dir())
+    finally:
+        os.seteuid(os.getuid())
+    assert left == ["main.aux", "open/closed/kept.toc"] and secret.read_text() == "secret", left
+
+
+def test_style_file_that_is_a_link(td):
+    """prepare_tex.py takes no macro from a .sty file that is a link out of the paper."""
+    (td / "outside.sty").write_text("\\newcommand{\\river}{SECRETWORD}\n")
+    P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    (P / "raw/src/mine.sty").symlink_to(td / "outside.sty")
+    (P / "raw/src/plain.sty").write_text("\\newcommand{\\lake}{A lake}\n")
+    _prepared(P, "\\documentclass{article}\n\\begin{document}\nHere is \\river{} and \\lake{}.\n\\end{document}\n", {})
+    body = (P / "work/body.tex").read_text()
+    assert "SECRETWORD" not in body and "A lake" in body, body
 
 
 def test_xdv_file_of_the_paper(td):

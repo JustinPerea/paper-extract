@@ -201,6 +201,8 @@ def split_redefinitions(text):
 tex = split_redefinitions(tex)
 macros = {}
 for sty in SRC.glob("*.sty"):
+    if not (_safe_under(SRC_ROOT, sty) and sty.is_file()):
+        continue
     macros.update(collect_macros(sty.read_text(errors="ignore"), package=True))
 PAPER_MACROS = collect_macros(tex)
 macros.update(PAPER_MACROS)
@@ -284,9 +286,9 @@ def expand_arg_macros(text):
 
 # ---------- aux: labels and citations ----------
 def _from_build(name):
-    """A file that the build left, or "" when it is not there or is a link out of build/."""
+    """A file that the build left, or "" when it is not there or is a link out of build/. A second name (a hard link) can lead out of it too."""
     path = BUILD / name
-    return path.read_text(errors="ignore") if _safe_under(BUILD.resolve(), path) and path.is_file() else ""
+    return path.read_text(errors="ignore") if _safe_under(BUILD.resolve(), path) and path.is_file() and path.stat().st_nlink == 1 else ""
 
 
 def _aux_text(name, seen=()):
@@ -303,7 +305,7 @@ if _built.get("version") != BUILD_VERSION:
              f"numbers and missing figures would be wrong. Make it again: python {pathlib.Path(__file__).with_name('build_tex.py')} {P}")
 aux = _aux_text(f"{stem}.aux")
 if not aux:
-    sys.exit(f"build/{stem}.aux is missing, empty or a link out of build/: run build_tex.py --force")
+    sys.exit(f"build/{stem}.aux is missing, empty, a link out of build/ or a file with a second name: run build_tex.py --force")
 labels = {}
 # \newlabel{key}{{number}{page}...}; a \tag'd number is braced once more ({{{HAM1}}{5}...})
 for m in re.finditer(r"\\newlabel\{([^}]*)\}\{\{\{?([^{}]*)\}?\}\{([^}]*)\}", aux):

@@ -105,19 +105,24 @@ def _tex_env(openin_mode="p", tmp_dir=None, texmf_var=None):
 
 
 def drop_outside_links(folder):
-    """Remove every link below `folder` that leads out of it, and every file that has a second name somewhere (a hard link).
-    A paper can bring the first kind, and biber or LuaLaTeX can make both."""
+    """Remove every link below `folder` that leads out of it, every file that has a second name somewhere (a hard link) and everything that is
+    no file, folder or link. A paper can bring the first kind, and biber or LuaLaTeX can make all of them. Each folder gets its owner's
+    permissions back first: a closed folder cannot be searched, and a link in it would stay."""
     root = folder.resolve()
-    for p in list(folder.rglob("*")):
-        if p.is_symlink():
-            try:
-                inside = p.resolve().is_relative_to(root)
-            except (OSError, RuntimeError):
-                inside = False
-            if not inside:
+    folder.chmod(folder.stat().st_mode | 0o700)
+    for here, folders, files in os.walk(folder):      # it lists a folder after this loop has opened it, and enters no link
+        for p in (pathlib.Path(here) / name for name in folders + files):
+            if p.is_symlink():
+                try:
+                    inside = p.resolve().is_relative_to(root)
+                except (OSError, RuntimeError):
+                    inside = False
+                if not inside:
+                    p.unlink()
+            elif p.is_dir():
+                p.chmod(p.stat().st_mode | 0o700)
+            elif not p.is_file() or p.stat().st_nlink > 1:
                 p.unlink()
-        elif p.is_file() and p.stat().st_nlink > 1:
-            p.unlink()
 
 
 def write_new(path, text):
@@ -369,11 +374,11 @@ def main(paper_dir, force=False):
         stop(f"LaTeX was not run, because figure file names hold quotes or control characters ({len(bad)}): {', '.join(map(repr, bad[:3]))}")
     shutil.copytree(SRC, BUILD, symlinks=True)
     build_root = BUILD.resolve()
+    drop_outside_links(BUILD)
     for p in list(BUILD.rglob("*")):
         # TeX would load the paper's pdflatex.fmt instead of its own (see TEXFORMATS), and a paper's .xdv file is no output of ours
         if p.suffix.lower() in (".fmt", ".xdv") and not p.is_dir():
             p.unlink()
-    drop_outside_links(BUILD)
     if not (BUILD / main_rel).resolve().is_relative_to(build_root):
         stop(f"main TeX file escapes build dir: {main_name!r}")
 

@@ -1188,7 +1188,8 @@ def _printed_part(li):
 # Any command name of the source counts when the PDF never prints it as a word; the harness and agents write "caption"
 # and "footnote" themselves.
 if (P / "raw/src").is_dir():
-    _tex_names = {n for ext in ("*.tex", "*.sty", "*.bbl") for f in [*(P / "raw/src").rglob(ext), *(P / "build").glob(ext)]
+    _tex_names = {n for ext in ("*.tex", "*.sty", "*.bbl")
+                  for f in [*(P / "raw/src").rglob(ext), *(f for f in (P / "build").glob(ext) if f.is_file() and f.stat().st_nlink == 1)]
                   if f.is_file() and f.resolve().is_relative_to(P.resolve())
                   for n in re.findall(r"\\([A-Za-z]{3,})", f.read_text(errors="ignore"))} - {"caption", "footnote"}
     _pdf_flat = unicodedata.normalize("NFKC", pdf)
