@@ -22,6 +22,7 @@ HARNESS = pathlib.Path(__file__).resolve().parent.parent
 REPO = HARNESS.parent
 sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
 import agentnums  # noqa: E402
+import build_tex  # noqa: E402
 import cli as cli_mod  # noqa: E402
 import fetch  # noqa: E402
 import glyphs  # noqa: E402
@@ -772,6 +773,50 @@ Third, on a page with no other label. \begin{equation}e = f\label{eq:alone}\end{
     labels = json.loads((P / "work/manifest.json").read_text())["labels"]
     pages = {k: labels[k]["page"] for k in ("eq:first", "eq:again", "eq:alone", "sec:more")}
     assert pages == {"eq:first": "1", "eq:again": "2", "eq:alone": None, "sec:more": "2"}, pages
+
+
+EPS = """%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 200 100
+/Helvetica findfont 14 scalefont setfont 20 40 moveto (shallow channel) show
+0 0 moveto 200 100 lineto stroke
+"""
+
+
+def test_eps_figures(td):
+    """An EPS figure is converted before LaTeX runs, by a fixed command that no file name and no figure can change; LaTeX starts no program."""
+    P = td / "p"
+    src = P / "raw/src"
+    (src / "figures").mkdir(parents=True)
+    (src / "main.tex").write_text(r"""\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+\immediate\write18{touch by_latex}
+A river.
+\begin{figure}\includegraphics{figures/tree.eps}\caption{A tree.}\end{figure}
+\end{document}
+""")
+    (src / "figures/tree.eps").write_text(EPS + "showpage\n")
+    (src / "figures/|touch by_name;.eps").write_text(EPS + "showpage\n")
+    secret, made = td / "secret.txt", td / "by_figure.txt"
+    secret.write_text("a private line")
+    (src / "reads.eps").write_text(EPS + f"({secret}) (r) file 40 string readline pop 20 20 moveto show showpage\n")
+    (src / "writes.eps").write_text(EPS + f"({made}) (w) file (x) writestring showpage\n")
+    if not can_run(shutil.which("gs"), "conversion of EPS figures", "ghostscript (gs) is not installed"):
+        return
+    cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    assert "shallow channel" in "".join(p.get_text() for p in pymupdf.open(P / "build/main.pdf")), "the figure is not in the compiled paper"
+    assert not [f for f in td.rglob("by_*")], "a figure, its name or the LaTeX started a program or wrote a file"
+    assert "reads.eps" in cp.stdout and "writes.eps" in cp.stdout and not (P / "build/reads-eps-converted-to.pdf").exists(), cp.stdout
+
+    # without Ghostscript the message says what is missing
+    path = os.environ["PATH"]
+    try:
+        os.environ["PATH"] = ""
+        failed = build_tex.convert_eps(src, "none")
+    finally:
+        os.environ["PATH"] = path
+    assert "not installed" in failed["figures/tree.eps"], failed
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

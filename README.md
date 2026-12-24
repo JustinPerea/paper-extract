@@ -19,6 +19,7 @@ Tested on macOS with Python 3.12. You need four tools on your `PATH`:
 ```bash
 brew install pandoc poppler tesseract      # tesseract is only needed for scans and image charts
 brew install --cask mactex-no-gui          # or any TeX Live with pdflatex and bibtex
+brew install ghostscript                   # only needed for papers with EPS figures
 ```
 
 Then:

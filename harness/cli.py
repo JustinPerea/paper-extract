@@ -1592,6 +1592,12 @@ def run_doctor():
         else:
             add("tex", exe, "fail" if req else "warn", req, "not found on PATH")
 
+    gs = shutil.which("gs")
+    if gs:
+        add("optional", "gs", "ok", False, f"{gs} ({probe_version(gs, ('--version',))[1]})")
+    else:
+        add("optional", "gs", "warn", False, "not found (papers with EPS figures fall back to the PDF route; install ghostscript)")
+
     # 4. Optional OCR and PDF-layout extras
     tess = shutil.which("tesseract")
     if tess:

@@ -8,7 +8,8 @@ reliable than re-implementing LaTeX numbering or natbib/biblatex formatting.
 Supports pdflatex, xelatex, and lualatex (auto-detected from magic comments / packages, with
 automatic retry on fontspec/XeTeX/LuaTeX errors) as well as bibtex and biber (biblatex).
 Copies raw/src to <paper_dir>/build, runs engine -> bibtex/biber -> engine x2, then compares
-the page count with raw/paper.pdf. Skips work if build/<stem>.aux already exists unless --force.
+the page count with raw/paper.pdf. LaTeX may not start programs, so EPS figures are converted to PDF
+before it runs (convert_eps). Skips work if build/<stem>.aux already exists unless --force.
 usage: build_tex.py <paper_dir> [--force]
 """
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile
@@ -17,6 +18,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
 TEX_TIMEOUT = 120
+EPS_TIMEOUT = 60
+# The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
+EPS_COMMAND = ["gs", "-dSAFER", "-P-", "-dBATCH", "-dNOPAUSE", "-q", "-dEPSCrop", "-dAutoRotatePages=/None", "-sDEVICE=pdfwrite",
+               "-sOutputFile=out.pdf", "in.eps"]
 _SAFE_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFVAR", "TEXMFCACHE", "TEXMFCONFIG")
 
 
@@ -53,6 +58,39 @@ def _seed_luatex_cache(texmf_var: pathlib.Path):
                 return
             except OSError:
                 continue
+
+
+def convert_eps(folder, backend):
+    """Convert every EPS figure below `folder` to the PDF that pdfLaTeX looks for (x.eps -> x-eps-converted-to.pdf).
+
+    Each one is copied to a fixed name in an empty temporary folder and converted there by one fixed Ghostscript command, inside
+    the same sandbox as LaTeX when there is one. Returns {file: why it was not converted}."""
+    failed = {}
+    for eps in sorted(f for f in folder.rglob("*") if f.suffix.lower() == ".eps" and f.is_file()):
+        pdf = eps.with_name(eps.stem + "-eps-converted-to.pdf")
+        if pdf.exists():     # shipped with the source
+            continue
+        name = str(eps.relative_to(folder))
+        if not shutil.which("gs"):
+            failed[name] = "Ghostscript (gs) is not installed"
+            continue
+        with tempfile.TemporaryDirectory(prefix="pe_eps_") as td:
+            tmp = pathlib.Path(td).resolve()
+            shutil.copyfile(eps, tmp / "in.eps")
+            cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False)
+            try:
+                r = subprocess.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
+                                   stdin=subprocess.DEVNULL, timeout=EPS_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                failed[name] = f"Ghostscript took over {EPS_TIMEOUT} seconds"
+                continue
+            out = tmp / "out.pdf"
+            if r.returncode or not out.is_file() or out.is_symlink() or not out.stat().st_size:
+                said = " ".join((r.stdout + r.stderr).split())
+                failed[name] = f"Ghostscript stopped (exit {r.returncode}): {said[:160]}"
+                continue
+            shutil.copyfile(out, pdf)
+    return failed
 
 
 def detect_engine(main_src):
@@ -171,6 +209,10 @@ def main(paper_dir, force=False):
         def compile_cmd(eng):
             return [eng, "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "--", main_name]
 
+        eps_failed = convert_eps(BUILD, sb_backend)
+        for name, why in eps_failed.items():
+            print(f"WARNING: EPS figure {name!r} not converted: {why}")
+
         codes = [run(compile_cmd(engine), "l1.log")]
         # If pdflatex failed because an included package/class requires XeTeX or LuaTeX, retry automatically
         if codes[0] != 0 and engine == "pdflatex":
@@ -211,7 +253,8 @@ def main(paper_dir, force=False):
 
     pdf = BUILD / f"{stem}.pdf"
     if not pdf.exists():
-        sys.exit(f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log")
+        sys.exit(f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log"
+                 + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
 
     def pages(path):
         if not path.exists():
