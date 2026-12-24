@@ -30,7 +30,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
-BUILD_VERSION = 3       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 4       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -239,6 +239,28 @@ def convert_eps(folder, backend):
                 continue
             shutil.copyfile(out, pdf)
     return failed
+
+
+def ignored_figures(build, stem):
+    r"""Figures placed with a PostScript command of dvips (\epsfbox, \psfig, \special{psfile=...}). pdfLaTeX and LuaLaTeX leave them out
+    and only write a line into the log: pdfLaTeX with the start of the command, LuaLaTeX with nothing, so there the LaTeX source is read."""
+    log = re.sub(r"(?m)^(.{79})\n", r"\1", (build / f"{stem}.log").read_text(errors="ignore"))      # TeX breaks its lines after 79 characters
+    name = r"""("[^"\n]+"|'[^'\n]+'|[^\s,"'}]+)"""
+    command = rf"(?:psfile\s*=\s*|ps:\s*(?:plotfile|epsfile)\s+|em:\s*graph\s+){name}"
+    found = re.findall(rf"special ignored!?\s*<special>\s*{command}", log, re.I) + re.findall(r"special ignored!?\s*<special>\s*psfile=(\"[^\"\n]+\.\.\.)", log, re.I)
+    if re.search(r"special ignored!(?!\s*<special>)", log):
+        for f in sorted(build.rglob("*.tex")):
+            source = re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))
+            found += re.findall(rf"\\(?:epsfbox|epsffile|psfig)\s*(?:\[[^\]]*\])?\s*\{{\s*(?:file\s*=\s*|figure\s*=\s*)?{name}", source)
+            found += [n for n in re.findall(command, source, re.I) if "#" not in n]
+    names = set()
+    for n in found:
+        n = n.strip("\"'")
+        if n.endswith("..."):       # pdfTeX prints the first 64 characters
+            fits = [str(f.relative_to(build)) for f in build.rglob("*") if str(f.relative_to(build)).startswith(n[:-3]) and not f.name.endswith("-converted-to.pdf")]
+            n = fits[0] if len(fits) == 1 else n
+        names.add(n)
+    return sorted(names)
 
 
 def missing_eps_figures(build, stem):
@@ -469,6 +491,7 @@ def main(paper_dir, force=False):
 
     missing = [f"{name}: {eps_failed[name]}" if name in eps_failed else f"{name}: converted, but LaTeX did not put it into the PDF"
                for name in missing_eps_figures(BUILD, stem)]
+    missing += [f"{name}: placed with a PostScript command such as \\epsfbox, which {engine} leaves out" for name in ignored_figures(BUILD, stem)]
     def pages(path):
         if not path.exists():
             return None

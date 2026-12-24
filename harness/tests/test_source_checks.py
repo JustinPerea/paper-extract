@@ -995,6 +995,32 @@ def test_doctor_names_an_old_ghostscript(td):
         assert found["status"] == status and number in found["detail"] and ("CVE" in found["detail"]) == (status == "warn"), found
 
 
+def test_figure_placed_with_epsfbox(td):
+    """A figure that LaTeX leaves out because it is placed with a PostScript command is named, and the run fails."""
+    long = "a_long_folder_name_for_the_figures_of_this_paper/the_tree_of_the_river_and_its_channels.eps"
+    main = ("\\documentclass{article}\n%s\\begin{document}\nA river.\n\\begin{figure}[h]%s\\caption{A tree.}\\end{figure}\n\\end{document}\n")
+    for name, before, figure, files in (("epsfbox", "\\input epsf\n", "\\epsfbox{tree.eps}", ["tree.eps"]),
+                                        ("special", "", f'\\special{{psfile="{long}" hscale=50}}\\special{{PSfile=two.ps}}\\special{{color push gray 0}}', [long, "two.ps"])):
+        P = td / name
+        cp, _ = _build(P, {"main.tex": main % (before, figure), **{f: EPS + "showpage\n" for f in files}})
+        missing = json.loads((P / "build/paper_extract.json").read_text())["missing_figures"]
+        assert cp.returncode == 0 and [m.split(":")[0] for m in missing] == files and "PostScript command" in missing[0], (missing, cp)
+    if can_run(shutil.which("lualatex"), "figures that LuaLaTeX leaves out", "lualatex is not installed"):
+        # build_tex.py never runs it without a sandbox; its command is run here as it would be inside one
+        for name, names in (("epsfbox", ["tree.eps"]), ("special", [long, "two.ps"])):
+            work = td / f"lua_{name}"
+            shutil.copytree(td / name / "raw/src", work)
+            subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
+            assert build_tex.ignored_figures(work, "main") == names, (build_tex.ignored_figures(work, "main"), (work / "main.log").read_text()[-500:])
+    P = td / "epsfbox"
+    shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00004", "title": "Rivers", "authors": ["Ada Brook"], "source_type": "arxiv"}))
+    cp = subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P)], capture_output=True, text=True,
+                        env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
+    report = (P / "out/validation_report.md").read_text()
+    assert cp.returncode and "figures missing from the build" in report and "tree.eps" in report, (cp, report)
+
+
 def test_eps_time_limit(td):
     """All EPS figures of a paper share one time limit; the figures it leaves out are named with that reason."""
     (td / "bin").mkdir()
