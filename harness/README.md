@@ -666,7 +666,7 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   in overviews. With the current checks, on the six papers they were tuned on and on six others: 444 of 450 and 464 of 470 errors in body text and
   appendix, 120 of 120 twice in equations, 47 of 50 and 58 of 60 swapped cells, and 124 of 180 and 89 of 180 digits in agent notes (listed as
   untraced, or the run fails). Eleven papers were measured on Linux, 2611.34624 on macOS and again on Linux with the same result.
-  `tests/planted_table.py` prints the table from the saved results.
+  `tests/planted_table.py` prints the table from the saved counts.
 - Claims: see "Claims" above. Section 4 lists every claim; `PAPER` lines are known inconsistencies.
 - **Views:** expanding `paper.slim.md` must reproduce `paper.md` exactly, and every `index.json` range must
   start at its heading or object.

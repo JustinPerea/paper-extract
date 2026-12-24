@@ -16,3 +16,7 @@ paper/*.fdb_latexmk
 paper/*.fls
 paper/*.log
 paper/*.out
+
+# Planted-error results quote the papers; they belong in the private corpus repository
+harness/tests/results/planted_*.json
+!harness/tests/results/planted_counts.json
