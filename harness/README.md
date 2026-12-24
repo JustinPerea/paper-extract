@@ -90,8 +90,9 @@ agent workers run inside an OS sandbox (`harness/sandbox.py`: macOS Seatbelt by 
 with the repo-root `Dockerfile` on Linux/CI), and `pandoc` runs with `--sandbox`.
 A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
-- runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures. XeLaTeX would pass it the paper's file
-  name through a shell, and it would start Ghostscript with the names of the figures;
+- runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures and a `PATH` on which it finds no program. XeLaTeX
+  would pass it the paper's file name through a shell, and it would start Ghostscript with the names of the figures, and once more to
+  calculate PSTricks drawings. Those lose their lines, and their text can be in the wrong place; the report then warns;
 - runs LuaLaTeX and biber only inside an OS sandbox, because both run code from the paper. Without a sandbox a paper that asks for LuaLaTeX
   is tried with XeLaTeX first and takes the PDF route if that fails, and one that needs biber uses the `.bbl` file it came with, or has no
   bibliography and a warning;
@@ -99,7 +100,9 @@ A paper must not be able to start a program. Turning off LaTeX's shell escape is
   paper's folder, and one of them can start Ghostscript without `-dSAFER`. A font that exists only as a bitmap, such as `bbm`, borrows
   the shapes of `cmr10` in our build; its widths, and so the pages, stay as they are;
 - loads TeX formats only from TeX's own folders, and gives every engine a temporary folder for its caches;
-- removes links that leave `build/` after every tool, and reads no file of `build/` through such a link;
+- removes links that leave `build/` after every tool, also in folders without read permission, and reads no file there through such a link or
+  with a second name (a hard link);
+- gives Tesseract only images that it decoded and wrote itself, because Tesseract reads a file that is no image as a list of image paths;
 - refuses figure files with quotes or control characters in their names, and names them in the report.
 
 Two limits:
@@ -111,10 +114,14 @@ Two limits:
 
 The build can also fail the run or warn:
 - **A figure that is missing from the built PDF fails the run** (`figures missing from the build`), and the report names it: an EPS figure that could not be
-  converted or was not placed, or one placed with a PostScript command such as `\epsfbox`, which pdfLaTeX leaves out.
+  converted or was not placed, one placed with a PostScript command such as `\epsfbox`, or a drawing in PostScript code (`\special{" ...}`),
+  when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
 - **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
 - **The page of a label is given only when it is proven.** The build records which label is on which of its pages, and the text around the label must be
-  on the same page of `raw/paper.pdf`. Otherwise the label has no page, and the report warns and names it (`labels_without_page` in the manifest).
+  on the same page of `raw/paper.pdf` (`labelpages.py`): the whole page has the same letters, or every word of the label's own line is there. A number
+  alone proves nothing. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the manifest). How many there are
+  depends on the computer's TeX, which can set lines a little differently.
+- **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]` and stops the build.
 - **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.
 - **A biber that is installed but does not start** is reported as that, by the build and by `doctor`.
 
