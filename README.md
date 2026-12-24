@@ -35,7 +35,7 @@ python3.12 -m venv .venv
 `constraints.txt` holds the versions the results were made with. Leave it out and pip takes newer ones, which may read some
 PDFs differently. `doctor` lists every tool it looks for and ends with `Doctor: PASS` when the required ones are there. A
 missing optional tool is only a warning. On Linux, use the `Dockerfile`: its versions give the saved text for all 20 test papers.
-There is no sandbox on Linux yet, so convert only papers you trust. Papers that need LuaLaTeX or biber are not fully built there.
+There is no sandbox on Linux yet, so convert only papers you trust. Papers that need LuaLaTeX (XeLaTeX is tried instead) or biber are not fully built there.
 
 ## Example: "Attention Is All You Need"
 

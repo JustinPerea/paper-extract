@@ -92,12 +92,31 @@ A paper must not be able to start a program. Turning off LaTeX's shell escape is
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
 - runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures. XeLaTeX would pass it the paper's file
   name through a shell, and it would start Ghostscript with the names of the figures;
-- runs LuaLaTeX and biber only inside an OS sandbox, because both run code from the paper. Without a sandbox a paper that needs LuaLaTeX
-  takes the PDF route, and one that needs biber uses the `.bbl` file it came with, or has no bibliography and a warning;
+- runs LuaLaTeX and biber only inside an OS sandbox, because both run code from the paper. Without a sandbox a paper that asks for LuaLaTeX
+  is tried with XeLaTeX first and takes the PDF route if that fails, and one that needs biber uses the `.bbl` file it came with, or has no
+  bibliography and a warning;
+- switches off TeX's own scripts for missing fonts and formats (`mktexpk`, `mktextfm`, `mktexmf`, `mktexfmt` ...). They read font files from the
+  paper's folder, and one of them can start Ghostscript without `-dSAFER`. A font that exists only as a bitmap, such as `bbm`, borrows
+  the shapes of `cmr10` in our build; its widths, and so the pages, stay as they are;
+- loads TeX formats only from TeX's own folders, and gives every engine a temporary folder for its caches;
+- removes links that leave `build/` after every tool, and reads no file of `build/` through such a link;
 - refuses figure files with quotes or control characters in their names, and names them in the report.
 
-Two limits. The EPS files themselves still go through Ghostscript, and versions before 10.08.0 have flaws that a crafted file can use to
-run commands; `paper-extract doctor` warns about them. And TeX may start its own scripts for missing bitmap fonts, with font names made of plain characters.
+Two limits:
+- **The EPS files themselves still go through Ghostscript,** and versions before 10.08.0 have flaws that a crafted file can use to run commands.
+  `paper-extract doctor` warns about them.
+- **Biber can still start programs inside the OS sandbox,** because it evaluates text of the paper as Perl. The sandbox limits what such a program can
+  read and write; it does not stop it from starting. TeX's own file limits (`openin_any`, `openout_any`) do not apply to biber: only the
+  sandbox confines it.
+
+The build can also fail the run or warn:
+- **A figure that is missing from the built PDF fails the run** (`figures missing from the build`), and the report names it: an EPS figure that could not be
+  converted or was not placed, or one placed with a PostScript command such as `\epsfbox`, which pdfLaTeX leaves out.
+- **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
+- **The page of a label is given only when it is proven.** The build records which label is on which of its pages, and the text around the label must be
+  on the same page of `raw/paper.pdf`. Otherwise the label has no page, and the report warns and names it (`labels_without_page` in the manifest).
+- **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.
+- **A biber that is installed but does not start** is reported as that, by the build and by `doctor`.
 
 **Paper folders.** A paper's folder is named after its arXiv id, DOI or file name. When that folder already holds a
 different paper (two files both called `paper.pdf`), the second one gets `<name>-<8 hex digits>`; `fetch.py` refuses
