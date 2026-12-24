@@ -829,14 +829,22 @@ A river.
 \end{document}
 """)
     (src / "figures/tree.eps").write_text(EPS + "showpage\n")
-    (src / "figures/|touch by_name;.eps").write_text(EPS + "showpage\n")
+    name = "|cd;touch by_name;.eps"      # a bare cd goes to $HOME, which is td here: the marker outlives the converter's temporary folder
+    (src / "figures" / name).write_text(EPS + "showpage\n")
     secret, made = td / "secret.txt", td / "by_figure.txt"
     secret.write_text("a private line")
     (src / "reads.eps").write_text(EPS + f"({secret}) (r) file 40 string readline pop 20 20 moveto show showpage\n")
     (src / "writes.eps").write_text(EPS + f"({made}) (w) file (x) writestring showpage\n")
     if not can_run(shutil.which("gs"), "conversion of EPS figures", "ghostscript (gs) is not installed"):
         return
-    cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True)
+    env = {**os.environ, "HOME": str(td)}
+    unsafe = [f"-sOutputFile={name}" if a.startswith("-sOutputFile") else a for a in build_tex.EPS_COMMAND]
+    shutil.copy(src / "figures/tree.eps", td / "in.eps")
+    (td / "elsewhere").mkdir()
+    subprocess.run([*unsafe[:-1], str(td / "in.eps")], cwd=td / "elsewhere", env=env, capture_output=True, stdin=subprocess.DEVNULL)
+    assert (td / "by_name").exists(), "the file name starts nothing even in a command that contains it, so this test would prove nothing"
+    (td / "by_name").unlink()
+    cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True, env=env)
     assert cp.returncode == 0, cp.stdout + cp.stderr
     assert "shallow channel" in "".join(p.get_text() for p in pymupdf.open(P / "build/main.pdf")), "the figure is not in the compiled paper"
     assert not [f for f in td.rglob("by_*")], "a figure, its name or the LaTeX started a program or wrote a file"
