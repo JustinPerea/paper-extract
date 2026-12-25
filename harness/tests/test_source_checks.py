@@ -1228,6 +1228,11 @@ def test_pages_that_only_seem_to_look_the_same(td):
     with ThreadPoolExecutor(4) as pool:
         for name, same, swapped in pool.map(pair, pairs):
             assert (same, swapped) == ([], ["a", "b"]), (name, same, swapped)
+    # what is printed beside the paper is on no page
+    beside = "\\documentclass{article}\\begin{document}The river.\n\n%s\n\\newpage The gauge.\n\n%s\n\\end{document}"
+    hidden = "\\noindent\\rlap{\\hspace*{700pt}Sand and gravel\\label{x}}"
+    ours, labels = random_labels.build(td / "beside", beside % (hidden, ""), passes=1)
+    assert labelpages.labels_not_there(ours, ours, labels) == ["x"]
 
 
 def test_page_check_places(td):

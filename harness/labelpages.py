@@ -83,10 +83,11 @@ class Printed:
         self.text = "".join(out)
 
     def printed(self, mark):
-        """[(page, matrix)] of each time our build printed a mark."""
+        """[(page, matrix)] of each time our build printed a mark on paper, not beside it."""
         if self.marks is None:
             self.marks = marks(self.pdf)
-        return self.marks.get(mark, ())
+        size = [page.cropbox for page in self.pdf] if self.marks.get(mark) else ()
+        return [(n, m) for n, m in self.marks.get(mark, ()) if -1 <= m[4] <= size[n].width + 1 and -1 <= m[5] <= size[n].height + 1]
 
     def point(self, n, mark):
         """Where our build put a mark, as (along the line, across it, how many times larger than normal). None when nobody can say: it is not on page n, it is
