@@ -578,6 +578,32 @@ def test_names_that_are_not_certain(td):
     assert {round(r["x"], 1) for r in rows if r["series"] == "Perch"} <= {1, 3, 5, 6}, rows
 
 
+def test_a_legend_belongs_to_one_plot(td):
+    """The legend of a plot lies over an inset: it names nothing there. A small square in a legend names marks, not a filled band of its colour."""
+    def inset(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        q = Plot(page, (240, 60, 380, 150), [0, 1, 2], [0, 5, 10])
+        p.line([(0, 5), (3, 20), (8, 10)]), p.line([(0, 15), (3, 5), (8, 20)], BLUE)
+        q.line([(0, 2), (1, 9), (1.3, 3)]), q.line([(0, 4), (1, 3), (1.3, 5)], BLUE)
+        page.draw_rect((330, 40, 396, 92), color=GREY, fill=(1, 1, 1), width=0.5)
+        for k, (text, colour) in enumerate((("Perch", RED), ("Trout", BLUE))):
+            page.draw_line((335, 70 + 14 * k), (350, 70 + 14 * k), color=colour, width=1)
+            p.text(text, 355, 73 + 14 * k)
+    rows, _ = read(td, inset)
+    assert {r["panel"] for r in rows} == {1, 2} and not [r for r in rows if r["panel"] == 2 and r["series"]], {(r["panel"], r["series"]) for r in rows}
+
+    def band(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        page.draw_polyline(p.at([(0, 5), (3, 20), (8, 10), (8, 20), (3, 32), (0, 12)]), color=None, fill=RED, closePath=True)
+        for x, y in p.at([(1, 60), (4, 70), (6, 50)]):
+            page.draw_rect((x - 2, y - 2, x + 2, y + 2), color=None, fill=RED)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_rect((420, 60 + 14 * k, 424, 64 + 14 * k), color=None, fill=colour)
+            p.text(("Perch", "Trout")[k], 432, 65 + 14 * k)
+    rows, _ = read(td, band, (520, 300))
+    assert {(r["mark"], r["series"]) for r in rows} == {("band", None), ("marker (square)", "Perch")}, {(r["mark"], r["series"]) for r in rows}
+
+
 def test_shadows_and_marks_over_bars(td):
     """The shadow of a bar is no bar, and a stroke from a bar up to a letter is no error bar."""
     def draw(page):
