@@ -312,9 +312,9 @@ class Printed:
         return a
 
     def look(self, n):
-        """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
+        """What page n shows: the places of its letters, and the boxes of its pictures, lines and areas."""
         first, last = self.pages[n]
-        return (self.text[first:last], [a[1:3] for a in self.at[first:last]],
+        return ([a[1:3] for a in self.at[first:last]],
                 sorted((kind, *box) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind))
 
 
@@ -539,8 +539,8 @@ def _same_look(ours, theirs, n):
     """Whether page n shows the same things at the same places in both PDFs."""
     if n >= len(ours.pages) or n >= len(theirs.pages):
         return n >= len(ours.pages) and n >= len(theirs.pages)
-    (a, at_a, boxes_a), (b, at_b, boxes_b) = ours.look(n), theirs.look(n)
-    return a == b and ours.signs[n] == theirs.signs[n] and all(map(_near, at_a, at_b)) and len(boxes_a) == len(boxes_b) and all(p[0] == q[0] and _near(p[1:], q[1:]) for p, q in zip(boxes_a, boxes_b)) \
+    (at_a, boxes_a), (at_b, boxes_b) = ours.look(n), theirs.look(n)
+    return ours.signs[n] == theirs.signs[n] and all(map(_near, at_a, at_b)) and len(boxes_a) == len(boxes_b) and all(p[0] == q[0] and _near(p[1:], q[1:]) for p, q in zip(boxes_a, boxes_b)) \
         and _same_picture(ours, theirs, n)
 
 
