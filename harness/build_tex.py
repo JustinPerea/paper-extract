@@ -213,10 +213,11 @@ def borrow_shapes(fonts):
             r"\else\def\pe@map#1{}\fi\fi" + entries + r"\makeatother") if fonts else ""
 
 
-def tex_command(engine, main_name, has_eps=False, borrowed=()):
-    """The command that compiles the paper's main file. It starts no other program; XeLaTeX leaves a .xdv file for driver_command."""
+def tex_command(engine, main_name, has_eps=False, borrowed=(), go_on=False):
+    """The command that compiles the paper's main file. It starts no other program; XeLaTeX leaves a .xdv file for driver_command. go_on: past errors in
+    the paper's LaTeX, as arXiv does."""
     stop_at_xdv = ["-no-pdf"] if engine == "xelatex" else []
-    return [engine, "-no-shell-escape", *stop_at_xdv, "-interaction=nonstopmode", "-halt-on-error", f"-jobname={pathlib.Path(main_name).stem}",
+    return [engine, "-no-shell-escape", *stop_at_xdv, "-interaction=nonstopmode", *([] if go_on else ["-halt-on-error"]), f"-jobname={pathlib.Path(main_name).stem}",
             "--", TEX_SETUP + (EPS_SETUP if has_eps else "") + borrow_shapes(borrowed) + r"\input{" + main_name + "}"]
 
 
@@ -371,6 +372,35 @@ def missing_from_tex(build):
     return list(dict.fromkeys(found))
 
 
+# What stands in for a class or package that this computer's TeX does not have. Some are in no TeX distribution at all (svjour3, mn2e), and arXiv has
+# them. Page breaks and looks are lost, but numbers, citations and the bibliography come out, and the text is compared with the published PDF anyway.
+STAND_IN = r"""% written by paper-extract: this file is not in the TeX installation
+\newcommand{\peprovide}[2][0]{\providecommand{#2}[#1]{}}
+"""
+STAND_IN_CLASS = STAND_IN + r"""\LoadClass{article}
+\RequirePackage{graphicx}
+\makeatletter
+\long\def\pe@one#1{\ifdefined#1\else\long\def#1##1{##1}\fi}
+\pe@one\institute \pe@one\address \pe@one\affiliation \pe@one\affil \pe@one\email \pe@one\inst \pe@one\keywords \pe@one\subclass \pe@one\titlerunning
+\pe@one\authorrunning \pe@one\journalname \pe@one\abstracts \pe@one\subtitle \pe@one\offprints \pe@one\shorttitle \pe@one\shortauthors \pe@one\pacs \pe@one\altaffiltext
+\providecommand{\newauthor}{\par}\providecommand{\and}{, }\providecommand{\acknowledgements}{}\providecommand{\endacknowledgements}{}
+\newenvironment{peacknowledge}{\par}{\par}
+\@ifundefined{acknowledgement}{\newenvironment{acknowledgement}{\par}{\par}}{}
+\makeatother
+"""
+
+
+def stand_ins(build, asked):
+    """Write a stand-in for each class or package that the logs miss; returns the files written now."""
+    made = []
+    for name in missing_from_tex(build):
+        file = name.rsplit(" ", 1)[-1]
+        if re.fullmatch(r"[\w+-]+\.(?:sty|cls)", file) and file not in asked and not (build / file).exists():
+            write_new(build / file, STAND_IN_CLASS if file.endswith(".cls") else STAND_IN)
+            made.append(file)
+    return made
+
+
 def missing_said(names):
     """How to get what missing_from_tex names. The name of the package that brings a file is often, but not always, that of the file."""
     if not names:
@@ -523,8 +553,10 @@ def main(paper_dir, force=False):
                 borrowed.extend(f for f in font_sizes(font) if f not in borrowed)
             return code
 
+        go_on, first_error, missed, stood_in = False, "", [], []
+
         def compile_paper(log):
-            return until_no_font_is_missing(lambda: tex_command(engine, main_name, has_eps, borrowed), log)
+            return until_no_font_is_missing(lambda: tex_command(engine, main_name, has_eps, borrowed, go_on), log)
 
         eps_failed = convert_eps(BUILD, sb_backend)
         for name, why in eps_failed.items():
@@ -542,6 +574,20 @@ def main(paper_dir, force=False):
                 retry_eng = "xelatex" if shutil.which("xelatex") else ("lualatex" if shutil.which("lualatex") and sb_backend != "none" else None)
             if retry_eng:
                 engine = retry_eng
+                codes = [compile_paper("l1.log")]
+        # Many published papers have an error in their LaTeX (a wrong command in a formula, a letter in an old encoding). arXiv's own build goes on
+        # after it, and so does this one; what the error costs is in the published PDF too, and every later check compares with that
+        if codes[0] not in (0, 124):
+            first_error = " ".join((re.findall(r"(?m)^! (.+(?:\n(?!l\.\d|\n).+)?)", (BUILD / "l1.log").read_text(errors="replace")) or ["an error"])[0].split())[:200]
+            if at := re.search(r"(?m)^l\.(\d+) (.*)", (BUILD / "l1.log").read_text(errors="replace")):
+                first_error += f" (line {at.group(1)}: {at.group(2).strip()[-80:]})"
+            go_on = True
+            codes = [compile_paper("l1.log")]
+            for _ in range(25):             # LaTeX stops at the first file it does not find
+                missed += [x for x in missing_from_tex(BUILD) if x not in missed]
+                if (BUILD / f"{stem}.pdf").exists() or not (new := stand_ins(BUILD, stood_in)):
+                    break
+                stood_in += new
                 codes = [compile_paper("l1.log")]
 
         aux = (BUILD / f"{stem}.aux").read_text(errors="ignore") if (BUILD / f"{stem}.aux").exists() else ""
@@ -594,7 +640,7 @@ def main(paper_dir, force=False):
 
     pdf = BUILD / f"{stem}.pdf"
     if not pdf.exists():
-        lacks = missing_said(missing_from_tex(BUILD))
+        lacks = missing_said(list(dict.fromkeys(missed + missing_from_tex(BUILD))))
         stop((f"{lacks}; " if lacks else "") + f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log{driver_said}"
              + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
 
@@ -611,10 +657,16 @@ def main(paper_dir, force=False):
         return int(m.group(1)) if m else None
 
     ours, theirs = pages(pdf), pages(P / "raw/paper.pdf")
-    lacks = missing_said(missing_from_tex(BUILD))
+    if go_on and theirs and (ours or 0) < 0.7 * theirs:
+        pdf.unlink()
+        stop((f"{lacks_now}; " if (lacks_now := missing_said(missed)) else "") + f"LaTeX stopped at an error ({first_error}) and made only {ours or 0} of the {theirs} pages; see {BUILD}/l1.log")
+    if go_on:
+        print(f"WARNING: the paper's LaTeX has an error; the build went on after it: {first_error}")
+    lacks = missing_said(list(dict.fromkeys(missed + missing_from_tex(BUILD))))
     if lacks:
         print(f"WARNING: {lacks}")
     write_new(record, json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs,
+                                  **({"latex_error": first_error} if go_on else {}), **({"stood_in": stood_in} if stood_in else {}),
                                   **({"missing_from_tex": lacks} if lacks else {}),
                                   **({"pstricks": pstricks} if pstricks else {})}, indent=1) + "\n")
     for m in missing:
