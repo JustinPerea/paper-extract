@@ -186,7 +186,7 @@ the `failures: [...]` list.
 | 4b | `raster_chart.py --paper <paper_dir>` (or `<paper_dir> <fig id> [--color '#rrggbb']`) | raster figures (PNG/JPEG sources, or the image on the PDF page) | `work/charts/<id>_raster.json` + overlay `<id>_raster.png`, only for figures whose axes it read |
 | 4c | `crop_read.py --paper <paper_dir>` (or `<paper_dir> <name>`; `--compare` from saved answers) | each `work/charts/<name>_raster.json` and its image | `work/reading/<name>/` (figure and panel crops, prompts, answers), `work/charts/<name>_reading.json` |
 | 5 | `assemble.py <paper_dir>` | `work/`, `agent/`, `out/tables` | `out/paper.md`, `paper.slim.md`, `parts/`, `index.json` + sidecars |
-| 5b | `chart_values.py <paper_dir>` (both routes, last step before the checks) | `work/charts/`, `work/reading/`, `work/manifest.json` | `out/charts/<figure id>.csv` and `.json` (rebuilt from scratch), their names in `index.json` |
+| 5b | `chart_values.py <paper_dir>` (both routes, last step before the checks) | `work/charts/`, `work/reading/`, `work/manifest.json` | `out/charts/<figure id>.csv` and `.json` (rebuilt from scratch), their names in `index.json`, and the link under each figure in `paper.md`, `paper.slim.md` and `parts/` |
 | 6 | `validate.py <paper_dir>` (calls `meaning.py`, `tablecheck.py`, `agentnums.py` and, on scans, `scan.py`) | `raw/paper.pdf` (via PyMuPDF), `raw/src`, `work/`, `out/`, `agent/` | `out/validation_report.md`, `work/overlays/`, `work/agent_numbers.json` |
 
 `assemble.py`, `assemble_pdf.py` and `validate.py` delete `out/validation_report.md` when they start, so a run that

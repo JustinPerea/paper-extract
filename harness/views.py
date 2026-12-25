@@ -75,9 +75,12 @@ class Views:
         """The text with every registered block written out in full."""
         return re.sub(r"ZZPART(\w+)ZZ", lambda m: self.parts[m.group(1)][0], doc)
 
-    def write(self, doc):
-        """paper.md (full), paper.slim.md (pointers) and index.json (line/byte ranges, token counts)."""
+    def write(self, doc, keep=True):
+        """paper.md (full), paper.slim.md (pointers) and index.json (line/byte ranges, token counts). What they are made from is kept in work/views.json,
+        because the values measured in charts are linked after this (link_values)."""
         O, parts, man, meta = self.O, self.parts, self.man, self.meta
+        if keep and (O.parent / "work").is_dir():
+            (O.parent / "work/views.json").write_text(json.dumps({"doc": doc, "parts": parts}, ensure_ascii=False))
         doc = self.with_note(doc)
         rx = re.compile(r"ZZPART(\w+)ZZ")
         full, spans, pos = [], {}, 0
@@ -147,6 +150,49 @@ class Views:
                  "parts": {k: {"tokens": count_tokens(t)} for k, (t, _) in parts.items()}}
         (O / "index.json").write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
         return full, slim
+
+
+def link_line(line, fid, csv):
+    """The line under a figure's caption that names its image, with the path of its measured values."""
+    if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line:
+        return line
+    if " The transcription below was written during extraction" in line:
+        return line.replace(" The transcription below was written during extraction", f" Measured values: `{csv}`. The transcription below was written during extraction", 1)
+    return line.replace("; no caption found)", f"; measured values: `{csv}`; no caption found)", 1)
+
+
+def link_values(P, csvs):
+    """Name the measured values of each figure, {figure id: path of its CSV}, in the line under its caption, in paper.md, paper.slim.md and parts/. The charts
+    are measured after the PDF route has written these files, so they are written again from work/views.json."""
+    W, O = P / "work", P / "out"
+    if not (W / "views.json").exists():
+        return
+    kept = json.loads((W / "views.json").read_text())
+    doc, V = kept["doc"], Views(O, json.loads((P / "raw/metadata.json").read_text()), json.loads((W / "manifest.json").read_text()))
+    V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
+    lines, ocr = doc.split("\n"), W / "paper_ocr.md"
+    for fid, csv in csvs.items():
+        k = next((k for k, l in enumerate(lines) if link_line(l, fid, csv) != l), None)
+        if k is None:
+            continue
+        before, lines[k] = lines[k], link_line(lines[k], fid, csv)
+        # with the figure's note right below it, the line goes into the note's part, so that parts/<id>.md names the values too
+        if lines[k + 1:k + 3] == ["", f"ZZPART{fid}ZZ"]:
+            text, pointer = V.parts[fid]
+            text = f"{lines[k]}\n\n{text}"
+            image = re.search(r"`figures/[^`]+`", before).group()
+            V.parts[fid] = (text, re.sub(r"omitted \(\d+ tokens\)", f"omitted ({count_tokens(text)} tokens)", pointer, count=1) + f" · image: {image} · measured values: `{csv}`")
+            del lines[k:k + 2]
+        if ocr.exists():                         # on a scan the text before the repairs changes in the same place
+            old, repairs = ocr.read_text(), json.loads((O / "ocr_repairs.json").read_text())
+            at = old.find(before)
+            if at >= 0 and link_line(before, fid, csv) not in old:
+                new = link_line(before, fid, csv)
+                ocr.write_text(old[:at] + new + old[at + len(before):])
+                for r in repairs:
+                    r["at"] += (len(new) - len(before)) * (r["at"] > at)
+                (O / "ocr_repairs.json").write_text(json.dumps(repairs, indent=1, ensure_ascii=False))
+    V.write("\n".join(lines), keep=False)
 
 
 def venue_lines(pdf):

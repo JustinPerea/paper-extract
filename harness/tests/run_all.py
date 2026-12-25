@@ -443,7 +443,7 @@ def test_saved_text_is_current():
                 shutil.rmtree(d, ignore_errors=True)
                 shutil.copytree(p, d)
             # build_tex.py keeps a build/ of this version and makes an older one again
-            for stage in ("build_tex.py", "prepare_tex.py", "latex_tables.py", "assemble.py") if tex else ("assemble_pdf.py",):
+            for stage in ("build_tex.py", "prepare_tex.py", "latex_tables.py", "assemble.py", "chart_values.py") if tex else ("assemble_pdf.py", "chart_values.py"):
                 cp = subprocess.run([PY, str(HARNESS / stage), str(d)], capture_output=True, text=True, cwd=HARNESS)
                 if cp.returncode:
                     return p.name, f"FAIL {stage}: {(cp.stderr.strip().splitlines() or ['no message'])[-1][:200]}"

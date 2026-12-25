@@ -38,7 +38,7 @@ import tablecheck  # noqa: E402
 from needs import FAILED, PAPERS, SKIPPED, Skip, attempt, can_run, restored, summary  # noqa: E402
 from numtrace import Pool, parse  # noqa: E402
 from texmath import cell_to_text, tex_to_text  # noqa: E402
-from views import without_explanations  # noqa: E402
+from views import Views, link_values, without_explanations  # noqa: E402
 
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 
@@ -2005,6 +2005,14 @@ def test_chart_values_are_published(td):
         assert sorted(f.name for f in (paper / "out/charts").iterdir()) == ["fig1.csv", "fig1.json"], route
         assert "- Figure 1: `charts/fig1.csv`" in report, report
         assert "charts/fig1.csv" in next(o for o in json.loads((paper / "out/index.json").read_text())["objects"] if o["kind"] == "figure")["sidecars"]
+        # the line under the caption names the CSV, in both views and in the figure's part, and nothing else in the text changes
+        full, kept = (paper / "out/paper.md").read_text(), json.loads((paper / "work/views.json").read_text())
+        line = next(l for l in full.splitlines() if "`figures/fig1.png`" in l)
+        assert "Measured values: `charts/fig1.csv`. The transcription below" in line and full.count("charts/fig1.csv") == 1, line
+        plain = Views(paper / "out", {}, {})
+        plain.parts = {k: tuple(v) for k, v in kept["parts"].items()}
+        assert full.replace(" Measured values: `charts/fig1.csv`.", "") == plain.expand(plain.with_note(kept["doc"])), route
+        assert "charts/fig1.csv" in (paper / "out/paper.slim.md").read_text()
         # every mark of work/charts/ is there with the same number, and every row says how it was obtained and from which panel
         want = []
         for name in files:
@@ -2021,6 +2029,17 @@ def test_chart_values_are_published(td):
         y = data["panels"][0]["measurements"][0]["axes"]["y"]
         assert y["scale"] == "linear" and y["calibrated"] and y["printed_ticks"] and y["largest_tick_label_error"] is not None, y
     assert {q["name"].split(":")[0] for q in json.loads((P / "out/charts/fig1.json").read_text())["panels"]} == {"left", "right"}
+
+    # with a note right under that line, the line stands in parts/ too, and the shorter view points to the image and the values
+    (P / "agent/figures").mkdir(parents=True)
+    (P / "agent/figures/fig1.md").write_text("Type: seven small charts, given twice. Labels were read off the image.\n")
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli_mod.run_pipeline(str(P), route="tex", ocr="off", quiet=True)
+        cli_mod.run_pipeline(str(P), route="tex", ocr="off", quiet=True)
+    part, slim = (P / "out/parts/fig1.md").read_text(), (P / "out/paper.slim.md").read_text()
+    assert part.startswith("*Image") and part.count("charts/fig1.csv") == 1 and "Type: seven small charts" in part and part.strip() in (P / "out/paper.md").read_text(), part
+    assert "image: `figures/fig1.png` · measured values: `charts/fig1.csv`" in slim and "expanding every pointer in paper.slim.md reproduces paper.md exactly: OK" in validate(P)[2]
+    shutil.rmtree(P / "agent")
 
     # a changed value fails the run, and so does a file of a figure that is not there; converting again repairs both
     replace_once(P / "out/charts/fig1.csv", "from the drawing", "from pixels")
@@ -2293,6 +2312,28 @@ def test_extract_treats_chart_values_as_measurements(td):
     # a quote that differs in its spaces is looked for in a chart file only when it names that file
     spaced = row.replace("from pixels", "from  pixels")
     assert extract_table.verify_quote(O, spaced, "charts/fig2.csv", "40.123456789")["verified"] and extract_table.verify_quote(O, spaced, "paper.md", "40.123456789")["status"] == "unverified"
+
+
+def test_link_to_values_on_a_scan(td):
+    """On a scan the link stands in the OCR text too, and the repairs keep their places, so that paper.md is still the OCR text plus the repairs."""
+    line = "*Printed label: \"Fig. 1\". Image: `figures/fig1.png` (page 1 of the PDF, cropped). The transcription below was written during extraction; it is not text from the paper.*"
+    for d in ("raw", "work", "out"):
+        (td / d).mkdir()
+    (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
+    (td / "work/manifest.json").write_text(json.dumps({"figures": [{"id": "fig1", "number": "1"}], "tables": [], "equations": []}))
+    text = lambda word: f"# Fish\n\nA first rjver.\n\n**Figure 1.** Trout.\n\n{line}\n\nA note.\n\nThe {word} is wide.\n"
+    V = Views(td / "out", {"id": "x", "title": "Fish"}, json.loads((td / "work/manifest.json").read_text()))
+    ocr = V.with_note(text("rjver"))
+    V.write(text("river").replace("A note.", V.part("fig1", "A note.", "note")))
+    (td / "work/paper_ocr.md").write_text(ocr)
+    (td / "out/ocr_repairs.json").write_text(json.dumps([{"kind": "text", "ocr": "The rjver is wide.", "published": "The river is wide.", "at": ocr.index("The rjver")}]))
+    (td / "agent").mkdir()
+    (td / "agent/ocr_fixes.json").write_text(json.dumps([{"page": 1, "ocr": "The rjver", "printed": "The river", "why": "a misread letter"}]))
+    for _ in range(2):
+        link_values(td, {"fig1": "charts/fig1.csv"})
+        full = (td / "out/paper.md").read_text()
+        said, problems = scan.check_repairs(td, (td / "work/paper_ocr.md").read_text(), full)
+        assert not problems and full.count("charts/fig1.csv") == 1 and "A first rjver." in full, (problems, said, full)
 
 
 def test_read_prints_chart_values(td):

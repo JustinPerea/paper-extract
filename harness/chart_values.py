@@ -16,10 +16,12 @@ Every row says how its value was obtained:
 A panel without a readable value axis gets no values and is listed under "panels_without_values" with the reason. Without a scale on
 the x axis only bars and markers are kept: a line or a cloud of dots with heights alone is no data, and "values_left_out" says so.
 
-out/charts/ is made again from nothing on every run, so a figure that is gone leaves no file.
+out/charts/ is made again from nothing on every run, so a figure that is gone leaves no file. The line under a figure's caption in paper.md names its CSV
+(views.link_values), and so does index.json.
 usage: chart_values.py <paper_dir>
 """
 import csv, io, json, pathlib, re, shutil, sys
+from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "mark", "category", "x", "y", "y_low", "y_high", "baseline",
@@ -461,6 +463,7 @@ def main(paper):
         C.mkdir(parents=True)
     for name, text in out.items():
         (C / name).write_text(text)
+    link_values(P, {name[:-4]: f"charts/{name}" for name in out if name.endswith(".csv")})
     # index.json is written before this stage: name the files with their figure, as it does with a table's CSV
     ix = O / "index.json"
     if ix.exists():
