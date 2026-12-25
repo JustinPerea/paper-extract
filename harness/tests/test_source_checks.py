@@ -1530,6 +1530,21 @@ def test_drawing_in_raw_postscript(td):
             assert build_tex.raw_postscript(work, "main") == expected, code
 
 
+def test_drawing_that_the_log_cuts_off(td):
+    """pdfLaTeX's log has the first 64 characters of a PostScript command: a drawing whose painting comes later, stands on several lines, or in the paper's own .sty or .cls file is
+    reported too, and a long command that paints nothing is not."""
+    long = "ps: gsave " + "/boat 12 def /river 14 def " * 4
+    main = "\\documentclass{article}\\usepackage{boats}\n\\begin{document}\nA river.\\drawboat\n%s\n\\end{document}\n"
+    cases = {"late": (long + "0 0 moveto 9 9 lineto stroke", 1), "lines": ("ps: gsave\n/boat 12 def /river 14 def /harbour 99 def /quay 7 def\n/oar 3 def 0 0 moveto\n9 9 lineto stroke", 1), "none": (long, 0)}
+    for name, (code, expected) in cases.items():
+        for suffix, files in {"tex": {"main.tex": main % ("\\special{%s}" % code), "boats.sty": "\\def\\drawboat{}\n"},
+                              "sty": {"main.tex": main % "", "boats.sty": "\\def\\drawboat{\\special{%s}}\n" % code}}.items():
+            P = td / f"{name}_{suffix}"
+            cp, _ = _build(P, files)
+            missing = json.loads((P / "build/paper_extract.json").read_text())["missing_figures"]
+            assert cp.returncode == 0 and len(missing) == expected, (name, suffix, missing, cp)
+
+
 def test_results_that_the_paper_ships(td):
     """Files of the paper with the names of our own results do not count as such: its main.pdf and main.aux when LaTeX stops, a paper_extract.json that says that all is done, an
     .aux in a folder. Its .bbl is kept, and so is the .aux of another paper that \\externaldocument reads."""
