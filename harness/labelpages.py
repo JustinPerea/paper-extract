@@ -629,7 +629,7 @@ def labels_not_there(ours, theirs, labels):
             look = None
             if (start, end) == line and not lab["float"] and (lab["mode"] in ("m", "hi") or not fonts):
                 a, b = start if line == own[0] else max(start, ours.formula(end - 1, 0)), end - len(number) * (len(number) < end - start and what[0].endswith(number))
-                look = (a, b, lab["mode"] not in ("m", "hi")) if a < b else (end - len(number), end, None)         # None: a formula without letters, left of its number
+                look = (a, b, lab["mode"] not in ("m", "hi")) if a < b and what[0] != number else (end - len(number), end, None)         # None: a formula without letters, left of its number
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
                     (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"], "marker" in lab) for spot in _spots(what[0], number))) or (

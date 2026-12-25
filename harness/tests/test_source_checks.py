@@ -1294,6 +1294,10 @@ def test_objects_that_differ_a_little(td):
     (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
                               enumerate((("the appendix shows", ""), ("the section shows", "\\DeclareMathSizes{10}{10}{7.6}{5}"))))
     assert set(labelpages.labels_not_there(ours, theirs, a)) == set()
+    # a formula without letters at the top of a page, where nothing but its number is text
+    top = lambda first, second: ("\\documentclass{article}\\usepackage{amsmath}\\pagestyle{empty}\\begin{document}" + formula(first, "a") + "\\newpage " + formula(second, "b") + "\\end{document}")
+    (ours, a), (theirs, _) = (random_labels.build(td / f"top{k}", top(*signs), passes=1) for k, signs in enumerate((("=", "\\neq"), ("\\neq", "="))))
+    assert labelpages.labels_not_there(ours, ours, a) == [] and labelpages.labels_not_there(ours, theirs, a) == ["a", "b"]
     # with other spaces, a line of text and a formula cannot be compared as pictures. Then the letters are, one by one
     wider = "\\thickmuskip=6mu\\medmuskip=5mu\\spaceskip=.45em "
     text = [formula(x, name) for x, name in (("\\overline{a}+b+c=dxyz", "a"), ("a+\\overline{b}+c=dxyz", "b"))] + ["\\subsection*{Loads}\\label{c}Every gauge of the valley was read twice."]
