@@ -1034,10 +1034,9 @@ def analyse(path):
     no_data = [q["center_pt"] for p in pans for q in p.get("legend_symbols", []) + p.get("arrowheads", [])]
     markers = [m for m in markers if not any(abs(m["center_pt"][0] - x) < 0.4 and abs(m["center_pt"][1] - y) < 0.4 for x, y in no_data)]
     axis_cal = None
-    if not xfit and not yfit and not pans and len(nums) < 4:
-        pans = _outlined_panels(page)
-        if pans:
-            axis_cal = "ocr_vector"
+    if not xfit and not yfit and not any(p["x_axis"] or p["y_axis"] for p in pans) and len(nums) < 4:
+        if outlined := _outlined_panels(page):
+            pans, axis_cal = outlined, "ocr_vector"
     segments, boxes = segments_and_boxes(page, words, marker_like, [pymupdf.Rect(p["bbox_pt"]) for p in pans])
     res = {"file": path, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
            "markers": markers, "paths": paths, "segments": segments, "filled_boxes": boxes,

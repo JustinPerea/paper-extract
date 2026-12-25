@@ -154,6 +154,7 @@ def text_runs(page, ss=()):
         text, last, box = "", None, None
         for ch in sp["chars"]:
             c, b = LIGATURES.get(chr(ch[0]), chr(ch[0])), ch[3]
+            c = "−" if c == "\u00a1" else c                       # the minus of Computer Modern, stored without its meaning
             bar = minus(b, size) if dashes and not up and c.isdigit() and (last is None or b[0] - last > 0.3 * size) else None
             if bar and (last is None or bar[0] > last - 0.1 * size):
                 c, b = "−" + c, (bar[0], *b[1:])
@@ -460,12 +461,12 @@ def _two_labels(v, p, powers, log_ok, ticks, doubts, along):
     return True, False
 
 
-FACTOR = re.compile(r"[(\[]?\s?(?:[×x·∙⋅*]\s?10\^\{\s?([-−–+]?\s?\d+)\}|[×x·∙⋅*]?\s?1e([-−–+]?\d+))\s?[)\]]?")
+FACTOR = re.compile(r"[(\[]?\s?(?:[^\w\s(\[]\s?10\^\{\s?([-−–+]?\s?\d+)\}|x\s?10\^\{\s?([-−–+]?\s?\d+)\}|[×x·∙⋅*]?\s?1e([-−–+]?\d+))\s?[)\]]?")
 OFFSET = re.compile(r"(?:.*\d)?\s?(?:10\^\{[^}]*\}|e[-−–+]?\d+)?\s?[-−–+]\s?\d[\d.]*\s?(?:e[-−–+]?\d+|[×x·⋅*]\s?10\^\{[^}]*\})?")
 
 
 def _exponent(m):
-    return int(re.sub(r"\s", "", m.group(1) or m.group(2)).replace("−", "-").replace("–", "-"))
+    return int(re.sub(r"\s", "", next(g for g in m.groups() if g)).replace("−", "-").replace("–", "-"))
 
 
 def factor(runs, b, along, labels):
@@ -672,7 +673,7 @@ def _line_look(s):
 
 
 class Entry:
-    __slots__ = ("x0", "x1", "y", "line", "mark", "patch", "label", "words", "sure", "h", "side", "home")
+    __slots__ = ("x0", "x1", "y", "line", "mark", "patch", "label", "words", "sure", "h", "side", "home", "n")
 
 
 def _beside(runs, x0, x1, y):
@@ -700,7 +701,7 @@ def legend_entries(ss, marks, rest, words):
     for s in rest:
         if s.ink is not None and len(s.subs) == 1 and not s.curved[0] and s.h < 0.05 and 4 <= s.w <= 65 and s.kind == "s" and len(s.subs[0]) <= 3 and not cap(s):
             e = Entry()
-            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home = s.box[0], s.box[2], s.y, _line_look(s), None, None, s.home
+            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, _line_look(s), None, None, s.home, s.n
             # the mark stands exactly in the middle; a point of the data can lie close to it
             on = [m for m in marks if abs(m.x - s.x) < 0.25 and abs(m.y - s.y) < (0.35 * m.size + 0.3 if m.look[0].startswith("triangle") else 0.25) and m.s.home == s.home]
             on.sort(key=lambda m: abs(m.x - s.x) + abs(m.y - s.y))
@@ -710,12 +711,12 @@ def legend_entries(ss, marks, rest, words):
             samples.append(e)
         elif s.fill is not None and not white(s.fill) and len(s.rects) == 1 and 3 <= s.w <= 65 and 2.5 <= s.h <= 30 and s.w >= 0.8 * s.h:
             e = Entry()
-            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home = s.box[0], s.box[2], s.y, None, None, ("patch", s.fill, s.alpha[1]), s.home
+            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, None, None, ("patch", s.fill, s.alpha[1]), s.home, s.n
             samples.append(e)
     for m in marks:
         if id(m) not in taken:
             e = Entry()
-            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home = m.x - m.size / 2, m.x + m.size / 2, m.y, None, m, None, m.s.home
+            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = m.x - m.size / 2, m.x + m.size / 2, m.y, None, m, None, m.s.home, m.s.n
             samples.append(e)
     # a square is a mark and a patch: as an entry it can stand for both
     for e in samples:
@@ -732,7 +733,7 @@ def legend_entries(ss, marks, rest, words):
             continue
         for side, (w, alone) in _beside(near, e.x0, e.x1, e.y).items():
             c = Entry()
-            for k in ("x0", "x1", "y", "line", "mark", "patch", "home"):
+            for k in ("x0", "x1", "y", "line", "mark", "patch", "home", "n"):
                 setattr(c, k, getattr(e, k))
             c.label, c.words, c.sure, c.h, c.side = w[4], [w], False, w[3] - w[1], side
             if re.search(r"\w", c.label):
@@ -744,8 +745,8 @@ def legend_entries(ss, marks, rest, words):
 def legends(ss, marks, rest, words, boxes):
     """[[entries]]: groups of samples that are a legend for certain, and groups that may be one ([certain, entries, frame])."""
     entries = legend_entries(ss, marks, rest, words)
-    frames = [r for s in ss if s.fill is None or min(s.fill) > 0.8 for r in s.rects if 15 < r[2] - r[0] and 6 < r[3] - r[1] and not any(_same(r, b) for b in boxes)]
-    frames += [s.box for s in ss if any(s.curved) and len(s.subs) == 1 and s.w > 15 and s.h > 6 and len(s.subs[0]) >= 8 and s.closed[0] and s.kind != "f"
+    frames = [(*r, s.n if s.fill else -1) for s in ss if s.fill is None or min(s.fill) > 0.8 for r in s.rects if 15 < r[2] - r[0] and 6 < r[3] - r[1] and not any(_same(r, b) for b in boxes)]
+    frames += [(*s.box, s.n if s.fill else -1) for s in ss if any(s.curved) and len(s.subs) == 1 and s.w > 15 and s.h > 6 and len(s.subs[0]) >= 8 and s.closed[0] and s.kind != "f"
                and all(min(abs(p[0] - s.box[0]), abs(p[0] - s.box[2])) < 5 or min(abs(p[1] - s.box[1]), abs(p[1] - s.box[3])) < 5 for p in s.subs[0])]
     look = lambda e: (e.line, e.mark.look if e.mark else None, e.patch)
     out, used = [], set()
@@ -768,7 +769,9 @@ def legends(ss, marks, rest, words, boxes):
     plotted = lambda e: e.mark and any(c == e.mark.look[1] and math.dist((x, y), (e.mark.x, e.mark.y)) < 0.4 for i in (-1, 0, 1) for j in (-1, 0, 1)
                                        for x, y, c in corners.get((round(e.mark.x) + i, round(e.mark.y) + j), ()))
     for f in sorted(frames, key=lambda f: (f[2] - f[0]) * (f[3] - f[1])):
+        f, order = f[:4], f[4]
         inside = [e for e in entries if id(e) not in used and f[0] - 0.5 <= min(e.x0, text(e)[0]) and max(e.x1, text(e)[1]) <= f[2] + 0.5 and f[1] - 0.5 <= e.y <= f[3] + 0.5]
+        inside = [e for e in inside if e.n > order] or inside          # what the filled box covers was drawn before it
         mid = lambda e: (e.x0 + e.x1) / 2
         cols = {round(mid(e)) for e in inside}
         # marks of the data behind the frame have a text beside them by chance: entries stand under each other
@@ -779,6 +782,12 @@ def legends(ss, marks, rest, words, boxes):
         inside = one_side(inside) or [e for e in inside if e.side == "right"]
         if not inside:
             continue
+        # two samples beside one text: the one that stands as the others do
+        x_, y_ = np.median([mid(e) for e in inside]), np.median([e.y - (e.words[0][1] + e.words[0][3]) / 2 for e in inside])
+        best = {}
+        for e in sorted(inside, key=lambda e: min(abs(mid(e) - x_), 9) + abs(e.y - (e.words[0][1] + e.words[0][3]) / 2 - y_)):
+            best.setdefault(id(e.words[0]), e)
+        inside = list(best.values())
         rows = len({round(e.y) for e in inside})
         words_in = [w for w in words if f[0] <= (w[0] + w[2]) / 2 <= f[2] and f[1] <= (w[1] + w[3]) / 2 <= f[3]]
         said = {id(w) for e in inside for w in e.words}
@@ -1017,7 +1026,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     touches = lambda b, o: _inside(b, o, 1.0) and any(abs(b[k] - o[k]) <= 1.2 for k in range(4))
     sides = lambda b: sum(len(q) >= 3 for q in got[id(b)][:2])
     boxes = [b for b in boxes if not any(o is not b and touches(b, o) and (o[2] - o[0]) * (o[3] - o[1]) > 1.01 * (b[2] - b[0]) * (b[3] - b[1]) and sides(o) > sides(b) for o in boxes)]
-    boxes = [b for b in boxes if any(got[id(b)]) or is_clip(b) or len(_edge_ticks(b, H, V, "left")[0]) >= 2 and len(_edge_ticks(b, H, V, "below")[0]) >= 2]
+    boxes = [b for b in boxes if any(got[id(b)]) or is_clip(b) or not any(_inside(b, o) and o is not b for o in labelled) and len(_edge_ticks(b, H, V, "left")[0]) >= 2 and len(_edge_ticks(b, H, V, "below")[0]) >= 2]
     # an axis line of one plot and the base line of the next make a corner that is no plot
     cross = lambda a, b: min(a[2], b[2]) - max(a[0], b[0]) > 4 and min(a[3], b[3]) - max(a[1], b[1]) > 4 and not _inside(a, b) and not _inside(b, a)
     size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
@@ -1220,6 +1229,7 @@ class Contents:
         ends = [(p, s.ink) for s in own if s.kind == "s" and s.ink is not None for q in s.subs if len(q) <= 6 for p in (q[0], q[-1])]
         count = collections.Counter(m.look for m in points)
         aside, clipped = 0, collections.Counter(m.look for m in points if m.s.home)
+        clipped = {k: n >= 1 and count[k] - n > 3 for k, n in clipped.items()}                  # some programs cut only a few marks: then the others are data too
         corners = collections.defaultdict(list)
         samples = {(round(e.x0, 1), round(e.x1, 1), round(e.y, 1)) for g in groups for e in g[1] if e.line}
         for s in own:
@@ -1235,12 +1245,12 @@ class Contents:
                 self.symbols.append({"label": e.label, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
             near = next((g for g in groups if g[0] and self._beside_legend(m, g)), None)
-            if near and near[2]:
+            if near and near[2] and m.s.home is None:
                 self.symbols.append({"label": None, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
             if near and not on_line(m):
                 m.note.append("this may be the symbol of a legend and not a point: it stands in one column with the symbols of a legend")
-            if self.cut_marks and m.s.home is None and not on_line(m) and not clipped[m.look]:
+            if self.cut_marks and m.s.home is None and not on_line(m) and not clipped.get(m.look):
                 if count[m.look] <= 3:
                     aside += 1
                     continue
@@ -1707,7 +1717,7 @@ def axis_words(area, runs, others, skip):
         ws = sorted(ws, key=gap)
         if len(ws) > 1 and (gap(ws[1]) - gap(ws[0]) <= 2 or other(ws[0]) < 40):
             return None
-        return ws[0][4] if ws and not ws[0][8] and gap(ws[0]) < (0.6 if other(ws[0]) > 40 else 0.35) * other(ws[0]) else None
+        return ws[0][4] if ws and not ws[0][8] and gap(ws[0]) < (0.6 if other(ws[0]) > 40 else 0.25) * other(ws[0]) else None
     xl = None
     if area.labels["x"] and area.side["x"] == "below":
         xl = nearest([w for w in level if under - 2 <= w[1] <= under + 22], lambda w: max(0.5, w[1] - under + 2), lambda w: max(0.1, below - w[3]))

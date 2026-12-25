@@ -80,7 +80,8 @@ def _clean(series):
 
 
 NO_X = "the scale of its x axis could not be read"
-PIXEL_NOTE = "measured in the pixels of an image: compare it with the figure before use"
+PIXEL_NOTE = "measured in the pixels of an image, where about one value in four was wrong in tests: compare it with the figure before use"
+MODEL_NOTE = "read by a model and not confirmed by a measurement: compare it with the figure before use"
 CUT = "the line is cut at the edge of the plot here: this is the limit of the axis, not a value"
 
 
@@ -100,7 +101,7 @@ def _drawn_axis(fit, label):
     scale = fit.get("scale") or "linear"
     err = "in units of the axis" if scale == "linear" else "in powers of ten"
     return _axis(label, scale, [t["value"] for t in fit.get("ticks") or []],
-                 largest_tick_label_error=fit.get("max_residual"), error_given=err)
+                 largest_tick_label_error=fit.get("max_residual"), error_given=err, **({"one_point": abs(fit["slope"])} if fit.get("slope") else {}))
 
 
 def _dash(d):
@@ -149,6 +150,17 @@ def _drawn_series(p):
     return out
 
 
+def _exactness(p):
+    """How far to trust the values of one panel of a drawing. The numbers come from random_charts.py."""
+    loose = [a for a in ("x", "y") if (F := p.get(f"{a}_axis")) and F.get("snapped_to_lines") == 0]
+    out = ("the place of each mark is taken from the PDF without rounding, and the scale is fitted to the tick marks at the printed numbers. In charts drawn from known data, "
+           "values without a note were at most 0.35 points of the page from the true ones; one_point says what that is in units of the axis. A line has the points the "
+           "drawing program kept: it can leave out points in the middle of a straight stretch")
+    if loose:
+        out += f". On the {' and '.join(loose)} axis no tick marks stand at the numbers: that scale is fitted to the middle of the printed numbers and can be off by two points"
+    return out
+
+
 def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
@@ -161,7 +173,10 @@ def _from_drawing(P, rel, source):
             axes["y_right"] = _drawn_axis(p["y2_axis"], None)
         why = None
         level = any(b.get("level") for b in p.get("bars") or [])
-        if p.get("no_area"):
+        if outlined:
+            # chart_points.py reads such labels with OCR; in charts whose data is known most of the values were wrong (random_charts.py)
+            why = "its text is drawn as shapes, so its scale could not be read for certain; what was measured is in work/charts/"
+        elif p.get("no_area"):
             why = "no plot area was found around its numbers"
         elif not axes["y"]["calibrated"] and not level:
             why = (p.get("why") or {}).get("y") or "the scale of its y axis could not be read"
@@ -179,10 +194,7 @@ def _from_drawing(P, rel, source):
             why = "nothing in its plot area could be read as data: " + _what(more)
         yield {"name": p.get("title"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
                "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or [])],
-               "exactness": "the positions are exact to the rounding in the PDF (dots under 2 points wide: to 5 digits); what is uncertain is the scale: largest_tick_label_error is "
-                            "the most by which it misses a printed tick label"
-                            + (". The tick labels are drawn as shapes and were read with OCR" if outlined else "")
-                            ,
+               "exactness": _exactness(p),
                **({"why": why or "no marks were found in its plot area"} if not series else {})}
 
 
@@ -237,7 +249,8 @@ def _from_pixels(P, rel, source, labels):
         if not axes["x"]["calibrated"]:       # without a scale raster_chart.py gives a line's place as a column of the image, which is no value
             series, left = _needs_x(series)
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
-               "exactness": "about one pixel (one_pixel, in units of the axis), more where lines touch or the image is blurred",
+               "exactness": "in images of charts whose data is known (random_charts.py), three of four such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
+                            "one of four did not: it belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note",
                "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()),
                **({"why": trouble.get("y") or ("the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "it looks like a heat map or a photo" if p.get("heat_map")
                                                else trouble.get("x") or NO_X if left else "no bars, markers or lines were found in its plot area")} if not series else {})}
@@ -265,7 +278,7 @@ def _from_model(P, rel, source, axes_of):
                 # a horizontal chart's reading is [category, value]: its values lie on the x axis
                 val = {"category": str(q["x"]), "x": q["y"]} if sideways else {"category": q["x"], "y": q["y"]} if isinstance(q["x"], str) else {"x": q["x"], "y": q["y"]}
                 pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"),
-                            "note": "; ".join(q.get("why") or []) or ("the value is printed in the figure" if q.get("printed") else None)})
+                            "note": "; ".join(q.get("why") or []) or ("the value is printed in the figure" if q.get("printed") else None if q["status"] == "confirmed" else MODEL_NOTE)})
             name = " / ".join(map(str, s["name"])) if isinstance(s["name"], list) else s["name"]
             series.append(_series(name, s.get("colour"), s.get("style") or "series", pts, follows_in_pixels=s.get("pixel_track")))
         axes = axes_of.get(k)
