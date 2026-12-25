@@ -1,0 +1,276 @@
+{
+ "seed": 5,
+ "drawn": "2026-12-25",
+ "papers": [
+  {
+   "id": "1903.08391v2",
+   "field": "computer science",
+   "era": "new",
+   "category": "cs.IT",
+   "year": 2019,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1702.04441v3",
+   "field": "computer science",
+   "era": "middle",
+   "category": "cs.DC",
+   "year": 2017,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "cs/0312041v1",
+   "field": "computer science",
+   "era": "old",
+   "category": "cs.DB",
+   "year": 2003,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1908.03692v2",
+   "field": "computer science",
+   "era": "new",
+   "category": "cs.CV",
+   "year": 2019,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2308.12743v3",
+   "field": "computer science",
+   "era": "new",
+   "category": "cs.SI",
+   "year": 2023,
+   "latex_source": false,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "1808.03796v1",
+   "field": "computer science",
+   "era": "middle",
+   "category": "cs.SE",
+   "year": 2018,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1911.02593v1",
+   "field": "mathematics",
+   "era": "new",
+   "category": "math.NA",
+   "year": 2019,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1105.3067v2",
+   "field": "mathematics",
+   "era": "middle",
+   "category": "math.RT",
+   "year": 2011,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "math/9810160v1",
+   "field": "mathematics",
+   "era": "old",
+   "category": "math.AG",
+   "year": 1998,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "2401.17731v2",
+   "field": "mathematics",
+   "era": "new",
+   "category": "math.OC",
+   "year": 2024,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "1104.3837v3",
+   "field": "mathematics",
+   "era": "middle",
+   "category": "math.CA",
+   "year": 2011,
+   "latex_source": false,
+   "licence": null
+  },
+  {
+   "id": "q-alg/9510009v1",
+   "field": "mathematics",
+   "era": "old",
+   "category": "math.QA",
+   "year": 1995,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "2002.08813v3",
+   "field": "biology",
+   "era": "new",
+   "category": "q-bio.NC",
+   "year": 2020,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1601.04253v1",
+   "field": "biology",
+   "era": "middle",
+   "category": "q-bio.NC",
+   "year": 2016,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "q-bio/0510028v1",
+   "field": "biology",
+   "era": "old",
+   "category": "q-bio.BM",
+   "year": 2005,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "2202.11144v1",
+   "field": "biology",
+   "era": "new",
+   "category": "q-bio.QM",
+   "year": 2022,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "0711.0202v1",
+   "field": "biology",
+   "era": "old",
+   "category": "q-bio.SC",
+   "year": 2007,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "2401.01363v1",
+   "field": "biology",
+   "era": "new",
+   "category": "q-bio.PE",
+   "year": 2024,
+   "latex_source": false,
+   "licence": "http://creativecommons.org/licenses/by-nc-sa/4.0/"
+  },
+  {
+   "id": "2303.14232v2",
+   "field": "economics",
+   "era": "new",
+   "category": "econ.GN",
+   "year": 2023,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "1803.08836v7",
+   "field": "economics",
+   "era": "middle",
+   "category": "econ.EM",
+   "year": 2018,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2601.11185v1",
+   "field": "economics",
+   "era": "new",
+   "category": "econ.GN",
+   "year": 2026,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by-nc-nd/4.0/"
+  },
+  {
+   "id": "1804.06721v1",
+   "field": "economics",
+   "era": "middle",
+   "category": "econ.EM",
+   "year": 2018,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1809.04016v1",
+   "field": "economics",
+   "era": "middle",
+   "category": "econ.EM",
+   "year": 2018,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "2405.10851v1",
+   "field": "economics",
+   "era": "new",
+   "category": "econ.GN",
+   "year": 2024,
+   "latex_source": false,
+   "licence": "http://creativecommons.org/licenses/by/4.0/"
+  },
+  {
+   "id": "2304.14820v3",
+   "field": "physics",
+   "era": "new",
+   "category": "gr-qc",
+   "year": 2023,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "1006.1831v2",
+   "field": "physics",
+   "era": "middle",
+   "category": "cond-mat.mes-hall",
+   "year": 2010,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "hep-ph/9904507v1",
+   "field": "physics",
+   "era": "old",
+   "category": "hep-ph",
+   "year": 1999,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  },
+  {
+   "id": "1911.10512v1",
+   "field": "physics",
+   "era": "new",
+   "category": "nucl-th",
+   "year": 2019,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/publicdomain/zero/1.0/"
+  },
+  {
+   "id": "1505.03769v1",
+   "field": "physics",
+   "era": "middle",
+   "category": "cond-mat.mes-hall",
+   "year": 2015,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+  },
+  {
+   "id": "hep-ph/0510033v1",
+   "field": "physics",
+   "era": "old",
+   "category": "hep-ph",
+   "year": 2005,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/"
+  }
+ ]
+}
