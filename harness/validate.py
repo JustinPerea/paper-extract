@@ -931,22 +931,25 @@ operator_glyphs = defaultdict(Counter)      # page -> words made only of such gl
 operator_letters = defaultdict(list)        # (page, word) -> the letters that such glyphs give it, one Counter for each time it is printed: "2h" is 2 and a tall brace
 
 
-def _draws_symbols(s):
+def _symbols_of(s):
+    """For each character of a span, whether a symbol font draws it as something else: every one of CMEX, and all but the capitals (script letters) of CMSY."""
     fnt = re.sub(r"^[A-Z]{6}\+", "", s["font"])
-    return bool(re.match(r"(?i)CMEX|LMMathExtension|txex", fnt) or re.match(r"(?i)CMSY|CMBSY|LMMathSymbols|txsy", fnt) and not re.search(r"[A-Z]", s["text"]))
+    if re.match(r"(?i)CMEX|LMMathExtension|txex", fnt):
+        return [True] * len(s["text"])
+    return [not c.isupper() for c in s["text"]] if re.match(r"(?i)CMSY|CMBSY|LMMathSymbols|txsy", fnt) else [False] * len(s["text"])
 
 
 for _pno, _page in enumerate(_doc, 1):
     for _b in _page.get_text("dict")["blocks"]:
         for _l in _b.get("lines", []):
-            _symbols = [_s for _s in _l["spans"] if _draws_symbols(_s)]
-            for _s in _symbols:
-                operator_glyphs[_pno].update(re.findall(r"[a-z0-9]+", _s["text"].lower()))
-            if any(re.search(r"\w", _s["text"]) for _s in _symbols):
+            _drawn = [_symbols_of(_s) for _s in _l["spans"]]
+            for _s, _by in zip(_l["spans"], _drawn):
+                operator_glyphs[_pno].update(re.findall(r"[a-z0-9]+", "".join(c if by else " " for c, by in zip(_s["text"], _by)).lower()))
+            if any(by and c.isalnum() for _s, _by in zip(_l["spans"], _drawn) for c, by in zip(_s["text"], _by)):
                 _t, _from = "", []
                 for _n, _s in enumerate(_l["spans"]):
                     _new = join_spans(_l["spans"][:_n + 1])
-                    _from += [_draws_symbols(_s)] * (len(_new) - len(_t))
+                    _from += [False] * (len(_new) - len(_t) - len(_s["text"])) + _drawn[_n]
                     _t = _new
                 for _m in re.finditer(r"[A-Za-z0-9]+", _t):
                     _by = _from[_m.start():_m.end()]
@@ -1024,6 +1027,13 @@ for _k, _l in enumerate(md_lines):
     elif _on:
         LATEX_LINES.add(_k)
 noted_words = {a + str(k) for a, b in re.findall(r"(\d+)\[\^(\d+)\]", md) for k in range(1, int(b) + 1)}
+# some fonts have no character for an accented letter, and the text layer leaves it out: Rodríguez extracts as "rodrguez"
+shed = {}
+for _w in {x for x in re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", md.replace("ı\u0301", "\u00ed").replace("ı", "i"))) if not x.isascii()}:
+    _bare, _whole = "".join(c for c in _w if c.isascii()).lower(), "".join(norm(_w))
+    if len(_bare) >= 4 and _bare != _whole and _bare not in mw:
+        shed[_bare] = _whole
+shed_whole = {v: k for k, v in shed.items()}
 figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
 unaccounted = []
 for i, j in runs:
@@ -1044,6 +1054,9 @@ for i, j in runs:
         if left[pw[k]] > 0 and pw[k] in noted_words:           # 2010[^1] prints as 20101
             left[pw[k]] -= 1
             credit["reordered"] += 1
+    for w in [w for w in left if w in shed]:
+        credit["reordered"] += left[w]
+        left[w] = 0
     # paper.md writes "Figure 3" where the caption prints "Fig. 3", in a caption as large as the text too: the same number and the same words must follow
     for k in range(i, j):
         if pw[k] == "fig" and tuple(pw[k + 1:k + 5]) in figure_captions:
@@ -1079,6 +1092,14 @@ for i, j in runs:
         credit["operator glyph"] += sum(take.values())
         left -= take
         operator_glyphs[p] -= take
+    left = +left
+    # two words that the text layer glues ("payoffmatrix", after a ligature; "Hausdorffpairs"): paper.md has them one after the other in the same place
+    a, b = win_at.get((i, j), (0, 0))
+    for w in [w for w in left if len(w) >= 5 and not w.isdigit()]:
+        pairs = sum(mw[k] + mw[k + 1] == w or mw[k] + mw[k + 1] + (mw[k + 2] if k + 2 < b else "") == w for k in range(a, max(a, b - 1)))
+        take = min(left[w], pairs)
+        credit["reordered"] += take
+        left[w] -= take
     left = +left
     # Formulas in the text print without word breaks, and the PDF and paper.md cut them into words in other places (a^2 K: "a2k", "a 2k"). When every letter
     # and digit of the run is in paper.md between the same two passages, as often as the PDF prints it, only the breaks differ. A digit that changed or a
@@ -1243,6 +1264,7 @@ if unaccounted:
 _BOILER_RE = re.compile(
     r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Automatic rendering|Merged cells|Code|Source)(?:\s*\([^)]*\))?:|"
     r"\*?The transcription below was written during extraction|"
+    r"(?:- )?This figure \"[^\"]+\" is available in \"\w+\"|format from: https?://arxiv\.org/ps/|"        # arXiv's notice, which is left out of the PDF's text too
     r"\*?Data points copied exactly from the figure's pgfplots source|(?:title: .* · )?x-axis: .* · y-axis: |title: .* · [xy]-axis: |"
     r"Text printed inside the figure, machine-extracted|"
     r"\*?\(verbatim from the paper\)|"
@@ -1364,7 +1386,8 @@ while _k < len(mw):
     for l, r in windows:
         glued = "".join(pw[max(0, l - 2):min(len(pw), r + 2)])
         left = {w: c for w, c in (Counter(_run) - Counter(pw[l:r])).items()
-                if w not in glued and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2}
+                if w not in glued and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2
+                and shed_whole.get(w) not in _pw_vocab}
         if extra is None or sum(left.values()) < sum(extra.values()):
             extra = left
     _said = _run
@@ -1418,6 +1441,7 @@ def _printed_part(li):
         return ""
     if li < _first_heading and (s == _META_TITLE or s.startswith("**") and "(as printed):**" not in s):
         return ""       # arXiv's own title and facts
+    s = re.sub(r"\[braced (?:below|above): ", "[", s)          # our words for a brace with a label
     return re.sub(r"^(?:\*\*(?:(?:Figure|Table) [^*]*|[^*]*\(as printed\):)\*\*|\*?Table notes?(?:\s*\([^)]*\))?:)", "", s)
 
 

@@ -395,6 +395,20 @@ def test_fonts_that_stop_the_check(td):
     assert res["verdict"] == "FAIL" and res["failures"] == ["fonts not checked"] and "every boat that leaves" in md and "letters and symbols can be wrong" in report, report[:1500]
 
 
+def test_bounds_that_the_layout_mixes(td):
+    """0.46 with a raised and a lowered bound: the pieces of both come sorted by their place, and each bound is put together again."""
+    import ast
+    source = (HARNESS / "assemble_pdf.py").read_text()
+    part = next(n for n in ast.parse(source).body if getattr(n, "name", None) == "unstack")
+    space = {}
+    exec(compile(ast.Module([part], []), "assemble_pdf.py", "exec"), space)
+    span = lambda text, x, low=False, size=7: {"text": text, "size": size, "bbox": [x, 100 + 1.4 * low, x + 8, 110 + 0.9 * low]}
+    mixed = [span("0.46", 50, size=10), span("+0", 70), span("−0", 70, True), span(".", 80), span(".", 80, True), span("036", 83), span("035", 83, True), span("which", 99, size=10)]
+    assert [s["text"] for s in space["unstack"](mixed)] == ["0.46", "+0.036", "−0.035", "which"]
+    plain = [span("x", 50, size=10), span("2", 60), span("and", 70, size=10), span("y", 90, size=10), span("3", 99, True)]
+    assert space["unstack"](plain) == plain
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf
@@ -794,6 +808,42 @@ def test_words_that_journals_print(td):
     res, md, report = latex_paper(td, main, [("ownsiam.cls", cls)])
     passes(res, md, report, "AMS subject classifications.", "As Counting says, ✓ is a yes in 2010", "(a) long boats", "(b) short boats", "**Case 1.** The bell rings", "**Case 2.** The bell is",
            "| North | big | 17 |", "| North | small | 23 |", "**Remark A.1.** Nobody", "**[2]** Quay B 2001", "Harbour office of a small town")
+
+
+def test_references_in_own_commands(td):
+    """\\ref and \\cite inside the paper's own commands, notes of \\citet, a citation inside a note, a style file in a folder, the large first letter of IEEE, Elsevier's pf and
+    \\ack, and two words that a ligature glues in the PDF."""
+    main = r"""\documentclass{article}\usepackage{natbib,amsthm,graphicx}\usepackage{styles/species}\newenvironment{pf}{\par\noindent\textbf{Proof. }}{\par}
+\newcommand{\figref}[1]{Table~\ref{#1}}\newcommand{\says}[1]{\citet{#1}}\newcommand{\IEEEPARstart}[2]{{\Large #1}#2}\newcommand{\ack}{\section*{Acknowledgements}}
+\title{Commands of Boats}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}\IEEEPARstart{D}{evelopment} of harbours is slow. FILLER The payoff matrix is in \figref{one}, as \says{moor} have it. \boatname{} is a boat.
+See \citet[page 99]{pier} for details, and others \citep[e.g.][and \citealp{lock}]{moor}. FILLER
+\begin{pf}Every boat comes back.\end{pf}
+\begin{table}[h]\caption{Payoff matrix}\label{one}\begin{tabular}{lr}\hline North & 17\\ South & 5\\ \hline\end{tabular}\end{table}
+\ack We thank everybody in the harbour who counted boats with us in the long nights of the winter.
+\begin{thebibliography}{3}\bibitem[Moor and Quay(1999)]{moor} A. Moor, B. Quay. Rain and wind over the boats of the north. 1999.\bibitem[Pier(2003)]{pier} C. Pier. Snow and ice on the ropes of old boats. 2003.\bibitem[Lock(2005)]{lock} D. Lock. Fog and light in the harbours of the south. 2005.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    (td / "paper_pdf/styles").mkdir(parents=True), (td / "paper/raw/src/styles").mkdir(parents=True)
+    res, md, report = latex_paper(td, main, [("styles/species.sty", r"\ProvidesPackage{styles/species}\newcommand{\boatname}{\textit{Navis magna}}")])
+    passes(res, md, report, "Development of harbours", "is in Table 1, as Moor and Quay (1999) have it", "*Navis magna* is a boat", "See Pier (2003, page 99) for", "(e.g. Moor and Quay, 1999, and Lock, 2005)",
+           "Every boat comes back", "## Acknowledgements")
+
+
+def test_letters_that_the_text_layer_drops(td):
+    """A font without a character for an accented letter: the page shows Rodr\u00edguez, and its text layer says Rodrguez. Another wrong letter is still found. And the functions of
+    algorithmicx."""
+    main = r"""\documentclass{article}\usepackage{algorithm,algpseudocode}\title{Names of Boats}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The list of Pablo NAME is the longest of all lists in the harbour. FILLER
+\begin{algorithm}[h]\caption{Count}\begin{algorithmic}[1]\Function{Count}{boats}\State add one \Comment{for each boat}\State \Call{Ring}{bell}\EndFunction\end{algorithmic}\end{algorithm}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main.replace("NAME", r"Rodr\'{\i}guez"), published=main.replace("NAME", "Rodrguez"))
+    passes(res, md, report, "Pablo Rodr\u00edguez is", "**function** Count(boats)", "▷ for each boat", "Ring(bell)", "**end function**")
+    P = td / "paper"
+    (P / "out/paper.md").write_text(md.replace("Rodr\u00edguez", "Rodr\u00edgues"))
+    subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+    assert "**Verdict: FAIL**" in (P / "out/validation_report.md").read_text()
 
 
 def test_class_that_no_tex_has(td):
