@@ -380,7 +380,7 @@ def plot_boxes(ss, H, V, page):
                 corner.append((x, y0, x1, y))
     # bars on an axis without a base line: the area reaches as far as the bars that stand on the end of the axis
     bars = [r for s in ss if s.fill is not None and not pale(s) for r in s.rects if r[3] - r[1] > 1]
-    axes = [(x, y0, y1) for x, y0, y1 in LV[:400] if bars and sum(1 for y, a, c, _ in H if 1 < c - a <= 16 and (abs(a - x) < 0.5 or abs(c - x) < 0.5) and y0 - 0.5 <= y <= y1 + 0.5) >= 2]
+    axes = [(x, y0, y1) for x, y0, y1 in LV[:400] if bars and sum(1 for y, a, c, s in H if not s.rects and 1 < c - a <= 16 and (abs(a - x) < 0.5 or abs(c - x) < 0.5) and y0 - 0.5 <= y <= y1 + 0.5) >= 2]
     for x, y0, y1 in axes:
         stop = min((v for v, a, c in axes if v > x + 25 and a < y1 and c > y0), default=1e9)
         on = [r for r in bars if x < r[0] and r[2] < stop and abs(r[3] - y1) < 0.6]
@@ -1042,8 +1042,9 @@ def legends(ss, marks, rest, words, boxes):
                     break
                 last = more[0]
                 taken.add(id(last))
+                over = any(w is not last and min(w[2], last[2]) - max(w[0], last[0]) > 1 and min(w[3], last[3]) - max(w[1], last[1]) > 0.2 * size(last) for w in words)
                 if e.label:
-                    e.label = None if last[8] or not whole or g[2] and last[3] > g[2][3] + 1 else f"{e.label} {last[7]}"
+                    e.label = None if last[8] or over or not whole or g[2] and last[3] > g[2][3] + 1 else f"{e.label} {last[7]}"
     # one text beside two samples names the one in the larger legend; and a legend has all its texts on one side of the samples
     users = collections.defaultdict(list)
     rows = collections.defaultdict(dict)                       # a legend in one row: every sample has a text on the one side, all but the outer one on the other too
