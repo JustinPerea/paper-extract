@@ -2471,7 +2471,11 @@ def axis_words(area, runs, others, skip):
             more = [r for r in ws if r is not last and free_of(r) and abs(((r[1] + r[3]) - (w[1] + w[3]) if w[6] == 1 else (r[0] + r[2]) - (w[0] + w[2])) / 2) < 3 and abs(height(r) - height(w)) < 0.12 * height(w) and 0.7 * height(w) < step(r) < 1.6 * height(w)]
             if len(more) != 1:
                 break
-            last = more[0]
+            n = more[0]
+            if any(q is not n and q is not last and (0 < n[0] - q[2] < 1.2 * height(w) and q[1] < b[3] and q[3] > b[1] if w[6] == 1 else
+                                                     0.4 * height(w) < (n[1] - q[1] if away == "up" else q[1] - n[1]) < 1.9 * height(w) and q[0] < b[2] and q[2] > b[0]) for q in area.all_runs):
+                return None                          # something else follows closely: the second line may be its title, such as that of an axis at the top of the next plot
+            last = n
             got.append(last)
             if len(got) > 3:
                 return None
@@ -2567,6 +2571,7 @@ def panels(page, words):
     areas.sort(key=lambda a: (max(k for k, t in enumerate(tops) if a.b[1] >= t - 0.01), a.b[0], a.b[1]))
     out = []
     for a in areas:
+        a.all_runs = everything
         a.others, a.groups = [o.b for o in areas if o is not a], groups
         c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a)], everything)
         if not a.silent:
