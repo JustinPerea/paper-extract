@@ -285,10 +285,14 @@ def expand_arg_macros(text):
 
 
 # ---------- aux: labels and citations ----------
+def _is_from_build(path):
+    """Whether this is a file that the build left, and no link out of build/. A second name (a hard link) can lead out of it too."""
+    return bool(_safe_under(BUILD.resolve(), path)) and path.is_file() and path.stat().st_nlink == 1
+
+
 def _from_build(name):
-    """A file that the build left, or "" when it is not there or is a link out of build/. A second name (a hard link) can lead out of it too."""
-    path = BUILD / name
-    return path.read_text(errors="ignore") if _safe_under(BUILD.resolve(), path) and path.is_file() and path.stat().st_nlink == 1 else ""
+    """The text of a file that the build left, or ""."""
+    return (BUILD / name).read_text(errors="ignore") if _is_from_build(BUILD / name) else ""
 
 
 def _aux_text(name, seen=()):
@@ -345,9 +349,9 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
         lab["kind"] = kind.group(1)
 # as many pages do not prove the same page breaks: the published page must print the label's object
 _not_there = []
-if (P / "raw/paper.pdf").is_file() and _safe_under(BUILD.resolve(), BUILD / f"{stem}.pdf") and (BUILD / f"{stem}.pdf").is_file():
-    _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf",
-                                  {k: place for k, place in places(aux).items() if labels.get(k, {}).get("page")})
+if (P / "raw/paper.pdf").is_file():
+    _placed = {k: place for k, place in places(aux).items() if labels.get(k, {}).get("page")}
+    _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf", _placed) if _is_from_build(BUILD / f"{stem}.pdf") else list(_placed)
     for k in _not_there:
         labels[k]["page"] = None
 _unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)

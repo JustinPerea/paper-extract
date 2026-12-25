@@ -1685,6 +1685,35 @@ def test_ocr_reads_only_images(td):
     assert len(said) == 2 and all("fig1.png` is not an image" in w for w in said), said
 
 
+def test_our_pdf_is_a_link(td):
+    """A link in the place of the PDF that we built, a hard link too, proves no page."""
+    P, main = td / "p", "\\documentclass{article}\n\\begin{document}\n\\section{Rivers}\\label{here}\nA river carries sand.\n\\end{document}\n"
+    _label_pages(P, main)
+    shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+    shutil.copy(P / "build/main.pdf", td / "elsewhere.pdf")
+    assert _label_pages(P, main)[0] == {"here": "1"}
+    for link in (lambda: (P / "build/main.pdf").symlink_to(td / "elsewhere.pdf"), lambda: os.link(td / "elsewhere.pdf", P / "build/main.pdf")):
+        (P / "build/main.pdf").unlink()
+        link()
+        cp = subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(P)], capture_output=True, text=True)
+        pages = {k: v["page"] for k, v in json.loads((P / "work/manifest.json").read_text())["labels"].items()}
+        assert cp.returncode == 0 and pages == {"here": None} and "None was guessed: here" in cp.stdout, (pages, cp)
+
+
+def test_command_names_from_a_linked_bbl_file(td):
+    """validate.py takes the paper's command names from a .bbl file in build/, but not from one that is a hard link to another file."""
+    P = clone("2611.34624", td)
+    (P / "build").mkdir(exist_ok=True)
+    (P / "out/paper.md").write_text((P / "out/paper.md").read_text() + "\nThe zyxcommand stands here.\n")
+    (td / "other.bbl").write_text("\\zyxcommand{}\n")
+    named = lambda: "`zyxcommand` in" in validate(P)[2]
+    shutil.copy(td / "other.bbl", P / "build/extra.bbl")
+    assert named()
+    (P / "build/extra.bbl").unlink()
+    os.link(td / "other.bbl", P / "build/extra.bbl")
+    assert not named()
+
+
 def test_link_in_a_closed_folder(td):
     """A folder without permissions hides no link: it is opened first. Pipes and other special files go too."""
     build = td / "build"
