@@ -168,13 +168,13 @@ def text_runs(page, ss=()):
         if box is None:
             continue
         base, p = sp["chars"][0][2], out[-1] if out else None
-        if p and p["up"] == up and up < 2 and 0.5 * p["size"] <= size <= 2 * p["size"] and sp["seqno"] - p["seq"] in (0, 1):
+        if p and p["up"] == up and up < 2 and 0.5 * p["size"] <= size <= 2 * p["size"] and 0 <= sp["seqno"] - p["seq"] <= 3:
             q = p["b"]
             along = (box[0] - q[2]) if not up else (q[1] - box[3])
             off = (p["base"][1] - base[1]) if not up else (p["base"][0] - base[0])
             script = abs(off) > 0.08 * size and size < 0.95 * p["size"]
             # two texts written on their own are one only when a word space, or a raised digit, stands between them
-            one = sp["seqno"] == p["seq"] or script
+            one = sp["seqno"] == p["seq"] or script            # a drawn minus can stand between a 10 and its exponent
             if not one and -0.15 * size < along < 0.45 * size and abs(off) < 0.02 * size and abs(size - p["size"]) < 0.02 and not NUMBER.fullmatch(text.strip()) and "1e" not in text:
                 p["open"] = True
             if sp["seqno"] == p["seq"] and 0.62 * p["size"] <= along < 3 * p["size"] and abs(off) < 0.75 * p["size"]:
@@ -207,8 +207,16 @@ def labels_of(runs):
     """[(value, run)] of the pieces of text that are a number on their own; the value is a PowerLabel when it is printed as a power."""
     from chart_points import PowerLabel, parse_num
     out = []
+
+    def part(w):
+        """Whether a text of another size, or on another line, touches this one: then the number is a piece of something, such as the exponent of a 10."""
+        h = w[3] - w[1]
+        return any(o is not w and not o[6] and -0.2 * h <= max(o[0] - w[2], w[0] - o[2]) < 0.25 * h and min(o[3], w[3]) - max(o[1], w[1]) > 0.2 * min(h, o[3] - o[1])
+                   and abs(o[3] - w[3]) > 0.12 * h for o in runs)
     for w in runs:
         text = w[7]
+        if not w[6] and re.fullmatch(r"[-−–+]?\d{1,3}", text) and part(w):
+            continue
         if m := POWER.fullmatch(text):
             v = (float(m.group(2)) if m.group(2) else 1.0) * (math.e if m.group(3) == "e" else float(m.group(3))) ** min(300, int(m.group(5)) * (-1 if m.group(4) in ("-", "−", "–") and m.group(4) else 1))
             out.append((PowerLabel(-v if m.group(1) and m.group(1) in "-−–" else v), w))
@@ -356,10 +364,6 @@ def _row(nums, b, boxes, side):
 
 
 # ---------- the scale ----------
-class PlainPower(float):
-    """Marks a label printed as a power."""
-
-
 def _match_ticks(centres, ticks):
     """Each label's tick mark: all labels stand at the same small distance from theirs. (positions, offset) or None."""
     best = None
@@ -586,7 +590,7 @@ def symbol(s):
         if 0.96 <= tall <= 1.04:                 # as wide as high: on the middle of its box
             return open_ + "triangle", s.x, s.y, max(w, h), True
         return open_ + "triangle", *mean, max(w, h), False
-    if n == 4 and (r := _rect(pts)):
+    if n == 4 and _rect(pts):
         return (open_ + "square", s.x, s.y, max(w, h), True) if ratio > 0.9 else None
     if n == 4 and ratio > 0.55 and all(min(abs(p[0] - s.x), abs(p[1] - s.y)) < 0.06 * max(w, h) for p in pts):
         return open_ + "diamond", s.x, s.y, max(w, h), True
@@ -1097,7 +1101,6 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 continue
             used = {tuple(round(q, 1) for q in w[:4]) for w in a.used}
             ticks = a.fit[along]["ticks"]
-            on = {round(t["pos"]) for t in ticks}
             covered = [w for _, w in a.labels[along]]
             for v, w in a.labels[along]:
                 c = (w[1] + w[3]) / 2 if along == "y" else (w[0] + w[2]) / 2
@@ -1415,6 +1418,10 @@ class Contents:
                 if look(s) in grid and (span >= 0.85 * full or at_tick(pos, "y" if flat else "x")):
                     continue
                 is_named = plain(s) in named
+                grey = max(s.ink) - min(s.ink) < 0.1
+                if on_edge and not flat and span < 0.85 * full and not (grey and min(abs(y0 - b[1]), abs(y1 - b[3])) < 1.3) and not aside:
+                    stems.append((pos, y0, y1, s))                                              # the error bar of a point on the edge
+                    continue
                 if on_edge and not (is_named and flat and span >= 0.3 * full and s.home):
                     continue                                                                    # an axis line
                 ends = (x0, x1) if flat else (y0, y1)
@@ -1661,7 +1668,6 @@ class Contents:
                     q["series"] = within[0]["series"]
 
     def _doubt_marks(self, maybe):
-        by = collections.Counter(m.look for m in self.marks)
         for e in maybe:
             if e.mark is None or not re.search(r"[^\W\d_]{2}", e.words[0][4]):
                 continue

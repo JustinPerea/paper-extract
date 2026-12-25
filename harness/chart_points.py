@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Stage 4: recover data from vector (PDF) charts — no OCR, no pixel guessing.
 
-For each figure PDF: read tick labels + tick/grid line positions, fit a linear or logarithmic axis map
-(residual reported), then convert every marker shape (circle/diamond/square paths) and
-every curve/arrow path endpoint into data coordinates. Solid straight segments and filled boxes are
+For each figure PDF: "panels" holds every plot area with its scales and the data drawn in it (plot_areas.py, which says how), and that is what
+chart_values.py publishes. The fields beside it describe the whole file without a claim: one scale fitted to the longest row and column of numbers, every
+marker shape and every curve or arrow with its end points. Solid straight segments and filled boxes are
 listed with colour, effective opacity (including alpha set outside Form XObjects) and the nearest word,
 for figures that encode values that way (attention maps). Also dumps all text blocks so an agent can
 label diagrams with exact strings.
@@ -252,10 +252,6 @@ def _subpaths(items):
     return out
 
 
-def _words_in(words, x0, y0, x1, y1):
-    return [w for w in words if x0 <= (w[0] + w[2]) / 2 <= x1 and y0 <= (w[1] + w[3]) / 2 <= y1]
-
-
 VERTICAL = []     # (bbox, direction) of the text lines of the page being analysed that are not set left to right
 
 
@@ -270,14 +266,6 @@ def _vertical(page):
 def _dir(w):
     c = pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)
     return next((d for r, d in VERTICAL if r.contains(c)), None)
-
-
-def _line_text(ws):
-    dirs = [_dir(w) for w in ws]
-    if ws and dirs and all(dirs):                       # a label set vertically: read along its direction
-        up = dirs[0][1] < 0
-        return " ".join(w[4] for w in sorted(ws, key=lambda w: (round(w[0]), -w[3] if up else w[1])))
-    return " ".join(w[4] for w in sorted(ws, key=lambda w: (round(w[3]), w[0]))) or None
 
 
 def _text_blocks(page):

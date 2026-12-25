@@ -221,7 +221,7 @@ the `failures: [...]` list.
 | 1c | `ocr_pdf.py <paper_dir>` | `raw/paper.pdf` (PDF route; no-op on born-digital PDFs; Tesseract OCR pre-pass on scans) | searchable `work/ocr.pdf`, `work/ocr_prepass.json` (`raw/paper.pdf` untouched) |
 | 2 | `prepare_tex.py <paper_dir>` (`units.py` writes out siunitx, `acronyms.py` acronyms) | `raw/src`, `build/` | `work/body.tex`, `work/manifest.json` |
 | 3 | `latex_tables.py <paper_dir>` | manifest, `agent/table_overrides.json` | `out/tables/` (rebuilt from scratch) |
-| 4 | `chart_points.py --paper <paper_dir>` (or `<fig.pdf> --out f.json`) | vector figure PDFs listed in the manifest | `work/charts/`: axis fit, markers, paths, text blocks (`text` as stored; `text_marked` with scripts marked, `10^{−8}` for a stored "108" and a drawn minus), `panels` (one axis pair each) |
+| 4 | `chart_points.py --paper <paper_dir>` (or `<fig.pdf> --out f.json`) | vector figure PDFs listed in the manifest | `work/charts/`: axis fit, markers, paths, text blocks (`text` as stored; `text_marked` with scripts marked, `10^{−8}` for a stored "108" and a drawn minus), `panels` (one plot area each, `plot_areas.py`) |
 | 4b | `raster_chart.py --paper <paper_dir>` (or `<paper_dir> <fig id> [--color '#rrggbb']`) | raster figures (PNG/JPEG sources, or the image on the PDF page) | `work/charts/<id>_raster.json` + overlay `<id>_raster.png`, only for figures whose axes it read |
 | 4c | `crop_read.py --paper <paper_dir>` (or `<paper_dir> <name>`; `--compare` from saved answers) | each `work/charts/<name>_raster.json` and its image | `work/reading/<name>/` (figure and panel crops, prompts, answers), `work/charts/<name>_reading.json` |
 | 5 | `assemble.py <paper_dir>` | `work/`, `agent/`, `out/tables` | `out/paper.md`, `paper.slim.md`, `parts/`, `index.json` + sidecars |
@@ -315,37 +315,37 @@ command that it does not know. Nothing that the page does not print is added thi
   each end, with that word's position in its row (so repeated words such as "the" stay distinct). This is
   how the attention maps in 1706.03762 (Figures 3–5) are published as data: one row per line, with weight =
   opacity.
-- **Chart panels** (`panels` in the same JSON): every axis pair in the figure, found from its tick labels (a
-  y-axis column with a spine or tick marks, and the x-axis row under it; no x row means a categorical axis).
-  Each panel has its own fits, `title`, `x_label`, `y_label` and the marks inside its plot area in data
-  units: `markers` (2–15 pt, filled or `open_circle`), `bars` (filled rectangles on a common baseline, each
-  with `value`, `baseline_value`, `category_word` printed under its group and `series` from the legend swatch
-  of its colour), `lines` (stroked polylines with every vertex, single segments such as a y = x diagonal
-  included) and `point_cloud` (marks under 2 pt: count, data range and every mark's `points` in data units,
-  5 significant digits). A line whose vertices lie on the edge of its plot area (the largest clip rectangle
-  that holds the line and shares an edge with it) lists them as `clipped_vertices`: the curve leaves the plot
-  there and is cut, so the value is the axis limit, not data. A vertex under a data marker is not listed (a
-  plotted value at the axis limit, for example the rightmost point of a line). A panel whose data is an embedded
-  image keeps its fits and says `image_only`: measure the image in figure points and convert with the fits.
-  Checked on a synthetic figure with known values (bars, grouped bars with a legend, markers, two lines, a
-  300-point cloud, open circles with a diagonal: all within 0.0001% of the axis range; rerun with
-  `.venv/bin/python harness/tests/chart_panels/check.py` after changing `chart_points.py`), on 2611.34798
-  Figure 2 (all 16 bars match the values the paper prints in Supplementary Tables 1–2 within 0.0005, and its
-  10 open circles match the correlations printed on the maps), Figure S4 and 1512.03385's CIFAR curves. Horizontal bars, stacked bars and pies are not read; check every value
-  against the figure.
-- **What is drawn in a plot area and is no data** is kept apart in the panel: `legend_symbols`, `axis_frames` and `arrowheads`. A legend is certain only when
-  several entries of different looks stand in a box that fits them, or exactly under each other with a line sample among them; a frame only when no other
-  stroke draws the axis; arrowheads only when filled triangles end strokes in different directions. Anything less certain stays a value with a `note`.
-  A certain legend gives the marks that look like one of its symbols their `series`. A flat line drawn from point to point is data, also at 0 or at the maximum;
-  one drawn from end to end with two points is a grid line unless the legend has its look. On the 20 test papers 58 legend symbols, 10 arrowheads and 1 frame
-  were left out of the drawings, and all 69 were compared with the figure: none was data.
-- **Log axes.** Labels printed as powers (`10^{6}`, `3 × 10^{6}`, `2^{10}`) make the axis `scale: "log10"` even with two
-  labels, and may run either way. The text layer stores them as "106", so before Round 40 they were read as a straight
-  axis from 103 to 109. Three or more plain labels (0.01, 0.1, 1, or 2 to 7) give a log axis when they fit one and no
-  straight line. An x axis with powers on both sides of a 0 is `symlog`; a y axis like that is not read.
-- **Labels that contradict each other.** One plot area has one y axis. If a single label breaks the scale of the others
-  (a misprint, or two overlapping labels stored as one word), it is left out of the fit; otherwise the panel gets no y
-  values.
+- **Chart panels** (`panels` in the same JSON, made by `plot_areas.py`). One rule: a value is given only when the drawing explains it.
+  1. *Plot areas* come first: a clip rectangle, a drawn frame, or an axis line on the left that meets one at the bottom, with numbers at its edge. Every plot
+     has its own numbers: a row that belongs to the plot beside it is not used. A plot without numbers takes the scale printed at the end of its row or
+     column only when its own tick marks stand at the same places (`scale_from` says whose it is).
+  2. *The scale* is fitted to the tick marks at the numbers, straight or logarithmic, and must meet every one of them within 0.3 points. Labels printed as
+     powers (`10^{6}`, `3 × 10^{6}`, also with a drawn minus) make the axis `log10`; an x axis with powers on both sides of a 0 is `symlog`. A factor at the
+     end of the axis (`1e6`, `×10^3`) is applied. Labels that fit no scale (a break, a misprint), an offset such as `+1.2e3`, and a factor that could belong to
+     two axes give no scale, and `why` says so.
+  3. *Every drawn object* is a frame, a grid line, a tick, a legend, an error bar, a bar, a mark, a line or a band. What is none of them is counted in
+     `not_measured`: a heat map, a line stored as its outline, an area with steps, an image, a letter drawn as a shape, arrows, and so on.
+  4. *Names*: a series gets one only when exactly one entry of a legend has its whole look (colour, dashes, width, mark). The label is the text as it was
+     written in one go, so that a text printed over it does not mix with it.
+
+  In the JSON: `markers` (with `lo` and `hi` when they have an error bar), `lines` (every vertex; `error_bars` with `at`, the number of the vertex), `bars`
+  (`value`, `baseline_value`, `category_word`, `at` on an axis with numbers, `level` when they lie), `bands`, `reference_lines`, `point_cloud` (dots under
+  2 pt), and what is no data: `legend_symbols`, `axis_frames`, `arrowheads`. An error bar is a stroke of its own through a point, and most points of its series
+  have one. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. What stays doubtful has a `note`: a second
+  y axis, only two numbers on an axis, no tick marks at the numbers, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
+  `>32` that the scale does not explain. A panel whose data is an embedded image says `image_only`.
+  Not read: pies, box plots, curves with fewer than four nodes, bars with slanted category labels get no category, and figures whose text is drawn as
+  shapes. For those the scales in `work/charts/` are read with OCR and are not published.
+- **How right the values are** is measured with charts whose data is known: `tests/random_charts.py` draws hundreds of random charts with matplotlib, pgfplots, gnuplot
+  and R (`draw_charts.py`, `draw_charts_other.py`; the tool itself needs none of them) and compares every row of the CSV with the data. Run it after a change to
+  `plot_areas.py`, `chart_points.py`, `raster_chart.py` or `chart_values.py`, with seeds that were never used:
+
+  ```bash
+  .venv/bin/python harness/tests/random_charts.py --plotter <a Python with matplotlib> --first 50000 --count 400 --other 100     # drawings
+  .venv/bin/python harness/tests/random_charts.py --plotter <a Python with matplotlib> --first 50000 --count 150 --other 0 --form png     # images
+  ```
+
+  `tests/results/random_charts_2026-12-25.md` has the results. `tests/chart_panels/check.py` checks one saved figure without any of these programs.
 - **Header:** built from the metadata (including the licence), the author block as printed, title-block
   footnotes and the venue lines at the foot of page 1 when `agent/header.md` is absent.
 
@@ -649,8 +649,8 @@ segments {"panels": [{"source_file": "...", "segments": [{"from", "from_pos", "t
          "weight", "head"}]}]}  # word-link figures such as attention maps (1706.03762)
 ```
 
-`chart_points.py` already gives each line its `series` name (from the legend swatch drawn in its style) and
-its `error_bars` (vertical strokes of the line's colour through a vertex, with `lo`/`hi` in data units).
+`chart_points.py` already gives a line its `series` name (when one legend entry has its look) and its `error_bars` (strokes of their own
+through a vertex, with `lo`/`hi` in data units).
 
 **Claims.** `expr` is a Python expression over numbers copied from the paper; it may use `abs`, `min`, `max`,
 `round`, `sum`, `sqrt`, `log` and `exp`, and nothing else. `op` is `==` (default: within `tol`, default
@@ -669,12 +669,13 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - `index.json`: every section and object with its line range in `paper.md`, token count, page and sidecar
   files (equations also carry their `eqN` id), so an agent can load only what a question needs
 - `charts/<figure id>.csv|json`: the values measured in a figure, one CSV and one JSON per figure, however many panels or source files
-  it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `colour`, `mark`, `category`, `x`, `y`, `y_low`, `y_high`,
+  it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `colour`, `dash`, `line_width` (points), `mark`, `category`, `x`, `y`, `y_low`, `y_high`,
   `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
   `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
-  `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. The symbols of
-  a legend, the frame of the plot and arrowheads are no data and are left out, but only where that is certain; a value that may be one of them stays and says so in `note`. A panel whose value axis
+  `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. **Read the
+  `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one, because about one in four of them was
+  wrong in tests. What was drawn and not measured is listed under `drawn_but_not_measured`. A panel whose value axis
   could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
   name both cases. The folder is
   made again on every run, and the run fails when it differs from what `work/charts/` holds

@@ -27,6 +27,7 @@ import agentnums  # noqa: E402
 import build_tex  # noqa: E402
 import chart_points  # noqa: E402
 import chart_values  # noqa: E402
+from test_chart_drawings import TESTS as CHART_DRAWINGS  # noqa: E402
 import cli as cli_mod  # noqa: E402
 import extract_table  # noqa: E402
 import fetch  # noqa: E402
@@ -2540,7 +2541,7 @@ def test_no_private_paths_in_public_files(td):
     assert not found, "\n".join(found)
 
 
-TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
+TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")] + CHART_DRAWINGS
 
 
 def main():

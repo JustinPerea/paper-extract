@@ -271,7 +271,6 @@ def compare(truth, fig, boxes, image):
 def one(job):
     """(chart, counts, examples) of one drawing."""
     path, folder = pathlib.Path(job[0]), pathlib.Path(job[1])
-    import numpy as np
     import pymupdf
     import chart_points
     import chart_values

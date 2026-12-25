@@ -1,0 +1,359 @@
+"""What the values of a drawn chart must get right: small charts drawn here with PyMuPDF, read through chart_points.py and chart_values.py, and compared as the
+rows of the published CSV. test_source_checks.py runs them. random_charts.py does the same with hundreds of random charts of four plotting programs."""
+import json
+import math
+import pathlib
+import sys
+
+import pymupdf
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+import chart_points  # noqa: E402
+import chart_values  # noqa: E402
+
+RED, BLUE, GREEN, BLACK, GREY = (1, 0, 0), (0, 0, 1), (0, 0.6, 0), (0, 0, 0), (0.6, 0.6, 0.6)
+
+
+class Plot:
+    """One plot area with its scales, drawn as a plotting program would: axis lines, tick marks, numbers."""
+
+    def __init__(self, page, box, xs, ys, xlog=False, ylog=False, xnums=None, ynums=None, xlim=None, ylim=None, frame=True):
+        self.page, self.box, self.xlog, self.ylog = page, box, xlog, ylog
+        self.xlim, self.ylim = xlim or (xs[0], xs[-1]), ylim or (ys[0], ys[-1])
+        x0, y0, x1, y1 = box
+        if frame:
+            page.draw_line((x0, y0), (x0, y1), color=BLACK, width=0.8)
+            page.draw_line((x0, y1), (x1, y1), color=BLACK, width=0.8)
+        for v, text in zip(xs, xnums or [f"{v:g}" for v in xs]):
+            page.draw_line((self.X(v), y1), (self.X(v), y1 + 4), color=BLACK, width=0.8)
+            self.text(text, self.X(v), y1 + 14, "middle")
+        for v, text in zip(ys, ynums or [f"{v:g}" for v in ys]):
+            page.draw_line((x0 - 4, self.Y(v)), (x0, self.Y(v)), color=BLACK, width=0.8)
+            self.text(text, x0 - 7, self.Y(v) + 3, "end")
+
+    def text(self, text, x, y, at="start", size=9):
+        if text:
+            w = pymupdf.get_text_length(text, fontsize=size)
+            self.page.insert_text((x - {"start": 0, "middle": w / 2, "end": w}[at], y), text, fontsize=size)
+
+    def X(self, v):
+        f = math.log10 if self.xlog else float
+        return self.box[0] + (f(v) - f(self.xlim[0])) / (f(self.xlim[1]) - f(self.xlim[0])) * (self.box[2] - self.box[0])
+
+    def Y(self, v):
+        f = math.log10 if self.ylog else float
+        return self.box[3] - (f(v) - f(self.ylim[0])) / (f(self.ylim[1]) - f(self.ylim[0])) * (self.box[3] - self.box[1])
+
+    def at(self, pts):
+        return [(self.X(x), self.Y(y)) for x, y in pts]
+
+    def line(self, pts, colour=RED, dashes=None, width=1):
+        self.page.draw_polyline(self.at(pts), color=colour, width=width, dashes=dashes)
+
+    def dots(self, pts, colour=RED, r=3):
+        for p in self.at(pts):
+            self.page.draw_circle(p, r, color=None, fill=colour)
+
+    def bar(self, x, y, width, colour=BLUE, base=0):
+        x0, x1 = self.X(x - width / 2), self.X(x + width / 2)
+        self.page.draw_rect((x0, min(self.Y(y), self.Y(base)), x1, max(self.Y(y), self.Y(base))), color=None, fill=colour)
+
+
+def read(td, draw, size=(460, 300)):
+    """(CSV rows, the figure's JSON) of the page that draw(page) makes."""
+    n = len(list(td.glob("chart*.pdf")))
+    doc = pymupdf.open()
+    draw(doc.new_page(width=size[0], height=size[1]))
+    path = td / f"chart{n}.pdf"
+    doc.save(path)
+    (td / "work/charts").mkdir(parents=True, exist_ok=True)
+    found = chart_points.analyse(str(path))
+    (td / f"work/charts/chart{n}.json").write_text(json.dumps({**found, "file": f"work/chart{n}.pdf"}, default=list))
+    fig = chart_values.build(td, {"figures": [{"id": "fig1", "number": "1", "sources": [f"chart{n}.pdf"]}]}).get("fig1")
+    return (list(chart_values.rows(fig)) if fig else []), fig or {}
+
+
+def sure(rows):
+    """The rows a reader would trust."""
+    return [r for r in rows if not r["note"]]
+
+
+def close(a, b, by=0.01):
+    return a is not None and b is not None and abs(a - b) <= by * max(1, abs(b))
+
+
+BOX = (60, 30, 400, 240)
+UP = [(0, 10), (2, 30), (4, 25), (6, 60), (8, 80)]
+
+
+def test_error_bars_are_strokes_of_their_own(td):
+    """A steep stretch of a line, a tick mark on the axis and the bar of another series are no error bars; a stroke of its own through a point is one."""
+    def steep(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line([(0, 10), (2, 10), (2, 70), (4, 70), (4, 20), (8, 20)])
+        p.line([(0, 0), (2, 0), (4, 0), (6, 0), (8, 0)], colour=BLACK)          # on the axis, where the tick marks start
+    rows, _ = read(td, steep)
+    assert len([r for r in rows if r["mark"] == "line"]) == 11 and not any(r["y_low"] or r["y_high"] for r in rows), rows
+
+    def bars(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP[:-1]), p.dots(UP[:-1])
+        for x, y in UP[:-1]:
+            page.draw_line((p.X(x), p.Y(y - 5)), (p.X(x), p.Y(y + 8)), color=RED, width=1)
+        p.dots([(1, 50), (3, 50), (5, 50)], BLUE)
+    rows, _ = read(td, bars)
+    red = [r for r in rows if r["colour"] == "#ff0000"]
+    assert len(red) == 8 and all(close(r["y_low"], r["y"] - 5) and close(r["y_high"], r["y"] + 8) for r in red), red
+    assert not any(r["y_low"] for r in rows if r["colour"] == "#0000ff"), rows
+
+
+def test_every_plot_has_its_own_numbers(td):
+    """The x axis of a plot is printed under it: the row of numbers of the plot beside it is another scale."""
+    def draw(page):
+        a = Plot(page, (60, 30, 200, 240), [0, 1], [0, 20, 40], xlim=(0, 1.3))
+        b = Plot(page, (250, 30, 420, 238), [-2, 0, 2], [0, 20, 40])                      # its numbers stand a little higher
+        a.line([(0.2, 5), (0.5, 35), (0.7, 5)]), b.line([(-1, 5), (0, 30), (1, 5)], BLUE)
+    rows, _ = read(td, draw)
+    got = {r["colour"]: [round(q["x"], 2) for q in rows if q["colour"] == r["colour"]] for r in rows}
+    assert got == {"#ff0000": [0.2, 0.5, 0.7], "#0000ff": [-1, 0, 1]}, got
+
+
+def test_borrowed_scale(td):
+    """A plot without numbers takes those of the plot beside it only when its own tick marks stand at the same heights; the JSON says whose scale it is."""
+    def draw(shift):
+        def go(page):
+            a = Plot(page, (60, 30, 200, 240), [0, 1, 2], [0, 20, 40])
+            b = Plot(page, (230, 30, 420, 240), [0, 1, 2], [0, 20, 40], ynums=["", "", ""], ylim=(0, 40 + shift))
+            a.dots([(1, 10), (2, 30)]), b.dots([(0.5, 10), (1.5, 20)], BLUE)
+        return go
+    rows, fig = read(td, draw(0))
+    assert [round(r["y"], 1) for r in rows if r["colour"] == "#0000ff"] == [10, 20] and "printed at the plot left of" in json.dumps(fig), fig
+    rows, fig = read(td, draw(0.6))
+    assert not [r for r in rows if r["colour"] == "#0000ff"] and "tick marks differ" in json.dumps(fig["panels_without_values"]), fig
+
+
+def test_a_line_stored_as_its_outline(td):
+    """The two edges of a thick line stored as a filled shape are no values: at a peak they are not the line. The JSON says that the shape was left out."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        mid = p.at([(x / 10, 40 + 35 * math.exp(-((x - 40) / 3) ** 2)) for x in range(5, 76)])
+        ring = []
+        for sign in (1, -1):
+            side = []
+            for (x0, y0), (x1, y1) in zip(mid, mid[1:]):
+                n = math.hypot(x1 - x0, y1 - y0)
+                side.append((x0 + sign * 1.5 * (y1 - y0) / n, y0 - sign * 1.5 * (x1 - x0) / n))
+            ring += side[::sign]
+        page.draw_polyline(ring, color=None, fill=RED, closePath=True)
+        p.dots([(1, 20), (7, 20)], BLUE)
+    rows, fig = read(td, draw)
+    assert {r["colour"] for r in rows} == {"#0000ff"} and "stored as its outline" in json.dumps(fig["drawn_but_not_measured"]), fig.get("drawn_but_not_measured")
+
+
+def _legend(p, x, y, entries, box=True):
+    """entries: (name, colour, dashes, mark)"""
+    if box:
+        p.page.draw_rect((x - 6, y - 10, x + 110, y + 14 * len(entries) - 4), color=GREY, fill=(1, 1, 1), width=0.5)
+    for k, (name, colour, dashes, mark) in enumerate(entries):
+        if dashes is not None:
+            p.page.draw_line((x, y + 14 * k), (x + 22, y + 14 * k), color=colour, width=1, dashes=dashes or None)
+        if mark:
+            p.page.draw_circle((x + 11, y + 14 * k), 3, color=None, fill=colour)
+        p.text(name, x + 28, y + 14 * k + 3)
+
+
+def test_a_name_needs_the_whole_look(td):
+    """A legend names the solid line; the dashed line of the same colour stays without a name, and the CSV shows the dashes and the width."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP), p.line([(x, y / 2) for x, y in UP], dashes="[4 2] 0"), p.line([(x, 70 - y / 2) for x, y in UP], BLUE)
+        _legend(p, 80, 50, [("Trout", RED, "", False), ("Pike", BLUE, "", False)])
+    rows, _ = read(td, draw)
+    got = {(r["series"], r["colour"], r["dash"], r["line_width"]) for r in rows}
+    assert got == {("Trout", "#ff0000", "solid", 1), (None, "#ff0000", "dashed [4 2]", 1), ("Pike", "#0000ff", "solid", 1)}, got
+
+
+def test_names_of_overlapping_texts(td):
+    """A label that another text runs over keeps its own words or gives no name, and "3" in the title "Run 3 of 5" is no tick label."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP), p.line([(x, 70 - y / 2) for x, y in UP], BLUE)
+        _legend(p, 80, 50, [("Rainbow trout", RED, "", False), ("Pike", BLUE, "", False)])
+        p.text("n = 24", 150, 51)
+        p.text("Run 3 of 5", 230, 266, "middle")
+    rows, _ = read(td, draw)
+    assert {(r["series"], r["colour"]) for r in rows} <= {("Rainbow trout", "#ff0000"), (None, "#ff0000"), ("Pike", "#0000ff")}, {r["series"] for r in rows}
+    assert [round(r["x"], 2) for r in rows if r["series"] == "Pike"] == [0, 2, 4, 6, 8], rows
+
+
+def test_marks_that_are_no_bars(td):
+    """Squares in the plot are marks at their middle, not bars to their upper edge. Bars stand on the axis, and each has its place on a numeric axis."""
+    squares = [(1, 30), (3, 45), (5, 45), (7, 20)]
+
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in p.at(squares):
+            page.draw_rect((x - 4, y - 4, x + 4, y + 4), color=None, fill=GREEN)
+    rows, _ = read(td, draw)
+    assert sorted((round(r["x"], 1), round(r["y"], 1), r["mark"]) for r in rows) == [(x, y, "marker (square)") for x, y in squares], rows
+
+    def bars(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in squares:
+            p.bar(x, y, 1.2)
+    rows, _ = read(td, bars)
+    assert sorted((round(r["x"], 1), round(r["y"], 1), r["mark"], round(r["baseline"], 3)) for r in rows) == [(x, y, "bar", 0) for x, y in squares], rows
+
+
+def test_heat_map_has_no_points(td):
+    """The cells of a heat map are no marks and no bars; they are counted as left out."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for i in range(8):
+            for j in range(8):
+                page.draw_rect((p.X(i), p.Y(10 * j + 10), p.X(i + 1), p.Y(10 * j)), color=None, fill=((i * j % 7) / 7, i / 8, j / 8))
+    rows, fig = read(td, draw)
+    assert not rows and "64 cells of a heat map" in json.dumps(fig["panels_without_values"]), fig
+
+
+def test_letters_and_arrows_are_no_points(td):
+    """The letter O drawn as a shape is two rings; an open arrowhead is no line, and neither is the shaft that ends in it."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.dots(UP)
+        shape = page.new_shape()
+        shape.draw_circle((200, 60), 4), shape.draw_circle((200, 60), 2.6)
+        shape.finish(color=None, fill=BLACK, even_odd=True)
+        shape.commit()
+        page.draw_line((260, 60), (300, 90), color=BLACK, width=0.8)
+        page.draw_polyline([(292, 88), (300, 90), (297, 82)], color=BLACK, width=0.8)
+    rows, _ = read(td, draw)
+    assert len(sure(rows)) == 5 and {r["colour"] for r in rows} == {"#ff0000"}, rows
+
+
+def test_band_with_steps(td):
+    """A filled band gives its lower and upper edge at every point. One whose edges run in steps gives nothing: a step has two heights at one place."""
+    lo, hi = [(0, 10), (2, 20), (4, 30), (6, 20)], [(0, 30), (2, 50), (4, 60), (6, 50)]
+    steps = lambda pts: [q for (a, y), (b, _) in zip(pts, pts[1:]) for q in ((a, y), (b, y))]
+
+    def draw(up, low):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            page.draw_polyline(p.at(up + low[::-1]), color=None, fill=(0.6, 0.8, 1), closePath=True)
+            p.dots(UP)
+        return go
+    rows, _ = read(td, draw(hi, lo))
+    assert [(round(r["x"]), round(r["y_low"]), round(r["y_high"])) for r in rows if r["mark"] == "band"] == [(x, a, b) for (x, a), (_, b) in zip(lo, hi)], rows
+    rows, fig = read(td, draw(steps(hi), steps(lo)))
+    assert not [r for r in rows if r["mark"] == "band"] and "area with steps" in json.dumps(fig["drawn_but_not_measured"]), fig
+    # an area down to the axis: its lower edge is 0 everywhere
+    rows, _ = read(td, draw([(0, 0), *hi[1:], (8, 40)], [(0, 0), (8, 0)]))
+    assert [round(r["y_low"], 2) for r in rows if r["mark"] == "band"] == [0] * 5, rows
+
+
+def test_a_label_the_scale_does_not_explain(td):
+    """The last bar of this axis holds everything above 32: its place on the scale is no value, and its row says so."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 8, 16, 24, 32, 40], [0, 2, 4, 6], xnums=["0", "8", "16", "24", "32", ">32"], xlim=(0, 44))
+        for x, y in ((4, 5), (12, 3), (20, 2), (28, 1), (40, 4)):
+            p.bar(x, y, 7)
+    rows, _ = read(td, draw)
+    assert len(rows) == 5 and len(sure(rows)) == 4 and ">32" in next(r["note"] for r in rows if r["note"]) and all(r["x"] < 32 for r in sure(rows)), rows
+
+
+def test_factor_at_the_end_of_an_axis(td):
+    """1e6 over the y axis multiplies its numbers. An offset such as +1.2e3 is not understood, and gives no scale."""
+    def draw(text):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            p.dots(UP)
+            p.text(text, BOX[0], BOX[1] - 6)
+        return go
+    rows, _ = read(td, draw("1e6"))
+    assert [round(r["y"]) for r in rows] == [y * 10 ** 6 for _, y in UP], rows
+    rows, fig = read(td, draw("+1.2e3"))
+    assert not rows and "offset" in json.dumps(fig["panels_without_values"]), (rows, fig)
+
+
+def _power(p, exponent, x, y, drawn):
+    """10 with a raised exponent; a minus drawn as a bar, as older versions of matplotlib do."""
+    p.page.insert_text((x, y), "10", fontsize=9)
+    w = pymupdf.get_text_length("10", fontsize=9)
+    if exponent < 0 and drawn:
+        p.page.draw_rect((x + w + 0.8, y - 6.2, x + w + 4.2, y - 5.6), color=None, fill=BLACK)
+        p.page.insert_text((x + w + 5, y - 3.5), str(-exponent), fontsize=6)
+    else:
+        p.page.insert_text((x + w, y - 3.5), str(exponent), fontsize=6)
+
+
+def test_powers_of_ten(td):
+    """10^-3 with a drawn minus is not 10^3, and the tick marks of 9 × 10^k, close under those of 10^(k+1), are not taken for them."""
+    for drawn in (False, True):
+        def draw(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [1e-4, 1e-3, 1e-2, 1e-1], ylog=True, ynums=[""] * 4)
+            for e in range(-4, 0):
+                _power(p, e, BOX[0] - 26, p.Y(10.0 ** e) + 4.6, drawn)
+                for m in range(2, 10) if e < -1 else ():
+                    page.draw_line((BOX[0] - 2.5, p.Y(m * 10.0 ** e)), (BOX[0], p.Y(m * 10.0 ** e)), color=BLACK, width=0.6)
+            p.dots([(1, 2e-4), (3, 5e-3), (5, 0.04)])
+        rows, _ = read(td, draw)
+        assert [close(math.log10(r["y"]), math.log10(v), 0.002) for r, v in zip(rows, (2e-4, 5e-3, 0.04))] == [True] * 3, (drawn, [r["y"] for r in rows])
+
+
+def test_second_axis(td):
+    """With a second scale on the right, the drawing does not say which line belongs to which: every value says so."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for v, text in ((0, "0.0"), (40, "0.5"), (80, "1.0")):
+            page.draw_line((BOX[2], p.Y(v)), (BOX[2] + 4, p.Y(v)), color=BLACK, width=0.8)
+            p.text(text, BOX[2] + 7, p.Y(v) + 3)
+        p.line(UP), p.line([(x, 70 - y / 2) for x, y in UP], BLUE)
+    rows, _ = read(td, draw)
+    assert len(rows) == 10 and all("second y axis" in r["note"] for r in rows), rows
+
+
+def test_text_drawn_as_shapes(td):
+    """Without a text layer the scale is read with OCR, and most values of such charts were wrong: none is published, and the JSON says why."""
+    axis = {"scale": "linear", "slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 0.0, "pos": 0}, {"value": 9.0, "pos": 9}]}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/charts/wave.json").write_text(json.dumps({"file": "work/wave.pdf", "axis_calibration": "ocr_vector", "panels": [
+        {"x_axis": axis, "y_axis": axis, "markers": [{"shape": "circle", "x": 1.0, "y": 2.0}], "bars": [], "lines": [{"stroke": [0, 0, 0], "kind": "polyline", "points": [[0, 1], [1, 2], [2, 1]]}]}]}))
+    fig = chart_values.build(td, {"figures": [{"id": "fig1", "number": "1", "sources": ["wave.pdf"]}]})["fig1"]
+    assert not fig["panels"] and "drawn as shapes" in fig["panels_without_values"][0]["reason"], fig
+
+
+def test_a_clip_around_every_line(td):
+    """MATLAB cuts each line to its own rectangle. These rectangles are no plots, and the lines belong to the plot they lie in."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        doc = page.parent
+        for pts, colour in (([(1, 50), (3, 80), (8, 40)], "1 0 0"), ([(2, 10), (5, 80), (8, 60)], "0 0 1")):
+            q = [(x, 300 - y) for x, y in p.at(pts)]
+            x0, y0, x1, y1 = min(x for x, _ in q), min(y for _, y in q), max(x for x, _ in q), max(y for _, y in q)
+            ops = f"q {x0} {y0} {x1 - x0} {y1 - y0} re W n {colour} RG 1 w {q[0][0]} {q[0][1]} m " + " ".join(f"{x} {y} l" for x, y in q[1:]) + " S Q\n"
+            xref = doc.get_new_xref()
+            doc.update_object(xref, "<<>>")
+            doc.update_stream(xref, ops.encode())
+            page.set_contents(xref) if not page.get_contents() else doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{c} 0 R" for c in [*page.get_contents(), xref]) + "]")
+    rows, fig = read(td, draw)
+    got = {c: [(round(r["x"], 1), round(r["y"], 1)) for r in rows if r["colour"] == c] for c in ("#ff0000", "#0000ff")}
+    assert got == {"#ff0000": [(1, 50), (3, 80), (8, 40)], "#0000ff": [(2, 10), (5, 80), (8, 60)]} and {r["panel"] for r in rows} == {1}, (got, fig)
+
+
+def test_random_chart_drawings(td):
+    """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
+    other tests need; gnuplot and R are used when they are there."""
+    import draw_charts_other
+    import random_charts
+    wrong, right = [], 0
+    for program in draw_charts_other.available():
+        draw_charts_other.draw(program, td / program, range(900, 930))
+        for f in sorted((td / program).glob("[pgr]9*.pdf")):
+            name, _, counts, bad = random_charts.one((str(f), str(td / "papers")))
+            right += counts["right"]
+            wrong += [(name, *b) for b in bad if not b[0].startswith("missing")]
+    assert right > 1000 and not wrong, (right, wrong[:5])
+
+
+TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
