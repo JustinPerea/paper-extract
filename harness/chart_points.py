@@ -17,6 +17,7 @@ import collections, itertools, json, math, os, re, shutil, subprocess, sys, temp
 from collections import Counter
 import numpy as np
 import pymupdf
+from figsource import figure_source
 from pdftext import script_words
 
 
@@ -1506,8 +1507,11 @@ def paper_mode(paper):
             if not s.lower().endswith(".pdf") or s in done:
                 continue
             done.add(s)
+            if not (source := figure_source(P, s, man.get("src_root", "raw/src"))):
+                print(f"WARNING chart_points {s}: not there, or it leads out of the paper's folder")
+                continue
             try:
-                res = analyse(str(P / man.get("src_root", "raw/src") / s))
+                res = analyse(str(source))
             except Exception as e:  # one odd figure must not stop the run
                 print(f"WARNING chart_points {s}: {e}")
                 continue

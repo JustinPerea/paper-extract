@@ -743,6 +743,33 @@ def _prepared(P, tex, files):
     return json.loads((P / "work/manifest.json").read_text()), cp.stdout
 
 
+def test_figure_file_that_is_a_link(td):
+    """No stage opens a figure file through a link that leads out of the paper, whether prepare_tex.py or a manifest names it."""
+    import raster_chart
+    fig = lambda name: "\\begin{figure}\\includegraphics{" + name + "}\\caption{Flow.}\\end{figure}\n"
+    P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    _pdf(td / "secret.pdf", "SECRETWORD 12345 of the north")
+    pymupdf.open(td / "secret.pdf")[0].get_pixmap().save(td / "secret.png")
+    for name in ("secret.pdf", "secret.png"):
+        (P / "raw/src" / name.replace("secret", "flow")).symlink_to(td / name)
+    man, out = _prepared(P, "\\begin{document}\nText.\n" + fig("flow.pdf") + fig("flow.png") + fig("../../../secret.png") + fig("gone.png") + "\\end{document}\n", [])
+    assert [f["sources"] for f in man["figures"]] == [[], [], [], ["gone.png"]] and "flow.pdf: it leads out of raw/src; flow.png" in out, (man["figures"], out)
+
+    names = ["flow.pdf", "flow.png", "../../../secret.pdf", "../../../secret.png"]
+    man["figures"] = [{"id": "fig1", "number": "1", "caption": "Flow.", "sources": names, "source_file": names[0]}]
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    cp = subprocess.run([PY, "-B", str(HARNESS / "chart_points.py"), "--paper", str(P)], capture_output=True, text=True)
+    assert cp.returncode == 0 and not list((P / "work/charts").glob("*.json")), cp
+    for stem in ("flow", "secret"):
+        (P / "work/charts" / f"{stem}.json").write_text(json.dumps({"text_blocks": []}))
+    assert raster_chart._vector_fallback_pdfs(P, man, man["figures"][0]) == []
+    assert raster_chart.figure_sources(P, man, man["figures"][0], None) == []
+    numbers = lambda sources: [v for v, _ in agentnums._figure_evidence(P, {"id": "fig1", "caption": "Flow.", "sources": sources}, [])[0].items]
+    shutil.copy(td / "secret.png", P / "raw/src/mine.png")
+    assert numbers(["mine.png"]) and not numbers(names), "the size of a picture outside the paper"
+
+
 def test_figure_file_letter_case(td):
     """A figure file is found whatever the case of its letters; of two that differ only in case the exact name wins, else both are reported."""
     fig = lambda name: "\\begin{figure}\\includegraphics{" + name + "}\\caption{Flow in " + name.replace("_", " ") + ".}\\end{figure}\n"

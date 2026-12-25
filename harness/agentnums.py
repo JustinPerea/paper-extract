@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pymupdf
 
+from figsource import figure_source
 from numtrace import Num, Pool, normalize, parse, value_match
 
 LEVELS = ("label", "reference", "passage", "measured", "calculated", "counted", "elsewhere", "suspect", "untraced")
@@ -620,7 +621,8 @@ def _figure_evidence(P, f, doc):
         printed.append(json.dumps(f["pgfplots"], ensure_ascii=False))
     if f.get("bbox") and f.get("page"):
         printed.append(doc[int(f["page"]) - 1].get_text(clip=pymupdf.Rect(f["bbox"])))
-    for im in [P / "out/figures" / f"{fid}.png"] + [P / "raw/src" / s for s in sources if s.lower().endswith((".png", ".jpg", ".jpeg"))]:
+    for im in [P / "out/figures" / f"{fid}.png"] + [
+            source for s in sources if s.lower().endswith((".png", ".jpg", ".jpeg")) and (source := figure_source(P, s))]:
         if im.is_file():
             px = pymupdf.Pixmap(str(im))
             printed.append(f"{px.width} {px.height}")

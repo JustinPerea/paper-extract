@@ -1041,7 +1041,8 @@ IMG_EXT = (".pdf", ".png", ".jpg", ".jpeg", ".eps")
 graphics_dirs = [d for g in re.findall(r"\\graphicspath\{((?:\{[^}]*\})+)\}", tex) for d in re.findall(r"\{([^}]*)\}", g)]
 
 
-figure_file_problems = {}    # {name in the LaTeX: files that differ from it, and from each other, only in the case of letters}
+figure_file_problems = {}    # {name in the LaTeX: why no file was used: several that differ only in the case of letters, or a link out of raw/src}
+LEADS_OUT = "it leads out of raw/src"
 
 
 def _any_case(path):
@@ -1073,6 +1074,8 @@ def resolve_image(name):
             return None
         if fits:
             return str(fits[0].relative_to(SRC_ROOT))
+    if any(c.is_symlink() or c.exists() for c in tries if c.is_relative_to(SRC) and ".." not in c.parts):
+        figure_file_problems[name.strip()] = [LEADS_OUT]
     return None
 
 
@@ -1138,7 +1141,7 @@ def image_source(im):
     if not rel:
         # Never propagate an escaping or absolute path from TeX source into manifest.json
         p = pathlib.Path(name.strip())
-        return None if (p.is_absolute() or ".." in p.parts) else name.strip()
+        return None if p.is_absolute() or ".." in p.parts or figure_file_problems.get(name.strip()) == [LEADS_OUT] else name.strip()
     if not rel.lower().endswith(".pdf"):
         return rel
     pm = re.search(r"(?:^|,)\s*page\s*=\s*(\d+)", opt)
@@ -1872,7 +1875,7 @@ doc = doc.replace("~", " ")
 (WORK / "body.tex").write_text(doc)
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
-    print("WARNING figure files that differ only in the case of letters, none used:", "; ".join(manifest["figure_file_problems"]))
+    print("WARNING figure files that were not used:", "; ".join(manifest["figure_file_problems"]))
 if _unsure:
     manifest["labels_without_page"] = _no_page
 if _built.get("pstricks"):
