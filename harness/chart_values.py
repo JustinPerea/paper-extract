@@ -21,6 +21,7 @@ out/charts/ is made again from nothing on every run, so a figure that is gone le
 usage: chart_values.py <paper_dir>
 """
 import csv, io, json, pathlib, posixpath, re, shutil, sys
+from safetext import code
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
@@ -383,7 +384,7 @@ def _same(a, b):
 def report(P, O, man):
     """(report lines, failures) for validation_report.md: which figures have values in out/charts/, and which charts have none."""
     figs, C = build(P, man), O / "charts"
-    name = lambda v: f"Figure {v['number']}" if v["number"] else f"unnumbered figure `{v['figure']}`"
+    name = lambda v: f"Figure {v['number']}" if v["number"] else f"unnumbered figure {code(v['figure'])}"
     lines, want = ["", "## 5b. Values measured in charts", ""], files(figs)
     have = [v for v in figs.values() if v["panels"]]
     if have:
@@ -395,10 +396,10 @@ def report(P, O, man):
                      + ", ".join(f"{n} {h}" for h, n in v["values"].items()))
     for v in figs.values():
         for q in v["panels_without_values"]:
-            where = f"panel {q['panel']}" + (f" ({q['name']})" if q.get("name") else "") if "panel" in q else f"`{q['source']}`"
+            where = f"panel {q['panel']}" + (f" ({code(q['name'])})" if q.get("name") else "") if "panel" in q else code(q["source"])
             lines.append(f"- {name(v)}, {where}: no values {q['reason']}" if "panel" in q else f"- {name(v)}, {where}: no values; {q['reason']}")
         for q in v["values_left_out"]:
-            lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f": {q['values']} value{'s' * (q['values'] != 1)} of lines or dots left out, {q['reason']}")
+            lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({code(q['name'])})" if q["name"] else "") + f": {q['values']} value{'s' * (q['values'] != 1)} of lines or dots left out, {q['reason']}")
     rest = [name({"number": f.get("number"), "figure": f["id"]}) for f in man["figures"] if f["id"] not in figs]
     if rest:
         lines.append(f"- no scale was found in {', '.join(rest)}: a diagram, a picture, or a chart whose axes could not be read")

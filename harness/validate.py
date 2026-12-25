@@ -38,10 +38,10 @@ import raster_chart
 import scan
 import tablecheck
 from labelpages import labels_said
-from safetext import code, harmless
+from safetext import clean, code, harmless, settle
 from pdftext import MATHFONT, STAMP, Margins, footnote_marks, running_heads, text_dict
 from texmath import FUNC_NAMES, tex_to_text
-from views import VALUES_LINK, without_explanations
+from views import VALUES_LINK, links_of, without_explanations
 from collections import Counter, defaultdict
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -166,11 +166,19 @@ report, failures = ["# Validation report", ""], []
 # ---------- 1. text accounting ----------
 # Text written during extraction (overview, figure transcriptions, explanations) is not evidence that a paper
 # word survived. Words printed inside a figure are credited through that figure's object (section c below).
-overview = (P / "agent/overview.md").read_text().strip() if (P / "agent/overview.md").exists() else ""
+LINKS = links_of(P)
+
+
+def as_published(text):
+    """An agent's text as it stands in paper.md: HTML in it, and a link to an address that the paper does not have, are text there."""
+    return settle(text, LINKS)
+
+
+overview = as_published((P / "agent/overview.md").read_text().strip()) if (P / "agent/overview.md").exists() else ""
 evidence = md.replace(overview, "\n" * overview.count("\n")) if overview else md     # keeps paper.md line numbers
 transcriptions = sorted((P / "agent/figures").glob("*.md")) if (P / "agent/figures").is_dir() else []
 for _tf in transcriptions:
-    _body = _tf.read_text().strip("\n")
+    _body = as_published(_tf.read_text().strip()).strip("\n")
     if _body.strip():
         evidence = evidence.replace(_body, "\n" * _body.count("\n"))
 _h = evidence.find("\n## ")
@@ -1537,7 +1545,7 @@ _LABELLED_RE = re.compile(r"^(?:\*\*(?:Figure|Table)\b|\*?Table notes?(?:\s*\([^
 _agent_md_lines = set()
 if (P / "agent").is_dir():
     for _af in (P / "agent").rglob("*.md"):
-        for _al in _af.read_text(errors="ignore").splitlines():
+        for _al in as_published(_af.read_text(errors="ignore")).splitlines():
             _as = LINK_TARGET.sub("", _al).strip()          # as in the evidence
             if _as:
                 _agent_md_lines.add(_as)
@@ -1997,7 +2005,7 @@ for _i, _l in enumerate(_md_nonblank):
 
 def _agent_text_published(path):
     """The agent file's lines form one block of paper.md; the header may have automatic lines between its own."""
-    want = [l.strip() for l in path.read_text().splitlines() if l.strip()]
+    want = [l.strip() for l in as_published(path.read_text()).splitlines() if l.strip()]
     if not want or any(_md_nonblank[i:i + len(want)] == want for i in _md_at[want[0]]):
         return True
     rest = iter(_md_nonblank)
@@ -2409,8 +2417,10 @@ head += plain_words.explain(
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
-(O / "validation_report.md").write_text(harmless("\n".join(report) + "\n"))
-print("\n".join(head))
+_one_line = lambda ls: "\n".join(" ".join(clean(l).split("\n")) for l in ls)          # a line break in a piece of the paper begins no line of ours
+_final = harmless(_one_line(report) + "\n")
+(O / "validation_report.md").write_text(_final)
+print(harmless(_one_line(head)))
 print("\n".join(l for l in report if re.match(r"- (PDF words|Exact 8-gram|Accounted for|Unaccounted)", l)))
 print("failures:", failures)
 sys.exit(1 if failures else 0)

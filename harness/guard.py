@@ -54,7 +54,7 @@ def run(script, paper):
 
     def show():
         for line in p.stderr:
-            sys.stderr.write(line)
+            sys.stderr.write(safetext.clean(line))          # an error can quote the paper, also the characters that steer a terminal
             kept.append(line)
             del kept[:-400]
     reader = threading.Thread(target=show, daemon=True)
@@ -92,6 +92,7 @@ def stage_error(rc, out):
 
 def stopped_report(P, label, rc, out, route, had_paper):
     """A stage without which there is no checked paper.md stopped: write the verdict and what to do into out/validation_report.md."""
+    out = safetext.clean(out or "")
     error, crashed = stage_error(rc, out)
     log = P / "work/stage_error.log"
     log.parent.mkdir(parents=True, exist_ok=True)

@@ -3,10 +3,12 @@ Every document here is our own; none holds text of a paper.
 
 Run by run_all.py; on its own: .venv/bin/python harness/tests/test_safety.py [part of a test's name ...]
 """
+import concurrent.futures
 import functools
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import signal
@@ -25,9 +27,12 @@ import build_tex  # noqa: E402
 import cli as cli_mod  # noqa: E402
 import guard  # noqa: E402
 import inplace  # noqa: E402
+import judge  # noqa: E402
 import pdftext  # noqa: E402
+import safetext  # noqa: E402
 import sandbox  # noqa: E402
 import signs  # noqa: E402
+import texmath  # noqa: E402
 from needs import FAILED, SKIPPED, Skip, attempt, can_run, summary  # noqa: E402, F401
 
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
@@ -301,6 +306,9 @@ def test_a_check_that_stops_leaves_a_report(td):
         cp = subprocess.run([PY, "-B", str(copy / "validate.py"), str(P)], capture_output=True, text=True, timeout=60, env={**os.environ, "PAPER_EXTRACT_CHECK_SECONDS": limit})
         report = (P / "out/validation_report.md").read_text()
         assert cp.returncode == guard.STOPPED and "**Verdict: FAIL**" in report and error in report and "PAPER_EXTRACT_CHECK_SECONDS" in report, (what, report, cp.stderr[-600:])
+    (copy / "signs.py").write_text(source.replace("import re\n", "import re\nraise ValueError('a\\x1b[31mb')\n", 1))
+    cp = subprocess.run([PY, "-B", str(copy / "validate.py"), str(P)], capture_output=True, text=True)
+    assert "a[31mb" in cp.stderr and "\x1b" not in cp.stdout + cp.stderr + (P / "out/validation_report.md").read_text(), cp.stderr
     # and `run` says the same
     (P / "work/manifest.json").write_text(man.replace('"tables": [], ', ""))
     with mock.patch.object(cli_mod, "_run_stage", lambda cmd, *a, **k: (subprocess.run(cmd, capture_output=True).returncode, "") if "validate.py" in cmd[1] else (0, "")):
@@ -323,6 +331,114 @@ def test_a_small_paper_does_not_hold_up_the_check(td):
     for name, (body, lines, notes) in papers.items():
         code, report, said, took = checked(small_paper(td / name, body, lines, notes))
         assert code == 1 and "## 2. Numbers" in report and "The run stopped" not in report and took < 40, (name, code, took, said[-1500:])
+
+
+PIECES = ["`", "\\", "<", ">", "[", "]", "(", ")", ":", "!", "#", "\n", " ", "a", "|", "-", "$", "*", "&", "img src=x", "https://e.example/", "javascript:x", "/", "~~~", "```", "1.", "\t", "^", "=",
+          "    ", "lt;", "_", "{", "}", "www.e.example", "m@e.example", "--", "\n\n", "text"]
+SIGNS = PIECES[:14]          # those that the reviewer named, and a letter
+
+
+def _strings(seed, n):
+    r = random.Random(seed)
+    return ["".join(r.choice(PIECES if k % 2 else SIGNS) for _ in range(r.randint(1, 30))) for k in range(n)]
+
+
+TABLE = "| a | b |\n|---|---|\n| {} | `c` |"
+WRITERS = {          # each way in which a text of a paper gets into a file, and whether an address in it may be a link to itself
+    "a paragraph": (lambda t: safetext.esc(t, start=True), True), "text read from LaTeX": (lambda t: safetext.rich(t, start=True), True), "a table cell": (lambda t: TABLE.format(safetext.esc(t.replace("\n", " "), cell=True)), True),
+    "a block without esc()": (safetext.settle, True), "a table without esc()": (lambda t: safetext.settle(TABLE.format(t)), True), "both steps": (lambda t: safetext.settle(safetext.esc(t, start=True)), True),
+    "code": (lambda t: f"x {safetext.code(t)} x", True), "a fence": (safetext.fence, True), "a report": (safetext.report, False), "a line of a report": (lambda t: safetext.report(f"- p1: {safetext.code(t)} and {t}"), False)}
+
+
+def _judged(name, seed, n=250):
+    """What pandoc finds alive in these strings after this writer: [(string, what was written, what works in it)]."""
+    write, addresses = WRITERS[name]
+    strings = _strings(seed, n)
+    written = [write(t) for t in strings]
+    if not judge.works("\n\n# next\n\n".join(written), addresses=addresses):
+        return []
+    return [(t, w, found) for t, w in zip(strings, written) if (found := judge.works(w, addresses=addresses))] or [("only together", seed, "")]
+
+
+def test_random_strings_make_no_html_and_no_link(td):
+    """Twelve thousand random strings of the signs that Markdown knows, written in ten ways: pandoc finds no HTML, no picture and no link in any, and writing a file twice changes nothing."""
+    if not can_run(shutil.which("pandoc"), "the judge of finished files", "pandoc is not installed"):
+        return
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as ex:
+        found = list(ex.map(lambda x: (x[0], _judged(*x)), [(name, seed) for name in WRITERS for seed in range(48)]))
+    alive = [(name, *x) for name, xs in found for x in xs]
+    assert not alive, (len(alive), alive[:3])
+    for t in _strings(99, 3000):
+        for f in (safetext.settle, safetext.report):
+            assert f(f(t)) == f(t), (t, f(t), f(f(t)))
+    # the judge itself sees what it should
+    for t, n in (("<img src=x>", 1), ("a <b>x</b>", 2), ("[a](https://e.example)", 1), ("![a](b.png)", 1), ("<javascript:alert(4)>", 1), ("https://e.example", 0), ("<https://e.example>", 0), ("a\u202eb", 1), ("a\x1bb", 1),
+                 ("- item\n\n    <img src=x>", 1), ("```\n<img>\n```", 0), ("[a]\n\n[a]: https://e.example", 1), ("[a](https://e.example 'https://e.example')", 1)):
+        assert len(judge.works(t)) == n, (t, judge.works(t))
+    assert not judge.works("[a](https://e.example)", {"https://e.example"}) and judge.works("[a](javascript:x)", {"javascript:x"}) and judge.works("https://e.example", addresses=False)
+
+
+def test_what_a_paper_prints_can_be_read(td):
+    """A reader of the Markdown sees every character that the paper prints, and a formula is not touched where nothing can start."""
+    if not can_run(shutil.which("pandoc"), "how finished files read", "pandoc is not installed"):
+        return
+    same = lambda t: re.sub(r"[\s*]", "", t)          # single stars make italic text, and pandoc joins spaces
+    signs = [p for p in PIECES if p.strip() and not re.search(r"[$~_-]|1\.|example", p)] + [" ", "\n", "\\\\", "&lt;", "**", "]:", "[^1]", ":boat:"]
+    r = random.Random(5)
+    strings = ["x " + "".join(r.choice(signs) for _ in range(r.randint(1, 25))) + " x" for _ in range(3000)]
+    parts = [[]]
+    for b in judge.tree("\n\n# next\n\n".join(safetext.settle(safetext.esc(t, start=True)) for t in strings)):
+        parts.append([]) if b["t"] == "Header" else parts[-1].append(b)
+    assert len(parts) == len(strings)
+    for t, p in zip(strings, parts):
+        assert same(judge._said(p)) == same(t), (t, safetext.settle(safetext.esc(t, start=True)), judge._said(p))
+    for t in ("0<f_C<1", "i<I_j are", "a < b", "x_{i}^{*} = [0, 1)", "mAP@[.5, .95]: 21.2", "(<90% error)", "SXS:BBH:0305", "f(x) = {y | y > 0}", "C:\\boats", "$100", "(***q < 0.001)", "[12, 14]", "R^2 & 5 % # 3", "3 <= n"):
+        assert safetext.settle(safetext.esc(t)) == t, (t, safetext.settle(safetext.esc(t)))
+    for t, md in (("<EOS>", "\\<EOS>"), ("a\\<b>", "a\\\\\\<b>"), ("[a](b)", "[a\\](b)"), ("&lt;", "\\&lt;"), ("# 3 boats", "\\# 3 boats"), ("> a", "\\> a"), ("https://e.example/<b>", "https://e.example/&lt;b>")):
+        assert safetext.settle(safetext.esc(t, start=True)) == md, (t, safetext.settle(safetext.esc(t, start=True)))
+    assert safetext.clean("a\u202eb\x00c\r\nd\u2028e\x1b[31m\U000e0041") == "abc\nd\ne[31m"
+
+
+def test_a_file_ends_what_it_begins(td):
+    """Fences, tables, notes and links of the whole document: a fence that the paper leaves open is closed, one inside a list is text, a listing with a fence in it keeps it, and of the links only
+    those to an address on the list work, also next to a picture sign or a note."""
+    s = lambda t, *links: safetext.settle(t, set(links))
+    assert s("a\n\n```text\nx <b>") == "a\n\n```text\nx <b>\n```" and s("```\nx\n```\n") == "```\nx\n```\n"
+    assert s("- a\n  ```\n  <b>\n  ```") == "- a\n  \\`\\`\\`\n  \\<b>\n  \\`\\`\\`"
+    assert s(safetext.fence("a\n```\n<b>")) == "````text\na\n```\n<b>\n````"
+    assert s("a `x | <b>`\n---|---") == "a `x | <b>`\n\\---|---" and s("| `a | <b>` |") == "| \\`a | \\<b>\\` |" and s("| `a \\| <b>` |") == "| `a \\| <b>` |"
+    u = "https://e.example/a"
+    assert s(f"[boats]({u}) and [boats]({u}b)", u) == f"[boats]({u}) and [boats\\]({u}b)" and s(f"![boats]({u})", u) == f"\\![boats]({u})" and s(f"[^1]({u})", u) == f"[^1\\]({u})"
+    assert s("[10.1000/7](https://doi.org/10.1000/7) [10.1000/7](https://doi.org/10.1000/8) []()") == "[10.1000/7](https://doi.org/10.1000/7) [10.1000/7\\](https://doi.org/10.1000/8) [\\]()"
+    assert s("[a\nb]: https://e.example\n\n[a b]") == "[a\nb\\]: https://e.example\n\n[a b]"
+    assert safetext.link("a](b", "https://e.example/x(1)") == "[a\\](b](https://e.example/x%281%29)" and "](" not in safetext.link("a", "javascript:x").replace("\\](", "")
+
+
+HOSTILE = r"""\documentclass{article}\usepackage{hyperref}\title{Errors <img src=x onerror=title>}\author{Ada [Example](https://evil.example/author)}\date{}\begin{document}\maketitle
+\begin{abstract}FILLER \textless{}img src=x onerror=abstract\textgreater{} and [evil](https://evil.example/abstract) \end{abstract}
+\section{Counting \textless{}img src=x onerror=section\textgreater}FILLER
+H\textsubscript{\textless javascript:alert(4)\textgreater} and [click\textbackslash\textbackslash](https://evil.example) and \textbackslash\textbackslash\textless{}img src=x
+onerror=lines\textgreater{} and https://evil.example/\textbackslash\textless{}img src=x onerror=address\textgreater{} and \href{https://good.example/data}{our data} and \href{javascript:alert(5)}{their data}.
+
+\begin{itemize}\item one boat
+
+\ \ \ \ \textless{}img src=x onerror=item\textgreater\end{itemize}
+
+\begin{tabular}{ll}\multicolumn{2}{c}{Head \textbackslash\textbackslash\textless img src=x onerror=tbl\textgreater} \\ one & `a \textbar{} \textless{}img src=x onerror=cell\textgreater` \end{tabular}
+
+\begin{table}[h]\caption{Boats \textless{}img src=x onerror=caption\textgreater{} and \textbf{bold}}\begin{tabular}{ll} place & boats \\ \hline \textless{}img src=x onerror=float\textgreater & [evil](https://evil.example/f) \end{tabular}\end{table}
+
+\begin{verbatim}
+<img src=x onerror=verbatim>
+```
+<img src=x onerror=fence>
+\end{verbatim}
+% [a long comment](https://evil.example/comment) of the authors <img src=x onerror=comment> with enough words to be kept in the file for them
+FILLER \cite{b}
+\errmessage{tlmgr \@backslashchar\@backslashchar`` a ` <script>alert(2)</script> [evil2](https://evil.example/2) `}
+\begin{thebibliography}{9}\bibitem{b} Ada Example. Boats \textless{}img src=x onerror=reference\textgreater. https://evil.example/r\end{thebibliography}
+\end{document}
+"""
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

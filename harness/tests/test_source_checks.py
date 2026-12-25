@@ -327,15 +327,12 @@ def test_first_run(td):
     assert not wrong, (wrong, (P / "out/validation_report.md").read_text()[:7000])
 
 
-def test_crash_leaves_no_report(td):
-    """After a validator crash there is no report of the last run with its PASS, and the run writes one that says what stopped."""
+def test_crash_leaves_no_old_report(td):
+    """After a validator crash there is no report of the last run with its PASS, but one that says what stopped, also when validate.py was started alone."""
     P = clone("2611.34624", td)
     (P / "work/manifest.json").write_text("{")
     cp = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True)
-    assert cp.returncode and not (P / "out/validation_report.md").exists(), cp.stdout
-    assert cli_mod._parse_report(P)["verdict"] == "MISSING"
-    with contextlib.redirect_stderr(io.StringIO()):
-        cli_mod._stopped_report(P, "6 validate", cp.returncode, cp.stdout + cp.stderr, "tex", True)
+    assert cp.returncode and "**Verdict: FAIL**" in cp.stdout, cp.stdout
     report = (P / "out/validation_report.md").read_text()
     assert cli_mod._parse_report(P)["verdict"] == "FAIL" and "stopped in stage 6 validate" in report and "nothing in it has been checked" in report, report
 

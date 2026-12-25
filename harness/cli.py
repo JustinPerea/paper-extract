@@ -41,6 +41,7 @@ import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 import guard  # noqa: E402
 import plain_words  # noqa: E402
+import safetext  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -165,14 +166,14 @@ def _run_stage(cmd, cwd, env, quiet=False):
     if quiet:
         cp = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
         if cp.returncode != 0:
-            sys.stderr.write((cp.stdout or "") + (cp.stderr or ""))
+            sys.stderr.write(safetext.clean((cp.stdout or "") + (cp.stderr or "")))
             return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
         return 0, (cp.stdout or "")
     sys.stdout.flush()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stderr=subprocess.PIPE, text=True, errors="replace")
     kept = []
     for line in p.stderr:
-        sys.stderr.write(line)
+        sys.stderr.write(safetext.clean(line))          # an error can quote the paper, also the characters that steer a terminal
         kept = (kept + [line])[-400:]
     return p.wait(), "".join(kept)
 

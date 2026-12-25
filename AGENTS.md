@@ -35,7 +35,8 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
   It is 2 skipped when biber is installed but does not start, as with TeX Live 2024 on macOS 27; `doctor` says so. (To run the first one on a Mac,
   point `TMPDIR` at a case-sensitive volume; nobody has tried this.) On Linux the three sandbox tests are always skipped, because they need macOS.
   So a change is fully tested only when both systems have run it.
-- Regression tests for the checks and the converter go in `harness/tests/test_source_checks.py`, which `run_all.py` runs too.
+- Regression tests for the checks and the converter go in `harness/tests/test_source_checks.py`, which `run_all.py` runs too; those for papers written to do harm go in `test_safety.py`.
+- **A new comparison of texts needs a line in `REPEATED` of `test_safety.py`,** which runs it on 20, 40 and 80 KB that say the same again and again. New text in a Markdown file goes through `safetext.esc()`.
 - `harness/tests/plant_errors.py` measures which single errors a passing run hides, and `planted_table.py` makes one table of the saved
   counts. The result files quote the papers: keep them in the corpus, never here. One paper took 31 minutes on a busy Mac and 2 to 15 minutes on Linux with 4 processors. Run it after changing a check.
 
@@ -49,6 +50,8 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 | `harness/chart_points.py`, `raster_chart.py`, `crop_read.py` | Charts: from the drawing, from pixels, from two models |
 | `harness/chart_values.py` | Collects what those three measured into `out/charts/`, one CSV and one JSON per figure |
 | `harness/validate.py`, `meaning.py`, `tablecheck.py`, `agentnums.py`, `numtrace.py` | The checks and the report |
+| `harness/guard.py` | Runs `validate.py` with a time limit, and writes the report when it breaks |
+| `harness/safetext.py`, `judge.py` | Text of a paper as Markdown in which nothing works; pandoc's judgement of the finished files |
 | `harness/extract_table.py` | `extract`: a table of facts across papers, with quotes |
 | `harness/sandbox.py` | Runs LaTeX, model readers and agents without access to the rest of the computer |
 | `harness/run.sh` | The same steps as a shell script |

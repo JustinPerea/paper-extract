@@ -7,7 +7,7 @@ sidecar files: references.json, equations.json, source_comments.md, figures/*.pn
 usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys, unicodedata
-from safetext import no_html, no_links
+from safetext import clean, code, esc, esc_with_addresses, fence, rich
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
 from views import Views, auto_header, count_tokens
@@ -28,13 +28,44 @@ tables = latex_tables.main(P)
 
 
 
-LT = "\ue010"         # a "<" of the paper in a text that still has pandoc's own HTML
+# Text of the paper that is Markdown already (safetext.esc), while pandoc's own HTML and escapes around it are changed: each piece stands there as a mark, and is put back at the end
+done = []
+
+
+def keep(markdown):
+    done.append(markdown)
+    return f"\ue010{len(done) - 1}\ue011"
+
+
+def put_back(text):
+    while (t := re.sub("\ue010(\\d+)\ue011", lambda m: done[int(m.group(1))], text)) != text:
+        text = t
+    return text
 
 
 def pandoc(tex):
-    """(Markdown, or None when pandoc cannot read it; its message). --sandbox: the text is untrusted; pandoc may read only what it is given."""
-    cp = subprocess.run(["pandoc", "--sandbox", "-f", "latex", "-t", "gfm", "--wrap=none", "--shift-heading-level-by=1"], input=tex, capture_output=True, text=True)
+    """(Markdown, or None when pandoc cannot read it; its message). --sandbox: the text is untrusted; pandoc may read only what it is given. It goes through pandoc's syntax tree,
+    where a link and a listing are what they are: the address of each link of the LaTeX goes on the list (links), and a listing gets a fence, because four spaces before a line are a
+    listing for some readers and the next paragraph of a list for others."""
+    run = lambda *args, **k: subprocess.run(["pandoc", "--sandbox", *args], capture_output=True, text=True, **k)
+    cp = run("-f", "latex", "-t", "json", input=clean(tex))
+    if cp.returncode:
+        return None, cp.stderr.strip()
+    tree = json.loads(cp.stdout)
+    todo = [tree["blocks"]]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, dict) and x.get("t") == "Link" and re.match(r"(?i)(?:https?|ftp)://|mailto:", x["c"][2][0]):
+            x["c"][2] = [x["c"][2][0].replace("(", "%28").replace(")", "%29"), ""]
+            links.add(x["c"][2][0])
+        elif isinstance(x, dict) and x.get("t") == "CodeBlock" and x["c"][0] == ["", [], []]:          # with any setting pandoc writes the fence itself
+            x["c"][0][1] = ["code"]
+        todo += [v for v in (x.values() if isinstance(x, dict) else x) if isinstance(v, (dict, list))]
+    cp = run("-f", "json", "-t", "gfm", "--wrap=none", "--shift-heading-level-by=1", input=json.dumps(tree))
     return (cp.stdout, "") if cp.returncode == 0 else (None, cp.stderr.strip())
+
+
+links = set()           # the addresses of the links that the LaTeX has
 
 
 def paragraphs(tex):
@@ -51,7 +82,7 @@ def paragraphs(tex):
 
 def own_text(tex):
     """A paragraph read by our own reader. pandoc escapes what would be HTML or a link in Markdown; here nobody has."""
-    return no_links(cell_to_text(tex)).replace("<", LT)
+    return keep(rich(cell_to_text(tex), start=True))
 
 
 def by_items(tex):
@@ -65,7 +96,7 @@ def by_items(tex):
     return "\n\n".join(x for x in (read(tex[:m.start()]), "\n\n".join(lines), read(tex[m.end():])) if x)
 
 
-_body = (W / "body.tex").read_text()
+_body = re.sub("[\ue010\ue011]", "", (W / "body.tex").read_text())
 _md, _said = pandoc(_body)
 unread = []             # paragraphs that pandoc cannot read: their words are kept by our own reader, without lists and notes
 if _md is None:
@@ -82,7 +113,7 @@ if _md is None:
     print(f"WARNING: pandoc could not read {len(unread)} paragraph(s): {'; '.join(unread[:3])}")
 (W / "pandoc.md").write_text(_md)
 md = (W / "pandoc.md").read_text()
-md = re.sub(r"\$`(.+?)`\$", lambda m: tex_to_text(m.group(1).replace("\n", " ")).replace("<", LT), md, flags=re.S)
+md = re.sub(r"\$`(.+?)`\$", lambda m: keep(esc(tex_to_text(m.group(1).replace("\n", " ")))), md, flags=re.S)
 md = re.sub(r"(?m)^ZZBULLETZZ ", "- ", md)
 # \\'{\\i} in a word is the letter í, not a dotless i with an accent beside it: Rodríguez can be searched for
 md = re.sub("(?<=[^\\W\\d_])\u0131([\u0300-\u0308])|\u0131([\u0300-\u0308])(?=[^\\W\\d_])", lambda m: unicodedata.normalize("NFC", "i" + (m.group(1) or m.group(2))), md)
@@ -105,7 +136,7 @@ def table_of(html):
 
         def handle_endtag(self, tag):
             if tag in ("td", "th") and self.open:
-                rows[-1] += [no_links(" ".join("".join(self.open[0]).split())).replace("|", "\\|").replace("<", LT)] + [""] * (self.open[1] - 1)
+                rows[-1] += [keep(esc(put_back(" ".join("".join(self.open[0]).split())), cell=True))] + [""] * (self.open[1] - 1)
                 self.open = None
 
         def handle_data(self, data):
@@ -122,7 +153,7 @@ def table_of(html):
 
 def plain_html(text):
     """The HTML pandoc falls back to, as plain text: CO<sub>2</sub> is CO₂, 1<sup>st</sup> is 1^{st}, an address without http:// is the address."""
-    text = re.sub(r"<(sub|sup)>(.*?)</\1>", lambda m: small_script(no_links(m.group(2).replace("\\", "")).replace("<", LT), "sub" if m.group(1) == "sub" else "super"), text)
+    text = re.sub(r"<(sub|sup)>(.*?)</\1>", lambda m: keep(small_script(esc(m.group(2).replace("\\", "")), "sub" if m.group(1) == "sub" else "super")), text)
     text = re.sub(r'<a href="([^"]*)" class="uri">(.*?)</a>', lambda m: m.group(2) if m.group(2).strip() == m.group(1).strip() else f"[{m.group(2)}]({m.group(1)})", text)
     while (t := re.sub(r"<span(?: [\w-]+=\"[^\"]*\")*>((?:(?!</?span).)*)</span>", r"\1", text)) != text:
         text = t
@@ -145,19 +176,20 @@ def unescape_prose(text):
     return "".join(p if k % 2 else fix(plain_html(p)) for k, p in enumerate(parts))
 
 
-md = no_html(unescape_prose(md).replace(LT, "<"))
+md = put_back(unescape_prose(md))
 float_notes = {}
 md = re.sub(r"ZZ(FIGURE|TABLE)(\w+?)ZZ((?:\[\^\d+\])+)",
             lambda m: float_notes.__setitem__(m.group(2), m.group(3)) or f"ZZ{m.group(1)}{m.group(2)}ZZ", md)
 missing = []
 V = Views(O, meta, man)
+V.links |= links
 part, parts = V.part, V.parts
 
 
 def agent_file(rel):
     f = A / rel
     if f.exists():
-        return f.read_text().strip()
+        return V.settled(f.read_text().strip())
     missing.append(rel)
     return None
 
@@ -204,11 +236,12 @@ def pgfplots_block(f):
              "not read off the image):", ""]
     ax = pg["axis"]
     if ax:
-        lines += [" · ".join(f"{k.replace('label', '-axis')}: {v}" for k, v in ax.items()), ""]
-    lines += ["| " + " | ".join([ax.get("xlabel", "x")] + names) + " |", "|" + "---|" * (len(names) + 1)]
+        lines += [" · ".join(f"{k.replace('label', '-axis')}: {esc(str(v))}" for k, v in ax.items()), ""]
+    row = lambda cells: "| " + " | ".join(esc(str(c), cell=True) for c in cells) + " |"
+    lines += [row([ax.get("xlabel", "x")] + names), "|" + "---|" * (len(names) + 1)]
     for x in xs:
         vals = [next((y for xx, y in s["points"] if xx == x), "") for s in pg["series"]]
-        lines.append("| " + " | ".join([x] + vals) + " |")
+        lines.append(row([x] + vals))
     if not (A / "data" / f"{f['id']}.json").exists():
         (O / "figures" / f"{f['id']}.json").write_text(json.dumps({"source": "pgfplots coordinates in the LaTeX", **pg},
                                                                   indent=1, ensure_ascii=False))
@@ -230,7 +263,7 @@ def vector_text_block(f):
     labels the LaTeX sets around the panels."""
     out, srcs = [], f.get("sources") or []
     if f.get("source_text"):
-        out.append(f"- around the panels (typed in the LaTeX): {f['source_text']}")
+        out.append(f"- around the panels (typed in the LaTeX): {esc(f['source_text'])}")
     paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
     if not paths:
         paths = [(0, f["id"], W / "charts" / f"{f['id']}.json")]
@@ -239,7 +272,7 @@ def vector_text_block(f):
             blocks = [b.get("text_marked", b["text"]).replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"]
                       if b["text"].strip()]
             if blocks:
-                out += ([f"Panel {k + 1} (`{s}`):"] if len(srcs) > 1 else []) + [f"- {b}" for b in blocks]
+                out += ([f"Panel {k + 1} ({code(s)}):"] if len(srcs) > 1 else []) + [f"- {esc(b)}" for b in blocks]
     if not out:
         return None
     return ("Text printed inside the figure, machine-extracted from the vector PDF in block order "
@@ -285,7 +318,7 @@ def fig_block(m):
     elif images and (W / "figsrc" / f"{fid}.pdf").exists() and not f.get("sources"):
         kind = "Image (the figure is drawn in LaTeX; cropped from the PDF, vector copy `work/figsrc/" + fid + ".pdf`)"
     title = f"**Figure {n}.**" if n else "**Figure (unnumbered).**"
-    return (f"{title} {f['caption']}".rstrip() + f"\n\n*{kind}: {shots} ({where}). The transcription below was written "
+    return (f"{title} {rich(f['caption'])}".rstrip() + f"\n\n*{kind}: {shots} ({where}). The transcription below was written "
             f"during extraction; it is not text from the paper.*\n\n{body}")
 
 
@@ -296,7 +329,7 @@ def table_block(m):
     cols = csv.read_text().splitlines()[0] if csv.exists() else ""
     cols = cols if len(cols) <= 160 else cols[:157] + "…"
     rows = sum(1 for l in body.splitlines() if l.startswith("|")) - 2
-    return (f"{caption}\n\n{part(key, body, f'table ({rows} rows)', f' · CSV: `tables/{key}.csv` · columns: {cols}')}"
+    return (f"{caption}\n\n{part(key, body, f'table ({rows} rows)', f' · CSV: `tables/{key}.csv` · columns: {esc(cols)}')}"
             f"\n\n*Data: `tables/{key}.csv`*")
 
 
@@ -327,16 +360,16 @@ def eq_block(m):
             if numbered and k < len(nums):
                 line, k = f"{line} ({nums[k]})", k + 1
             out.append(line)
-        return head + "```text\n" + "\n".join(out) + "\n```"
+        return head + fence("\n".join(out))
     tag = f" ({e['number']})" if e["number"] else ""
-    return f"{head}```text\n{tex_to_text(re.sub(no_num, '', e['latex'])).strip()}{tag}\n```"
+    return head + fence(f"{tex_to_text(re.sub(no_num, '', e['latex'])).strip()}{tag}")
 
 
 def prompt_block(m):
     p = man["prompts"][int(m.group(1)) - 1]
     words = len(p["text"].split())
-    return (f"**{p['title']}** (verbatim from the paper)\n\n"
-            f"{part(f'prompt{m.group(1)}', f'```text\n{p['text']}\n```', f'verbatim prompt ({words} words)')}")
+    return (f"**{esc(p['title'])}** (verbatim from the paper)\n\n"
+            f"{part(f'prompt{m.group(1)}', fence(p['text']), f'verbatim prompt ({words} words)')}")
 
 
 def clean_title(b):
@@ -345,14 +378,13 @@ def clean_title(b):
 
 def refs_block(_):
     # Entries keep the exact wording LaTeX printed (year, "URL", doi); only URLs become autolinks.
-    link = lambda t: re.sub(r"(https?://\S+?)([.,]?)(?=\s|$)", r"<\1>\2", t)
     lines = []
     for b in man["bibliography"]:
         pr = b["printed"]
-        title = f" *{pr[1]}*" if len(pr) > 1 else ""
-        rest = (" " + link(" ".join(pr[2:]))) if len(pr) > 2 else ""
-        lines.append(f"- **[{b['label']}]** {link(pr[0])}{title}{rest}")
-    return f"## {man.get('references_heading') or 'References'}\n\n" + part("references", "\n".join(lines), f"reference list ({len(lines)} entries)",
+        title = f" *{esc(pr[1])}*" if len(pr) > 1 else ""
+        rest = (" " + esc_with_addresses(" ".join(pr[2:]))) if len(pr) > 2 else ""
+        lines.append(f"- **[{esc(str(b['label']))}]** {esc_with_addresses(pr[0])}{title}{rest}")
+    return f"## {esc(man.get('references_heading') or 'References')}\n\n" + part("references", "\n".join(lines), f"reference list ({len(lines)} entries)",
                                         " · data: `references.json`")
 
 
@@ -369,7 +401,7 @@ for fid, ref in float_notes.items():             # a caption footnote's referenc
     head = f"**{'Figure' if e in man['figures'] else 'Table'} {e['number']}.**"
     i = md.find(head)
     line_end = md.find("\n", i) if i >= 0 else -1
-    tail = e.get("caption_mark_after", "")[-40:]
+    tail = rich(e.get("caption_mark_after", ""))[-40:]
     j = md.find(tail, i, line_end) if tail and i >= 0 else -1
     at = j + len(tail) if j >= 0 else line_end
     if at >= 0:
@@ -388,13 +420,13 @@ src_files = sorted({c.get("file", man.get("main_tex", "main.tex")) for c in man[
 prose = [c for c in man["source_comments"] if len(c["text"].split()) >= 12 and not c["text"].lstrip().startswith(("\\begin", "\\item", "\\subsection", "\\texttt"))]
 sc = ["# Commented-out passages in the LaTeX source", "",
       "> **Warning:** none of this text appears in the published PDF. It is draft or removed material that exists only "
-      "as `%` comments in " + (f"`{src_files[0]}`" if len(src_files) == 1 else "the LaTeX source files") + ". Use it only as background, never as a claim made by the paper.", ""]
+      "as `%` comments in " + (code(src_files[0]) if len(src_files) == 1 else "the LaTeX source files") + ". Use it only as background, never as a claim made by the paper.", ""]
 for c in prose:
-    sc += [f"## {c.get('file', 'main.tex')} line {c['start_line']}", "", c["text"].strip(), ""]
-(O / "source_comments.md").write_text("\n".join(sc))
+    sc += [f"## {esc(c.get('file', 'main.tex'))} line {c['start_line']}", "", fence(c["text"].strip(), "latex"), ""]
+(O / "source_comments.md").write_text(V.settled("\n".join(sc)))
 header = agent_file("header.md") or auto_header(P, meta, man, *(["the PDF"] if man["title_block"].get("source") == "pdf" else []))
 overview = agent_file("overview.md") or ""
-abstract = f"## Abstract\n\n{man['abstract']}" if man["abstract"].strip() else ""
+abstract = f"## Abstract\n\n{rich(man['abstract'], start=True)}" if man["abstract"].strip() else ""
 paper, slim = V.write("\n\n".join(x for x in [header, overview, abstract, md.strip()] if x) + "\n")
 
 (W / "missing_agent_files.json").write_text(json.dumps(missing))
