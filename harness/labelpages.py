@@ -60,7 +60,7 @@ class Printed:
     def __init__(self, path):
         self.pdf = pymupdf.open(path)
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
-        # points and brackets after it, its place in self.all, its font]
+        # points and brackets after it, its place in self.all, its font, its own width]
         self.text, self.at, self.pages, self.marks = "", [], [], None
         self.found = {}            # what alike() found
         self.signs = []            # of each page: every character with its colour, not only letters
@@ -88,7 +88,7 @@ class Printed:
                             edge = max(char["bbox"][0] * c + char["bbox"][1] * s, char["bbox"][2] * c + char["bbox"][3] * s)
                             for letter in letters(char["c"]):
                                 out.append(letter)
-                                self.at.append([n, x * c + y * s, y * c - x * s, span["size"], (round(c, 2), round(s, 2)), fresh, edge, len(self.all) - 1, font])
+                                self.at.append([n, x * c + y * s, y * c - x * s, span["size"], (round(c, 2), round(s, 2)), fresh, edge, len(self.all) - 1, font, edge - x * c - y * s])
                                 fresh = False
                             if not letters(char["c"]) and not fresh and not char["c"].isspace():
                                 self.at[-1][6] = edge
@@ -240,24 +240,25 @@ class Printed:
 
     def drawn(self, start, end, text=False):
         """Where the letters start to end - 1 are drawn: the page, the place of the first letter, and a box around it with room for accents, lines and frames, less in
-        running `text`, whose next lines are close. Nothing when they do not stand on one page from left to right."""
+        running `text`, whose next lines are close. `text` is None for the number of a formula without letters, which is left of it. Nothing when they do not stand on one page from left to right."""
         at = self.at[start:end]
         if any(a[0] != at[0][0] or a[4] != (1, 0) for a in at):
             return None
         u, v = at[0][1], at[0][2]
         up, down = (.9, .3) if text else (1.1, .45)
-        box = min(a[1] for a in at) - 5, min(a[2] - up * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + down * a[3] for a in at)
+        box = min(a[1] for a in at) - (5 if text is not None else 300), min(a[2] - up * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + down * a[3] for a in at)
         return at[0][0], u, v, tuple(round(x) for x in (box[0] - u, box[1] - v, box[2] - u, box[3] - v))
 
-    def strokes(self, start, end):
-        """How many lines and boxes are drawn at these letters: the bar of a fraction, an overline, a frame."""
-        if not (place := self.drawn(start, end)):
-            return None
-        n, u, v, (x0, y0, x1, y1) = place
-        return sum(box[0] < u + x1 and box[2] > u + x0 and box[1] < v + y1 and box[3] > v + y0 for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind)
+    def signs_at(self, k):
+        """The signs between letter k and the one before it, each with its height over the letter whose line is nearer: f* has its star above, f_* below."""
+        p, q = self.at[k - 1] if k else None, self.at[k] if k < len(self.at) else None
+        out = []
+        for sign, n, v in self.all[p[7] + 1 if p else 0:q[7] if q else len(self.all)]:
+            out.append((sign, min((v - x[2] for x in (p, q) if x and x[0] == n and abs(v - x[2]) < 20), key=abs, default=None)))
+        return out
 
-    def pixels(self, n, u, v, box):
-        z = 150 / 72
+    def pixels(self, n, u, v, box, dpi=150):
+        z = dpi / 72
         p = self.pdf[n].get_pixmap(matrix=pymupdf.Matrix(z, 0, 0, z, -u * z, -v * z), clip=pymupdf.Rect(u + box[0], v + box[1], u + box[2], v + box[3]), colorspace=pymupdf.csRGB, annots=False)
         a = np.frombuffer(p.samples, np.uint8).reshape(p.h, p.w, 3).astype(np.int16)
         if n == 0:
@@ -518,9 +519,18 @@ def _fonts(ours, theirs):
 
 def _same_drawing(ours, theirs, start, end, k, text):
     """Whether both PDFs draw these letters alike, with their fonts, colours, accents and the lines around them. A line of running `text` can have wider spaces in
-    one of them, and a formula other ones with another version of a font; then only the number of lines around them is compared."""
+    one of them, and a formula other ones with another version of a font; then the middle of each letter is compared, with what is drawn over and under it."""
     if any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 or abs(ours.at[start + i][3] - theirs.at[k + i][3]) > .1 for i in range(1, min(end - start, len(theirs.at) - k))):
-        return ours.strokes(start, end) == theirs.strokes(k, k + end - start)
+        for i in range(end - start):
+            p, q = ours.at[start + i], theirs.at[k + i]
+            if p[4] == q[4] == (1, 0) and abs(p[3] - q[3]) <= .1 and _kind(p[8]) == _kind(q[8]):
+                wide, up, down = p[9], *((.9, .3) if text else (1.1, .45))
+                box = round(.2 * wide, 1), -up * p[3], round(.8 * wide, 1), down * p[3]
+                # a letter of another width is part of a ligature in one of them
+                if wide > 2 and abs(wide - q[9]) < .1 and not _same_pixels(
+                        ours.pixels(p[0], p[1], p[2], box, 300), theirs.pixels(q[0], q[1], q[2], box, 300)):          # 300: a line is thinner than a pixel of 150
+                    return False
+        return True
     a, b = ours.drawn(start, end, text), theirs.drawn(k, k + end - start, text)
     if not a or not b or any(abs(x - y) > 2 for x, y in zip(a[3], b[3])):
         return False
@@ -545,7 +555,7 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=None):
         p, q = ours.at[a], theirs.at[b]
         x, y = ours.all[p[7]][0], theirs.all[q[7]][0]
         # one PDF can have a ligature for two letters, and call small capitals capitals; those have the font and width of the letters of the other
-        if x != y and len(letters(x)) == len(letters(y)) == 1 and not (p[8] == q[8] and x.casefold() == y.casefold() and abs(p[6] - p[1] - q[6] + q[1]) < 0.02 * p[3]):
+        if x != y and len(letters(x)) == len(letters(y)) == 1 and not (p[8] == q[8] and x.casefold() == y.casefold() and abs(p[9] - q[9]) < 0.02 * p[3]):
             return False
         if _kind(fonts.get(p[8], p[8])) != _kind(q[8]) or abs(p[3] - q[3]) > 1:                # an index can be a little larger in another version of a font package
             return False
@@ -553,17 +563,20 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=None):
             (u, v), (s, t) = ours.step(a), theirs.step(b)
             if u > -5 and s > -5 and abs(v) < 20 and abs(t) < 20 and abs(v - t) > 2:         # not at the end of a line
                 return False
-            between = ["".join(sign[0] for sign in text.all[text.at[m - 1][7] + 1:text.at[m][7]]) for text, m in ((ours, a), (theirs, b))]
-            if u < 0 or s < 0:                       # a hyphen at the end of a line is no sign of the text
-                between = [re.sub("[-\u00ad\u2010]$", "", signs) for signs in between]
-            if between[0] != between[1]:
+            between = ours.signs_at(a), theirs.signs_at(b)
+            for signs in between:
+                if (u < 0 or s < 0) and signs and signs[-1][0] in "-\u00ad\u2010":          # cut-off can end a line in one of them, where its hyphen is left out
+                    signs.pop()
+            if [sign for sign, _ in between[0]] != [sign for sign, _ in between[1]] or any(
+                    None not in (high, low) and abs(high - low) > 2 for (_, high), (_, low) in zip(*between)):
                 return False
     return True
 
 
 def _no_other(ours, theirs, text, size, spot, caption):
     """Whether the texts that differ from this one in numbers alone are the same in both PDFs, in the same order, with this one among them. Of captions there must
-    be no other: figures with equal captions differ in what they show, and only their numbers tell them apart. A caption of a number alone is like the start of
+    be no other: figures with equal captions differ in what they show, and only their numbers tell them apart. The same goes for theorems
+    whose first lines are equal. A caption of a number alone is like the start of
     every other one, so there no other line may hold only that."""
     here, there = (pdf.alike(text, size, spot, bool(caption)) for pdf in (ours, theirs))
     if here != there:
@@ -574,7 +587,8 @@ def _no_other(ours, theirs, text, size, spot, caption):
     others = [x for x in here if re.match(name + r"[^\W_]{1,6}?" + rest, x)]          # equal but for their own number
     if caption and not rest:
         others = [x for x in here if re.fullmatch(name + (r"\d+" if text[spot[0]:].isdigit() else r"[^\W_]{1,4}"), x)]
-    return any(x.startswith(text) for x in here) and not (caption and spot[1] and len(others) > 1)
+    named = 0 < spot[0] and spot[1] < len(text)                   # Theorem 3 ..., not an item 3 or a formula (3)
+    return any(x.startswith(text) for x in here) and not ((caption or named) and spot[1] and len(others) > 1)
 
 
 def labels_not_there(ours, theirs, labels):
@@ -615,7 +629,7 @@ def labels_not_there(ours, theirs, labels):
             look = None
             if (start, end) == line and not lab["float"] and (lab["mode"] in ("m", "hi") or not fonts):
                 a, b = start if line == own[0] else max(start, ours.formula(end - 1, 0)), end - len(number) * (len(number) < end - start and what[0].endswith(number))
-                look = (a, b, lab["mode"] not in ("m", "hi")) if a < b else None         # a formula without letters is compared by its signs
+                look = (a, b, lab["mode"] not in ("m", "hi")) if a < b else (end - len(number), end, None)         # None: a formula without letters, left of its number
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
                     (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"]) for spot in _spots(what[0], number))) or (

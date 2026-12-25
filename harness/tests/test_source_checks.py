@@ -1269,30 +1269,47 @@ def test_objects_that_differ_a_little(td):
     row = lambda last: "\\begin{align}\\label{%s} a &= b \\\\ c &= " + last + " \\notag\\end{align}"
     rows = lambda last: "\\begin{longtable}{ll}\\caption{Loads of the river.}\\label{%s}\\\\ sand & 1\\\\ gravel & 2\\\\ " + last + "\\end{longtable}"
     heading = lambda text: f"\\subsection*{{{text}}}\\label{{%s}}"
-    pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "display in a theorem": [theorem(f"The river ends in the sea. \\[ x = {x} \\] It is so.") for x in "yz"],
+    # items have their number in front, and those of two lists or pages can be equal; theorems whose first lines are equal have no page at all
+    item = lambda text: f"\\begin{{enumerate}}\\setcounter{{enumi}}{{\\value{{page}}}}\\item\\label{{%s}}{text}\\end{{enumerate}}"
+    pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "end of a long theorem": [theorem(shared * 10 + x) for x in ("the flow is stable.", "no lake has this property.")],
+              "comma": [item(shared + x) for x in ("sand, and gravel is known.", "sand; and gravel is known.")], "end of an item": [item(shared + x) for x in ("the flow is stable.", "no lake has this property.")],
+              "colour in a theorem": [theorem(x) for x in ("The load of the river is known.", "The \\colorbox{yellow}{load} of the river is known.")],
+              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")],
+              "display in a theorem": [theorem(f"The river ends in the sea. \\[ x = {x} \\] It is so.") for x in "yz"],
               "index": [formula(f"a+b+c=x{x}2", "%s") for x in "_^"], "script": [formula(f"{x}+b+c", "%s") for x in ("L", "\\mathcal{L}")], "arrow": [formula(f"{x}+b+c", "%s") for x in ("x", "\\vec{x}")],
               "overline": [formula(f"\\{x}{{a+b}}+c", "%s") for x in ("overline", "underline")], "root": [formula(x, "%s") for x in ("\\sqrt{a+b}+c", "\\sqrt{a}+b+c")], "frame": [formula(x, "%s") for x in ("a+b+c", "\\boxed{a+b+c}")],
               "fraction": [formula(x, "%s") for x in ("\\frac{a+b}{c}+dxyz", "\\frac{a+b}{c+dxyz}")], "colour": [formula(x, "%s") for x in ("a+b+c", "\\color{red}a+b+c")],
               "other row": [row(x) for x in "de"], "last row of a table": [rows(x) for x in ("clay & 3", "mud & 4")],
-              "heading": [heading(x) for x in ("Upper bounds", "Upper Bounds")], "index later on": [theorem(shared + f"x{x}2 is known.".replace("x_2", "$x_2$").replace("x^2", "$x^2$")) for x in "_^"],
-              "size later on": [theorem(shared + x) for x in ("the load is known.", "the {\\scriptsize load} is known.")],
+              "heading": [heading(x) for x in ("Upper bounds", "Upper Bounds")], "index later on": [item(shared + f"x{x}2 is known.".replace("x_2", "$x_2$").replace("x^2", "$x^2$")) for x in "_^"],
+              "size later on": [item(shared + x) for x in ("the load is known.", "the {\\scriptsize load} is known.")],
               "typewriter": [theorem(f"The {x} of the river is known.") for x in ("load", "\\texttt{load}")]}
 
     with ThreadPoolExecutor(4) as pool:
         for name, wrong, lost in pool.map(pair, pairs):
             assert not wrong, (name, wrong)
-            assert not lost or name in ("equal captions", "formula in a caption"), (name, "a label that did not move lost its page", lost)       # their letters are equal
+            assert not lost or name in ("equal captions", "formula in a caption", "end of a theorem", "end of a long theorem", "colour in a theorem", "display in a theorem", "typewriter", "only a sign", "last row of a table"), (
+                name, "a label that did not move lost its page", lost)       # their letters, or those of the first line, are equal
     # another version of TeX or a font package: \cref prints another word further on, also in a caption, and an index is a little larger. No object moved
     text = "\\begin{thm}\\label{a}" + shared + "%s\\end{thm}" + figure("Net", wide + "all rivers of the north and of the south, as %s says.", "b") + "\n\nSo it goes on for all the other gauges of the valley.\n\n" + formula("a_b+c_d=x_{yz}", "c")
     (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
                               enumerate((("the appendix shows", ""), ("the section shows", "\\DeclareMathSizes{10}{10}{7.6}{5}"))))
     assert set(labelpages.labels_not_there(ours, theirs, a)) == set()
-    # with other spaces, a line of text and a formula cannot be compared as pictures. Then the lines around a formula are counted
+    # with other spaces, a line of text and a formula cannot be compared as pictures. Then the letters are, one by one
     wider = "\\thickmuskip=6mu\\medmuskip=5mu\\spaceskip=.45em "
-    text = [formula(x, name) for x, name in (("a+b+c=dxyz", "a"), ("\\overline{a+b}+c=dxyz", "b"))] + ["\\subsection*{Loads}\\label{c}Every gauge of the valley was read twice."]
+    text = [formula(x, name) for x, name in (("\\overline{a}+b+c=dxyz", "a"), ("a+\\overline{b}+c=dxyz", "b"))] + ["\\subsection*{Loads}\\label{c}Every gauge of the valley was read twice."]
     (ours, a), (theirs, _), (swapped, _) = (random_labels.build(td / f"wider{k}", document("", x, y + "\n\n" + text[2]).replace("\\begin{document}", "\\begin{document}" + spaces), passes=1)
                                            for k, (x, y, spaces) in enumerate(((text[0], text[1], ""), (text[0], text[1], wider), (text[1], text[0], wider))))
     assert labelpages.labels_not_there(ours, theirs, a) == [] and labelpages.labels_not_there(ours, swapped, a) == ["a", "b"]
+    here, there = labelpages.Printed(ours), labelpages.Printed(swapped)
+    k, m = here.text.index("abcdxyz"), there.text.index("abcdxyz")
+    assert not labelpages._same_drawing(here, there, k, k + 7, m, False)
+    for letter in there.at[m:m + 7]:
+        letter[9] += 3
+    assert labelpages._same_drawing(here, there, k, k + 7, m, False), "a letter that is a part of a ligature in one of them has another width there and cannot be compared"
+    # lines that end elsewhere: hyphens there are no signs of the text, and a bracket belongs to the letter after it
+    broken = "\\label{a}Every gauge of the valley was read. " + "Measurements (every morning) and interpretations (every evening) of extraordinary sedimentation, transportation and cut-off, run-off, spin-off, drop-off, take-off follow. " * 5
+    (ours, a), (theirs, _) = (random_labels.build(td / f"broken{k}", document(f"\\addtolength{{\\textwidth}}{{-{k * 9}pt}}", broken), passes=1) for k in (0, 1))
+    assert labelpages.labels_not_there(ours, theirs, a) == []
     # one formula less: the same number and the same end of a formula, but another formula
     for kind in ("equation", "dmath"):
         set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\nReach {letter * 9} is wide.\n\n{around[0]}\n\n"
