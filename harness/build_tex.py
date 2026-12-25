@@ -282,8 +282,8 @@ def convert_eps(folder, backend):
             shutil.copyfile(eps, tmp / "in.eps")
             cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False, env=_tex_env(tmp_dir=tmp))
             try:
-                r = subprocess.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
-                                   stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
+                r = sb_mod.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
+                               stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
             except subprocess.TimeoutExpired:
                 failed[name] = (f"Ghostscript took over {EPS_TIMEOUT} seconds" if left > EPS_TIMEOUT else
                                 f"the EPS figures of this paper took over {EPS_TOTAL_TIMEOUT} seconds together")
@@ -516,8 +516,8 @@ def main(paper_dir, force=False):
                 env=cmd_env,
             )
             try:
-                r = subprocess.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,
-                                   errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+                r = sb_mod.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,
+                               errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
                 return r.returncode, r.stdout + r.stderr
             except subprocess.TimeoutExpired as ex:
                 # what it had printed comes as bytes, also with text=True, or as None

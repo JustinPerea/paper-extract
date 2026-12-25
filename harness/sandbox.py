@@ -19,8 +19,10 @@ Modes:
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
+import uuid
 
 HARNESS_DIR = pathlib.Path(__file__).resolve().parent
 VALID_MODES = ("auto", "seatbelt", "docker", "none")
@@ -257,6 +259,7 @@ def _wrap_docker(cmd: list[str], *, mode: str, cwd: pathlib.Path, rw_dirs, ro_di
     image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
     docker_cmd = [
         "docker", "run", "--rm", "-i",
+        "--name", f"paper-extract-{uuid.uuid4().hex}",       # so that run() can stop it
         "--entrypoint", "",       # our image starts paper-extract, which would take the command for an argument
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -330,6 +333,30 @@ def wrap_command(
             net = (os.environ.get("PAPER_EXTRACT_WORKER_NO_NET") != "1") if allow_network is None else allow_network
         return _wrap_docker(cmd, mode=mode, cwd=cwd, rw_dirs=rw, ro_dirs=ro, allow_network=net, variables=env), "docker"
     return list(cmd), "none"
+
+
+def stop_container(cmd, env=None):
+    """Stop and remove the container that `cmd`, a command of wrap_command(), started. Any other command needs nothing."""
+    if [str(c) for c in cmd[:2]] != ["docker", "run"] or "--name" not in cmd:
+        return
+    name = cmd[cmd.index("--name") + 1]
+    try:
+        r = subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+        said = "" if r.returncode == 0 or "No such container" in r.stderr else r.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        said = str(ex)
+    if said:
+        print(f"WARNING: the container {name} may still run; stop it with `docker rm -f {name}` ({said[:200]})", file=sys.stderr)
+
+
+def run(cmd, **options):
+    """subprocess.run() for a command of wrap_command(). At a time limit, or when the user stops the run, Python ends only the `docker` program; the container
+    belongs to Docker and would go on, so it is stopped here."""
+    try:
+        return subprocess.run(cmd, **options)
+    except BaseException:
+        stop_container(cmd, options.get("env"))
+        raise
 
 
 def make_sandbox_tmpdir(prefix: str = "pe_sb_") -> tempfile.TemporaryDirectory:

@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -1850,6 +1851,38 @@ def test_command_names_from_a_linked_bbl_file(td):
     (P / "build/extra.bbl").unlink()
     os.link(td / "other.bbl", P / "build/extra.bbl")
     assert not named()
+
+
+def test_container_ends_at_the_time_limit(td):
+    """At the time limit of a tool its container is stopped too: Python ends only the `docker` program. With a stand-in for docker, and with a real container
+    when this computer has one."""
+    (td / "bin").mkdir()
+    (td / "bin/docker").write_text(f'#!/bin/sh\necho "$@" >> {td}/calls\n[ "$1" = run ] && exec sleep 30\nexit 0\n')
+    (td / "bin/docker").chmod(0o755)
+    (td / "src").mkdir()
+    (td / "src/tree.eps").write_text(EPS + "showpage\n")
+    limit, path = build_tex.EPS_TIMEOUT, os.environ["PATH"]
+    try:
+        os.environ["PATH"], build_tex.EPS_TIMEOUT = f"{td / 'bin'}{os.pathsep}{path}", 1
+        if can_run(shutil.which("gs"), "time limit of a container", "ghostscript is not installed"):
+            failed = build_tex.convert_eps(td / "src", "docker")
+            calls = (td / "calls").read_text().splitlines()
+            name = re.search(r"--name (\S+)", calls[0])
+            assert "took over 1 seconds" in failed["tree.eps"] and name and calls[1:] == [f"rm -f {name[1]}"], (failed, calls)
+    finally:
+        os.environ["PATH"], build_tex.EPS_TIMEOUT = path, limit
+    image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
+    there = shutil.which("docker") and subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0
+    if can_run(there, "time limit of a real container", f"docker does not run here or has no image {image}"):
+        cmd, _ = build_tex.sb_mod.wrap_command(["sleep", "120"], mode="tex", requested="docker", build_dir=td, tmp_dir=td, env={})
+        listed = lambda: subprocess.run(["docker", "ps", "-aq", "--filter", f"name={cmd[cmd.index('--name') + 1]}"], capture_output=True, text=True).stdout.strip()
+        seen = []
+        threading.Timer(4, lambda: seen.append(listed())).start()
+        try:
+            build_tex.sb_mod.run(cmd, capture_output=True, timeout=6)
+            raise AssertionError("the time limit was not reached")
+        except subprocess.TimeoutExpired:
+            assert seen and seen[0] and not listed(), (seen, listed())
 
 
 def test_docker_command(td):

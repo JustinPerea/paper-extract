@@ -9,7 +9,6 @@ usage: PAPER_EXTRACT_READER='<python> harness/claude_reader.py [--model sonnet]'
 import pathlib
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -56,7 +55,7 @@ def main(argv=None):
             tmp_dir=pathlib.Path(td),
             cli_name="claude",
         )
-        r = subprocess.run(wrapped, input=prompt, capture_output=True, text=True, timeout=300)
+        r = sb_mod.run(wrapped, input=prompt, capture_output=True, text=True, timeout=300)
     if r.returncode != 0 or not r.stdout.strip():
         sys.stderr.write(r.stderr[-2000:] or r.stdout[-2000:])
         sys.exit(r.returncode or 1)

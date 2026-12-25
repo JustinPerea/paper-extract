@@ -1036,7 +1036,7 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
             env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
             if not quiet:
                 print(f"== agent worker [sandbox={active_sb}]: {' '.join(cmd[:6])} ...")
-            cp = subprocess.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
+            cp = sb_mod.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
         wall_s = round(time.monotonic() - t0, 3)
         return cp.returncode, {
             "agent": "custom",
@@ -1086,7 +1086,7 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
             env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
             if not quiet:
                 print(f"== agent worker ({name}, sandbox={active_sb}): {' '.join(cmd[:6])} ...")
-            cp = subprocess.run(
+            cp = sb_mod.run(
                 wrapped,
                 cwd=str(P),
                 env=env,

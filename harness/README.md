@@ -122,7 +122,7 @@ for an open-access or arXiv mirror (with DNS-pinned public-IP connections to blo
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
 agent workers run inside an OS sandbox (`harness/sandbox.py`): macOS Seatbelt by default on Darwin. **On Linux there is none by default.** With docker and
 the image of the repo-root `Dockerfile`, `PAPER_EXTRACT_SANDBOX=docker PAPER_EXTRACT_DOCKER_IMAGE=<image>` runs the TeX tools and Ghostscript in a
-container without network that sees only the build folder and a temporary one. This was tried with all three engines and two papers. The image has no
+container without network that sees only the build folder and a temporary one. This was tried with all three engines and two papers. A tool that reaches its time limit takes its container with it. The image has no
 `claude` or `codex`, so chart readers and agent workers cannot run in it. `pandoc` runs with `--sandbox`.
 A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
