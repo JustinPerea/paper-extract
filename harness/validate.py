@@ -31,6 +31,7 @@ import pymupdf
 import agentnums
 import chart_values
 import inplace
+import judge
 import meaning
 import plain_words
 import signs
@@ -38,7 +39,7 @@ import raster_chart
 import scan
 import tablecheck
 from labelpages import labels_said
-from safetext import clean, code, harmless, settle
+from safetext import clean, code, fence, harmless, settle
 from pdftext import MATHFONT, STAMP, Margins, footnote_marks, running_heads, text_dict
 from texmath import FUNC_NAMES, tex_to_text
 from views import VALUES_LINK, links_of, without_explanations
@@ -2053,6 +2054,16 @@ for k, v in leftovers.items():
         report += [f"  - `{m.group()}` ({where(m.start())})" for m in _latex_cmd_matches[:20]]
     if v:
         failures.append(k)
+# pandoc reads the finished files: nothing in them may work as HTML or as a link that we did not write
+_works = [(name, judge.works((O / name).read_text(), LINKS)) for name in ("paper.md", "paper.slim.md", "source_comments.md") if (O / name).exists()]
+if any(w is None for _, w in _works):
+    report.append("- HTML and links in the finished files: not checked, because pandoc is not installed")
+else:
+    _n = sum(len(w) for _, w in _works)
+    report.append(f"- HTML, pictures and links in the finished files that the converter did not write, by pandoc's reading: {_n} {'OK' if not _n else 'FAIL'}")
+    report += [f"  - {name}: {what}: {code(t[:200])}" for name, w in _works for what, t in w[:10]]
+    if _n:
+        failures.append("HTML or links from the paper")
 cited = set(re.findall(r"\(([^()]*?\d{4}[a-z]?)\)", md))
 labels = {b["label"] for b in man["bibliography"]}
 used = {l for l in labels if l in md}
@@ -2419,6 +2430,10 @@ if warnings:
 report[2:2] = head
 _one_line = lambda ls: "\n".join(" ".join(clean(l).split("\n")) for l in ls)          # a line break in a piece of the paper begins no line of ours
 _final = harmless(_one_line(report) + "\n")
+if _live := judge.works(_final, addresses=False):          # the report is the file that people trust
+    failures.append("HTML or links in the report")
+    _final = (f"# Validation report\n\n**Verdict: FAIL** (failures: {', '.join(failures)})\n\nSomething in this report would work as HTML or as a link ({len(_live)}, the first is "
+              f"{_live[0][0]}). That is a fault in paper-extract, so please report it. The report as text:\n\n{fence(_final)}\n")
 (O / "validation_report.md").write_text(_final)
 print(harmless(_one_line(head)))
 print("\n".join(l for l in report if re.match(r"- (PDF words|Exact 8-gram|Accounted for|Unaccounted)", l)))

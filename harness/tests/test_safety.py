@@ -414,6 +414,42 @@ def test_a_file_ends_what_it_begins(td):
     assert safetext.link("a](b", "https://e.example/x(1)") == "[a\\](b](https://e.example/x%281%29)" and "](" not in safetext.link("a", "javascript:x").replace("\\](", "")
 
 
+def test_the_judge_fails_a_run(td):
+    """validate.py lets pandoc read the finished files: HTML, a picture, a link that the converter did not write and a hidden character fail the run and are named, an agent's own tag does not. The
+    report is judged too: should something work in it, it comes out as text, with FAIL. Without pandoc the report says that nobody judged."""
+    if not can_run(shutil.which("pandoc"), "the judge in a run", "pandoc is not installed"):
+        return
+    P = small_paper(td, "The boats leave the harbour in the morning.")
+    clean, name = (P / "out/paper.md").read_text(), "HTML or links from the paper"
+    said = lambda: (P / "out/validation_report.md").read_text()
+    checked(P)
+    assert name not in said() and "by pandoc's reading: 0 OK" in said(), said()
+    for more, what in (("\n<img src=x onerror=1>\n", "HTML: `<img src=x onerror=1>`"), ("\n![boat](https://e.example/a.png)\n", "a picture"), ("\n[boat](https://e.example/a)\n", "a link: `boat -> https&#58;//e.example/a`"),
+                       ("\nboat\u202egnp.exe\n", "a character that nobody sees: `0x202e`")):
+        (P / "out/paper.md").write_text(clean + more)
+        checked(P)
+        assert name in said().split("\n")[2] and what.replace("&#58;", ":") in said().replace("&#58;", ":") and not judge.works(said(), addresses=False), (what, said()[-3000:])
+    (P / "agent").mkdir()
+    (P / "agent/overview.md").write_text("The end is marked by <EOS>, see [the data](https://e.example/a).")
+    (P / "out/paper.md").write_text(clean + "\n" + safetext.settle((P / "agent/overview.md").read_text()) + "\n")
+    checked(P)
+    assert name not in said() and "agent text differs" not in said(), said()
+    (P / "out/paper.md").write_text(clean)
+    # a hole in the writer of the report
+    copy = td / "harness"
+    shutil.copytree(HARNESS, copy, ignore=shutil.ignore_patterns("tests", "qa", "__pycache__"))
+    with open(copy / "safetext.py", "a") as f:
+        f.write("\n\nharmless = lambda text: text + '\\n<b>x</b> [a](https://e.example)\\n'\n")
+    cp = subprocess.run([PY, "-B", str(copy / "validate.py"), str(P)], capture_output=True, text=True)
+    assert cp.returncode == 1 and "**Verdict: FAIL**" in said() and "HTML or links in the report" in said() and "<b>x</b>" in said() and not judge.works(said(), addresses=False), said()[:900]
+    (td / "bin").mkdir()          # a computer without pandoc
+    for tool in ("pdfinfo", "pdftoppm", "tesseract"):
+        if shutil.which(tool):
+            (td / "bin" / tool).symlink_to(shutil.which(tool))
+    checked(P, PATH=str(td / "bin"))
+    assert "not checked, because pandoc is not installed" in said() and name not in said(), said()
+
+
 HOSTILE = r"""\documentclass{article}\usepackage{hyperref}\title{Errors <img src=x onerror=title>}\author{Ada [Example](https://evil.example/author)}\date{}\begin{document}\maketitle
 \begin{abstract}FILLER \textless{}img src=x onerror=abstract\textgreater{} and [evil](https://evil.example/abstract) \end{abstract}
 \section{Counting \textless{}img src=x onerror=section\textgreater}FILLER
@@ -439,6 +475,32 @@ FILLER \cite{b}
 \begin{thebibliography}{9}\bibitem{b} Ada Example. Boats \textless{}img src=x onerror=reference\textgreater. https://evil.example/r\end{thebibliography}
 \end{document}
 """
+
+
+def test_a_paper_made_to_do_harm(td):
+    """A whole paper with the reviewers' examples in its title, author, abstract, headings, text, lists, tables, captions, listings, comments, references and in an error of its LaTeX: nothing of
+    them works in any finished file, in both routes, and only the link that the paper has to an address is one."""
+    if not can_run(shutil.which("pdflatex") and shutil.which("pandoc"), "a whole paper made to do harm", "pdflatex or pandoc is not installed"):
+        return
+    import test_first_run
+    main_ = HOSTILE.replace("FILLER", test_first_run.FILLER)
+    for route in ("tex", "pdf"):
+        folder = td / route
+        folder.mkdir()
+        _, md, report = test_first_run.latex_paper(folder, main_)
+        P = folder / "paper"
+        if route == "pdf":
+            subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--route", "pdf"], capture_output=True)
+            md, report = (P / "out/paper.md").read_text(), (P / "out/validation_report.md").read_text()
+        links = set(json.loads((P / "work/links.json").read_text()))
+        assert "pandoc's reading: 0 OK" in report and "The run stopped" not in report, report[:1500]
+        for f in sorted((P / "out").rglob("*.md")):
+            works = judge.works(f.read_text(), links, addresses=f.name != "validation_report.md")
+            assert not works, (route, f.name, works)
+        assert md.count("onerror") >= (12 if route == "tex" else 10), (route, md.count("onerror"), md)
+        assert "\u202e" not in md and "javascript:alert(5)" not in re.sub(r"\\\]\([^)]*\)", "", md), md
+        if route == "tex":
+            assert "[our data](https://good.example/data)" in md and "**bold**" in md and "<img src=x onerror=verbatim>" in md, md
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
