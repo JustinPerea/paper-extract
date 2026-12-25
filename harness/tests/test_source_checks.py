@@ -1424,9 +1424,11 @@ def test_label_beside_a_picture(td):
     slope = lambda up: "\\tikz\\draw (0,%d) -- (3,%d);" % ((0, 1) if up else (1, 0))
     rule = lambda up: "\\rule{%dcm}{1cm}" % (2 + up)
     tall = lambda up: "\\rule{2cm}{%dmm}" % (10 + 5 * up)
+    part = lambda up: "\\rule{2cm}{1cm}" + "\\hspace{4pt}\\rule{1cm}{1cm}" * up
     panel = "\\begin{subfigure}{.8\\linewidth}\\centering %s\\end{subfigure}"
     kinds = {"below": (panel % "%s\\caption{Loss}\\label{%s}", slope), "above": (panel % "\\caption{Loss}\\label{%.0s%s}%s", slope), "plain": ("%s\\par{\\small Loss}\\label{%s}", slope),
-             "wide": ("%s\\par{\\small Loss}\\label{%s}", rule), "tall": ("%s\\par{\\small Loss}\\label{%s}", tall)}
+             "wide": ("%s\\par{\\small Loss}\\label{%s}", rule), "tall": ("%s\\par{\\small Loss}\\label{%s}", tall),
+             "one more part": ("%s\\par{\\small Loss}\\label{%s}", part), "far above": ("%s\\par\\vspace{2cm}{\\small Loss}\\label{%s}", slope)}
 
     def source(frame, picture, swap, word=""):
         def figure(up, caption):
