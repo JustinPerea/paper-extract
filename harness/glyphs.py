@@ -267,7 +267,6 @@ def _misleading_cff(doc, xref, base):
             continue
         if known and (char := known.get(outline_hash(gs, g))) and char != (tu.get(code) or agl.toUnicode(g)):
             own[code], wrong = 0.0, True      # the drawing is known, and it is not what the map says
-            continue
         try:
             bm = _bitmap(gs, g)
         except Exception:       # one damaged outline says nothing about the others
@@ -277,7 +276,7 @@ def _misleading_cff(doc, xref, base):
         rbs = (_char_bitmaps(t) or _char_bitmaps(unicodedata.normalize("NFKC", t))) if usable(t) else []
         if not rbs:     # no drawing of the mapped character to compare with: no evidence either way
             continue
-        own[code] = max(suggest(bm, [(t, rb)])[1] for rb in rbs)
+        own[code] = min(own.get(code, 1.0), max(suggest(bm, [(t, rb)])[1] for rb in rbs))
         best = suggest(bm, [r for r in syms if r[0] != t])[1]
         if own[code] < 0.2 and best >= 0.35 and best - own[code] >= 0.15:
             contradicted += 1
