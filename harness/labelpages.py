@@ -9,6 +9,8 @@ number from our build holds for the published PDF only when the object is found 
    - the first line of the paragraph after the label, for an item, a theorem, a heading or a label between paragraphs;
    - the row of the formula or table that the label stands in;
    - the line of a label in running text, and the words on both sides of it.
+   A label in a long table also needs the caption on its page. A label at the end of another object that goes on over a page break, such as a theorem of
+   two paragraphs or a breakable box, has the page of that end, the same one that \\pageref prints.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
    a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
@@ -153,6 +155,10 @@ class Printed:
         p, q = self.at[k], self.at[m]
         return p[0] == q[0] and p[4] == q[4] and abs(p[2] - q[2]) <= BASELINE and p[1] <= q[1]
 
+    def captioned(self, number, words):
+        """The pages of all captions with this number and text. In a list of tables the number starts the line, without the name of the object."""
+        return [self.at[m.start()][0] for m in re.finditer(re.escape(number + words[:20]), self.text) if not self.at[m.start()][5]]
+
     def look(self, n):
         """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
         first, last = self.pages[n]
@@ -175,7 +181,7 @@ def places(aux):
     """{label: what build_tex.py recorded about it in the .aux files}: its page, its place, where the paragraph after it starts, and the
     captions of its float."""
     page, starts, captions, out = None, {}, {}, {}
-    lines, open_caption = aux.splitlines(), None
+    lines, open_caption, long_table = aux.splitlines(), None, None
     for k, line in enumerate(lines):
         if m := re.match(r"% paper-extract (?:page: (\d+)|part$)", line):
             page = int(m.group(1)) if m.group(1) else None
@@ -188,11 +194,15 @@ def places(aux):
         elif open_caption and not open_caption["number"] and (m := re.match(r"\\@writefile\{\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line)):
             # LaTeX's entry for the list of figures comes right after the caption, with its number and text
             open_caption["number"], open_caption["words"] = m.group(1), _plain(m.group(2))
+        elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
+            long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
             at = k and re.match(r"% paper-extract at: (-?\d+) (-?\d+) (\w+) (\d+) (\d+)$", lines[k - 1])
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and (int(at.group(1)), int(at.group(2))), "mode": at and at.group(3), "next": at and at.group(4),
                                "number": _plain(number.group(1)) if number else "", "float": at and at.group(5) != "0" and at.group(5)}
+            if long_table and not out[m.group(1)]["float"] and out[m.group(1)]["number"] == long_table[0]:
+                out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
                 open_caption["to"] = (*out[m.group(1)]["at"], out[m.group(1)]["mode"][0])
                 if not open_caption["number"]:        # some classes write no such entry; the first label after the caption has its number
@@ -315,6 +325,11 @@ def labels_not_there(ours, theirs, labels):
                     (start, end) == line and any(ours.alike(*what, spot) != theirs.alike(*what, spot) for spot in _spots(what[0], number))):
                 own = []
                 break
+        # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
+        if own and (caption := lab.get("long_table")):
+            here, there = (pdf.captioned(*caption) for pdf in (ours, theirs))
+            if not caption[1] or not here or here != there or set(there) != {n}:
+                own = []
         if not own:
             missing.append(name)
     return missing

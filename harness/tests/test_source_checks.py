@@ -1079,6 +1079,15 @@ def test_page_check_rules(td):
     cited = lambda number, mark="": f"\n\n{mark}Basalt lies here [{number}].\n\n{gauge}"
     assert not kept(cited(1) + cited(2, "\\label{x}") + new, cited(2) + new + cited(1), "\\pagestyle{empty}"), "another order"
 
+    # the label of a long table is after its last row, and the caption can be on the page before
+    rows = lambda text: "\\\\ ".join(f"{word} & {k}" for k, word in enumerate(text.split()))
+    long = lambda gap, caption="Loads of all rivers": f"\\begin{{longtable}}{{ll}}\\caption{{{caption}}}\\\\ {rows('Basalt granite marble')}\\\\{gap} {rows('slate chalk flint opal agate')}\\label{{x}}\\end{{longtable}}"
+    tables = "\\usepackage{longtable}"
+    assert kept(river + long(""), other + long(""), tables) == {"x"}
+    assert not kept(river + new + long(""), other + long("\\pagebreak"), tables), "the caption is on page 1"
+    assert not kept(river + long("\\pagebreak"), other + long("\\pagebreak"), tables), "the caption is on page 1 of both"
+    assert kept(river + "\\listoftables " + new + long(""), other + "\\listoftables " + new + long(""), tables + "\\setcounter{page}{4}") == {"x"}, "the list of tables is not the caption"
+
     # two columns: the label is at the right edge of the first one, and the line beside it in the second one is not its own
     side = lambda left, right: f"\\noindent\\begin{{minipage}}[t]{{160pt}}{left}\\end{{minipage}}\\hspace{{12pt}}\\begin{{minipage}}[t]{{160pt}}{right}\\end{{minipage}}\n\n"
     mark = "\\noindent\\hbox to 160pt{Tag of the north\\hfil 7\\label{x}}"
