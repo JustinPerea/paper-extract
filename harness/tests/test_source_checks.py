@@ -1291,6 +1291,7 @@ def test_objects_that_differ_a_little(td):
               "comma": [item(shared + x) for x in ("sand, and gravel is known.", "sand; and gravel is known.")], "end of an item": [item(shared + x) for x in ("the flow is stable.", "no lake has this property.")],
               "colour in a theorem": [theorem(x) for x in ("The load of the river is known.", "The \\colorbox{yellow}{load} of the river is known.")],
               "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "tall bar": [formula(f"f=a\\left{x}\\begin{{array}}{{c}}a\\\\b\\end{{array}}\\right.", "%s") for x in ".|"], "rule in a matrix": [formula(f"x=\\begin{{array}}{{{x}}}a & b\\\\ c & d\\end{{array}}", "%s") for x in ("cc", "c|c")],
+              "rule elsewhere": [formula(f"x=\\begin{{array}}{{{x}}}a & b & c\\\\ d & e & f\\end{{array}}", "%s") for x in ("c|cc", "cc|c")],
               "sketch in a formula": [formula(f"Mxyz=\\vcenter{{\\hbox{{\\tikz\\draw (0,{x}) -- (1,{y});}}}}", "%s") for x, y in ((0, 1), (1, 0))],
               "one of two figures": ["\\begin{figure}[h]\\begin{minipage}{4cm}\\rule{%s}{1cm}\\caption{River.}\\label{%%s}\\end{minipage}\\hfill\\begin{minipage}{4cm}\\rule{2cm}{%s}\\caption{Sand.}\\end{minipage}\\end{figure}" % x
                                      for x in (("2cm", "1cm"), ("3cm", ".9cm"))],
