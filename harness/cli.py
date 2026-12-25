@@ -116,7 +116,10 @@ def _find_missing_agent_files(P):
     man_path = P / "work/manifest.json"
     if not man_path.exists():
         return []
-    man = json.loads(man_path.read_text())
+    try:
+        man = json.loads(man_path.read_text())
+    except ValueError:              # a stage that stopped can leave half a file; the report says so
+        return []
     A = P / "agent"
     missing = []
     if not (A / "header.md").exists():
@@ -219,8 +222,14 @@ ENOUGH_TEXT = 98.0          # below this share of the printed words, a conversio
 LATEX_LOST_TEXT = "LaTeX route"
 
 
-def _pdf_is_better(P, stages, env, before, quiet):
-    """Convert the PDF's own text too, and keep that result when it passes or loses less than half as many words; else put the first one back."""
+def _chart_files(P):
+    """What was measured in charts and read in them, some of it by models that cost money. These files outlive a conversion."""
+    return [f.relative_to(P) for pat in ("work/charts/*_raster.*", "work/charts/*_reading.*", "work/reading/**/*") for f in P.glob(pat) if f.is_file()]
+
+
+def _pdf_is_better(P, stages, env, before, quiet, kept=()):
+    """Convert the PDF's own text too, and keep that result when it passes or loses less than half as many words; else put the first one back. `kept`: the
+    chart files that were there before this run; they stay in either case."""
     aside, parts = P / ".latex_route", ("out", "work")
     if aside.exists():
         return False
@@ -228,6 +237,10 @@ def _pdf_is_better(P, stages, env, before, quiet):
     for d in parts:
         (P / d).rename(aside / d)
     (P / "work").mkdir()
+    for rel in kept:
+        if (aside / rel).is_file():
+            (P / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(aside / rel, P / rel)
     (P / "work/tex_fallback.json").write_text(json.dumps({"stage": LATEX_LOST_TEXT, "error": f"the LaTeX gave only {before['accounted']}% of the words that the PDF prints"}, indent=1))
     better = False
     try:
@@ -313,6 +326,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
     fallback_from_tex, val_rc, chart_errors, stopped = False, 0, [], None
     had_paper = (P / "out/paper.md").exists()
     old_charts = set((P / "work/charts").glob("*_raster.*"))
+    kept_charts = _chart_files(P)
     todo = list(pdf_stages if use_pdf_route else tex_stages)
     while todo:
         label, cmd = todo.pop(0)
@@ -353,7 +367,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
     if route == "auto" and not use_pdf_route and not stopped and not agent_files and rep["verdict"] == "FAIL" and rep["accounted"] is not None and rep["accounted"] < ENOUGH_TEXT:
         if not quiet:
             print(f"== The LaTeX gave only {rep['accounted']}% of the printed words; trying the PDF")
-        if _pdf_is_better(P, pdf_stages, env, rep, quiet):
+        if _pdf_is_better(P, pdf_stages, env, rep, quiet, kept_charts):
             use_pdf_route = fallback_from_tex = True
             rep = _parse_report(P)
             val_rc = 0 if rep["verdict"] in NO_FAILURE else 1
