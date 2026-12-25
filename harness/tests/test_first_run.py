@@ -2,6 +2,7 @@
 
 Run by run_all.py; on its own: .venv/bin/python harness/tests/test_first_run.py [part of a test's name ...]
 """
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -806,6 +807,44 @@ A bell is rung when the last boat is home, so that the lamp at the end of the mo
 \end{document}
 """.replace("FILLER", FILLER, 1).replace("FILLER", "Nobody knows who wrote the oldest of these lists, but its paper is dry and its ink is still black.", 1).replace(
     "FILLER", "In winter the harbour is closed for ships with a deep keel, while small boats can still pass the chain.", 1).replace("FILLER", "The town keeps them all.")
+
+
+def test_changes_that_must_be_found(td):
+    """One small change in paper.md at a time, in the text beside formulas, in a caption, and with the same letters and digits in another order: each fails, on both routes, and the
+    lines at the top of the report say that care is needed."""
+    res, md, report = latex_paper(td, CHANGES)
+    passes(res, md, report)
+    Q = td / "pdf_only"
+    (Q / "raw").mkdir(parents=True)
+    shutil.copy2(td / "paper/raw/paper.pdf", Q / "raw/paper.pdf"), shutil.copy2(td / "paper/raw/metadata.json", Q / "raw/metadata.json")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf"], capture_output=True)
+    changes = [("83.8", "38.8"), ("83.8", "8.38"), ("83.8", "883.8"), ("83.8%", "83.8"), ("of 2012", "of 2102"), ("28% gain", "82% gain"), ("1.28 million", "12.8 million"), ("1.28 million", "128 million"),
+               ("in 14 harbours", "in 41 harbours"), ("in 14 harbours", "in 144 harbours"), ("To support", "Not to support"), ("of another reader", "of not another reader"), ("512", "521"),
+               ("0.05", "0.50"), ("2026a", "9026a"), ("2026a", "2062a"), ("-3 degrees", "3 degrees"), ("on 5 days", "on −5 days"), ("5 days and 7 nights", "7 days and 5 nights"), ("Table 1", "Table 11"),
+               ("Figure 1 for", "Figure 2 for"), ("1,024", "1,042"), ("128 boats with", "182 boats with"), ("34 rowers each", "43 rowers each"), ("34 rowers each", "rowers each"), ("12 weeks", "21 weeks"),
+               ("they never met", "they met"), ("met before", "not met before"), ("96.5%", "96.5"), ("p < 0.05", "p > 0.05"), ("we counted", "we never counted"), ("the work of another", "the work not of another")]
+    for P in (td / "paper", Q):
+        md = (P / "out/paper.md").read_text()
+        verdict = re.search(r"\*\*Verdict: (\w+)", (P / "out/validation_report.md").read_text())[1]
+        assert verdict == "PASS", (P, (P / "out/validation_report.md").read_text()[:1500])
+
+        def one(k, right, wrong):
+            right = right if right in md else right.replace("-", "−")
+            if md.count(right) < 1:
+                return f"no {right!r} in {P.name}"
+            C = td / f"copy_{P.name}_{k}"
+            shutil.copytree(P, C, symlinks=True)
+            at = md.rindex(right) if "rowers each" in right or "boats with" in right else md.index(right)
+            (C / "out/paper.md").write_text(md[:at] + wrong + md[at + len(right):])
+            said = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True).stdout
+            text = (C / "out/validation_report.md").read_text()
+            failed = re.search(r"(?m)^failures: (\[.*\])", said)          # paper.md alone was changed, so the slim view and the index never fit
+            if not set(json.loads(failed[1].replace("'", '"'))) - {"index ranges", "slim view expansion"}:
+                return f"{P.name}: {right!r} as {wrong!r} passes"
+            return "" if "with care" in text else f"{P.name}: {right!r} as {wrong!r} is said to be usable without care"
+        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
+            bad = [x for x in pool.map(lambda a: one(*a), [(k, *c) for k, c in enumerate(changes)]) if x]
+        assert not bad, bad
 
 
 def test_scan_with_old_text(td):
