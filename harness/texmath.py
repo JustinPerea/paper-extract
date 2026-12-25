@@ -320,7 +320,17 @@ def _physics(name, s, i):
     return ("(" + args[0] + ")", i) if name == "qty" and args else None
 
 
+def circled(m):
+    c = m.group(1)
+    return "⓪①②③④⑤⑥⑦⑧⑨"[int(c)] if c.isdigit() else chr((0x24D0 if c.islower() else 0x24B6) + ord(c.lower()) - 97)
+
+
+def circles(s):
+    return re.sub(r"\\textcircled\s*(?:\{\s*(?:\\(?:scriptsize|small|footnotesize)(?![A-Za-z])\s*)?([A-Za-z\d])\s*\}|([A-Za-z\d]))", lambda m: circled(re.match("(.)", m.group(1) or m.group(2))), s)
+
+
 def tex_to_text(s):
+    s = circles(s)
     s = GLUE.sub(" ", PAGE_SETTING.sub("", re.sub(r"\\penalty-?\d+\s*", "", s)))
     # {\cal S} and \cal{S} are \mathcal{S}: 𝒮 and S can name different things in one paper
     s = re.sub(r"\{\s*\\cal\s*([A-Z])\s*\}|\\cal\s*(?:\{\s*([A-Z])\s*\}|([A-Z])(?![A-Za-z]))",
@@ -543,6 +553,7 @@ def small_script(t, kind):
 
 def cell_to_text(s, bold_markdown=True):
     """Convert a LaTeX text-mode snippet (table cell, caption) to plain text with inline math converted."""
+    s = circles(s)
     s = PAGE_SETTING.sub("", re.sub(r"\\penalty-?\d+\s*|\\footnotemark(?:\[[^\]]*\])?", "", s))
     s = GLUE.sub(lambda m: "" if m.group(1) == "vskip" else gap(m.group(2)), s)
     res, i = [], 0

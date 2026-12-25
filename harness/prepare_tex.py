@@ -138,6 +138,8 @@ tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|auto
 
 
 tex = infix_fractions(tex)
+# \\def\\sym#1{\\ifmmode^{#1}\\else\\(^{#1}\\)\\fi}, which Stata writes above its tables: the same in a formula and in text
+tex = re.sub(r"\\ifmmode(?![A-Za-z])\s*((?:(?!\\if[a-z]|\\fi(?![A-Za-z])).)*?)\\else(?![A-Za-z])(?:(?!\\if[a-z]).)*?\\fi(?![A-Za-z])", r"\\ensuremath{\1}", tex, flags=re.S)
 
 
 def _group(text, i):
@@ -148,6 +150,13 @@ def _group(text, i):
         return "", i + 1
 
 
+while (m := re.search(r"\\texorpdfstring\s*(?=\{)", tex)):          # {what the page prints}{what the bookmark says}
+    _said, _k = _group(tex, m.end())
+    _k += len(tex[_k:]) - len(tex[_k:].lstrip())
+    tex = tex[:m.start()] + "{" + _said + "}" + tex[_group(tex, _k)[1] if tex[_k:_k + 1] == "{" else _k:]
+# how titlesec sets headings; it can stand between two sections
+while (m := re.search(r"\\(titleformat|titlespacing)(?![A-Za-z])", tex)):
+    tex = tex[:m.start()] + tex[skip_args(tex, m.end(), {"titleformat": "*{}[]{}{}{}{}[]", "titlespacing": "*{}{}{}{}[]"}[m.group(1)]):]
 # ---------- what the page prints ----------
 _printed_letters = None
 
@@ -194,6 +203,7 @@ def _ce(m):
     return body + charge.translate(SUPERSCRIPT_CHARGE)
 
 
+tex = re.sub(r"\\textcircled\s*(?:\{[^{}]*\}|[A-Za-z\d])", lambda m: cell_to_text(m.group(0), bold_markdown=False), tex)
 while (m := re.search(r"\\accentset\s*(?=\{)", tex)):         # an accent of the paper's own making: dots of a font of its choice
     _over, _k = _group(tex, m.end())
     _over = cell_to_text(re.sub(r"\\hspace\*?\s*\{[^{}]*\}", "", _over), bold_markdown=False).replace(" ", "")
@@ -204,8 +214,10 @@ for _cmd, _word in (("facility", "Facilit(?:y|ies)"), ("facilities", "Facilit(?:
     if (m := re.search(r"\\" + _cmd + r"\s*(?=\{)", tex)) and (_said := re.search(rf"(?m)^\s*({_word}):", printed_text())):
         _t, _end = _group(tex, m.end())
         tex = f"{tex[:m.start()]}\n\n\\textit{{{_said.group(1)}:}} {_t}\n\n{tex[_end:]}"
+_CLASS_AA = bool(re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{aa\}", tex))
 # A&A's acknowledgements environment is a run-in paragraph; acmart's acks is an unnumbered section
-tex = re.sub(r"\\begin\{acknowledgements?\}", r"\\paragraph{Acknowledgements.}", tex)
+_head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
+tex = re.sub(r"\\begin\{acknowledgements?\}(?!\s*\{)", lambda m: "\\section*{" + _head.group(1).capitalize() + "}" if _head and not _CLASS_AA else "\\paragraph{Acknowledgements.}", tex)
 tex = re.sub(r"\\end\{acknowledgements?\}", "", tex)
 if re.search(r"\\begin\{acknowledgments\}|\\acknowledge?ments?(?![A-Za-z}])", tex):       # revtex prints the heading in some of its styles
     _head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
@@ -268,6 +280,8 @@ def collect_macros(text, package=False):
             continue        # \\providecommand is for a TeX that does not have the command
         if re.fullmatch(r"label(?:enum|item)i{1,4}", m.group(2)):   # list labels: explicit_items reads them
             continue
+        if re.fullmatch(r"\s*(?:\\@setfontsize\s*(?:\\\w+|\{[^{}]*\})\s*(?:\\@?\w+|\{[^{}]*\})\s*(?:\\@?\w+|\{[^{}]*\}|[\d.]+)|\\fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}\s*(?:\\selectfont)?)\s*", body):
+            body = ""           # a size of the paper's own
         body = body.replace("\\xspace", "")  # the source keeps its own spaces once the macro is substituted
         macros[m.group(2)] = (int(m.group(3) or 0), body, m.group(4)[1:-1] if m.group(4) else None)
     for m in re.finditer(r"\\DeclareRobustCommand\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[(\d)\])?\s*\{", text):
@@ -400,6 +414,36 @@ def simple_environments(text):
     return envs
 
 user_envs = simple_environments(tex)
+
+
+def environments_with_arguments(text):
+    """\\newenvironment{notes}[1][Note]{\\textit{#1:} }{}: what it prints before and after its content is put in its place. A proof keeps its own rule."""
+    for m in list(re.finditer(r"\\(?:re)?newenvironment\*?\s*\{(\w+)\}\s*\[(\d)\]\s*(?:(?=\[)(\[(?:[^\[\]{}]|\{[^{}]*\})*\]))?\s*(?=\{)", text)):
+        name, n = m.group(1), int(m.group(2))
+        begin, k = _group(text, m.end())
+        k = re.compile(r"[\s%]*").match(text, k).end()
+        end = _group(text, k)[0] if text[k:k + 1] == "{" else ""
+        if name == "proof" or "@" in begin or name in ("figure", "table", "abstract"):
+            continue
+        body_at = max(text.find("\\begin{document}"), 0)
+        head, body, pos = text[:body_at], text[body_at:], 0
+        while (u := re.compile(r"\\begin\{" + name + r"\}").search(body, pos)):
+            i, args = u.end(), []
+            if m.group(3):
+                o = re.compile(r"\s*\[((?:[^\[\]{}]|\{[^{}]*\})*)\]").match(body, i)
+                args.append(o.group(1) if o else m.group(3)[1:-1])
+                i = o.end() if o else i
+            while len(args) < n and (o := re.compile(r"\s*(?=\{)").match(body, i)):
+                a, i = _group(body, o.end())
+                args.append(a)
+            said = re.sub(r"(\\[A-Za-z]+)?#(\d)", lambda x: (x.group(1) + " " if x.group(1) else "") + (args[int(x.group(2)) - 1] if int(x.group(2)) <= len(args) else ""), begin)
+            body = body[:u.start()] + said + body[i:]
+            pos = u.start() + len(said)
+        text = head + body.replace(f"\\end{{{name}}}", end)
+    return text
+
+
+tex = environments_with_arguments(tex)
 AUTOREF_WORDS = {m.group(1): m.group(2).strip() for m in re.finditer(
     r"\\(?:newcommand|renewcommand|providecommand|def)\*?\s*\{?\\([A-Za-z@]+)autorefname\}?\s*\{([^{}]*)\}", tex)}
 theorems, theorem_count = {}, {}       # name -> printed word; name -> (counter it steps, section or chapter its numbers start with, or None; unnumbered: None)
@@ -420,11 +464,17 @@ def after_command(text, at, body):
     return " " + body if body[:1].isalpha() and re.search(r"\\[A-Za-z]+$", text[max(0, at - 40):at]) else body
 
 
-for name in sorted(macros, key=len, reverse=True):
-    nargs, body, _ = macros[name]
-    if nargs == 0:
-        pat = re.compile(r"\\" + name + r"(?![A-Za-z])(\{\})?")
-        tex = pat.sub(lambda m, b=body.rstrip("~"): after_command(m.string, m.start(), b), tex)
+for _ in range(3):              # a macro can use one with a longer name
+    _before = tex
+    for name in sorted(macros, key=len, reverse=True):
+        nargs, body, _ = macros[name]
+        if nargs == 0 and "\\" + name in tex:
+            if _before is not tex and re.search(r"\\" + name + r"(?![A-Za-z])", body):
+                continue        # \\let\\old\\x \\def\\x{\\old ...}: once is enough
+            pat = re.compile(r"\\" + name + r"(?![A-Za-z])(\{\})?")
+            tex = pat.sub(lambda m, b=body.rstrip("~"): after_command(m.string, m.start(), b), tex)
+    if tex == _before:
+        break
 # CVPR/ICCV styles end \eg, \vs, \etal with \onedot: a period unless one follows (its @-body is never collected)
 if "onedot" not in macros:
     tex = re.sub(r"\\onedot(?![A-Za-z])(\{\})?(\.)?", ".", tex)
@@ -1724,8 +1774,8 @@ def float_notes(env, body):
                r"|renewcommand\s*\{?\\arraystretch\}?\s*\{[^{}]*\}|captionsetup\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}"
                r"|(?:provide|define)color\s*(?:\[[^\]]*\])?\{[^{}]*\}\s*\{[^{}]*\}\s*\{[^{}]*\}|colorlet\s*\{[^{}]*\}\s*\{[^{}]*\}"
                r"|mbox(?![A-Za-z]))", " ", t)
-    t = re.sub(r"\\(?:begin|end)\{(?:center|flushleft|flushright|minipage|threeparttable|tablenotes|adjustbox|footnotesize|small)\}"
-               r"(?:\s*\[[^\]]*\]|\s*\{[^{}]*\})*", " ", t)
+    t = re.sub(r"\\begin\{minipage\}(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}|\\begin\{adjustbox\}\s*\{[^{}]*\}", " ", t)
+    t = re.sub(r"\\(?:begin|end)\{(?:center|flushleft|flushright|minipage|threeparttable|tablenotes|adjustbox|footnotesize|small)\}(?:\s*\[[^\]]*\])*", " ", t)
     t = re.sub(r"\\item\s*\[([^\]]*)\]", r"\n\n\1 ", t)
     t = re.sub(r"\\item\b", "\n\n", t)
     t = re.sub(r"\\(?:centering|raggedright|raggedleft|noindent|footnotesize|small|scriptsize|tiny|normalsize|vfill|hfill|par"
@@ -1735,7 +1785,13 @@ def float_notes(env, body):
 
 
 def subfloats(body, env):
-    """\\subfigure[caption]{...} and \\subfloat[caption]{...} of the older packages, as the environments of the newer one."""
+    """\\subfigure[caption]{...} and \\subfloat[caption]{...} of the older packages, as the environments of the newer one; so is the subcaption
+    package's \\subcaptionbox{caption}[width][place]{...}."""
+    while (m := re.search(r"\\subcaptionbox\*?\s*(?=\{)", body)):
+        cap, i = _group(body, m.end())
+        i = _after_space(body, skip_args(body, _after_space(body, i), "[][]"))
+        inner, end = _group(body, i)
+        body = body[:m.start()] + f"\\begin{{{env}}}{inner}\\caption{{{cap}}}\\end{{{env}}}" + body[end:]
     pos = 0
     while (m := re.compile(r"\\(?:subfigure|subfloat|subtable)\s*(?=[\[{])").search(body, pos)):
         i, options = m.end(), []
@@ -2730,6 +2786,25 @@ def styles_around_blocks(d):
     return d
 
 
+def groups_around_blocks(d):
+    """A pair of braces around whole paragraphs, sections or figures ({\\color{blue} ...}), which pandoc would run together into one paragraph: the text stays."""
+    opened, cut = [], []
+    for m in re.finditer(r"\\.|[{}]", d, re.S):
+        if m.group(0) == "{":
+            before = d[max(0, m.start() - 60):m.start()].rstrip(" \t")
+            opened.append((m.start(), not re.search(r"\\[A-Za-z@]+\*?$|[\]}^_=]$|\\.$", before)))
+        elif m.group(0) == "}" and opened:
+            a, bare = opened.pop()
+            inner = d[a + 1:m.start()]
+            if bare and re.search(r"\n\s*\n|\\(?:sub)*section\*?\s*\{|ZZ(?:FIGURE|TABLE|EQUATION)", inner):
+                style = re.match(r"(?:\s*\\(?:it|bf|em|sl|sc|tt|sf|rm|itshape|bfseries|slshape|scshape|ttfamily|sffamily|rmfamily|color\s*\{[^{}]*\})(?![A-Za-z]))*", inner)
+                cut += [(a, a + 1 + style.end()), (m.start(), m.end())]
+    cut += [(a, a + 1) for a, bare in opened if bare]           # never closed: LaTeX only warns
+    for a, b in sorted(cut, reverse=True):
+        d = d[:a] + d[b:]
+    return d
+
+
 def unknown_commands(d):
     """Commands that pandoc has no rule for, which it would drop with their arguments. An argument that the PDF prints right there, after the words
     before the command, stays; the others go (a colour, a length). Nothing is added that the page does not print."""
@@ -2827,7 +2902,7 @@ doc = re.sub(r"\\(?:small|med|big)(?:skip|break)(?![A-Za-z])|\\(?:goodbreak|filb
              r"(?![A-Za-z])(?:\[\d\]|\[[^\]]*\])?[ \t]*", "", doc)
 doc = doc.replace("~", " ")
 doc = GLUE.sub(lambda m: "\n\n" if m.group(1) == "vskip" else " " if m.group(1) == "hskip" else "", doc)
-doc = styles_around_blocks(boxes_and_rules(doc))
+doc = groups_around_blocks(styles_around_blocks(boxes_and_rules(doc)))
 for _ in range(3):              # what is kept can hold such a command itself
     _before, doc = doc, unknown_commands(doc)
     if doc == _before:

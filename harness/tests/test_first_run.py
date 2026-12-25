@@ -584,6 +584,68 @@ FILLER\end{document}
     passes(res, md, report, "**Input:** all boats")
 
 
+def test_blocks_and_environments(td):
+    """Braces around paragraphs (one pair never closed), Stata's \\sym, an environment with an argument for notes, \\subcaptionbox, \\texorpdfstring, a macro that uses one with a
+    longer name, and operators that print their own name."""
+    main = r"""\documentclass{article}\usepackage{amsmath,subcaption,graphicx,xcolor}\usepackage{hyperref}
+\def\sym#1{\ifmmode^{#1}\else\(^{#1}\)\fi}\DeclareMathOperator{\fav}{fav}\newcommand\harbourname{North Harbour}\newcommand\home{\harbourname}
+\newenvironment{figurenotes}[1][Note]{\begin{minipage}[t]{\linewidth}{\itshape#1: }}{\end{minipage}}
+\title{Boats of \texorpdfstring{$\beta$}{beta} Harbours}\author{Ada Example}\begin{document}\maketitle
+\section{Counting}FILLER
+
+{\color{blue}The boats of \home{} are blue, and $\fav(x)$ is the one that each reader likes best.
+
+FILLER}
+\section{Sorting}\textcircled{r} FILLER {The second list is longer. FILLER
+
+\begin{figure}[h]\centering\caption{Order of the boats in two steps of sorting}
+\subcaptionbox{Step 1 (all boats)}[0.4\textwidth]{\begin{tabular}{cc}$P_1$ & $P_2$\\ A & B\\ B & A\end{tabular}}
+\subcaptionbox{Step 2}[0.4\textwidth]{\begin{tabular}{c}$P_7$\\ C\end{tabular}}
+\begin{figurenotes}Each column is one reader.\end{figurenotes}\end{figure}
+
+\begin{table}[h]\caption{Shares of boats}\begin{tabular}{lrr}\hline 2447 & 0.514\sym{***} & -\\ 2448 & 0.316\sym{*} & 19\\ \hline\end{tabular}\end{table}
+FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "# Boats of β Harbours", "boats of North Harbour are blue", "## 2 Sorting", "ⓡ The first reader", "(a) Step 1 (all boats)", "*Note:* Each column is one reader", "0.514^***")
+    assert not re.search(r"ifmmode|figurenotes|color", md) and md.count("\n\nThe first reader") >= 2, md
+
+
+def test_arxiv_words_and_compounds(td):
+    """arXiv's stamp of 1995 and its notice about a figure are not the paper's; a compound broken after its second hyphen is no word cut in two; and a number
+    with the number of a note behind it is that number."""
+    y = 120
+    first = [(20, 60, "arXiv:acc-phys/9507001v2  9 Aug 1995"), (72, 80, "Boats in the Harbour", 18), *_paragraph(y, FILLER.split())]
+    second = [*_paragraph(80, FILLER.split()), (72, 200, "The conditions for a comparison of the two harbours by the difference-in-"), (72, 213, "difference method are met, and the share of boats is as large as 0.94")]
+    second.append((72 + pymupdf.get_text_length(second[-1][2], fontsize=10), 209, "31,32", 7))
+    pages = [first, second, [(72, 80, "dependent readers would find it hard to say how many boats there were on that day in the year, or in the weeks before it."), *_paragraph(110, FILLER.split())],
+             [(72, 80, 'This figure "fig1-1.png" is available in "png"'), (300, 80, "format from:"), (72, 100, "http://arxiv.org/ps/acc-phys/9507001v2")]]
+    P, res, md, report = pdf_paper(td, pages)
+    assert res["verdict"] == "PASS" and "difference-in-difference" in md, report[:2500]
+    (P / "out/paper.md").write_text(md.replace("0.94", "0.49"))
+    subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+    assert "**Verdict: FAIL**" in (P / "out/validation_report.md").read_text()
+
+
+def test_estimates_and_their_errors(td):
+    """A table row that the layout model made of several printed lines, an estimate and the standard error below it, is given as the lines that the page prints."""
+    import ast
+    source = (HARNESS / "assemble_pdf.py").read_text()
+    names = {"ESTIMATE", "printed_lines"}
+    parts = [n for n in ast.parse(source).body if getattr(n, "name", None) in names or isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in names]
+    space = {"re": re}
+    exec(compile(ast.Module(parts, []), "assemble_pdf.py", "exec"), space)
+
+    def rows(lines):
+        words = [((10 + 90 * c, 20 * k, 40 + 90 * c, 20 * k + 10, w), c) for k, line in enumerate(lines) for c, w in enumerate(line) if w]
+        return space["printed_lines"]([w for w, _ in words], [c for _, c in words], len(lines[0]))
+    assert rows([["Boats", "0.51***", "0.31*"], ["", "(0.09)", "(0.10)"]]) == [["Boats", "0.51***", "0.31*"], ["", "(0.09)", "(0.10)"]]
+    assert rows([["Boats", "-", "0.31"], ["", "0.0060***", ""], ["", "(0.09)", "(0.10)"]]) == [["Boats", "-0.0060***", "0.31"], ["", "(0.09)", "(0.10)"]]
+    assert rows([["Bells ×", "0.4", "0.5"], ["share", "", ""], ["", "(0.1)", "(0.2)"]]) == [["Bells × share", "0.4", "0.5"], ["", "(0.1)", "(0.2)"]]
+    assert rows([["Number of", "", ""], ["boats", "12", "13"]]) is None and rows([["Boats", "many", "0.3"], ["", "of them", "0.4"]]) is None
+
+
 def test_class_that_no_tex_has(td):
     """A journal class that this computer lacks gets a stand-in: the paper keeps the LaTeX route, and the report names the class."""
     body = r"""\usepackage{amsmath}\title{Boats in Print}\author{Ada Example}
