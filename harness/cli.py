@@ -1064,7 +1064,7 @@ def _build_builtin_worker(name, P, prompt_file, model=None, external_sandbox=Fal
     return None
 
 
-def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False, sandbox="auto"):
+def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False, sandbox=None):
     import sandbox as sb_mod  # local import
 
     tpl = agent_cmd or os.environ.get("PAPER_EXTRACT_AGENT")
@@ -1358,7 +1358,7 @@ def cmd_decompose(args):
         pf = _write_decompose_prompt(P, wl, rounds)
         before = _agent_snapshot(P)
         prot_before = _protected_snapshot(P)
-        sb_mode = getattr(args, "sandbox", "auto")
+        sb_mode = getattr(args, "sandbox", None)
         rc, w_meta = _run_agent_worker(
             P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json, sandbox=sb_mode
         )
@@ -1416,7 +1416,7 @@ def cmd_decompose(args):
             pf = _write_audit_prompt(P, focus, wl_a)
             before = _agent_snapshot(P)
             prot_before = _protected_snapshot(P)
-            sb_mode = getattr(args, "sandbox", "auto")
+            sb_mode = getattr(args, "sandbox", None)
             rc, a_meta = _run_agent_worker(
                 P, pf, agent=audit_agent, agent_cmd=args.agent_cmd, model=audit_model, quiet=args.json, sandbox=sb_mode
             )
@@ -1920,8 +1920,8 @@ def main(argv=None):
                        help="Optional independent headless agent CLI for audit passes (defaults to --agent)")
     p_dec.add_argument("--audit-model", default=None,
                        help="Optional model ID for audit passes (defaults to --model)")
-    p_dec.add_argument("--sandbox", choices=("auto", "seatbelt", "docker", "none"), default="auto",
-                       help="OS sandbox backend for agent workers (default: auto: seatbelt on macOS, docker if configured)")
+    p_dec.add_argument("--sandbox", choices=("auto", "seatbelt", "docker", "none"), default=None,
+                       help="OS sandbox backend for agent workers (default: PAPER_EXTRACT_SANDBOX, else auto: seatbelt on macOS, docker if configured)")
     p_dec.add_argument("--json", action="store_true")
     p_dec.set_defaults(func=cmd_decompose)
 

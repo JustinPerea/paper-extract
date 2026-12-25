@@ -73,6 +73,29 @@ def test_only_the_program_decides_which_key_an_agent_gets(td):
         assert gets(*cmd) == {name}, cmd
 
 
+def test_sandbox_setting_counts_without_the_option(td):
+    """`decompose` without --sandbox uses PAPER_EXTRACT_SANDBOX; the option goes before it."""
+    seen = []
+
+    def stop(P, pf, **kw):
+        seen.append(sandbox.resolve_backend(kw["sandbox"]))
+        raise KeyboardInterrupt
+    with mock.patch.dict(os.environ, {"PAPER_EXTRACT_SANDBOX": "none", "PAPER_EXTRACT_DOCKER_IMAGE": "made-up"}), mock.patch.object(sandbox.shutil, "which", lambda name: f"/bin/{name}"):
+        assert sandbox.resolve_backend("auto") != "none"
+        with mock.patch.object(cli_mod, "cmd_decompose", lambda args: seen.append(sandbox.resolve_backend(args.sandbox))):
+            for more, _ in (([], "none"), (["--sandbox", "docker"], "docker")):
+                try:
+                    cli_mod.main(["decompose", "x", *more])
+                except SystemExit:
+                    pass
+        assert seen == ["none", "docker"], seen
+        # and the worker itself, when nobody says anything
+        P = td / "paper"
+        (P / "agent").mkdir(parents=True)
+        (P / "p.md").write_text("x")
+        assert cli_mod._run_agent_worker(P, P / "p.md", agent_cmd=f"{PY} -c pass", quiet=True)[1]["sandbox"] == "none"
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 
