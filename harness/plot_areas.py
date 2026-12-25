@@ -151,13 +151,14 @@ def text_runs(page, ss=()):
         if sp.get("type") == 3:
             continue
         up, size = 0 if abs(sp["dir"][0]) > 0.99 else 1 if abs(sp["dir"][1]) > 0.99 else 2, sp["size"]
-        text, last, box = "", None, None
+        text, last, box, hole = "", None, None, False
         for ch in sp["chars"]:
             c, b = LIGATURES.get(chr(ch[0]), chr(ch[0])), ch[3]
             c = "−" if c == "\u00a1" else c                       # the minus of Computer Modern, stored without its meaning
             bar = minus(b, size) if dashes and not up and c.isdigit() and (last is None or b[0] - last > 0.3 * size) else None
             if bar and (last is None or bar[0] > last - 0.1 * size):
                 c, b = "−" + c, (bar[0], *b[1:])
+            hole = hole or last is not None and not up and b[0] - last > 0.62 * size
             if last is not None and not up and b[0] - last > 0.17 * size and not text.endswith(" ") and c != " ":
                 text += " "
             text += c
@@ -174,8 +175,10 @@ def text_runs(page, ss=()):
             script = abs(off) > 0.08 * size and size < 0.95 * p["size"]
             # two texts written on their own are one only when a word space, or a raised digit, stands between them
             one = sp["seqno"] == p["seq"] or script
-            if not one and 0.15 * size < along < 0.45 * size and abs(off) < 0.02 * size and abs(size - p["size"]) < 0.02 and not NUMBER.fullmatch(text.strip()) and "1e" not in text:
+            if not one and -0.15 * size < along < 0.45 * size and abs(off) < 0.02 * size and abs(size - p["size"]) < 0.02 and not NUMBER.fullmatch(text.strip()) and "1e" not in text:
                 p["open"] = True
+            if sp["seqno"] == p["seq"] and 0.62 * p["size"] <= along < 3 * p["size"] and abs(off) < 0.75 * p["size"]:
+                p["open"] = True                    # a sign between the two is drawn as a shape
             if one and -0.15 * size < along < 0.62 * p["size"] and abs(off) < 0.75 * p["size"] and (script or abs(off) <= 0.08 * size):
                 gap = " " if not script and along > 0.17 * p["size"] and not p["text"].endswith(" ") and not text.startswith(" ") else ""
                 p["text"] += gap + text
@@ -183,8 +186,9 @@ def text_runs(page, ss=()):
                 p["marks"].append((gap + text, off > 0 and script))
                 p["b"] = (min(q[0], box[0]), q[1] if script and not up else min(q[1], box[1]), max(q[2], box[2]), q[3] if script and not up else max(q[3], box[3]))
                 p["seq"] = sp["seqno"]
+                p["open"] = p["open"] or hole
                 continue
-        out.append({"text": text, "last": text, "marks": [(text, False)], "b": box, "size": size, "up": up, "base": base, "seq": sp["seqno"], "open": bool(out and out[-1].get("open") and out[-1]["seq"] == sp["seqno"] - 1)})
+        out.append({"text": text, "last": text, "marks": [(text, False)], "b": box, "size": size, "up": up, "base": base, "seq": sp["seqno"], "open": bool(out and out[-1].get("open") and out[-1]["seq"] in (sp["seqno"] - 1, sp["seqno"])) or hole})
     runs = []
     for k, p in enumerate(out):
         marked, raised = "", False
@@ -550,6 +554,8 @@ def symbol(s):
     if max(w, h) > SMALL or max(w, h) < (0.08 if s.round else 0.3):
         return None
     if s.round and s.subs:
+        if len(s.subs) > 1 and s.kind != "s":
+            return None                          # two rings are the letter O or a zero
         if all(s.closed) or all(math.dist(p[0], p[-1]) < 0.1 * w for p in s.subs):
             if abs(w - h) <= 0.12 * max(w, h) + 0.25 and sum(map(len, s.subs)) >= 3 or sum(map(len, s.subs)) == 2 and len(s.subs) == 1 and s.closed[0]:
                 size = max(w, h)
@@ -735,7 +741,7 @@ def legend_entries(ss, marks, rest, words):
             c = Entry()
             for k in ("x0", "x1", "y", "line", "mark", "patch", "home", "n"):
                 setattr(c, k, getattr(e, k))
-            c.label, c.words, c.sure, c.h, c.side = w[4], [w], False, w[3] - w[1], side
+            c.label, c.words, c.sure, c.h, c.side = w[7], [w], False, w[3] - w[1], side
             if re.search(r"\w", c.label):
                 c.label = c.label if alone else None
                 out.append(c)
@@ -794,7 +800,8 @@ def legends(ss, marks, rest, words, boxes):
         tight = f[3] - f[1] <= (rows + 1.6) * 2.4 * max(e.h for e in inside)
         if any(e.mark and not e.line and plotted(e) for e in inside):
             continue                                            # the last points of lines, with their names beside them
-        if tight and len({look(e) for e in inside}) == len(inside) == len({id(e.words[0]) for e in inside}) and sum(id(w) not in said for w in words_in) <= 0.34 * len(words_in):
+        # one colour can stand for two things in a large legend; names() then gives it neither name
+        if tight and len({look(e) for e in inside}) >= max(min(3, len(inside)), 0.7 * len(inside)) and len(inside) == len({id(e.words[0]) for e in inside}) and sum(id(w) not in said for w in words_in) <= 0.34 * len(words_in):
             out.append([True, inside, f])
             used |= {id(e) for e in entries if any(e.x0 == o.x0 and e.y == o.y for o in inside)}
     within = lambda e, b: b[0] - 1 <= (e.x0 + e.x1) / 2 <= b[2] + 1 and b[1] - 1 <= e.y <= b[3] + 1
@@ -1017,6 +1024,9 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     turned = [(v, w) for v, w in nums if w[6] == 1 or len(w[4]) == 1]                  # R prints the numbers of the y axis upwards
     side = lambda b, s: max(_column(flat, b, boxes, s), _column(turned, b, boxes, s), key=len)
     got = {id(b): (side(b, "left"), _row(nums, b, boxes, "below"), side(b, "right"), _row(nums, b, boxes, "above")) for b in boxes}
+    # numbers under one box and over the next, or between two boxes, belong to the first of each pair
+    owned = {k: {id(w) for b in boxes for _, w in got[id(b)][k]} for k in (0, 1)}
+    got = {k: (q[0], q[1], [] if {id(w) for _, w in q[2]} & owned[0] else q[2], [] if {id(w) for _, w in q[3]} & owned[1] else q[3]) for k, q in got.items()}
     labelled = [b for b in boxes if any(got[id(b)])]
     clips = {c for s in ss for c in s.clips}
     is_clip = lambda b: any(_same(c, b, 1.5) for c in clips)
@@ -1032,17 +1042,10 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
     whole = [b for b in boxes if is_clip(b) or any(_same(b, q) for s in ss for q in s.rects)]
     boxes = [b for b in boxes if any(b is o for o in whole) or not any(o is not b and (cross(b, o) or _inside(o, b) and size(b) > 1.5 * size(o) and len(got[id(b)][0]) < 2) for o in whole)]
-    mine = lambda b, k: {id(w) for _, w in got[id(b)][k]}
-    left = {b: mine(b, 0) for b in boxes}
-    below = {b: mine(b, 1) for b in boxes}
     areas = []
     for b in boxes:
         a = Area(b)
         ly, lx, ry, tx = got[id(b)]
-        if any(o != b and mine(b, 2) & left[o] for o in boxes):
-            ry = []
-        if any(o != b and mine(b, 3) & below[o] for o in boxes):
-            tx = []
         for along, main, other, sides in (("y", ly, ry, ("left", "right")), ("x", lx, tx, ("below", "above"))):
             found = []
             for labels, side in ((main, sides[0]), (other, sides[1])):
@@ -1121,7 +1124,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     keep = [a for a in areas if a.fit["x"] or a.fit["y"] or a.why or is_clip(a.b)]
     keep = [a for a in keep if a.fit["x"] or a.fit["y"] or not any(o is not a and _inside(o.b, a.b) and o.fit["x"] and o.fit["y"] for o in keep)]
     for a in keep:                      # a clip without numbers inside a plot is a picture or a sample in it: nothing in it is data of the plot
-        a.silent = not (a.labels["x"] or a.labels["y"]) and any(o is not a and _inside(a.b, o.b) and (o.fit["x"] or o.fit["y"]) for o in keep)
+        a.silent = not (a.labels["x"] or a.labels["y"]) and (min(a.b[2] - a.b[0], a.b[3] - a.b[1]) < 30 or any(o is not a and _inside(a.b, o.b) and (o.fit["x"] or o.fit["y"]) for o in keep))
     for a in keep:
         a.holes = [o.b for o in keep if o is not a and _inside(o.b, a.b) and not _same(o.b, a.b)]
     return keep
@@ -1187,7 +1190,7 @@ def one_sided(pts, hit, stems):
 class Contents:
     """The drawings of one plot area, sorted. The attributes marks, lines, bars, bands and levels hold what is data."""
 
-    def __init__(self, area, marks, rest, groups, images, alone, beside):
+    def __init__(self, area, marks, rest, groups, images, beside):
         self.a, b = area, area.b
         self.marks, self.lines, self.bars, self.bands, self.levels, self.frames, self.heads, self.symbols = [], [], [], [], [], [], [], []
         self.left = collections.Counter()
@@ -1202,7 +1205,7 @@ class Contents:
         here = [g for g in groups if any(inside((e.x0 + e.x1) / 2, e.y) for e in g[1])]
         self.names, self.looks = names([g for g in here if g[0]])
         if not self.looks:
-            self.names, self.looks = names([g for g in groups if g[0] and not any(g is q for q in here)] if alone else beside)
+            self.names, self.looks = names(beside)
         sure = [e for g in groups if g[0] for e in g[1]]
         maybe = [e for g in groups if not g[0] for e in g[1]]
         self._marks(points, sure, own, groups)
@@ -1463,6 +1466,11 @@ class Contents:
                     self._line(s, p, "this is one straight stroke, and nothing shows whether it is data")
                 continue
             self._line(s, p)
+        # the outline of bars, drawn on its own, has all its corners at corners of bars
+        spots = {(round(x), round(y)) for q in self.bars for x in (q["rect"][0], q["rect"][2]) for y in (q["rect"][1], q["rect"][3])}
+        near = lambda p: any((round(p[0]) + i, round(p[1]) + j) in spots for i in (-1, 0, 1) for j in (-1, 0, 1))
+        if spots:
+            self.lines = [l for l in self.lines if sum(map(near, l["pts"])) < (0.9 if len(l["pts"]) > 9 else 1) * len(l["pts"]) or len({round(q[1], 1) for q in l["pts"]}) < 2]
         self._arrowheads(small)
         self.stems, self.caps = stems, caps
 
@@ -1756,7 +1764,6 @@ def panels(page, words):
     groups = legends(ss, marks, rest, runs, [a.b for a in areas])
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
     outside = [g for g in groups if g[0] and not any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for a in areas for e in g[1])]
-    shared = len(areas) == 1 or not any(g[0] for g in groups if g not in outside)
     home = {}                                       # a legend beside the plots belongs to the one it is much nearer to than to any other
     for g in outside:
         x0, x1 = min(min(e.x0, e.words[0][0]) for e in g[1]), max(max(e.x1, e.words[0][2]) for e in g[1])
@@ -1767,6 +1774,13 @@ def panels(page, words):
             want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
             has = [k for d, k in far if d < 40 and want <= {c for s in ss if areas[k].b[0] <= s.x <= areas[k].b[2] and areas[k].b[1] <= s.y <= areas[k].b[3] for c in (s.ink, s.fill)}]
             home[id(g)] = areas[has[0]] if len(has) == 1 and len(want) >= 2 else None
+    inner = [g for g in groups if g[0] and not any(g is q for q in outside)]
+
+    def speaks_for(g, a):
+        """The only legend of a figure with several plots speaks for each plot that has at least two of its colours."""
+        want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
+        has = {c for s in ss if a.b[0] <= s.x <= a.b[2] and a.b[1] <= s.y <= a.b[3] for c in (s.ink, s.fill)}
+        return len(outside) == 1 and not inner and len(want & has) >= 2
     skip = [w for g in groups if g[0] for e in g[1] for w in e.words]
     heights = sorted(a.b[3] - a.b[1] for a in areas)
     row = heights[len(heights) // 2] / 2
@@ -1777,7 +1791,7 @@ def panels(page, words):
     areas.sort(key=lambda a: (max(k for k, t in enumerate(tops) if a.b[1] >= t - 0.01), a.b[0], a.b[1]))
     out = []
     for a in areas:
-        c = Contents(a, marks, rest, groups, images, shared, [g for g in outside if home[id(g)] is a])
+        c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a)])
         if not a.silent:
             out.append(_panel(a, c, areas, runs, skip))
     return [p for p in out if p]
