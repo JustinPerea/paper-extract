@@ -1274,7 +1274,8 @@ def test_objects_that_differ_a_little(td):
     pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "end of a long theorem": [theorem(shared * 10 + x) for x in ("the flow is stable.", "no lake has this property.")],
               "comma": [item(shared + x) for x in ("sand, and gravel is known.", "sand; and gravel is known.")], "end of an item": [item(shared + x) for x in ("the flow is stable.", "no lake has this property.")],
               "colour in a theorem": [theorem(x) for x in ("The load of the river is known.", "The \\colorbox{yellow}{load} of the river is known.")],
-              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")],
+              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "grey sign": [formula(x, "%s") for x in ("=", "\\color{gray}=")],
+              "a sign after a formula in the text": ["Then it is $O(xy)$." + formula(x, "%s") for x in ("=", "\\neq")],
               "display in a theorem": [theorem(f"The river ends in the sea. \\[ x = {x} \\] It is so.") for x in "yz"],
               "index": [formula(f"a+b+c=x{x}2", "%s") for x in "_^"], "script": [formula(f"{x}+b+c", "%s") for x in ("L", "\\mathcal{L}")], "arrow": [formula(f"{x}+b+c", "%s") for x in ("x", "\\vec{x}")],
               "overline": [formula(f"\\{x}{{a+b}}+c", "%s") for x in ("overline", "underline")], "root": [formula(x, "%s") for x in ("\\sqrt{a+b}+c", "\\sqrt{a}+b+c")], "frame": [formula(x, "%s") for x in ("a+b+c", "\\boxed{a+b+c}")],
@@ -1287,7 +1288,7 @@ def test_objects_that_differ_a_little(td):
     with ThreadPoolExecutor(4) as pool:
         for name, wrong, lost in pool.map(pair, pairs):
             assert not wrong, (name, wrong)
-            assert not lost or name in ("equal captions", "formula in a caption", "end of a theorem", "end of a long theorem", "colour in a theorem", "display in a theorem", "typewriter", "only a sign", "last row of a table"), (
+            assert not lost or name in ("equal captions", "formula in a caption", "end of a theorem", "end of a long theorem", "colour in a theorem", "display in a theorem", "typewriter", "only a sign", "grey sign", "a sign after a formula in the text", "last row of a table"), (
                 name, "a label that did not move lost its page", lost)       # their letters, or those of the first line, are equal
     # another version of TeX or a font package: \cref prints another word further on, also in a caption, and an index is a little larger. No object moved
     text = "\\begin{thm}\\label{a}" + shared + "%s\\end{thm}" + figure("Net", wide + "all rivers of the north and of the south, as %s says.", "b") + "\n\nSo it goes on for all the other gauges of the valley.\n\n" + formula("a_b+c_d=x_{yz}", "c")
@@ -1304,6 +1305,9 @@ def test_objects_that_differ_a_little(td):
     (ours, a), (theirs, _), (swapped, _) = (random_labels.build(td / f"wider{k}", document("", x, y + "\n\n" + text[2]).replace("\\begin{document}", "\\begin{document}" + spaces), passes=1)
                                            for k, (x, y, spaces) in enumerate(((text[0], text[1], ""), (text[0], text[1], wider), (text[1], text[0], wider))))
     assert labelpages.labels_not_there(ours, theirs, a) == [] and labelpages.labels_not_there(ours, swapped, a) == ["a", "b"]
+    # with another font for formulas nothing can be compared as a picture, and no formula is proven
+    (times, _) = random_labels.build(td / "times", document("\\usepackage{mathptmx}", text[1], text[0] + "\n\n" + text[2]), passes=1)
+    assert {"a", "b"} <= set(labelpages.labels_not_there(ours, times, a))
     here, there = labelpages.Printed(ours), labelpages.Printed(swapped)
     k, m = here.text.index("abcdxyz"), there.text.index("abcdxyz")
     assert not labelpages._same_drawing(here, there, k, k + 7, m, False)

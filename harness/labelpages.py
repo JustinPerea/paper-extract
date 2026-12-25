@@ -257,8 +257,8 @@ class Printed:
             out.append((sign, min((v - x[2] for x in (p, q) if x and x[0] == n and abs(v - x[2]) < 20), key=abs, default=None)))
         return out
 
-    def pixels(self, n, u, v, box, dpi=150):
-        z = dpi / 72
+    def pixels(self, n, u, v, box):
+        z = 300 / 72                       # a line is thinner than a pixel of 150 dpi
         p = self.pdf[n].get_pixmap(matrix=pymupdf.Matrix(z, 0, 0, z, -u * z, -v * z), clip=pymupdf.Rect(u + box[0], v + box[1], u + box[2], v + box[3]), colorspace=pymupdf.csRGB, annots=False)
         a = np.frombuffer(p.samples, np.uint8).reshape(p.h, p.w, 3).astype(np.int16)
         if n == 0:
@@ -523,12 +523,13 @@ def _same_drawing(ours, theirs, start, end, k, text):
     if any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 or abs(ours.at[start + i][3] - theirs.at[k + i][3]) > .1 for i in range(1, min(end - start, len(theirs.at) - k))):
         for i in range(end - start):
             p, q = ours.at[start + i], theirs.at[k + i]
+            if not text and _kind(p[8]) != _kind(q[8]):
+                return False
             if p[4] == q[4] == (1, 0) and abs(p[3] - q[3]) <= .1 and _kind(p[8]) == _kind(q[8]):
                 wide, up, down = p[9], *((.9, .3) if text else (1.1, .45))
                 box = round(.2 * wide, 1), -up * p[3], round(.8 * wide, 1), down * p[3]
                 # a letter of another width is part of a ligature in one of them
-                if wide > 2 and abs(wide - q[9]) < .1 and not _same_pixels(
-                        ours.pixels(p[0], p[1], p[2], box, 300), theirs.pixels(q[0], q[1], q[2], box, 300)):          # 300: a line is thinner than a pixel of 150
+                if wide > 2 and abs(wide - q[9]) < .1 and not _same_pixels(ours.pixels(p[0], p[1], p[2], box), theirs.pixels(q[0], q[1], q[2], box)):
                     return False
         return True
     a, b = ours.drawn(start, end, text), theirs.drawn(k, k + end - start, text)
@@ -537,10 +538,10 @@ def _same_drawing(ours, theirs, start, end, k, text):
     return _same_pixels(ours.pixels(*a), theirs.pixels(*b[:3], a[3]))
 
 
-def _same_letters(ours, theirs, fonts, start, end, k, on, look=None):
+def _same_letters(ours, theirs, fonts, start, end, k, on, look=()):
     """Whether both PDFs print the same from our letter `start` and from letter k of the published one: letters, signs, fonts, sizes and heights, to our letter `end` and
-    then `on` letters more, `look`: what has to look the same as well, as (first letter, last letter, is it running text), as long as the running text goes on in both. Theorems, tables and formulas can start alike, or differ in an index alone."""
-    if look and not _same_drawing(ours, theirs, *look[:2], k + look[0] - start, look[2]):
+    then `on` letters more, `look`: what has to look the same as well, as [(first letter, last letter, is it running text)], as long as the running text goes on in both. Theorems, tables and formulas can start alike, or differ in an index alone."""
+    if any(not _same_drawing(ours, theirs, a, b, k + a - start, text) for a, b, text in look):
         return False
     for i in range(end - start + on):
         a, b = start + i, k + i
@@ -626,10 +627,13 @@ def labels_not_there(ours, theirs, labels):
             here, there = (pdf.copies(*what, step) for pdf in (ours, theirs))
             # The object's line has to look the same. The number of a formula can stand a little further away and is compared as text; when it is alone on its
             # line, the formula before it counts
-            look = None
+            look = []
             if (start, end) == line and not lab["float"] and (lab["mode"] in ("m", "hi") or not fonts):
                 a, b = start if line == own[0] else max(start, ours.formula(end - 1, 0)), end - len(number) * (len(number) < end - start and what[0].endswith(number))
-                look = (a, b, lab["mode"] not in ("m", "hi")) if a < b and what[0] != number else (end - len(number), end, None)         # None: a formula without letters, left of its number
+                if a < b and what[0] != number:
+                    look.append((a, b, lab["mode"] not in ("m", "hi")))
+                if ours.text[slice(*own[0])] == number:           # what is left of a number that is alone on its line, also when it has no letters
+                    look.append((end - len(number), end, None))
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
                     (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"], "marker" in lab) for spot in _spots(what[0], number))) or (
