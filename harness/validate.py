@@ -1550,9 +1550,8 @@ def run_together(w, k, j, l, r):
         _unplaced_toks += len(_run)
     extra = None
     for l, r in windows:
-        glued = "".join(pw[max(0, l - 2):min(len(pw), r + 2)])
         left = {w: c for w, c in (Counter(_run) - Counter(pw[l:r])).items()
-                if w not in glued and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2
+                if c > run_together(w, _k, _j, max(0, l - 2), min(len(pw), r + 2)) and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2
                 and shed_whole.get(w) not in _pw_vocab}
         if extra is None or sum(left.values()) < sum(extra.values()):
             extra = left
@@ -1582,6 +1581,11 @@ for _li, _ln in enumerate(md_lines):
     if len(_atoks) >= 12:
         _bhit = sum(1 for i in range(len(_atoks) - 1) if (_atoks[i], _atoks[i + 1]) in _pw_bigrams)
         if _bhit / (len(_atoks) - 1) < 0.25:
+    # all of it stands there in one piece, a few words outside the window: the words typed in a figure, right before its caption. Not when paper.md says it more often than the PDF
+    _phrase = f" {' '.join(_run)} "
+    if len(_run) >= 3 and any(_phrase in f" {' '.join(pw[max(0, l - N - len(_run)):r + N + len(_run)])} " for l, r in windows) and mw_text.count(_phrase) <= _pw_text.count(_phrase):
+        _k = _j
+        continue
             inserted_runs.append((
                 _li + 1,
                 {"ungrounded_bigrams": f"{_bhit}/{len(_atoks) - 1} bigrams in PDF"},

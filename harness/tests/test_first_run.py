@@ -760,6 +760,36 @@ def test_order_carries_meaning(td):
         assert not same(printed, ours), (printed, ours)
 
 
+def test_not_beside_another(td):
+    """A short word that was put in is found although its letters stand inside a word that the PDF prints there: "not" in "another", "no" in "know", "or" in "work"."""
+    main = r"""\documentclass{article}\title{Letters Inside Words}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER To support the work of another reader we know that they cannot count the boats before noon. The list is short.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    for right, wrong in (("To support", "Not to support"), ("of another reader", "of not another reader"), ("we know that", "we know no that"), ("the work of", "the work or of"), ("they cannot", "they cannot not")):
+        assert right in md
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+        assert "inserted/ungrounded text" in out, (right, wrong, out[-300:])
+
+
+CHANGES = r"""\documentclass{article}\usepackage{graphicx}\usepackage{verbatim}\title{Changes That Turn a Result}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The first reader reaches 83.8\% on the lists of 2012, which is a 28\% gain, and 1.28 million boats were seen in 14 harbours. FILLER
+To support the work of another reader, we counted $a^2 K + 3 b_1$ boats beside $n \times 512$ rowers, and $p < 0.05$ holds for the lists of 2026a and Hausdorff pairs. FILLER
+The temperature was $-3$ degrees on 5 days and 7 nights, see Table 1 and Figure 1 for more. The set of 1,024 ropes is kept at the quay \cite{one,two}. The keeper of the quay reads the lists aloud on every market day, and the rowers of the town correct them.
+
+\begin{figure}[h!]\centering\fbox{Boat 128 and 34}\caption{The share of 128 boats with 34 rowers each, after 12 weeks in the harbour of the town.}\end{figure}
+
+A bell is rung when the last boat is home, so that the lamp at the end of the mole can be put out. The readers of the lists agree in 96.5\% of all cases, and they never met before the end of the year.
+\begin{thebibliography}{9}\bibitem{one} A. Pier. Lists of boats. 2003.\bibitem{two} B. Moor. Ropes. 1999.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER, 1).replace("FILLER", "Nobody knows who wrote the oldest of these lists, but its paper is dry and its ink is still black.", 1).replace(
+    "FILLER", "In winter the harbour is closed for ships with a deep keel, while small boats can still pass the chain.", 1).replace("FILLER", "The town keeps them all.")
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf
