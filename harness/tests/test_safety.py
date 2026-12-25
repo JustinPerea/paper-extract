@@ -374,6 +374,11 @@ def test_random_strings_make_no_html_and_no_link(td):
     for t in _strings(99, 3000):
         for f in (safetext.settle, safetext.report):
             assert f(f(t)) == f(t), (t, f(t), f(f(t)))
+    # what two reviews found alive in files that had been checked
+    for t in ("Head \\\\<img src=x onerror=tbl>", "tlmgr \\\\`` a ` <script>alert(2)</script> [evil2](https://evil.example/2) `", "H<javascript:alert(4)>", "[click\\\\](https://evil.example)", "- item\n\n    <img src=x onerror=1>",
+              "a <img src=x\nonerror=1> b", "https://e.example/\\<img src=x>", "$`a$ <img src=x> `", "| `a | <img src=x> ` |", "a `x | <b>`\n---|---", "[a\nb]: https://e.example\n\n[a b]", "&lt;b> &#60;b>", "```\n<b>\n``` x\n<i>"):
+        for name, (write, addresses) in WRITERS.items():
+            assert not judge.works(write(t), addresses=addresses), (name, t, write(t))
     # the judge itself sees what it should
     for t, n in (("<img src=x>", 1), ("a <b>x</b>", 2), ("[a](https://e.example)", 1), ("![a](b.png)", 1), ("<javascript:alert(4)>", 1), ("https://e.example", 0), ("<https://e.example>", 0), ("a\u202eb", 1), ("a\x1bb", 1),
                  ("- item\n\n    <img src=x>", 1), ("```\n<img>\n```", 0), ("[a]\n\n[a]: https://e.example", 1), ("[a](https://e.example 'https://e.example')", 1)):

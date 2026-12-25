@@ -80,13 +80,14 @@ def link(shown, address):
     return f"[{esc(shown)}]({address})" if _ADDRESS.fullmatch(address) else esc(f"{shown} ({address})")
 
 
-def esc(t, start=False, cell=False, marks=False):
-    """Text of the paper as Markdown that shows this text. start: it can stand at the beginning of a line; cell: it goes into a table; marks: it has footnote marks of ours, [^3]."""
+def esc(t, start=False, cell=False, marks=False, dollars=False):
+    """Text of the paper as Markdown that shows this text. start: it can stand at the beginning of a line; cell: it goes into a table; marks: it has footnote marks of ours, [^3];
+    dollars: code or more text follows, in which a formula that begins here could end."""
     out = []
     lines = clean(t).split("\n")
     last_close = max((n for n, line in enumerate(lines) if ">" in line), default=-1)          # a tag can go on over the end of a line
     for n, line in enumerate(lines):
-        got = _line(line, marks, n < last_close)
+        got = _line(line, marks, n < last_close, dollars)
         if start or n:
             got = _START.sub(r"\1\\", got)
         out.append(got)
@@ -109,7 +110,7 @@ def _in_address(s, k, address):
     return not c.isspace() and (address or c == "@" or c == ":" and (s.startswith("://", k) or s[max(0, k - 6):k].lower().endswith(("mailto", "xmpp"))) or c == "." and s[max(0, k - 3):k].lower() == "www")
 
 
-def _line(s, marks, closes):
+def _line(s, marks, closes, dollars=False):
     out, k, end, address = [], 0, len(s), False
     bold = s.count("**") > 1          # "***q < 0.001" alone makes no bold text
     while k < end:
@@ -120,7 +121,7 @@ def _line(s, marks, closes):
             continue
         special = c == "`" or c == "<" and _opens(s, k, True, closes) or c == "]" and after == "(" or not address and (
             c == "\\" and (not after or after in PUNCTUATION) or c == "&" and _ENTITY.match(s, k) or c == "[" and after == "^" or c == "!" and after == "["
-            or c == "*" and bold and "*" in (after, s[k - 1:k]) or c == "$" and after and not after.isspace() and s.find("$", k + 1) >= 0 or c == ":" and _EMOJI.match(s, k))
+            or c == "*" and bold and "*" in (after, s[k - 1:k]) or c == "$" and not after.isspace() and (dollars or after and s.find("$", k + 1) >= 0) or c == ":" and _EMOJI.match(s, k))
         out.append(_safe(c, address) if special else c)
         address = _in_address(s, k, address)
         k += 1
@@ -139,7 +140,7 @@ def rich(t, start=False, cell=False):
         out += [s[at:m.start()], (m[1], m[2])]
         at = m.end()
     out.append(s[at:])
-    text = "".join(esc(x, start=start and not n) if isinstance(x, str) else f"**{esc(x[0])}**" if x[0] else _span(x[1]) for n, x in enumerate(out))
+    text = "".join(esc(x, start=start and not n, dollars=len(out) > 1) if isinstance(x, str) else f"**{esc(x[0], dollars=True)}**" if x[0] else _span(x[1]) for n, x in enumerate(out))
     return text.replace("|", "\\|") if cell else text
 
 
