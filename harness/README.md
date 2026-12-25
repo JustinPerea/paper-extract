@@ -58,6 +58,13 @@ PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of fall
 Some tests read a corpus paper's PDF, LaTeX source or `work/`, which git ignores. In a fresh checkout those parts are skipped,
 named, and counted in the last line (`tests/needs.py`). Supply the local source and work files before rerunning.
 
+### Papers nobody here has worked on
+
+`tests/first_run/` measures what a stranger gets: each paper of a list is converted once, by a plain `run`, without agent files.
+`sample_papers.py --seed N --out roundN.json --exclude ...` draws 30 papers from arXiv, and the list is committed before any result is
+known. `measure.py roundN.json <folder with the papers> --out roundN_result.json` runs them and prints the table. The files hold ids and
+numbers only, no text of a paper. A round counts once; after its causes are fixed, the next number needs new papers.
+
 ### Corpus layout (`harness/corpus.py`)
 
 The 20-paper benchmark, extraction, and QA corpus lives in a separate private repository
@@ -65,10 +72,17 @@ The 20-paper benchmark, extraction, and QA corpus lives in a separate private re
 Tests and QA runners resolve the corpus root automatically via `harness/corpus.py`:
 `PAPER_EXTRACT_CORPUS` (if set) → local `./papers/` (if non-empty) → a sibling checkout, if present.
 
-Under `--route auto` (default), if TeX compilation or preparation fails (missing exotic class/package), the pipeline
+Under `--route auto` (default), if a stage of the LaTeX route fails, the pipeline
 automatically falls back to the PDF route, writes `work/tex_fallback.json` with the stage's last error line, and
 shows that line as a warning in `out/validation_report.md`. Read it: an error in our own code looks the same as a
-missing package (two papers fell back this way from 2026-12-06 to 2026-12-22). Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs
+missing package (two papers fell back this way from 2026-12-06 to 2026-12-22).
+
+**A run always ends with a verdict and a report.** When a stage crashes, the report says which one (`stage 2 PDF route stopped`), keeps the
+last lines of the error in `work/stage_error.log`, and says what the user can do. A crash in a chart stage does not cost the text: the run
+goes on, and the check that needs the stage fails. When the LaTeX route ends with FAIL and finds less than 98% of the printed words, and the
+paper has no agent files, the PDF's own text is converted too, and the better of the two results stays (`_pdf_is_better` in `cli.py`).
+
+Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs
 (`droid`, `claude`, `codex`) in order, falling through automatically if a CLI fails authentication without writing to
 `agent/`, and embeds exact validation diagnostics into round 2+ prompts. Passing `--audit` (or `--audit-focus figures,tables,claims`)
 runs focused, independent reviewer passes in fresh contexts after PASS under the same SHA-256 protected-file guards
@@ -217,6 +231,14 @@ older than the code, fails the tests. `out/figures/` and `out/tables/` are clear
 Tested on five papers with different authoring styles, then on five
 more TeX papers (revtex, A&A, econ and ML styles):
 
+**The published PDF decides.** Papers that nobody here had seen showed that LaTeX has too many classes and packages for one rule each. Where a
+rule is not certain, `prepare_tex.py` now looks at what the page prints: the title block, notes at the foot of page 1, the numbers of sections,
+theorems and equations, the brackets of `\cite`, whether three numbers in a row are a range, keywords and their label, and the argument of a
+command that it does not know. Nothing that the page does not print is added this way.
+
+- **LaTeX with errors, and classes that are not installed:** the build goes on after an error, as arXiv's does, when it still makes 70% of the
+  pages. A missing class or package gets a stand-in (`STAND_IN` in `build_tex.py`), so that numbers, labels and citations come out. The report
+  names the error and what to install.
 - **Finding the main file:** `00README` toplevel entry, else the `.tex` file with `\documentclass` and `\begin{document}`.
 - **Bibliography:** runs bibtex when the `.bib` files ship; otherwise uses the shipped `.bbl` with the most
   `\bibitem`s. Numeric or author-year citations follow the natbib options; `\citep/t/author/year/alp` with notes.
@@ -383,6 +405,10 @@ The PDF's text layer is the backbone: every word in `paper.md` is a word the PDF
 exact. PyMuPDF's layout model (`pymupdf4llm`) only supplies reading order and box classes (heading, text,
 caption, table, picture, formula, page header/footer), and engines only *propose*:
 
+- **Scans with an older text:** pages that show a picture and carry invisible text under it are read again with Tesseract by a plain run, and so
+  are pages whose fonts have no characters. The verdict is then SCAN.
+- **Known outlines** (`known_glyphs.json`): symbols of common mathematics fonts are recognised by the exact shape of their outline, without a
+  copy of the font on the computer. The file holds hashes of outlines and the characters they draw, no font data.
 - **Repaired text layer** (`glyphs.py`): some producers (Microsoft Word with Cambria Math, matplotlib's
   DejaVu fonts embedded as Type0) leave glyphs out of a font's character map, and extraction then returns
   the raw glyph code: stray `$`, `4`, `#` or wrong letters where the page shows a subscript `s`, `k` or a
@@ -635,6 +661,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 
 - The report opens with **Verdict: PASS**, **Verdict: SCAN** or **Verdict: FAIL (failures: …)**; the same list ends the
   run's output. SCAN means that every check that can fail the run passed, but the text they compare with is OCR.
+- **In plain words** (`plain_words.py`) stands below the verdict and at the end of the run: what is missing, on which page, what share of the
+  paper that is, whether the rest can be used, and the next step. It explains the verdict and never changes it.
 - Structure counts must match exactly, and leftover placeholders, LaTeX commands, unresolved refs, HTML
   comments (pandoc's `<!-- -->`) and symbol names written as superscripts (`^{dag}`) must be 0; each fails
   the run. Agent notes count too, so quote converter debris in code spans only if it must be quoted at all.
