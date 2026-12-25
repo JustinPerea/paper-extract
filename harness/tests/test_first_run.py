@@ -404,13 +404,15 @@ def test_bounds_that_the_layout_mixes(td):
     import ast
     source = (HARNESS / "assemble_pdf.py").read_text()
     part = next(n for n in ast.parse(source).body if getattr(n, "name", None) == "unstack")
-    space = {}
+    space = {"re": re}
     exec(compile(ast.Module([part], []), "assemble_pdf.py", "exec"), space)
     span = lambda text, x, low=False, size=7: {"text": text, "size": size, "bbox": [x, 100 + 1.4 * low, x + 8, 110 + 0.9 * low]}
     mixed = [span("0.46", 50, size=10), span("+0", 70), span("−0", 70, True), span(".", 80), span(".", 80, True), span("036", 83), span("035", 83, True), span("which", 99, size=10)]
     assert [s["text"] for s in space["unstack"](mixed)] == ["0.46", "+0.036", "−0.035", "which"]
     plain = [span("x", 50, size=10), span("2", 60), span("and", 70, size=10), span("y", 90, size=10), span("3", 99, True)]
     assert space["unstack"](plain) == plain
+    words = [span("We", 50, size=10), span("we", 60), span("constrained", 61, True), span("find", 80), span("to", 83, True), span("that", 90)]          # two lines of words that overlap
+    assert space["unstack"](words) == words
 
 
 def test_rows_that_hold_one_block(td):

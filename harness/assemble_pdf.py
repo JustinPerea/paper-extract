@@ -231,7 +231,7 @@ def unstack(spans):
             lv = next((v for v in levels if not apart(v[0], s)), None)
             levels.append([s]) if lv is None else lv.append(s)
         changes = sum(apart(a, b) for a, b in zip(run, run[1:]))
-        if len(levels) == 2 and changes >= 3:
+        if len(levels) == 2 and changes >= 3 and all(re.fullmatch(r"[+\-−–±]?\d[\d.,]*%?", "".join(s["text"].strip() for s in lv)) for lv in levels):          # numbers, not two lines of words
             for lv in sorted(levels, key=lambda v: v[0]["bbox"][3]):
                 box = [min(s["bbox"][0] for s in lv), min(s["bbox"][1] for s in lv), max(s["bbox"][2] for s in lv), max(s["bbox"][3] for s in lv)]
                 out.append({**lv[0], "text": "".join(s["text"].strip() for s in lv), "bbox": box})
