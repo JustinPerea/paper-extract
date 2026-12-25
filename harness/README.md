@@ -615,7 +615,7 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
   `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. The symbols of
-  a legend inside the plot are measured like data points (1810.04805 Figure 5: the last triangle and the last cross). A panel whose value axis
+  a legend, the frame of the plot and arrowheads are no data and are left out, but only where that is certain; a value that may be one of them stays and says so in `note`. A panel whose value axis
   could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
   name both cases. The folder is
   made again on every run, and the run fails when it differs from what `work/charts/` holds

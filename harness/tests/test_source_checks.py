@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import numpy as np
 import pymupdf
 
 HARNESS = pathlib.Path(__file__).resolve().parent.parent
@@ -24,12 +25,14 @@ REPO = HARNESS.parent
 sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
 import agentnums  # noqa: E402
 import build_tex  # noqa: E402
+import chart_points  # noqa: E402
 import chart_values  # noqa: E402
 import cli as cli_mod  # noqa: E402
 import extract_table  # noqa: E402
 import fetch  # noqa: E402
 import glyphs  # noqa: E402
 import meaning  # noqa: E402
+import raster_chart  # noqa: E402
 import scan  # noqa: E402
 import tablecheck  # noqa: E402
 from needs import FAILED, PAPERS, SKIPPED, Skip, attempt, can_run, restored, summary  # noqa: E402
@@ -2014,7 +2017,7 @@ def test_chart_values_are_published(td):
         assert {r["how_obtained"] for r in rows} == {"from the drawing"} and all(r["panel"] for r in rows)
         data = json.loads((paper / "out/charts/fig1.json").read_text())
         assert sum(len(s["points"]) for q in data["panels"] for m in q["measurements"] for s in m["series"]) == len(rows)
-        assert "symbols of a legend are measured like data" in data["methods"]["from the drawing"]
+        assert "left out where that is certain" in data["methods"]["from the drawing"]
         y = data["panels"][0]["measurements"][0]["axes"]["y"]
         assert y["scale"] == "linear" and y["calibrated"] and y["printed_ticks"] and y["largest_tick_label_error"] is not None, y
     assert {q["name"].split(":")[0] for q in json.loads((P / "out/charts/fig1.json").read_text())["panels"]} == {"left", "right"}
@@ -2130,6 +2133,149 @@ def test_chart_values_need_a_scale(td):
     said = "\n".join(chart_values.report(td, td / "out", man)[0])
     assert "panel 1 (lines): no values from the drawing: the scale of its x axis could not be read" in said and "found in Figure 2, Figure 3:" in said, said
     assert "panel 2 (both): 2 values of lines or dots left out" in said and "- Figure 1, `photo.pdf`: no values; no scale was found in it" in said, said
+
+
+def _plot(path, draw, spines=True):
+    """A one-page chart: the plot area is x 100 to 400 (0 to 10) and y 50 to 250 (100 to 0), with tick marks and labels; draw(page, X, Y) adds the rest."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=460, height=300)
+    X, Y = (lambda v: 100 + 30 * v), (lambda v: 250 - 2 * v)
+    if spines:
+        page.draw_line((100, 50), (100, 250), color=(0, 0, 0), width=0.8)
+        page.draw_line((100, 250), (400, 250), color=(0, 0, 0), width=0.8)
+    for v in range(0, 11, 2):
+        page.draw_line((X(v), 250), (X(v), 254), color=(0, 0, 0), width=0.8)
+        page.insert_text((X(v) - 3 * len(str(v)), 266), str(v), fontsize=10)
+        page.draw_line((96, Y(10 * v)), (100, Y(10 * v)), color=(0, 0, 0), width=0.8)
+        page.insert_text((92 - 6 * len(str(10 * v)), Y(10 * v) + 3.5), str(10 * v), fontsize=10)
+    draw(page, X, Y)
+    doc.save(path)
+    return path
+
+
+def _only_panel(path):
+    found = chart_points.analyse(str(path))
+    assert len(found["panels"]) == 1, found["panels"]
+    return found["panels"][0], found
+
+
+def test_axis_frame_is_no_series(td):
+    """The frame of a plot, drawn as one stroke, is no line of data. A line of data that runs along the same edges is, and so is a flat line at 0 or at the
+    maximum."""
+    corner = lambda page, X, Y: page.draw_polyline([(100, 50), (100, 250), (400, 250)], color=(0.3, 0.4, 0.4), width=1.2)
+    box = lambda page, X, Y: page.draw_polyline([(100, 50), (100, 250), (400, 250), (400, 50), (100, 50)], color=(0, 0, 0), width=1)
+    grid = lambda page: [page.draw_line((100, y), (400, y), color=(0.9, 0.9, 0.9), width=0.5) for y in (50, 90, 130, 170, 210, 250)]
+    data = lambda page, X, Y: page.draw_polyline([(X(0), Y(20)), (X(5), Y(60)), (X(10), Y(40))], color=(1, 0, 0), width=1)
+    for frame in (corner, box):
+        p, _ = _only_panel(_plot(td / "frame.pdf", lambda *a: (grid(a[0]), frame(*a), data(*a)), spines=False))
+        assert len(p["lines"]) == 1 and len(p["lines"][0]["points"]) == 3, p
+        assert frame is box or len(p["axis_frames"]) == 1, "a rectangle is stored as one, and was never a line"
+    # with the axes drawn on their own, the same path is a curve that falls to 0 at once, in any colour
+    for colour in ((0, 0, 0), (0, 0, 1)):
+        p, _ = _only_panel(_plot(td / "drop.pdf", lambda page, X, Y: page.draw_polyline([(100, 50), (100, 250), (400, 250)], color=colour, width=1.2)))
+        assert [[round(x), round(y)] for x, y in p["lines"][0]["points"]] == [[0, 100], [0, 0], [10, 0]] and "axis_frames" not in p, p
+    # flat lines from point to point: at 0, at the maximum, and in black over the axis
+    for value, colour in ((0, (1, 0, 0)), (100, (1, 0, 0)), (0, (0, 0, 0)), (40, (0, 0, 0))):
+        flat = lambda page, X, Y: (grid(page), page.draw_polyline([(X(v), Y(value)) for v in range(0, 11, 2)], color=colour, width=1.5))
+        p, _ = _only_panel(_plot(td / "flat.pdf", flat))
+        assert [[round(y) for _, y in l["points"]] for l in p["lines"]] == [[value] * 6] and "clipped_vertices" not in p["lines"][0], (value, colour, p["lines"])
+    p, _ = _only_panel(_plot(td / "grid.pdf", lambda *a: (grid(a[0]), data(*a))))
+    assert len(p["lines"]) == 1, "a grid line is no data"
+
+
+def _legend(page, x, y, entries, box=True, line=False):
+    if box:
+        page.draw_rect((x - 8, y - 12, x + 100, y + 16 * len(entries) - 4), color=(0.7, 0.7, 0.7), fill=(1, 1, 1), width=0.5)
+    for k, (name, colour) in enumerate(entries):
+        if line:
+            page.draw_line((x - 6, y + 16 * k), (x + 14, y + 16 * k), color=colour, width=1)
+        page.draw_circle((x + 4, y + 16 * k), 3, color=None, fill=colour)
+        page.insert_text((x + 22, y + 16 * k + 3.5), name, fontsize=10)
+
+
+def test_legend_symbols_are_no_points(td):
+    """The symbols of a legend are no points of the data; they give the points of their look a name. A point with a name beside it stays."""
+    red, blue, green = (1, 0, 0), (0, 0, 1), (0, 0.6, 0)
+    dots = lambda page, X, Y, colour, pts: [page.draw_circle((X(x), Y(y)), 3, color=None, fill=colour) for x, y in pts]
+    up, down = [(1, 10), (3, 30), (5, 50)], [(1, 90), (3, 70), (4, 60)]
+    for box, line in ((True, False), (True, True), (False, True)):
+        def draw(page, X, Y):
+            _legend(page, X(6), Y(85), [("Trout", red), ("Pike", blue)], box, line)
+            dots(page, X, Y, red, up), dots(page, X, Y, blue, down)
+        p, whole = _only_panel(_plot(td / "legend.pdf", draw))
+        got = {n: sorted((round(m["x"]), round(m["y"])) for m in p["markers"] if m.get("series") == n) for n in ("Trout", "Pike")}
+        assert got == {"Trout": up, "Pike": sorted(down)} and len(p["markers"]) == 6, (box, line, p["markers"])
+        assert [s["label"] for s in p["legend_symbols"]] == ["Trout", "Pike"] and len(whole["markers"]) == 6, "also gone from the list of the whole figure"
+    # a point of the data behind the legend stays
+    p, _ = _only_panel(_plot(td / "behind.pdf", lambda page, X, Y: (_legend(page, X(6), Y(85), [("Trout", red), ("Pike", blue)]), dots(page, X, Y, red, up + [(9, 80)]), dots(page, X, Y, blue, down))))
+    assert (9, 80) in [(round(m["x"]), round(m["y"])) for m in p["markers"]] and len(p["markers"]) == 7, p["markers"]
+    # named points under each other, evenly spaced, each of its own colour: they may be the last values of three series
+    named = [("Trout", red), ("Pike", blue), ("Perch", green)]
+    p, _ = _only_panel(_plot(td / "named.pdf", lambda page, X, Y: (_legend(page, X(6), Y(50), named, box=False), dots(page, X, Y, red, up), dots(page, X, Y, blue, down))))
+    assert len(p["markers"]) == 9 and "legend_symbols" not in p, p["markers"]
+    assert sum("may be the symbol of a legend" in m.get("note", "") for m in p["markers"]) == 2, "in doubt it stays, and says so"
+
+    # lines that end in a mark with the name of the line beside it, in a box or not
+    def ends(page, X, Y):
+        page.draw_rect((X(6.8), Y(70), 395, Y(40)), color=(0.7, 0.7, 0.7), width=0.5)
+        for (name, colour), y in zip(named[:2], (60, 52)):
+            page.draw_polyline([(X(1), Y(y - 30)), (X(4), Y(y + 5)), (X(7), Y(y))], color=colour, width=1)
+            dots(page, X, Y, colour, [(1, y - 30), (4, y + 5), (7, y)])
+            page.insert_text((X(7) + 12, Y(y) + 3.5), name, fontsize=10)
+    p, _ = _only_panel(_plot(td / "ends.pdf", ends))
+    assert len(p["markers"]) == 6 and "legend_symbols" not in p and not any(m.get("note") for m in p["markers"]), p["markers"]
+
+
+def test_arrowheads_are_no_points(td):
+    """Filled triangles that end strokes in different directions are arrows. Triangles of one shape on a line are points, and large circles are points."""
+    def arrow(page, a, b):
+        page.draw_bezier(a, ((a[0] + b[0]) / 2, a[1]), (b[0], (a[1] + b[1]) / 2), b, color=(0.3, 0.3, 0.5), width=1)
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n = (dx * dx + dy * dy) ** 0.5
+        u, v = dx / n, dy / n
+        page.draw_polyline([(b[0] + 6 * u, b[1] + 6 * v), (b[0] - 4 * v, b[1] + 4 * u), (b[0] + 4 * v, b[1] - 4 * u)], color=None, fill=(0.3, 0.3, 0.5), closePath=True)
+    circles = [(2, 40), (5, 70), (8, 20)]
+
+    def draw(page, X, Y):
+        arrow(page, (X(2) + 12, Y(40)), (X(5) - 16, Y(70) + 4))
+        arrow(page, (X(5), Y(70) + 12), (X(8) - 4, Y(20) - 18))
+        for x, y in circles:
+            page.draw_circle((X(x), Y(y)), 12, color=(0, 0.4, 0.6), width=2)
+    p, _ = _only_panel(_plot(td / "arrows.pdf", draw))
+    assert sorted((round(m["x"]), round(m["y"])) for m in p["markers"]) == circles and len(p["arrowheads"]) == 2, p
+
+    def triangles(page, X, Y):
+        page.draw_polyline([(X(x), Y(y)) for x, y in circles], color=(0.3, 0.3, 0.5), width=1)
+        for x, y in circles:
+            page.draw_polyline([(X(x), Y(y) - 4), (X(x) - 4, Y(y) + 3), (X(x) + 4, Y(y) + 3)], color=None, fill=(0.3, 0.3, 0.5), closePath=True)
+    p, _ = _only_panel(_plot(td / "triangles.pdf", triangles))
+    assert len(p["markers"]) == 3 and "arrowheads" not in p, p
+
+
+def test_legends_of_image_charts(td):
+    """In an image the line samples of a legend and the drawn axes are no lines of the data, and a named point stays."""
+    if not can_run(shutil.which("tesseract"), "legends of image charts", "tesseract is not installed"):
+        return
+    red, blue = (0.9, 0.1, 0.1), (0.1, 0.2, 0.9)
+
+    def draw(page, X, Y):
+        for (name, colour), y, d in ((("Trout", red), 0, 20), (("Pike", blue), 16, 0)):
+            page.draw_line((X(6), Y(90) + y), (X(7), Y(90) + y), color=colour, width=2)
+            page.insert_text((X(7) + 8, Y(90) + y + 3.5), name, fontsize=10)
+            page.draw_polyline([(X(0.5), Y(15 + d)), (X(5), Y(35 + d)), (X(9.5), Y(20 + d))], color=colour, width=2)
+        for x, y in ((2, 70), (4, 80), (5, 65)):
+            page.draw_circle((X(x), Y(y)), 4, color=None, fill=(0, 0.6, 0.2))
+        page.insert_text((X(2) + 9, Y(70) + 3.5), "Dorset", fontsize=10)
+    pdf = _plot(td / "image.pdf", draw)
+    pix = pymupdf.open(pdf)[0].get_pixmap(dpi=200)
+    arr = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].copy()
+    found, _ = raster_chart.analyse(arr, 26)
+    p = found["panels"][0]
+    assert sorted(l["label"] for s in p["series"] for l in s["legend_lines"]) == ["Pike", "Trout"], p
+    assert [len(s["curves"]) for s in p["series"] if s["legend_lines"]] == [1, 1] and not any(s["horizontal_lines_y"] or s["vertical_lines_x"] for s in p["series"]), p
+    green = [s for s in p["series"] if s["markers"]]
+    assert len(green) == 1 and sorted(round(m["x"]) for m in green[0]["markers"]) == [2, 4, 5], green
+    assert ["Dorset" in m.get("note", "") for m in sorted(green[0]["markers"], key=lambda m: m["x"])] == [True, False, False], green
 
 
 def test_extract_treats_chart_values_as_measurements(td):

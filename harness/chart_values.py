@@ -26,8 +26,9 @@ COLUMNS = ["panel", "panel_name", "series", "colour", "mark", "category", "x", "
            "how_obtained", "agreement", "note", "x_label", "y_label"]
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
-             "The symbols of a legend are measured like data: a marker that stands alone, off its line, is probably one",
-    PIXELS: "raster_chart.py: positions in the image, converted with a scale fitted to the printed tick labels, which were read with OCR",
+             "Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note",
+    PIXELS: "raster_chart.py: positions in the image, converted with a scale fitted to the printed tick labels, which were read with OCR. Symbols of a "
+            "legend and the drawn axes are left out where that is certain; where it is not, the value has a note",
     MODEL: "crop_read.py: a model looked at a crop of the image and estimated each value; with several runs the value is their median. "
            "agreement: confirmed = the runs and the pixel measurement agree; runs agree = no pixel measurement at that x; one run = only "
            "one run gave the value; check = the runs or the pixels disagree, so look at the figure before using it",
@@ -78,7 +79,7 @@ def _needs_x(series):
     keep = [s for s in series if s["mark"] in ("bar", "reference line") or s["mark"].startswith("marker")]
     for s in keep:
         for p in s["points"] if s["mark"].startswith("marker") else []:
-            p["note"] = NO_X.replace("its", "the")
+            p["note"] = "; ".join(n for n in (p.get("note"), NO_X.replace("its", "the")) if n)
     return keep, sum(len(s["points"]) for s in series if s not in keep)
 
 
@@ -102,12 +103,12 @@ def _drawn_series(p):
             e = bars.get((x, y)) or {}
             pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"),
                         "y_right_axis": right[k][1] if k < len(right) else None,
-                        "note": "the line is cut at the edge of the plot here: this is the limit of the axis, not a value" if k in cut else None})
+                        "note": "the line is cut at the edge of the plot here: this is the limit of the axis, not a value" if k in cut else l.get("note")})
         out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dashes=l.get("dashes") if l.get("dashes") != "[] 0" else None))
     by = {}
     for m in p.get("markers") or []:
-        by.setdefault((_hex(m.get("fill") or m.get("stroke")), m.get("shape")), []).append({"x": m.get("x"), "y": m.get("y")})
-    out += [_series(None, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (colour, shape), pts in by.items()]
+        by.setdefault((m.get("series"), _hex(m.get("fill") or m.get("stroke")), m.get("shape")), []).append({"x": m.get("x"), "y": m.get("y"), "note": m.get("note")})
+    out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (name, colour, shape), pts in by.items()]
     by = {}
     for b in p.get("bars") or []:
         by.setdefault((b.get("series"), _hex(b.get("fill"))), []).append(
@@ -155,12 +156,14 @@ def _pixel_series(p):
     out = []
     for s in p.get("series") or []:
         c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
+        said = lambda **at: next((u["note"] for u in s.get("unsure") or [] if all(u.get(k) == v for k, v in at.items())), None)
         out.append(_series(None, c, "bar", [{"category": b.get("category"), "x": b.get("x"), "y": b["top"]} for b in s.get("bars") or []], **more))
-        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"]} for m in s.get("markers") or []], **more))
+        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or []], **more))
         out.append(_series(None, c, "dot of a dotted line", [{"x": m.get("x"), "y": m["y"]} for m in s.get("dotted_line_dots") or []], **more))
         for t in s.get("curves") or []:
-            out.append(_series(None, c, "line", [{"x": x, "y": y} for x, y in t], **more))
-        out.append(_series(None, c, "reference line", [{"y": y} for y in s.get("horizontal_lines_y") or []]
+            note = said(x=[t[0][0], t[-1][0]]) if t else None
+            out.append(_series(None, c, "line", [{"x": x, "y": y, "note": note} for x, y in t], **more))
+        out.append(_series(None, c, "reference line", [{"y": y, "note": said(line_y=y)} for y in s.get("horizontal_lines_y") or []]
                            + [{"x": x} for x in s.get("vertical_lines_x") or [] if p.get("x_axis")], **more))
     for b in p.get("bands") or []:
         for edge in ("upper", "lower"):

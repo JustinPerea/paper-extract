@@ -549,6 +549,196 @@ def _axes(page, ycols, xrows, H, V):
     return found
 
 
+def _mark_style(d):
+    """What a mark looks like, so that a symbol of the legend can be compared with the marks in the plot: outline or filled, shape, colour."""
+    kinds = "".join(it[0] for it in d["items"])
+    return ("s" if d["type"] == "s" else "f", kinds, tuple(round(v, 2) for v in (d.get("color") if d["type"] == "s" else d.get("fill")) or []))
+
+
+def _text_right_of(words, x, y, first):
+    """(label, its left edge, right edge, height) of the text printed on one line to the right of (x, y): it starts within `first` text heights
+    and ends at the first wide gap. None when there is none."""
+    row = sorted((w for w in words if abs((w[1] + w[3]) / 2 - y) < 0.4 * (w[3] - w[1]) and w[0] >= x - 0.5
+                  and (len(w[4]) < 4 or w[3] - w[1] < 1.8 * (w[2] - w[0]))), key=lambda w: w[0])       # a word set upright is not on this line
+    if not row or row[0][0] - x > first * (row[0][3] - row[0][1]):
+        return None
+    out, h = [row[0]], row[0][3] - row[0][1]
+    for w in row[1:]:
+        if w[0] - out[-1][2] > max(8, 0.7 * h):
+            break
+        out.append(w)
+    return " ".join(w[4] for w in out), out[0][0], out[-1][2], h
+
+
+def legends(words, drawings):
+    """The legends drawn in a figure: [{"entries": [{x, y, label, style, line}], "certain"}].
+
+    An entry is a symbol (a mark, a short line, or both) with a text to its right. That alone proves nothing, since a point of the data can have a
+    label beside it too. A legend is certain only when several entries with different looks belong together:
+      - they stand in one box that fits them, and the box holds no other mark or they stand exactly under each other, or
+      - they stand exactly under each other with their texts, one of them has a line sample, and three or more are evenly spaced.
+    Where the text is drawn as shapes, line samples of the same length under each other with a mark in the middle count too (label None).
+    "style" is None for a line without a mark, and "line" is (colour, dashes, width, x0, x1) of the line sample."""
+    strokes, marks, boxes = [], [], []
+    for d in drawings:
+        r, kinds = d["rect"], {it[0] for it in d["items"]}
+        if d["type"] == "s" and kinds == {"l"}:
+            for pts in _subpaths(d["items"]):
+                x0, x1 = min(p.x for p in pts), max(p.x for p in pts)
+                if all(abs(p.y - pts[0].y) < 0.05 for p in pts) and x1 - x0 >= 2:
+                    strokes.append((x0, x1, pts[0].y, tuple(round(v, 3) for v in d.get("color") or []), d.get("dashes"), round(d.get("width") or 0, 2),
+                                    len(_subpaths(d["items"]))))
+        if 2 <= r.width < 40 and abs(r.width - r.height) < 1.5 and kinds <= {"c", "l", "re", "qu"}:
+            marks.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, r.width, _mark_style(d)))
+        if r.width > 25 and r.height > 8 and (kinds == {"re"} and len(d["items"]) == 1 or len(d["items"]) >= 4 and kinds <= {"l", "c"}) and all(
+                min(abs(p.x - r.x0), abs(p.x - r.x1)) < 0.12 * min(r.width, r.height) + 4 or min(abs(p.y - r.y0), abs(p.y - r.y1)) < 0.12 * min(r.width, r.height) + 4
+                for it in d["items"] if it[0] in "lc" for p in (it[1], it[-1])):
+            boxes.append(r)
+    entries = []
+    for x0, x1, y, col, dash, width, n in strokes:
+        if n == 1 and 5 <= x1 - x0 <= 60 and (lab := _text_right_of(words, x1, y, 1.6)):
+            entries.append({"x": (x0 + x1) / 2, "y": y, "label": lab[0], "text": lab[1:], "style": None, "line": (col, dash, width, x0, x1), "left": x0})
+    for x, y, size, style in marks:
+        on = next((e for e in entries if e["line"] and abs(e["y"] - y) < 0.6 + 0.25 * size and abs(e["x"] - x) < 1), None)
+        if on:                                  # the mark in the middle of a line sample
+            on["style"] = on["style"] or style
+            continue
+        lab = _text_right_of(words, x + size / 2, y, 2.2)
+        if lab:
+            entries.append({"x": x, "y": y, "label": lab[0], "text": lab[1:], "style": style, "line": None, "left": x - size / 2})
+    glyphs = [d["rect"] for d in drawings if d["type"] in ("f", "fs") and 0.5 < d["rect"].width < 15 and 0.5 < d["rect"].height < 15]
+    for x0, x1, y, col, dash, width, n in strokes:
+        if n == 1 and 5 <= x1 - x0 <= 60 and not any(e["line"] and e["left"] == x0 and e["y"] == y for e in entries):
+            mid = [m for m in marks if abs(m[1] - y) < 0.6 + 0.25 * m[2] and abs(m[0] - (x0 + x1) / 2) < 1]
+            near = [g for g in glyphs if 0 < g.x0 - x1 < 12 and g.y0 < y + 3 and g.y1 > y - 3]
+            if mid and near:
+                entries.append({"x": mid[0][0], "y": mid[0][1], "label": None, "text": (x1, x1, 8.0), "style": mid[0][3], "line": (col, dash, width, x0, x1), "left": x0})
+    # one mark drawn twice, filled and outlined, is one entry
+    entries = [e for k, e in enumerate(entries) if not any(abs(e["x"] - o["x"]) < 0.3 and abs(e["y"] - o["y"]) < 0.3 for o in entries[:k])]
+    look = lambda e: (e["style"], e["line"][:3] if e["line"] else None)
+    out, used = [], set()
+    for b in sorted({tuple(round(v, 1) for v in b) for b in boxes}, key=lambda b: (b[2] - b[0]) * (b[3] - b[1])):
+        inside = [k for k, e in enumerate(entries) if b[0] - 0.5 <= e["left"] and e["text"][1] <= b[2] + 0.5 and b[1] <= e["y"] <= b[3] and k not in used]
+        if len(inside) < 2 or len({look(entries[k]) for k in inside}) < len(inside):
+            continue
+        # a box around a part of the plot holds marks without a text; its lines and marks are data
+        others = [m for m in marks if b[0] < m[0] < b[2] and b[1] < m[1] < b[3]
+                  and not any(abs(m[0] - entries[k]["x"]) < 1 and abs(m[1] - entries[k]["y"]) < 1 for k in inside)]
+        # marks of the data can lie behind a legend: then the entries have to stand under each other
+        under = lambda k: any(j != k and abs(entries[j]["x"] - entries[k]["x"]) < 1 and abs(entries[j]["text"][0] - entries[k]["text"][0]) < 1.5 for j in inside)
+        h = max(entries[k]["text"][2] for k in inside)
+        tight = b[3] - b[1] < (len({round(entries[k]["y"]) for k in inside}) + 2) * 2.2 * h
+        if tight and (not others or all(map(under, inside))):
+            out.append({"entries": [entries[k] for k in inside], "certain": True})
+            used |= set(inside)
+    left = [k for k in range(len(entries)) if k not in used]
+    while left:
+        a = entries[left[0]]
+        col = sorted((k for k in left if abs(entries[k]["x"] - a["x"]) < 1 and abs(entries[k]["text"][0] - a["text"][0]) < 1.5), key=lambda k: entries[k]["y"])
+        left = [k for k in left if k not in col]
+        es = [entries[k] for k in col]
+        gaps = [q["y"] - p["y"] for p, q in zip(es, es[1:])]
+        certain = (len(es) >= 2 and any(e["line"] for e in es) and len({look(e) for e in es}) == len(es)
+                   and max(gaps) - min(gaps) < 0.8 and max(gaps) < 2.5 * max(e["text"][2] for e in es))
+        out.append({"entries": es, "certain": certain})
+    return out
+
+
+def _is_frame(pts, own, region, strokes):
+    """Whether a stroked line is the frame of the plot area: it runs along the edges only and turns a corner of the area, and no other stroke draws the
+    axis under it. A line of data can lie on an edge too (a curve that falls to 0 at once): then the axis is drawn as well.
+    own and strokes: (points, colour, width)."""
+    xl, right, top, bot = region.x0, region.x1 - 2, region.y0 + 2, region.y1 - 2
+    near = lambda v, e: abs(v - e) < 1.2
+    side = lambda a, b: ("x" if near(a.x, b.x) and (near(a.x, xl) or near(a.x, right)) else "y" if near(a.y, b.y) and (near(a.y, bot) or near(a.y, top)) else None)
+    legs = [(side(a, b), a, b) for a, b in zip(pts, pts[1:]) if abs(a.x - b.x) > 0.05 or abs(a.y - b.y) > 0.05]
+    if not legs or any(s is None for s, _, _ in legs) or {s for s, _, _ in legs} != {"x", "y"}:
+        return False
+    long = lambda a, b: abs(a.y - b.y) >= 0.9 * (bot - top) or abs(a.x - b.x) >= 0.9 * (right - xl)
+    if not all(long(a, b) or len(legs) > 4 for _, a, b in legs) or not any(near(p.x, xl) for p in pts):
+        return False
+    # another stroke draws the left or the bottom edge: that one is the axis, unless it is a grid line (thinner and lighter)
+    pale = lambda o: o[2] < 0.9 * own[2] and sum(o[1]) > sum(own[1]) + 0.3
+    drawn = lambda o: (all(near(p.x, xl) for p in o) and max(p.y for p in o) - min(p.y for p in o) >= 0.9 * (bot - top)
+                       or all(near(p.y, bot) for p in o) and max(p.x for p in o) - min(p.x for p in o) >= 0.9 * (right - xl))
+    return not any(drawn(o[0]) and not pale(o) for o in strokes)
+
+
+def _arrowheads(tris, drawings):
+    """The filled triangles that end a stroke of their colour, when they point in different ways: the marks of one series all have the same outline."""
+    if len(tris) < 2:
+        return []
+    ends = []
+    for d in drawings:
+        if d["type"] == "s" and {it[0] for it in d["items"]} <= {"l", "c"}:
+            ends += [(p, _mark_style(d)[2]) for p in (d["items"][0][1], d["items"][-1][-1])]
+    turned = lambda m, o: max(min(abs(a[0] - b[0]) + abs(a[1] - b[1]) for b in o["_outline"]) for a in m["_outline"]) > 0.25
+    if not any(turned(tris[0], m) for m in tris[1:]):
+        return []
+    touches = lambda m: any(c == m["_style"][2] and math.hypot(p.x - m["_at"][0], p.y - m["_at"][1]) < 0.9 * m["size_pt"] for p, c in ends)
+    return tris if all(touches(m) for m in tris) else []
+
+
+def _flat_data(d, pts, region, straight, legend_boxes):
+    """What to say about a straight upright or flat stroke in the plot area that is data ("" for nothing): None for a grid line, a tick or an axis."""
+    if not all(abs(p.y - pts[0].y) < 0.5 for p in pts) or max(p.x for p in pts) - min(p.x for p in pts) < 2:
+        return None
+    y, x0, x1 = pts[0].y, min(p.x for p in pts), max(p.x for p in pts)
+    look = (tuple(round(v, 3) for v in d.get("color") or []), d.get("dashes"), round(d.get("width") or 0, 2))
+    samples = [(e, g) for g in legend_boxes for e in g["entries"] if e["line"]]
+    if any(abs(e["y"] - y) < 0.5 and abs(e["line"][3] - x0) < 0.5 for e, g in samples):
+        return None                              # the line sample of a legend entry, as before
+    if not region.y0 <= y <= region.y1:
+        return None                              # beyond the plot area: cut away, not seen
+    edge = min(abs(y - region.y0 - 2), abs(y - region.y1 + 2)) < 1.2
+    same = [o for o, _, _ in straight if o is not pts and all(abs(p.y - y) < 1.2 for p in o) and max(p.x for p in o) - min(p.x for p in o) >= 0.9 * (region.width - 2)]
+    others = sum(1 for o in same if [(p.x, p.y) for p in o] != [(p.x, p.y) for p in pts]) + max(0, sum(1 for o in same if [(p.x, p.y) for p in o] == [(p.x, p.y) for p in pts]) - 1)
+    grey = len(look[0]) < 3 or max(look[0]) - min(look[0]) < 0.12
+    if len({round(p.x, 1) for p in pts}) >= 3:       # a grid line or an axis is drawn from end to end, a line of data from point to point
+        return None if edge and grey and not others else ""
+    if not any(g["certain"] and e["line"][:3] == look for e, g in samples):
+        return None
+    if edge and grey:
+        return "this line lies on the edge of the plot and looks like its legend entry: it may be the frame" if others else None
+    return ""
+
+
+def _data_marks(markers, lines_, legend_boxes, drawings, region, regions):
+    """(the marks that are data, the symbols of a legend, the arrowheads). The legend names the marks that look like its symbols, when only one entry
+    does. A mark that only may be a symbol of a legend stays and gets a note."""
+    # a triangle is plotted at its centroid (center_pt), which is not the middle of its box
+    on_line = lambda m: any(abs(p.x - x) < 0.4 and abs(p.y - y) < 0.4 for x, y in (m["_at"], m["center_pt"]) for l in lines_ for p in l["_pts"])
+    keep, symbols, names = [], [], {}
+    within = lambda e, r: r.contains(pymupdf.Point(e["x"], e["y"]))
+    # a legend beside the plot areas speaks for all of them
+    for g in legend_boxes:
+        if g["certain"] and not any(within(e, r) for e in g["entries"] for r in regions):
+            for e in g["entries"]:
+                if e["style"] and e["label"]:
+                    names.setdefault(e["style"], set()).add(e["label"])
+    at = lambda m, e: abs(e["x"] - m["_at"][0]) < 1 and abs(e["y"] - m["_at"][1]) < 0.6 + 0.25 * m["size_pt"]
+    for m in markers:
+        e = next((e for g in legend_boxes if g["certain"] for e in g["entries"] if at(m, e)), None)
+        if e is None or on_line(m):
+            keep.append(m)
+            continue
+        symbols.append({"label": e["label"], "shape": m["shape"], "colour": m.get("fill") or m.get("stroke"), "center_pt": m["center_pt"]})
+        if e["label"]:
+            names.setdefault(m["_style"], set()).add(e["label"])
+    for style in {m["_style"] for m in keep}:
+        mine = [m for m in keep if m["_style"] == style]
+        if len(names.get(style, ())) == 1:
+            for m in mine:
+                m["series"] = next(iter(names[style]))
+            continue
+        beside = [(m, e) for m in mine for g in legend_boxes for e in g["entries"] if at(m, e) and e["text"][1] < region.x1 and re.search(r"[^\W\d]{2}", e["label"] or "")]
+        if len(beside) == 1 and len(mine) >= 3 and not on_line(beside[0][0]):
+            beside[0][0]["note"] = f"this may be the symbol of a legend and not a point: \"{beside[0][1]['label']}\" stands to its right"
+    heads = _arrowheads([m for m in keep if m["shape"] == "triangle"], drawings)
+    gone = {id(m) for m in heads}
+    return [m for m in keep if id(m) not in gone], symbols, [{"colour": m["fill"], "center_pt": m["center_pt"]} for m in heads]
+
+
 def panels(page, words, H, V):
     """Every axis pair in the figure, found from its tick labels: a y-axis tick column, with the x-axis tick row
     printed just below it (or no x row: a categorical axis, as in bar charts). Each panel gets its own linear fits
@@ -581,6 +771,11 @@ def panels(page, words, H, V):
         return max(hold, key=lambda c: c.get_area()) if hold else None
     found = _axes(page, ycols, xrows, H, V)
     regions = [f[3] for f in found]
+    legend_boxes = legends(words, drawings)
+    ink = lambda d: (tuple(d.get("color") or (0, 0, 0)), d.get("width") or 0)
+    key_ = lambda c: tuple(round(v, 2) for v in c or [])
+    straight = [(pts, *ink(d)) for d in drawings if d["type"] == "s" and {it[0] for it in d["items"]} == {"l"} for pts in _subpaths(d["items"])
+                if all(abs(p.x - pts[0].x) < 0.5 for p in pts) or all(abs(p.y - pts[0].y) < 0.5 for p in pts)]
     swatches, vbars = [], []                  # (x, y, colour, dashes, label) and (x, y_top, y_bottom, colour)
     for d in drawings:
         if d["type"] != "s" or {it[0] for it in d["items"]} != {"l"}:
@@ -644,7 +839,7 @@ def panels(page, words, H, V):
             xfit = script
         tx = (lambda px: _map_x(xfit, px)) if xfit else (lambda px: None)
         ty = (lambda py: _map_x(yfit, py)) if yfit else (lambda py: None)
-        markers, boxes, lines_, cloud, bands = [], [], [], [], []
+        markers, boxes, lines_, cloud, bands, frames, legend_here = [], [], [], [], [], [], []
         for d in drawings:
             r = d["rect"]
             cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
@@ -657,13 +852,14 @@ def panels(page, words, H, V):
             elif d["type"] in ("f", "fs") and kinds == "re" and r.width >= 0.8 and r.width < 0.8 * region.width \
                     and r.height < 0.98 * region.height:
                 boxes.append(d)                  # a bar, a legend swatch or a square marker: decided below
-            elif 2 <= r.width < 15 and abs(r.width - r.height) < 1.5 and d["type"] in ("f", "fs") \
+            elif 2 <= r.width < (40 if set(kinds) == {"c"} else 15) and abs(r.width - r.height) < 1.5 and d["type"] in ("f", "fs") \
                     and (set(kinds) == {"c"} or kinds in ("llll", "qu", "lll")):
                 if kinds == "lll":
                     cx, cy = (sum(it[1].x for it in d["items"]) / 3, sum(it[1].y for it in d["items"]) / 3)
                 markers.append({"shape": "circle" if set(kinds) == {"c"} else {"llll": "diamond_or_square", "qu": "square",
                                 "lll": "triangle"}[kinds], "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
-                                "center_pt": [round(cx, 1), round(cy, 1)], "fill": d.get("fill")})
+                                "center_pt": [round(cx, 1), round(cy, 1)], "fill": d.get("fill"), "_style": _mark_style(d), "_at": (cx, cy),
+                                **({"_outline": [((it[1].x - cx) / r.width, (it[1].y - cy) / r.width) for it in d["items"]]} if kinds == "lll" else {})})
             elif d["type"] in ("f", "fs") and d.get("fill") is not None and r.width >= 15 and len(d["items"]) >= 5 \
                     and set(kinds) <= {"l", "c"} and not all(c > 0.95 for c in d["fill"]):
                 # Shaded uncertainty band / CI ribbon (e.g. fill_between): collect vertices and pair upper/lower y at each x
@@ -691,32 +887,40 @@ def panels(page, words, H, V):
                         "fill_opacity": round(d.get("fill_opacity") if d.get("fill_opacity") is not None else 1.0, 3),
                         "points": env,
                     })
-            elif 2 <= r.width < 15 and abs(r.width - r.height) < 1.5 and d["type"] == "s" and set(kinds) == {"c"}:
+            elif 2 <= r.width < 40 and abs(r.width - r.height) < 1.5 and d["type"] == "s" and set(kinds) == {"c"} \
+                    and math.hypot(d["items"][0][1].x - d["items"][-1][-1].x, d["items"][0][1].y - d["items"][-1][-1].y) < 0.1 * r.width:      # closed: not a bent arrow
                 markers.append({"shape": "open_circle", "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
-                                "center_pt": [round(cx, 1), round(cy, 1)], "stroke": d.get("color")})
+                                "center_pt": [round(cx, 1), round(cy, 1)], "stroke": d.get("color"), "_style": _mark_style(d), "_at": (cx, cy)})
             elif d["type"] == "s" and set(kinds) == {"l"}:
                 subs = _subpaths(d["items"])
                 small = 2 <= r.width < 15 and 2 <= r.height < 15 and abs(r.width - r.height) < 1.5
                 if small and len(subs) == 2 and all(len(s) == 2 for s in subs):
                     markers.append({"shape": "cross", "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
-                                    "center_pt": [round(cx, 1), round(cy, 1)], "stroke": d.get("color")})
+                                    "center_pt": [round(cx, 1), round(cy, 1)], "stroke": d.get("color"), "_style": _mark_style(d), "_at": (cx, cy)})
                     continue
                 if small and len(subs) == 1 and len(subs[0]) in (4, 5) and subs[0][0] == subs[0][-1]:
                     vx = subs[0][:-1]          # a closed outline: a triangle sits on its centroid, not its box centre
                     gx, gy = sum(p.x for p in vx) / len(vx), sum(p.y for p in vx) / len(vx)
                     markers.append({"shape": "open_triangle" if len(vx) == 3 else "open_square_or_diamond",
                                     "size_pt": round(r.width, 2), "x": tx(gx), "y": ty(gy),
-                                    "center_pt": [round(gx, 1), round(gy, 1)], "stroke": d.get("color")})
+                                    "center_pt": [round(gx, 1), round(gy, 1)], "stroke": d.get("color"), "_style": _mark_style(d), "_at": (cx, cy)})
                     continue
                 for pts in subs:
+                    why = None
                     if all(abs(p.x - pts[0].x) < 0.5 for p in pts) or all(abs(p.y - pts[0].y) < 0.5 for p in pts):
-                        continue                 # grid, tick and axis lines
+                        why = _flat_data(d, pts, region, straight, legend_boxes)
+                        if why is None:
+                            continue                 # grid, tick and axis lines
+                    elif _is_frame(pts, (pts, *ink(d)), region, straight):
+                        frames.append({"stroke": d.get("color"), "points_pt": [[round(p.x, 1), round(p.y, 1)] for p in pts]})
+                        continue
                     ln = {"stroke": d.get("color"), "width": round(d.get("width") or 0, 2),
-                          "dashes": d.get("dashes"), "points": [[tx(p.x), ty(p.y)] for p in pts], "_pts": pts}
+                          "dashes": d.get("dashes"), "points": [[tx(p.x), ty(p.y)] for p in pts], "_pts": pts,
+                          **({"note": why} if why else {})}
                     box = plot_box(r)
                     edge = [k for k, p in enumerate(pts) if box is not None and (
                         min(abs(p.x - box.x0), abs(p.x - box.x1)) < 0.3 or min(abs(p.y - box.y0), abs(p.y - box.y1)) < 0.3)]
-                    if edge:
+                    if edge and why is None:       # a flat line on the edge is a value of 0 or the maximum, not a cut
                         # the curve leaves the plot area here and is cut at its edge: these vertices are the axis
                         # limit, not data values
                         ln["clipped_vertices"] = edge
@@ -733,6 +937,9 @@ def panels(page, words, H, V):
         filled = {tuple(m["center_pt"]) for m in markers if m["shape"] != "open_circle"}
         markers = [m for m in markers if m["shape"] != "open_circle" or not any(
             abs(m["center_pt"][0] - a) <= 0.3 and abs(m["center_pt"][1] - b) <= 0.3 for a, b in filled)]  # outline of a filled marker
+        markers, legend_here, heads = _data_marks(markers, lines_, legend_boxes, drawings, region, regions)
+        lines_ = [l for l in lines_ if len(l["_pts"]) > 3 or not any(key_(l["stroke"]) == key_(h["colour"]) and math.hypot(p.x - h["center_pt"][0], p.y - h["center_pt"][1]) < 7
+                                                                     for h in heads for p in (l["_pts"][0], l["_pts"][-1]))]     # the shaft of an arrow
         # a line's series: the legend swatch of its colour (a short horizontal stroke with words to its right), preferring
         # one inside this panel; an error bar: a vertical stroke of the line's colour through a vertex
         key = lambda c: tuple(round(v, 3) for v in c or [])
@@ -744,6 +951,7 @@ def panels(page, words, H, V):
             bars_ = [v for v in vbars if v[3] == key(l["stroke"]) and region.contains(pymupdf.Point(v[0], (v[1] + v[2]) / 2))
                      and v[2] - v[1] < 0.9 * region.height]
             eb = []
+            l["_at"] = [[round(p.x, 1), round(p.y, 1)] for p in l["_pts"]]
             for p in l.pop("_pts"):
                 hit = [v for v in bars_ if abs(v[0] - p.x) < 0.6 and v[1] - 0.5 <= p.y <= v[2] + 0.5]
                 if hit:
@@ -775,9 +983,11 @@ def panels(page, words, H, V):
                         last = w[2]
                     legend[tuple(round(c, 3) for c in b.get("fill") or [])] = " ".join(w[4] for w in lab) or None
                 elif 2 <= r.width < 15 and abs(r.width - r.height) < 1.5:
-                    markers.append({"shape": "square", "size_pt": round(r.width, 2), "x": tx((r.x0 + r.x1) / 2),
-                                    "y": ty((r.y0 + r.y1) / 2), "center_pt": [round((r.x0 + r.x1) / 2, 1),
-                                    round((r.y0 + r.y1) / 2, 1)], "fill": b.get("fill")})
+                    if not any(e["certain"] and any(abs(q["x"] - (r.x0 + r.x1) / 2) < 0.5 and abs(q["y"] - (r.y0 + r.y1) / 2) < 0.5 for q in e["entries"])
+                               for e in legend_boxes):
+                        markers.append({"shape": "square", "size_pt": round(r.width, 2), "x": tx((r.x0 + r.x1) / 2),
+                                        "y": ty((r.y0 + r.y1) / 2), "center_pt": [round((r.x0 + r.x1) / 2, 1),
+                                        round((r.y0 + r.y1) / 2, 1)], "fill": b.get("fill")})
                 continue
             bars.append({"x_center_pt": round((r.x0 + r.x1) / 2, 1), "width_pt": round(r.width, 2), "_x": (r.x0, r.x1),
                          "value": ty(r.y0 if abs(r.y1 - baseline) < 0.6 else r.y1), "baseline_value": ty(baseline),
@@ -799,6 +1009,21 @@ def panels(page, words, H, V):
                 b["category_word"] = cat[4] if cat else None
                 b["series"] = legend.get(tuple(b["fill"]))
                 del b["_x"]
+        for m in markers:                       # marks without a legend entry of their own, all of them on one named line of their colour
+            m.pop("_outline", None)
+            m["_lines"] = {l["series"] for l in lines_ if l["series"] and key(l["stroke"]) == key(m.get("fill") or m.get("stroke"))
+                           and m.get("center_pt") in l["_at"]}
+        for style in {m.get("_style") for m in markers}:
+            mine_ = [m for m in markers if m.get("_style") == style]
+            names = set.intersection(*(m["_lines"] for m in mine_))
+            if len(names) == 1 and not any(m.get("series") for m in mine_):
+                for m in mine_:
+                    m["series"] = next(iter(names))
+        for m in markers:
+            for k in ("_style", "_at", "_lines"):
+                m.pop(k, None)
+        for l in lines_:
+            del l["_at"]
         under = [i for i in images if (i & region).get_area() > 0.25 * region.get_area()]
         for bd in bands:
             sw = [s for s in swatches if s[2] == tuple(bd["fill"])]
@@ -813,6 +1038,10 @@ def panels(page, words, H, V):
              "markers": markers, "bars": bars, "lines": lines_}
         if bands:
             p["bands"] = bands
+        # drawn in the plot area, but no data: kept here so that nothing disappears without a word
+        for name, what in (("legend_symbols", legend_here), ("axis_frames", frames), ("arrowheads", heads)):
+            if what:
+                p[name] = what
         if cloud:
             xs, ys2 = [c[0] for c in cloud], [c[1] for c in cloud]
             g5 = lambda v: float(f"{v:.5g}") if v is not None else None
@@ -1431,6 +1660,8 @@ def analyse(path):
                           "stroke": d.get("color"), "dashes": d.get("dashes")})
     marker_like = lambda d: 2 < d["rect"].width < 40 and abs(d["rect"].width - d["rect"].height) < 1.5
     pans = panels(page, words, H, V)
+    no_data = [q["center_pt"] for p in pans for q in p.get("legend_symbols", []) + p.get("arrowheads", [])]
+    markers = [m for m in markers if not any(abs(m["center_pt"][0] - x) < 0.4 and abs(m["center_pt"][1] - y) < 0.4 for x, y in no_data)]
     axis_cal = None
     if not xfit and not yfit and not pans and len(nums) < 4:
         pans = _outlined_panels(page)

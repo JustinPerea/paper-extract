@@ -893,6 +893,56 @@ def band_fills(arr, panel):
                     "px_lower": [[int(c + l), round(y + t, 1)] for c, y in lower]})
     return out
 
+def _words_beside(words, x, y, lh, first):
+    """The words printed on one row to the right of (x, y), the first within `first` letter heights."""
+    near = [wd for wd in words if wd["conf"] >= 60 and re.match(r"[A-Za-z0-9]{2}|[A-Za-z]", wd["t"]) and 0 <= wd["x0"] - x < first * lh and abs(wd["cy"] - y) < 0.9 * lh]
+    if not near:
+        return []
+    out = [min(near, key=lambda wd: wd["x0"])]
+    for wd in sorted((wd for wd in words if abs(wd["cy"] - out[0]["cy"]) < 0.5 * lh and wd["x0"] > out[0]["x0"] and wd["conf"] >= 40), key=lambda wd: wd["x0"]):
+        if wd["x0"] - out[-1]["x1"] > 1.5 * lh:
+            break
+        out.append(wd)
+    return out
+
+
+def _sample(arr, x, y, lh):
+    """(first, last column) of the ink that stands alone to the left of a text starting at column x on row y: the symbol of a legend entry. None when there
+    is none or when it goes on to the left, as a line of the data does."""
+    a = max(0, int(x - 9 * lh))
+    ink = (arr[max(0, int(y - 0.3 * lh)):int(y + 0.3 * lh) + 1, a:max(a + 1, int(x) - 1)].min(2) < 200).any(0)
+    cols = np.nonzero(ink)[0]
+    if not len(cols) or len(ink) - cols[-1] > 3 * lh:
+        return None
+    first = cols[-1]
+    for c in cols[::-1]:
+        if first - c > 0.8 * lh:
+            break
+        first = c
+    return (a + first, a + cols[-1]) if cols[-1] - first <= 6 * lh and first > 0 else None
+
+
+def in_legend(arr, words, x, y, lh):
+    """The label of the legend entry whose symbol is at (x, y), or None. A name beside a point or at the end of a line of the data looks the same, so there has
+    to be a second row close by: its text starts at the same column, and its symbol starts at the same column or has the same middle. One of the two
+    symbols has to be a line sample, and a number with a decimal point is a value, not a name."""
+    label = _words_beside(words, x, y, lh, 5)
+    if not label or re.fullmatch(r"[\d.,%]*[.,%][\d.,%]*", label[0]["t"]):
+        return None
+    mine = _sample(arr, label[0]["x0"], y, lh)
+    if mine is None or not mine[0] - 2 <= x <= mine[1] + 2:
+        return None
+    for wd in words:
+        if (wd["conf"] < 60 or abs(wd["x0"] - label[0]["x0"]) > 0.35 * lh or not 0.8 * lh < abs(wd["cy"] - label[0]["cy"]) < 3.5 * lh
+                or not re.match(r"[A-Za-z0-9]{2}", wd["t"]) or re.fullmatch(r"[\d.,%]*[.,%][\d.,%]*", wd["t"])):
+            continue
+        other = _sample(arr, wd["x0"], wd["cy"], lh)
+        if other and max(mine[1] - mine[0], other[1] - other[0]) > 1.5 * lh and (
+                abs(mine[0] - other[0]) <= max(3, 0.25 * lh) or abs(sum(mine) - sum(other)) / 2 <= max(3, 0.25 * lh)):
+            return " ".join(w["t"] for w in label)
+    return None
+
+
 def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
     """Bars, markers, reference lines and curve tracks of one ink in one panel: a colour within tol of rgb, or a
     neutral band (black or grey) from NEUTRAL_BANDS without the pixels in ignore."""
@@ -940,8 +990,11 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
                       and 0 < w["x0"] - gx < 6 * k + 25
                       and abs(w["cy"] - gy) < 2 * k + 4), None)
         item = {"x": xval(gx), "y": rnd(fy(gy), uy), "px": [round(gx, 1), round(gy, 1)]}
-        if label:
-            legend.append(dict(item, label=label["t"]))
+        sure = in_legend(arr, words, gx, gy, lh)
+        if sure:
+            legend.append(dict(item, label=sure))
+        elif label:                              # a point of the data can have a name beside it: it stays, with a note
+            pts.append(dict(item, note=f"this may be the symbol of a legend and not a point: \"{label['t']}\" stands to its right"))
         else:
             pts.append(item)
     pts.sort(key=lambda p: p["px"][0])
@@ -977,6 +1030,19 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
     share = 0.35 if band else 0.6
     vlines = [c for c in range(w) if mask[:, c].sum() > share * h]
     hlines = [rw for rw in range(h) if mask[rw, :].sum() > share * w]
+    # the drawn axes: a grey or black line from end to end at the edge of the plot box, or beyond the last tick label. A flat line there can be data (a
+    # value of 0), so it counts as an axis only when the same ink draws an upright axis too; otherwise it stays, with a note
+    runs_of = lambda idx: np.split(np.array(idx), np.where(np.diff(idx) > 1)[0] + 1) if idx else []
+    ticks_x, ticks_y = [n["v"] for n in X["labels"]] if X else [], [n["v"] for n in Y["labels"]]
+    frames, unsure = [], []
+    if band:
+        side = lambda at, size: at <= max(4, 0.01 * size) or at >= size - 1 - max(4, 0.01 * size)
+        beyond = lambda v, tk, u: bool(tk) and (v < min(tk) - 2 * u or v > max(tk) + 2 * u)
+        upright = [g for g in runs_of(vlines) if side(g.mean(), w) or X and beyond(fx(g.mean() + l), ticks_x, ux)]
+        frames += [{"axis": "x", "value": xval(g.mean() + l), "px": round(float(g.mean() + l), 1)} for g in upright]
+        level = [g for g in runs_of(hlines) if side(g.mean(), h) or beyond(fy(g.mean() + t), ticks_y, uy)]
+        if upright:
+            frames += [{"axis": "y", "value": rnd(fy(g.mean() + t), uy), "px": round(float(g.mean() + t), 1)} for g in level]
     group = lambda idx: [float(np.mean(g)) for g in np.split(np.array(idx), np.where(np.diff(idx) > 1)[0] + 1)] if idx else []
     # curve: the colour's pixels left once markers, reference lines and printed words are removed, sampled column by
     # column. A column can hold several runs (a second line of the same colour, an annotation the OCR missed), so
@@ -1021,37 +1087,44 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
             else:
                 tracks.append([(c, y)])
                 taken.add(len(tracks) - 1)
+    if band:                                     # out of the mask above, but no reference lines
+        gone = {int(c) for g in upright for c in g}
+        vlines = [c for c in vlines if c not in gone]
+        if upright:
+            hlines = [rw for rw in hlines if not any(rw in g for g in level)]
+        else:
+            unsure += [{"line_y": rnd(fy(g.mean() + t), uy), "note": "this line lies at the edge of the plot: it may be the axis or the frame"} for g in level]
     min_len = max(4, int(0.1 * cols))
     kept = sorted((tr for tr in tracks if len(tr) >= min_len and tr[-1][0] - tr[0][0] >= 0.08 * w), key=len, reverse=True)
+    # a legend line: a short flat track that ends just left of a text on its row, in a legend of several rows; it names the ink, it is not data
+    legend_lines = []
+    for tr in list(kept):
+        ys_ = [y for _, y in tr]
+        if tr[-1][0] - tr[0][0] <= 0.35 * w and max(ys_) - min(ys_) <= lh:
+            gx, gy = tr[-1][0] + l, float(np.median(ys_)) + t
+            if name := in_legend(arr, words, (tr[0][0] + tr[-1][0]) / 2 + l, gy, lh):
+                legend_lines.append({"label": name, "y": rnd(fy(gy), uy), "px": [round(tr[0][0] + l, 1), round(gy, 1), round(gx, 1)]})
+                kept.remove(tr)
     if band:
         # grey and black ink also draws hatching, chance lines and frames: short neutral strokes are dropped, and a
         # flat one is a reference line (often dashed, so missed by the row fill test above), not a data series
         flat = [tr for tr in kept if np.ptp([y for _, y in tr]) <= 3]
         kept = [tr for tr in kept if tr not in flat and len(tr) >= max(6, int(0.3 * cols))
                 and tr[-1][0] - tr[0][0] >= 0.25 * w]
-        hlines = sorted(set(hlines) | {int(round(float(np.median([y for _, y in tr])))) for tr in flat})
-    # a legend line: a short flat track that ends just left of a word on its row; it names the ink, it is not data
-    legend_lines = []
-    for tr in list(kept):
+        for tr in flat:
+            y = int(round(float(np.median([y for _, y in tr]))))
+            lab = _words_beside(words, tr[-1][0] + l, y + t, lh, 3) if y not in hlines and tr[-1][0] - tr[0][0] <= 0.35 * w else []
+            hlines = sorted({*hlines, y})
+            if lab and re.search(r"[A-Za-z]{2}", lab[0]["t"]):
+                unsure.append({"line_y": y, "note": f"this may be the line sample of a legend: \"{' '.join(o['t'] for o in lab)}\" stands to its right"})
+    # one that stands alone is a legend of one entry or a line of data with its name beside it: it stays, with a note
+    for tr in kept:
         ys_ = [y for _, y in tr]
-        if tr[-1][0] - tr[0][0] > 0.35 * w or max(ys_) - min(ys_) > lh:
-            continue
-        gx, gy = tr[-1][0] + l, float(np.median(ys_)) + t
-        lab = [wd for wd in words if wd["conf"] >= 60 and re.search(r"[A-Za-z]{2}", wd["t"])
-               and 0 <= wd["x0"] - gx < 3 * lh and abs(wd["cy"] - gy) < lh]
-        if lab:
-            first = min(lab, key=lambda wd: wd["x0"])
-            row = sorted((wd for wd in words if abs(wd["cy"] - first["cy"]) < 0.5 * lh and wd["x0"] >= first["x0"]
-                          and wd["conf"] >= 40), key=lambda wd: wd["x0"])
-            text, last = [], None
-            for wd in row:   # the label's words: consecutive on the row
-                if last is not None and wd["x0"] - last > 1.5 * lh:
-                    break
-                text.append(wd["t"])
-                last = wd["x1"]
-            legend_lines.append({"label": " ".join(text), "y": rnd(fy(gy), uy),
-                                 "px": [round(tr[0][0] + l, 1), round(gy, 1), round(gx, 1)]})
-            kept.remove(tr)
+        if tr[-1][0] - tr[0][0] <= 0.35 * w and max(ys_) - min(ys_) <= lh:
+            lab = _words_beside(words, tr[-1][0] + l, float(np.median(ys_)) + t, lh, 3)
+            if lab and re.search(r"[A-Za-z]{2}", lab[0]["t"]):
+                unsure.append({"x": [xval(tr[0][0] + l), xval(tr[-1][0] + l)], "y": [rnd(fy(v + t), uy) for v in (max(ys_), min(ys_))],
+                               "note": f"this may be the line sample of a legend: \"{' '.join(o['t'] for o in lab)}\" stands to its right"})
     # where two tracks of this ink meet, the column holds one run for both lines, and a track can leave on the other
     # line: those columns get no value, and each track is cut there into pieces that crop_read.py assigns by value
     runs_h = [len(r_) for c in range(0, w, step) for r_ in np.split(np.nonzero(cm[:, c])[0],
@@ -1059,6 +1132,9 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
     # runs closer than 2 rows are joined into one, so two lines share a run once their middles are within about
     # one line width plus that
     near = float(np.median(runs_h)) + 3 if runs_h else 3.0
+    for u in unsure:                             # a flat track is published as the middle of its rows
+        if isinstance(u.get("line_y"), int):
+            u["line_y"] = rnd(fy(min(group(hlines), key=lambda v: abs(v - u["line_y"])) + t), uy)
     kept, meet, cut = split_at_crossings(kept, step, near, gap, w)
     curves = [[[xval(c + l) if fx else c + l, rnd(fy(y + t), uy)] for c, y in tr] for tr in kept]
     return {"color": "#%02x%02x%02x" % tuple(rgb), "pixels": int(mask.sum()), "bars": bars, "markers": [] if dotted else pts,
@@ -1066,6 +1142,7 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
             "legend_swatches": legend, "legend_lines": legend_lines, "vertical_lines_x": [xval(v + l) if fx else round(v + l, 1) for v in group(vlines)],
             "horizontal_lines_y": [rnd(fy(v + t), uy) for v in group(hlines)],
             "curves": curves, "curve_columns_with_several_runs": multi,
+            **({"axis_frames": frames} if frames else {}), **({"unsure": unsure} if unsure else {}),
             "crossings_x": [xval(c + l) if fx else c + l for c in meet], "curves_cut_at_crossings": cut,
             "curve_fragments_dropped": sum(len(tr) for tr in tracks) - sum(len(tr) for tr in kept)}
 
