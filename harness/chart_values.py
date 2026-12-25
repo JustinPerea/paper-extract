@@ -20,7 +20,7 @@ out/charts/ is made again from nothing on every run, so a figure that is gone le
 (views.link_values), and so does index.json.
 usage: chart_values.py <paper_dir>
 """
-import csv, io, json, pathlib, re, shutil, sys
+import csv, io, json, pathlib, posixpath, re, shutil, sys
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
@@ -244,7 +244,7 @@ def _drawn_files(P, man, f):
             continue
         # chart files are named after the last part of the source's path, so two sources in different folders can share one
         measured = pathlib.PurePosixPath(json.loads((P / rel).read_text()).get("file") or "")
-        want = pathlib.PurePosixPath(s)
+        want = pathlib.PurePosixPath(re.sub(r"^(?:\.\./)+", "", posixpath.normpath(s)))      # a page cut out of a PDF is ../../work/pages/x.pdf
         if measured.parts[-len(want.parts):] == want.parts:
             out.append((rel, s))
         else:

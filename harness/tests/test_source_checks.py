@@ -2177,6 +2177,10 @@ def test_chart_values_of_files_with_one_name(td):
     first, second = _chart_rows(td, "fig2")
     assert (first["y_low"], first["y_high"], first["series"], first["colour"]) == ("1.5", "2.5", "S", "#ff0000") and "limit of the axis" in second["note"]
     assert json.loads((td / "out/charts/fig2.json").read_text())["panels"][0]["measurements"][0]["axes"]["y"]["scale"] == "log10"
+    # a page that prepare_tex.py cut out of a PDF is named by a way out of raw/src
+    (td / "work/charts/cut_p2.json").write_text(json.dumps({**chart, "file": str(td / "work/pages/cut_p2.pdf")}))
+    cut = {"figures": [{"id": "fig3", "number": "3", "caption": "", "sources": ["../../work/pages/cut_p2.pdf"]}]}
+    assert len(chart_values.build(td, cut)["fig3"]["panels"]) == 1
     assert "- Figure 1, `a/plot.pdf`: no values" in "\n".join(chart_values.report(td, td / "out", man)[0])
 
 
