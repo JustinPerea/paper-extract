@@ -1326,6 +1326,8 @@ def test_page_check_places(td):
     assert signs.alike("figure1sand", 10, (6, 7), caption=True) == ["figure1sand"] and len(signs.alike("figure1sand", 10, (6, 7))) == 2, "a caption starts its line"
     k = signs.text.index("thegravel")
     assert signs.whole(k, k + 9) == "Thegravel", "a hyphen at the end of a line"
+    signs.all[signs.at[0][7]] = ("\ufb01", *signs.all[signs.at[0][7]][1:])
+    assert signs.whole(0, 2) == "-fi+b!", "a ligature is its letters"
     assert read(30, 130, starts=True) == "water" and read(30, 130) is None and read(60, 115) is None, "an indented line; no line there"
     assert text.row(0, None) is None
     # text set at twice its size: the distances around a mark are twice as long
