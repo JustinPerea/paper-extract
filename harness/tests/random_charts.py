@@ -95,7 +95,7 @@ def judge(row, t, tol):
                 near = lambda ys, v: v is not None and any(abs(q - v) <= tol for q in at_x(s, s["X"], ys, X))
                 clip = lambda v: v
                 ok = near(lo, clip(t.y(num("y_low")))) and near(hi, clip(t.y(num("y_high")))) if mark == "band" else near(lo if "lower" in mark else hi, Y)
-                if s.get("step"):
+                if s.get("step") and len(set(s["hi"])) > 1:
                     ok = False
                 if ok:
                     fits.append(s)
