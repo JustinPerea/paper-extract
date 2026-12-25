@@ -646,6 +646,21 @@ def test_estimates_and_their_errors(td):
     assert rows([["Number of", "", ""], ["boats", "12", "13"]]) is None and rows([["Boats", "many", "0.3"], ["", "of them", "0.4"]]) is None
 
 
+def test_letters_of_symbol_fonts(td):
+    """TeX's fonts extract a big "or" as "W", glued to its upper limit; the letters of the formula itself are still counted."""
+    main = r"""\documentclass{article}\usepackage{amsmath}\title{Formulas of Boats}\author{Ada Example}\begin{document}\maketitle
+\section{Counting}FILLER The share $\bigvee_{i=1}^{2n}x_i$ is as large as in both. FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "⋁_{i=1}^{2n}x_i")
+    P = td / "paper"
+    for wrong in ("⋁_{i=1}^{2k}x_i", "⋁_{i=1}^{3n}x_i", "⋁_{i=1}x_i"):
+        (P / "out/paper.md").write_text(md.replace("⋁_{i=1}^{2n}x_i", wrong))
+        subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+        assert "**Verdict: FAIL**" in (P / "out/validation_report.md").read_text(), wrong
+
+
 def test_class_that_no_tex_has(td):
     """A journal class that this computer lacks gets a stand-in: the paper keeps the LaTeX route, and the report names the class."""
     body = r"""\usepackage{amsmath}\title{Boats in Print}\author{Ada Example}

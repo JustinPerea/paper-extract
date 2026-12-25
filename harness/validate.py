@@ -928,12 +928,30 @@ if man.get("references_source"):
 # and no digit of CMEX is one, and in CMSY only the capitals are (the script letters).
 operator_words = defaultdict(set)
 operator_glyphs = defaultdict(Counter)      # page -> words made only of such glyphs
+operator_letters = defaultdict(list)        # (page, word) -> the letters that such glyphs give it, one Counter for each time it is printed: "2h" is 2 and a tall brace
+
+
+def _draws_symbols(s):
+    fnt = re.sub(r"^[A-Z]{6}\+", "", s["font"])
+    return bool(re.match(r"(?i)CMEX|LMMathExtension|txex", fnt) or re.match(r"(?i)CMSY|CMBSY|LMMathSymbols|txsy", fnt) and not re.search(r"[A-Z]", s["text"]))
+
+
 for _pno, _page in enumerate(_doc, 1):
     for _b in _page.get_text("dict")["blocks"]:
-        for _s in [s for l in _b.get("lines", []) for s in l["spans"]]:
-            _fnt = re.sub(r"^[A-Z]{6}\+", "", _s["font"])
-            if re.match(r"(?i)CMEX|LMMathExtension|txex", _fnt) or re.match(r"(?i)CMSY|CMBSY|LMMathSymbols|txsy", _fnt) and not re.search(r"[A-Z]", _s["text"]):
+        for _l in _b.get("lines", []):
+            _symbols = [_s for _s in _l["spans"] if _draws_symbols(_s)]
+            for _s in _symbols:
                 operator_glyphs[_pno].update(re.findall(r"[a-z0-9]+", _s["text"].lower()))
+            if any(re.search(r"\w", _s["text"]) for _s in _symbols):
+                _t, _from = "", []
+                for _n, _s in enumerate(_l["spans"]):
+                    _new = join_spans(_l["spans"][:_n + 1])
+                    _from += [_draws_symbols(_s)] * (len(_new) - len(_t))
+                    _t = _new
+                for _m in re.finditer(r"[A-Za-z0-9]+", _t):
+                    _by = _from[_m.start():_m.end()]
+                    if any(_by) and not all(_by):
+                        operator_letters[_pno, _m.group().lower()].append(Counter(c for c, by in zip(_m.group().lower(), _by) if by))
 operator_words.update({p: set(c) for p, c in operator_glyphs.items()})
 # \underbrace/\overbrace draw their brace with cmex pieces, and the middle piece extracts as the letter "z"
 brace_glyphs = Counter()   # page -> stray "z" tokens its displays print
@@ -996,6 +1014,15 @@ def in_prose(i, j):
     t = prose_text.get(pg[i], "")
     return f" {' '.join(pw[max(0, i - 3):j])} " in t or f" {' '.join(pw[i:j + 3])} " in t
 
+# displays that stand in paper.md as LaTeX (``` math): the names of accents and fonts are not printed
+LATEX_WORDS = {"bar", "hat", "tilde", "vec", "dot", "ddot", "overline", "underline", "widehat", "widetilde", "mathbf", "mathrm", "mathcal", "mathbb", "mathfrak", "mathscr", "boldsymbol",
+               "bf", "rm", "frac", "left", "right", "quad", "qquad", "cdot", "operatorname", "text", "textbf"}
+LATEX_LINES, _on = set(), False
+for _k, _l in enumerate(md_lines):
+    if _l.strip().startswith("```"):
+        _on = not _on and "math" in _l
+    elif _on:
+        LATEX_LINES.add(_k)
 figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
 unaccounted = []
 for i, j in runs:
@@ -1052,9 +1079,13 @@ for i, j in runs:
     # and digit of the run is in paper.md between the same two passages, as often as the PDF prints it, only the breaks differ. A digit that changed or a
     # letter that is gone is missing in that count. It speaks for pieces of formulas only: no words of four letters or more, and no "not".
     a, b = win_at.get((i, j), (0, 0))
-    if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or w in "".join(mw[a:b]) for w in left):
+    joined = "".join(mw[a:b]), "".join(w for k, w in enumerate(mw[a:b], a) if ml[k] not in LATEX_LINES or w not in LATEX_WORDS)
+    if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or w in joined[0] or w in joined[1] for w in left):
         letters = Counter("".join(mw[k] for k in range(a, b) if not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k])))
         signs = Counter("".join(w for p in dict.fromkeys((pg[i], pg[j - 1])) for w in pw[i:j] if w in operator_words[p]))
+        for w, p in {(pw[k], pg[k]) for k in range(i, j)}:
+            for by in operator_letters[p, w][:sum(pw[k] == w and pg[k] == p for k in range(i, j))]:
+                signs += by
         if not Counter("".join(pw[i:j])) - signs - letters:
             credit["reordered"] += sum(left.values())
             left = Counter()
