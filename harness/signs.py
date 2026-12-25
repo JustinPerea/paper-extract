@@ -9,8 +9,10 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 
-SIGNS = "%‰=≠<>≤≥+±∓×≈≡∼°"
-_HARMLESS = re.compile(r"[\s.,;:!?()\[\]{}'\"“”‘’/|*_`^$\\&§†‡•·…@#-]|[‐-―−]")
+SIGNS = "%‰=≠<>≤≥+±∓×≈≡∼°√∞/·" + "".join(map(chr, range(0x391, 0x3ca)))
+# paper.md writes a stacked fraction with / and separates entries with ·, and a root can stand on the other side of a word: these count only when the PDF has one and paper.md has none near
+_ONE_WAY = "/√·∞"
+_HARMLESS = re.compile(r"[\s.,;:!?()\[\]{}'\"“”‘’|*_`^$∗\ue011\\&§†‡•·…@#-]|[‐-―−]")
 _LIKE = {"⩽": "≤", "⩾": "≥", "≦": "≤", "≧": "≥", "~": "∼", "＝": "=", "﹣": "−", "％": "%", "˚": "°"}
 
 
@@ -29,13 +31,21 @@ def _places(text, where):
         if len(gap) > 40:
             continue
         signs = "".join(sorted(c for c in gap if c in SIGNS))
-        dash = 2 if "−" in gap or re.search(r"(?:^|[\s(\[|])[-–]$", gap) and toks[k + 1][0][0].isdigit() else 1 if re.search("[-‐-―]", gap) else 0
+        # the point or comma inside a number (1.270 is not 1,270), and the end of a sentence between two words; None: something else stands there, and nothing is said
+        a, b, bare = toks[k][0], toks[k + 1][0], gap.strip()
+        if a.isdigit() and b.isdigit():
+            stop = {".": ".", ",": ",", ", ": ",", " ": " "}.get(gap)
+        elif a.isalpha() and b.isalpha() and len(a) > 2 and not re.fullmatch("[ivxlc]+", a):
+            stop = None if "\ue011" in gap else bare if len(bare) == 1 and bare in ".!?;:" and gap[0] == bare else "" if not bare or bare == "," else None
+        else:
+            stop = None
+        dash = 2 if "−" in gap or re.search(r"(?:^|[\s(\[|^{])[-–]$", gap) and toks[k + 1][0][0].isdigit() else 1 if re.search("[-‐-―]", gap) else 0
         # a sign alone in a script, m_d^+, prints on the other side of the lower one, and of two scripts on one letter either can come first
-        clean = all(known[k - 2:k + 2]) and not re.search(r"[\^_]\{?[-+−±∓*]\}?(?!\d)|_\{[^{}]*\}\^|\^\{[^{}]*\}_", text[max(0, toks[k - 2][1] - 8):toks[k + 2][2] + 8])
+        clean = all(known[k - 2:k + 2]) and not re.search(r"[\^_]\{?[-+−±∓*]\}?(?!\d)|_(?:\{[^{}]*\}|\w)\^|\^(?:\{[^{}]*\}|\w)_|\'\'\'|```", text[max(0, toks[k - 2][1] - 8):toks[k + 2][2] + 8])
         around = text[toks[k - 2][1]:toks[k + 2][2]]
         # the signs of the whole stretch: m_d^+ prints as "m+ d", with the sign on the other side of a word
         every = (tuple(sorted(c for c in around if c in SIGNS)), len(re.findall(r"[-‐-―−]", around)))
-        out[tuple(t for t, _, _ in toks[k - 2:k + 3])].append((signs, dash, clean, where(toks[k][1]), " ".join(around.split()), every))
+        out[tuple(t for t, _, _ in toks[k - 2:k + 3])].append((signs, dash, clean, where(toks[k][1]), " ".join(around.split()), every, text[max(0, toks[k][2] - 40):toks[k + 1][1] + 40], stop))
     return out
 
 
@@ -58,7 +68,7 @@ def compare(pages, md_lines):
     starts, md = [], ""
     for n, t in md_lines:
         starts.append((len(md), n))
-        md += _plain(markdown(t)) + "\n"
+        md += _plain(re.sub(r"\*\*|(?<!\w)\*|\*(?!\w)", "", markdown(t))) + "\ue011\n"          # the end of a line of paper.md: a paragraph or a heading
     at_line = [s for s, _ in starts]
     for key, got in _places(md, lambda at: starts[bisect.bisect_right(at_line, at) - 1][1]).items():
         ours[key] += got
@@ -67,13 +77,24 @@ def compare(pages, md_lines):
         b = ours.get(key)
         if not b or len(a) != len(b) or not all(x[2] for x in a + b):
             continue
+        if None not in (stops := [x[7] for x in a + b]) and any(c.strip() for c in stops):
+            compared += len(a)
+            x = next((x for x in a if Counter(x[7] for x in a)[x[7]] > Counter(y[7] for y in b)[x[7]]), None)
+            if x:
+                differ.append((x[3], (y := next(y for y in b if y[7] != x[7]))[3], x[4], y[4]))
+                continue
         if not any(x[0] or x[1] == 2 for x in a + b):
             continue
         compared += len(a)
         if Counter(x[5] for x in a) == Counter(x[5] for x in b):
             continue
         left, right = Counter(x[0] for x in a), Counter(x[0] for x in b)
-        if left != right:
+        plain = lambda t: "".join(c for c in t if c not in _ONE_WAY)
+        lost = next(((x, y) for x in a for y in b if right[x[0]] < left[x[0]] and any(c in x[0] and c not in y[6] for c in _ONE_WAY)), None)
+        if lost:
+            x, y = lost
+            differ.append((x[3], y[3], x[4], y[4]))
+        elif Counter(plain(x[0]) for x in a) != Counter(plain(x[0]) for x in b):
             x = next(x for x in a if left[x[0]] > right[x[0]])
             y = next(y for y in b if right[y[0]] > left[y[0]])
             differ.append((x[3], y[3], x[4], y[4]))

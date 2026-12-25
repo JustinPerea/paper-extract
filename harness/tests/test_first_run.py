@@ -896,11 +896,13 @@ def test_not_beside_another(td):
 
 
 CHANGES = r"""\documentclass{article}\usepackage{graphicx}\usepackage{verbatim}\title{Changes That Turn a Result}\author{Ada Example}\date{}\begin{document}\maketitle
-\section{Counting}FILLER The first reader reaches 83.8\% on the lists of 2012, which is a 28\% gain, and 1.28 million boats were seen in 14 harbours. FILLER
+\section{Counting the Boats}FILLER The first reader reaches 83.8\% on the lists of 2012, which is a 28\% gain, and 1.28 million boats were seen in 14 harbours. FILLER
 To support the work of another reader, we counted $a^2 K + 3 b_1$ boats beside $n \times 512$ rowers, and $p < 0.05$ holds for the lists of 2026a and Hausdorff pairs. FILLER
 The temperature was $-3$ degrees on 5 days and 7 nights, see Table 1 and Figure 1 for more. The set of 1,024 ropes is kept at the quay \cite{one,two}. The keeper of the quay reads the lists aloud on every market day, and the rowers of the town correct them.
 
-\begin{figure}[h!]\centering\fbox{Boat 128 and 34}\caption{The share of 128 boats with 34 rowers each, after 12 weeks in the harbour of the town.}\end{figure}
+\begin{figure}[h!]\centering\fbox{Boat 2 of 128 and 34}\caption{The share of 128 boats with 34 rowers each, after 12 weeks in the harbour of the town.}\end{figure}
+
+The mole has no list and no lamp, so its rowers are not connected with the independent keepers\footnote{The first keeper came from the north with two sons, the second one from the south with ten.}, and Pagel's $\lambda$ was $10^{-9}$ there. An independent reader is connected with nobody.
 
 A bell is rung when the last boat is home, so that the lamp at the end of the mole can be put out. The readers of the lists agree in 96.5\% of all cases, and they never met before the end of the year.
 \begin{thebibliography}{9}\bibitem{one} A. Pier. Lists of boats. 2003.\bibitem{two} B. Moor. Ropes. 1999.\end{thebibliography}
@@ -922,14 +924,18 @@ def test_changes_that_must_be_found(td):
                ("in 14 harbours", "in 41 harbours"), ("in 14 harbours", "in 144 harbours"), ("To support", "Not to support"), ("of another reader", "of not another reader"), ("512", "521"),
                ("0.05", "0.50"), ("2026a", "9026a"), ("2026a", "2062a"), ("-3 degrees", "3 degrees"), ("on 5 days", "on −5 days"), ("5 days and 7 nights", "7 days and 5 nights"), ("Table 1", "Table 11"),
                ("Figure 1 for", "Figure 2 for"), ("1,024", "1,042"), ("128 boats with", "182 boats with"), ("34 rowers each", "43 rowers each"), ("34 rowers each", "rowers each"), ("12 weeks", "21 weeks"),
-               ("they never met", "they met"), ("met before", "not met before"), ("96.5%", "96.5"), ("p < 0.05", "p > 0.05"), ("96.5%", "9.65%"), ("96.5%", "965%"), ("Table 1 and Figure 1", "Table 1 and Figure 3"), ("we counted", "we never counted"), ("the work of another", "the work not of another")]
+               ("they never met", "they met"), ("met before", "not met before"), ("96.5%", "96.5"), ("p < 0.05", "p > 0.05"), ("96.5%", "9.65%"), ("96.5%", "965%"), ("## 1 Counting", "## 2 Counting"), ("Counting the Boats", "Boats the Counting"),
+               ("has no list and no lamp", "has list and no lamp"), ("no list and no lamp", "no list and lamp"), ("the independent keepers", "the in dependent keepers"), ("not connected", "notconnected"),
+               ("Lists of boats", "Boats of lists"), ("from the north with two sons, the second one from the south with ten", "from the south with two sons, the second one from the north with ten"),
+               ("1 Counting the Boats", "1 No Counting the Boats"), ("1,024 ropes", "1.024 ropes"), ("ink is still black.", "ink is still black. The keeper of the quay reads the lists aloud on every market day."),
+               ("mole can be put out. The", "mole can be put out? The"), ("−9", "9"), ("before the end of the year", "before the year of the end"), ("Table 1 and Figure 1", "Table 1 and Figure 3"), ("we counted", "we never counted"), ("the work of another", "the work not of another")]
     for P in (td / "paper", Q):
         md = (P / "out/paper.md").read_text()
         verdict = re.search(r"\*\*Verdict: (\w+)", (P / "out/validation_report.md").read_text())[1]
         assert verdict == "PASS", (P, (P / "out/validation_report.md").read_text()[:1500])
 
         def one(k, right, wrong):
-            right = right if right in md else right.replace("-", "−")
+            right = next((x for x in (right, right.replace("-", "−"), right.replace("−", "-"), right.replace("−", "{-")) if x in md), right)
             if md.count(right) < 1:
                 return f"no {right!r} in {P.name}"
             C = td / f"copy_{P.name}_{k}"

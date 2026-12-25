@@ -21,6 +21,7 @@ import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re
 import pymupdf
 import agentnums
 import chart_values
+import inplace
 import meaning
 import plain_words
 import signs
@@ -252,6 +253,21 @@ def page_numbers(doc):
 
 
 PAGE_NUMBERS = page_numbers(_doc)
+def _numbered_sides(doc):
+    """{(page, right side)} where numbers alone in the margin go up along the text: line numbers. A single one is the number of a section."""
+    out = set()
+    for pno, page in enumerate(doc):
+        w = page.rect.width
+        alone = [(l["bbox"][1], l["bbox"][0] > 0.5 * w, int(t)) for b in text_dict(page)["blocks"] for l in b.get("lines", [])
+                 if re.fullmatch(r"\d{1,3}", t := "".join(s["text"] for s in l["spans"]).strip()) and (l["bbox"][2] < 0.14 * w or l["bbox"][0] > 0.86 * w)]
+        for side in (False, True):
+            ns = [n for _, s, n in sorted(alone) if s == side]
+            if len(ns) >= 5 and sum(a < b for a, b in zip(ns, ns[1:])) >= 0.8 * (len(ns) - 1):
+                out.add((pno, side))
+    return out
+
+
+numbered_sides = _numbered_sides(_doc)
 lone_numbers = {}          # 1-based page -> page and line numbers that are left out, for the report
 page_blocks = []
 margin_text = {}   # 1-based page -> text printed in page margins (for independent furniture verification)
@@ -272,7 +288,8 @@ for pno, page in enumerate(_doc):
                 mlines.append(txt)
                 # A number alone in the margin beside the text (a line number), or above or below it when it counts with the pages. Any other one can be the
                 # cell of a table at the top of the page, and has to be in paper.md like the rest
-                if re.fullmatch(r"\s*\d{1,3}\s*", txt) and (MARGINS.is_head(txt, pno) or l["bbox"][2] < 0.14 * page.rect.width or l["bbox"][0] > 0.86 * page.rect.width):
+                if re.fullmatch(r"\s*\d{1,3}\s*", txt) and (MARGINS.is_head(txt, pno) or (pno, l["bbox"][0] > 0.5 * page.rect.width) in numbered_sides
+                                                              and (l["bbox"][2] < 0.14 * page.rect.width or l["bbox"][0] > 0.86 * page.rect.width)):
                     lone_numbers.setdefault(pno + 1, []).append(txt.strip())
                     continue
             lines_out.append(txt)
@@ -1204,7 +1221,11 @@ for i, j in runs:
     need = Counter(pw[i:j])
     win = local_window(i, j)
     a, b = win_at.get((i, j), (0, 0))
-    if b - a == j - i and win_beside[(i, j)] == (0, 0) and pw[i:j] != mw[a:b] and Counter(mw[a:b]) == need and len(need) > 1 and (in_prose(i, j) or in_caption(i, j) is not None) and a and b < len(ml) and ml[a - 1] == ml[b] and not md_lines[ml[a]].startswith("|") \
+    # one, two or three words of the text, and paper.md has as many others in this very place: they were changed, and no figure or list on the page accounts for them
+    changed_here = b - a == j - i <= 3 and win_beside[(i, j)] == (0, 0) and i > 0 and j < len(pw) and in_body[i - 1] and in_body[j]
+    if b - a == j - i and win_beside[(i, j)] == (0, 0) and pw[i:j] != mw[a:b] and Counter(mw[a:b]) == need and len(need) > 1 \
+            and (a and b < len(ml) and ml[a - 1] == ml[b] and not md_lines[ml[a]].startswith("|") and (in_prose(i, j) or in_caption(i, j) is not None)
+                 or ml[a] == ml[b - 1] and md_lines[ml[a]].startswith("#")) \
             and all(w.isdigit() or w.isalpha() and len(w) > 1 for w in need):          # letters alone are formulas, which print in many orders
         swapped.append((pg[i], " ".join(pw[max(0, i - 3):j + 3]), ml[a] + 1, " ".join(mw[max(0, a - 3):b + 3])))
     if win is not None and not (need - win):
@@ -1242,7 +1263,7 @@ for i, j in runs:
     # words a second time (figures legitimately print a sentence or the title again, so they keep their credit)
     repeat_run = any(k in repeat_tok for k in range(i, j))
     for kind, name, src, out in [o for p in dict.fromkeys(pg[i:j]) for o in objects.get(p, [])]:          # a run can go over pages with a figure and nothing else
-        if ((prose_run or caption_run is not None) and kind in ("figure", "table", "equation")) or (repeat_run and kind == "references"):
+        if changed_here and kind != "equation" or ((prose_run or caption_run is not None) and kind in ("figure", "table", "equation")) or (repeat_run and kind == "references"):
             continue
         # a number that is gone from a sentence is not the [1] of the reference list on the same page, nor one of the title block
         if prose_run and kind in ("references", "front matter") and i and j < len(pw) and in_body[i - 1] and in_body[j]:
@@ -1446,8 +1467,24 @@ if lone_numbers:
 report += ["", f"Unaccounted runs ({len(unaccounted)}):", ""]
 for p, run, left, before, after, diag in unaccounted:
     report.append(f"- p{p}: …{before} **{code(run[:300])}** {after}… — missing: {left} ({diag})")
+# headings, word by word, each has to be printed as it stands: they are short, often stand beside a figure or right behind the title block, and there is little around them to compare
+raw_pages = [norm("\n".join("".join(s["text"] for s in l["spans"]) for b in text_dict(page)["blocks"] for l in b.get("lines", [])), vocab) for page in _doc]          # with every mark and number
+raw_words, raw_page = [w for ws in raw_pages for w in ws], [p for p, ws in enumerate(raw_pages, 1) for w in ws]
+_raw_text = f" {' '.join(raw_words)} "
+for _n, _l in enumerate(md_lines, 1):
+    if not re.match(r"#{2,6} ", _l) or re.search(r"[\^_{}]", _l) or _n - 1 >= _at_refs:
+        continue
+    _t = norm(strip_md(re.sub(r"\[\^[^\]]*\]", "", _l)))
+    if len(_t) < 2 or f" {' '.join(_t)} " in _raw_text or f" {' '.join(_t)} " in f" {' '.join(pw)} " or "".join(_t) in _raw_text.replace(" ", ""):
+        continue
+    # the stretch of the PDF that is most like it: other words, one more or one less, or another order
+    _need, _w = Counter(_t), len(_t)
+    _score, _k = max((sum((_need & Counter(raw_words[k:k + _w])).values()), -k) for k in range(max(1, len(raw_words) - _w + 1)))
+    if _score >= 0.5 * _w:
+        swapped.append((raw_page[-_k], " ".join(raw_words[-_k:-_k + _w]), _n, " ".join(_t)))
+swapped = list({(p, n): (p, x, n, y) for p, x, n, y in swapped}.values())
 if swapped:
-    report += ["", f"Words in another order ({len(swapped)}):", ""] + [f"- p{p}, L{n}: the PDF prints {code(x)}, paper.md has {code(y)}" for p, x, n, y in swapped[:20]]
+    report += ["", f"Words in another order, and headings with another number ({len(swapped)}):", ""] + [f"- p{p}, L{n}: the PDF prints {code(x)}, paper.md has {code(y)}" for p, x, n, y in swapped[:20]]
     failures.append("word order")
 if unaccounted:
     failures.append("unaccounted text")
@@ -1647,12 +1684,65 @@ if not man.get("scan"):
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in number_places[:20]]
     if number_places:
         failures.append("other numbers")
-    sign_places, _signs_seen = signs.compare(pages, [(n, l) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES])
+    sign_places, _signs_seen = signs.compare(pages, [(n, l) for n, l in enumerate(md_lines, 1) if n > (_after_title or 1) and n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES])
     report += ["", f"- Signs: at {_signs_seen} places the PDF or paper.md has one of {signs.SIGNS} or a minus sign between words that both have; they differ at {len(sign_places)}. "
                "Signs in formulas that are cut into words in another way are not compared"]
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in sign_places[:20]]
     if sign_places:
         failures.append("signs")
+
+# every three words in a row of the text, place by place: words that changed places, a word gone beside its twin, a passage copied to another paragraph
+if not man.get("scan"):
+    _own = [n for n, l in enumerate(md_lines) if n >= (_after_title or 1) and l.strip() and n not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith(("|", "    ", "```", ">", "**Authors", "**Title", "**Affiliations"))]
+
+    @functools.lru_cache(maxsize=None)
+    def _pieces(li):
+        """A line's words, cut after = and < too, so that the 0.3 of R_{rise}=0.3 is no script, and the place of each in mw."""
+        cuts = [m.end() for m in re.finditer(r"\s+|[=<>≤≥≈](?=[^\s=])", md_lines[li])]
+        starts = [0, *cuts]
+        first = bisect.bisect_left(ml, li)
+        return [md_lines[li][x:y] for x, y in zip(starts, [*cuts, None])], [*(first + len(norm(strip_md(md_lines[li][:x]))) for x in starts), bisect.bisect_left(ml, li + 1)]
+
+    def _has_scripts(a, b):
+        ws, at = _pieces(ml[a])
+        return any(re.search(r"^\[\^|(?<!\[)\^|[_{}\\\u0370-\u03ff\u2100-\u2bff\U0001d400-\U0001d7ff]", ws[k]) for k in range(len(ws)) if at[k] < b and at[k + 1] > a)
+
+    _moved, _n_compared, _n_alone = inplace.compare(pw, mw, _spans := [(bisect.bisect_left(ml, n), bisect.bisect_left(ml, n + 1)) for n in _own], _has_scripts, _raw_text, lambda x, y: f"{x}-{y}" in md_flat)
+    in_place = [(pg[x], ml[a] + 1, " ".join(pw[x:y]), " ".join(mw[a:b])) for x, y, a, b in _moved]
+    report += ["", f"- Words in a row: at {_n_compared} places paper.md and the PDF have other words between the same neighbours, or cut them in another way; {len(in_place)} of them are differences. "
+               f"{_n_alone} more places were not compared (formulas, page breaks, floats)"]
+    report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in in_place[:20]]
+    if in_place:
+        failures.append("other words in place")
+    # two paragraphs that changed places: the first words of each follow something else in the PDF
+    _pars = [(n, s, e, k) for n, (s, e) in zip(_own, _spans) if e - s >= 12 and n not in FLOAT_LINES and not re.match(r"\[\^|#|- \*\*\[", md_lines[n]) and not _at_refs <= n < _after_refs
+             for k in [pdf_gram_pos.get(tuple(mw[s:s + N]), ())] if len(k) == 1]
+    _begins = {k[0]: n for n, _, _, k in _pars}
+    _follows = {}          # paragraph -> the one that the PDF prints right behind it
+    for n, s, e, k in _pars:
+        z = pdf_gram_pos.get(tuple(mw[e - N:e]), ())
+        if len(z) == 1 and z[0] + N in _begins:
+            _follows[n] = _begins[z[0] + N]
+    _next = {a[0]: b[0] for a, b in zip(_pars, _pars[1:])}
+    moved_pars = [(n, m, _next[n]) for n, m in _follows.items() if _next.get(n) not in (None, m) and _follows.get(m) == _next[n] and _next.get(_next[n]) == m]
+    _by_start = {" ".join(mw[s:s + 5]): n for n, s, _, _ in _pars}          # and a paragraph that stands below the heading of another one
+    for h, (s, e) in zip(_own, _spans):
+        if md_lines[h].startswith("##") and h < _at_refs and (y := next((n for n in _own if n > h), None)) in _by_start.values():
+            _title = [w for k, w in enumerate(mw[s:e]) if not all(x.isdigit() for x in mw[s:s + k + 1])]
+            _behind = {_by_start[" ".join(pw[k:k + 5])] for m in re.finditer(rf" {re.escape(' '.join(_title))} ", _pw_text) if _title
+                       for k in [_pw_text.count(" ", 0, m.end()) - 1] if " ".join(pw[k:k + 5]) in _by_start}
+            if _behind and y not in _behind:
+                moved_pars.append((h, min(_behind), y))
+    report += ["", f"- Paragraphs that the PDF prints right behind each other: {len(_follows)}; {len(moved_pars)} of them have another one behind them in paper.md"]
+    report += [f"  - behind L{n + 1} the PDF prints that of L{m + 1}, paper.md has that of L{b + 1}" for n, m, b in moved_pars[:20]]
+    if moved_pars:
+        failures.append("order of paragraphs")
+    copies = [(ml[a] + 1, " ".join(mw[a:b])) for a, b in inplace.copied(pw, mw, [s for n, s in zip(_own, _spans) if not _at_refs <= n < _after_refs], _raw_text)]
+    report += ["", f"- Passages of eight words or more that paper.md has more often than the PDF: {len(copies)}"] + [f"  - L{n}: {code(t[:200])}" for n, t in copies[:20]]
+    if copies:
+        failures.append("copied text")
+else:
+    in_place, copies = [], []
 
 _META_TITLE = "# " + str(json.loads((P / "raw/metadata.json").read_text()).get("title")) if (P / "raw/metadata.json").exists() else ""
 _first_heading = next((k for k, _ln in enumerate(md_lines) if _ln.startswith("## ")), len(md_lines))
@@ -2254,7 +2344,7 @@ head += plain_words.explain(
     no_figure_notes=sum(1 for f in (json.loads(mf.read_text()) if mf.exists() else []) if f.startswith("figures/")),
     install=man.get("missing_from_tex") or (_fb_error if "tlmgr" in _fb_error or "install" in _fb_error.lower() else None),
     fell_back=_fb_error or (f"stage {_fb['stage']} failed" if _fb else None), route=man.get("route") or "tex", unknown=published.count("⍰"),
-    signs=sign_places, other=number_places, order=[(p, n, x, y) for p, x, n, y in swapped])
+    signs=sign_places, other=number_places, order=[(p, n, x, y) for p, x, n, y in swapped] + in_place)
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
