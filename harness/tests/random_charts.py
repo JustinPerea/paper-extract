@@ -128,7 +128,8 @@ def judge(row, t, tol):
                             c = t.x(float(str(cat).replace("−", "-")))
                         except ValueError:
                             pass
-                        if c is None or abs(c - s["X"][k]) > tol:
+                        steps = [abs(q - s["X"][k]) for j, q in enumerate(s["X"]) if j != k]            # bars side by side at a number have it as their name
+                        if c is None or abs(c - s["X"][k]) > max(tol, 0.5 * min(steps, default=0)):
                             why = "tick label as category"
                             continue
                     if num("y_low") is not None and ("lo" not in s or abs(t.y(s["lo"][k]) - t.y(num("y_low"))) > tol or abs(t.y(s["hi"][k]) - t.y(num("y_high"))) > tol):
@@ -224,8 +225,8 @@ def compare(truth, fig, boxes, image):
                     bad.append((f"{why} [{r['mark']}]", {k: v for k, v in r.items() if v not in (None, "") and k not in ("how_obtained", "x_label", "y_label", "panel_name")}))
                 continue
             c["right" if not r["note"] else "right, with a note"] += 1
-            if r["series"] and None in (r["x"], r["y"]) and r["mark"].startswith("marker"):
-                continue                 # many points stand at one height
+            if r["series"] and (None in (r["x"], r["y"]) and r["mark"].startswith("marker") or "off by a point or two" in r["note"]):
+                continue                 # many points stand at one height, or near one place
             if r["series"]:              # where two series cross, the row may be nearer to the other one
                 fits = fits + judge(r, t, 3 * tol)[1]
             if r["series"] and r["series"] not in {s["name"] for s in fits} | {s.get("of") for s in fits if s["mark"] == "band"}:
