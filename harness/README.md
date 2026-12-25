@@ -77,7 +77,9 @@ numbers only, no text of a paper. A round counts once; after its causes are fixe
 The rounds differ by the draw as much as by the code: do not read a single one as progress. Rounds 2 to 6 were measured with checks that excused
 some errors: a "not" put into a sentence, and a missing word that is also a heading or stands in the words around a formula. Those rules are repaired,
 and all 33 papers that passed were checked again with the repaired ones: all of them still pass.
-**Run `plant_errors.py` on two papers after every change of `validate.py`**, not once at the end: those mistakes stood for four rounds.
+**After every change of `validate.py`, run `compare_checks.py <old harness> harness --papers ...`:** it runs the old and the new checks on the same planted errors and
+names each one that only the old ones catch. Those mistakes stood for four rounds because `plant_errors.py` was left for the end. On 600 errors in six
+papers the checks of 2026-12-24 and those of now catch the same 578.
 
 ### Corpus layout (`harness/corpus.py`)
 
