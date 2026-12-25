@@ -127,11 +127,26 @@ def shapes(page):
 LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl"}
 
 
-def text_runs(page):
+def drawn_dashes(ss):
+    """{rounded middle: [(x0, x1, y)]} of the short thin level bars on a page: older versions of matplotlib draw the minus of 10^−3 as one."""
+    out = collections.defaultdict(list)
+    for s in ss:
+        if 1.5 <= s.w <= 14 and s.h < 1.6 and (s.fill or s.ink) and s.w > 3 * s.h:
+            out[round(s.y)].append((s.box[0], s.box[2], s.y))
+    return out
+
+
+def text_runs(page, ss=()):
     """The pieces of text as they were written, one after the other: [(x0, y0, x1, y1, text, number, upward, marked, open)]. The words of the text layer are sorted
     by place, so labels that touch or lie over each other come out mixed; what one drawing program wrote in one go does not. "marked" has raised digits as
-    10^{-3}. "open" pieces may be a part of a longer text written word by word."""
-    out = []
+    10^{-3}. "open" pieces may be a part of a longer text written word by word. A minus drawn as a bar is read as one."""
+    out, dashes = [], drawn_dashes(ss)
+
+    def minus(b, size):
+        """A drawn bar that ends just before a digit, at the height of a minus."""
+        lo, hi = b[1] + 0.35 * (b[3] - b[1]), b[1] + 0.8 * (b[3] - b[1])
+        return next((d for y in range(math.floor(lo), math.ceil(hi) + 1) for d in dashes.get(y, ()) if lo <= d[2] <= hi and -0.05 * size <= b[0] - d[1] <= 0.22 * size
+                     and 0.3 * size <= d[1] - d[0] <= 1.0 * size), None)
     for sp in page.get_texttrace():
         if sp.get("type") == 3:
             continue
@@ -139,6 +154,9 @@ def text_runs(page):
         text, last, box = "", None, None
         for ch in sp["chars"]:
             c, b = LIGATURES.get(chr(ch[0]), chr(ch[0])), ch[3]
+            bar = minus(b, size) if dashes and not up and c.isdigit() and (last is None or b[0] - last > 0.3 * size) else None
+            if bar and (last is None or bar[0] > last - 0.1 * size):
+                c, b = "−" + c, (bar[0], *b[1:])
             if last is not None and not up and b[0] - last > 0.17 * size and not text.endswith(" ") and c != " ":
                 text += " "
             text += c
@@ -1709,9 +1727,9 @@ def axis_words(area, runs, others, skip):
 def panels(page, words):
     """The plot areas of a page with the data drawn in them, in the form work/charts/<figure>.json holds (see harness/README.md)."""
     from chart_points import script_words
-    swords, runs = script_words(page), text_runs(page)
-    nums = labels_of(runs)
     ss = shapes(page)
+    swords, runs = script_words(page), text_runs(page, ss)
+    nums = labels_of(runs)
     H, V = segments(ss)
     areas = find_areas(page, runs, swords, nums, ss, H, V)
     if not areas:

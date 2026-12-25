@@ -62,7 +62,8 @@ def style(c):
         "lines.linewidth": r.choice([.5, .8, 1, 1.5, 1.5, 2, 3]), "lines.markersize": r.choice([2, 3, 4, 5, 6, 6, 8]), "legend.frameon": r.random() < .7,
         "font.family": r.choice(["DejaVu Sans", "DejaVu Sans", "DejaVu Serif"]), "axes.grid": r.random() < .35, "grid.linewidth": r.choice([.4, .8]),
         "legend.fancybox": r.random() < .5, "grid.linestyle": r.choice(["-", "--", ":"]), "axes.axisbelow": r.choice([True, "line"]),
-        "svg.fonttype": "path", "xtick.major.size": r.choice([2, 3.5, 3.5, 5])})
+        "mathtext.fontset": r.choice(["dejavusans", "dejavusans", "cm", "stix"]), "axes.formatter.use_mathtext": r.random() < .3,
+        "axes.unicode_minus": r.random() < .7, "svg.fonttype": "path", "xtick.major.size": r.choice([2, 3.5, 3.5, 5])})
     plt.rcParams["ytick.direction"] = plt.rcParams["xtick.direction"]
 
 
