@@ -446,18 +446,24 @@ By \eqref{e} we are done. FILLER
 def test_definitions_of_other_files(td):
     """A file of definitions for another TeX does not replace \\section, a plain \\cite takes its brackets from the page, and journal names and link macros of a class or a
     reference list print what they print there."""
-    other = r"\@ifundefined{section}{\def\section#1{\par(Section head:)#1\par }}{}\@ifundefined{abstract}{\def\abstract{(Abstract:)}}{}\def\harbour#1{Port of #1}"
+    other = (r"\@ifundefined{section}{\def\section#1{\par(Section head:)#1\par }}{}\@ifundefined{abstract}{\def\abstract{(Abstract:)}}{}\def\harbour#1{Port of #1}"
+             r'\def\Greekmath#1#2#3#4{\mathchar"#1#2#3#4 }\def\delta{{\Greekmath 010E}}')
     cls = r"\ProvidesClass{owncls}\LoadClass{article}\RequirePackage{natbib}\def\ref@jnl#1{{\rmfamily #1}}\newcommand\apjl{\ref@jnl{ApJL}}\newcommand\jobo{\ref@jnl{J.~Boats}}"
+    cls += r"\gdef\own@note{}\newcommand\altaffiliation[1]{\gdef\own@note{#1}}\newcommand\facility[1]{\newpage\textit{Facility:} #1{\def\thefootnote{*}\footnotetext{\own@note}}\newpage}"
     main = r"""\documentclass{owncls}\makeatletter\input{other}\makeatother
-\title{Boats in the Harbour}\author{Ada Example}\begin{document}\maketitle\begin{abstract}FILLER\end{abstract}
-\section{Counting}FILLER We follow the lists that were proposed by \cite{one} in the \harbour{Example}. FILLER Others keep no list at all \citep{two}.
+\title{Boats in the Harbour}\newcommand*{\BoatScale}[2][3]{\scalebox{#1}{$#2$}}\usepackage{graphicx}
+\author{Ada Example\altaffiliation{Visiting the harbour office of a small town.}}\begin{document}\maketitle\begin{abstract}How many boats are out at sea in the evening? FILLER\end{abstract}
+\section{Counting}FILLER The share $\delta$ is small. We follow the lists that were proposed by \cite{one} in the \harbour{Example}. FILLER Others keep no list at all \citep{two}.
+\section{\BoatScale[0.975]{\mbox{How many boats are out at sea in the evening?}}}FILLER
+\facility{HARBOUR (BELL, LIGHT)}
 \begin{thebibliography}{2}\providecommand{\dodoi}[1]{doi:~#1}
 \bibitem[Moor(1999)]{one} Moor, A. 1999, \apjl, 8, 14, \dodoi{10.5555/boats.8}
 \bibitem[Pier(2003)]{two} Pier, C. 2003, \jobo, 3, 7, \dodoi{10.5555/boats.9}
 \end{thebibliography}\end{document}
 """.replace("FILLER", FILLER)
     res, md, report = latex_paper(td, main, [("other.tex", other), ("owncls.cls", cls)])
-    passes(res, md, report, "## 1 Counting", "proposed by Moor (1999) in the Port of Example", "at all (Pier, 2003)", "ApJL, 8, 14, doi: 10.5555/boats.8", "J. Boats, 3, 7")
+    passes(res, md, report, "## 1 Counting", "proposed by Moor (1999) in the Port of Example", "at all (Pier, 2003)", "The share δ is", "## 2 How many boats are out", "Visiting the harbour office",
+           "Facility:* HARBOUR (BELL, LIGHT)", "ApJL, 8, 14, doi: 10.5555/boats.8", "J. Boats, 3, 7")
     assert "head:" not in md and "(Abstract:)" not in md, md[:2000]
 
 

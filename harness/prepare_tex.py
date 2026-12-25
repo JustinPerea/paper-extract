@@ -10,7 +10,7 @@ import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places
-from texmath import DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
+from texmath import SYMBOLS as SYMBOL_NAMES, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
 SRC, BUILD, WORK = P / "raw/src", P / "build", P / "work"
@@ -137,6 +137,14 @@ tex = re.sub(r"(\\[A-Za-z]+\*?)[ \t]*\n[ \t]*(?=[\[{])", r"\1", tex)
 tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|autoref|[Cc]ref|label|begin|end)\*?)[ \t]+(?=[\[{])", r"\1", tex)
 
 
+def _group(text, i):
+    """find_group for text that need not be sound: a brace that is never closed gives nothing."""
+    try:
+        return find_group(text, i)
+    except ValueError:
+        return "", i + 1
+
+
 # ---------- what the page prints ----------
 _printed_letters = None
 
@@ -179,6 +187,11 @@ def _ce(m):
 
 
 tex = re.sub(r"\\ce\s*\{((?:[^{}]|\{[^{}]*\})*)\}", _ce, tex)
+# AASTeX prints the label of these run-in paragraphs itself
+for _cmd, _word in (("facility", "Facilit(?:y|ies)"), ("facilities", "Facilit(?:y|ies)"), ("software", "Software")):
+    if (m := re.search(r"\\" + _cmd + r"\s*(?=\{)", tex)) and (_said := re.search(rf"(?m)^\s*({_word}):", printed_text())):
+        _t, _end = _group(tex, m.end())
+        tex = f"{tex[:m.start()]}\n\n\\textit{{{_said.group(1)}:}} {_t}\n\n{tex[_end:]}"
 # A&A's acknowledgements environment is a run-in paragraph; acmart's acks is an unnumbered section
 tex = re.sub(r"\\begin\{acknowledgements?\}", r"\\paragraph{Acknowledgements.}", tex)
 tex = re.sub(r"\\end\{acknowledgements?\}", "", tex)
@@ -198,14 +211,6 @@ MACHINERY = re.compile(r"\\(?:[eb]group|hss|vss|hbox|vbox|vtop|halign|valign|noa
 
 STANDARD = {"footnote", "footnotetext", "footnotemark", "section", "subsection", "subsubsection", "paragraph", "chapter", "caption", "cite", "ref", "label", "item", "maketitle",
             "title", "author", "date", "thanks", "abstract", "bibitem", "bibliography", "appendix", "url", "href", "emph", "textbf", "textit"}
-
-
-def _group(text, i):
-    """find_group for text that need not be sound: a brace that is never closed gives nothing."""
-    try:
-        return find_group(text, i)
-    except ValueError:
-        return "", i + 1
 
 
 KNOWN_TO_LATEX = STANDARD | {"part", "subparagraph", "endabstract", "quote", "quotation", "thebibliography", "hyperref"}
@@ -238,7 +243,9 @@ def collect_macros(text, package=False):
     friends) are class/package machinery, not paper notation."""
     macros, text = {}, if_undefined(text)
     # \\footnote or \\section written anew with TeX's conditionals is still a footnote or a section
-    ours = lambda name, body: name in STANDARD and re.search(r"\\(?:if[a-z]+|expandafter|@[a-z]+|[a-z]*@[a-z@]*)", body)
+    # and a symbol that a file defines anew by its place in a font (Scientific Workplace: \\def\\delta{{\\Greekmath 010E}}) is still that symbol
+    ours = lambda name, body: (name in STANDARD and re.search(r"\\(?:if[a-z]+|expandafter|@[a-z]+|[a-z]*@[a-z@]*)", body)
+                               or name in SYMBOL_NAMES and re.search(r'\\mathchar(?![a-z])|\\[A-Za-z]*math\s*"?[0-9A-F]{4}', body))
     for m in re.finditer(r"\\(renew|provide|new)command\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[(\d)\])?\s*(\[[^\]]*\])?\s*\{", text):
         body, _ = _group(text, m.end() - 1)
         if package and (m.group(1) == "renew" or "@" in body or MACHINERY.search(body)):
@@ -2570,7 +2577,7 @@ def unknown_commands(d):
                 before = d[max(0, at - 160):at] + "".join(out)
                 before = _letters(cell_to_text(re.sub(r"\\[A-Za-z]+\*?", " ", before).replace("{", " ").replace("}", " "), bold_markdown=False))[-12:]
                 said = lambda a: _letters(cell_to_text(a, bold_markdown=False)) if a.count("$") % 2 == 0 else ""
-                keep = [a for a in args if said(a) and said(a) not in in_title and (
+                keep = [a for a in args if said(a) and printed_letters().count(said(a)) > in_title.count(said(a)) and (
                     (before + said(a)) in printed_letters() or len(said(a)) >= 25 and said(a) in printed_letters() or said(a) in own_lines)]
             out.append(" ".join("{" + a + "}" for a in keep) if keep else "" if args else r[i:k])
             i = k
@@ -2622,6 +2629,11 @@ for _ in range(3):              # what is kept can hold such a command itself
 
 if (_notes := first_page_notes(doc)):
     front["page_notes"] = _notes
+# a second address of an author is a note, on page 2 when the title page is full
+for m in re.finditer(r"\\altaffiliation\s*(?:\[[^\]]*\])?\s*(?=\{)", tex):
+    _t = " ".join(cell_to_text(_group(tex, m.end())[0], bold_markdown=False).split())
+    if len(_letters(_t)) >= 8 and _letters(_t) in printed_letters() and _letters(_t) not in _letters(" ".join(x for v in front.values() for x in ([v] if isinstance(v, str) else v))):
+        front.setdefault("thanks", []).append(_t)
 (WORK / "body.tex").write_text(doc)
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
