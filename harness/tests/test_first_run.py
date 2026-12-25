@@ -428,6 +428,26 @@ FILLER\newpage FILLER
     passes(res, md, report, "k = m + n (1.3)")
 
 
+def test_not_that_was_put_in(td):
+    """A "not" that the page does not print is found although the PDF has other ones a few lines before and after it, and also beside a figure."""
+    main = r"""\documentclass{article}\usepackage{graphicx}\title{Words That Turn a Sentence}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The first list does not name the small boats of the river. The second list is better than the first one in every week of the year.
+The harbour master can easily read both lists, and nobody has complained about them so far. The third list was not printed at all in that year.
+\begin{figure}[h]\centering\fbox{Boat}\caption{A boat that is not in the harbour, drawn by a child.}\end{figure}
+The river has no list, and its boats are counted by the ferryman, who can neither read nor write but remembers every boat. FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    for right, wrong in (("The second list is better", "The second list is not better"), ("can easily read both", "can not easily read both"), ("write but remembers every", "write but not remembers every")):
+        assert right in md
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+        report = (P / "out/validation_report.md").read_text()
+        assert "inserted/ungrounded text" in re.search(r"\*\*Verdict:.*", report)[0], (wrong, report[:600])
+
+
 def test_numbers_of_equations_and_figures(td):
     """subequations count (1a), (1b); words between the rows of align; a figure without a label after \\thefigure became S1; a command that starts the supplement."""
     main = r"""\documentclass{article}\usepackage{amsmath,graphicx}\newcommand{\startsupplement}{\setcounter{figure}{0}\renewcommand{\thefigure}{S\arabic{figure}}}

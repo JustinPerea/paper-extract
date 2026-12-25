@@ -645,11 +645,14 @@ FIGURE_LISTS = _figure_lists()
 def _float_lines():
     """paper.md lines of figures and tables, from the caption to the last line the harness writes for them. A float stands between two sentences in one place
     in the PDF and in another in paper.md, so the text goes on behind it."""
-    out, on = set(FIGURE_LISTS), None
+    out, on, drawn = set(FIGURE_LISTS), None, set()
     for k, l in enumerate(md_lines):
         s = l.strip()
+        drawn = drawn | set(norm(s)) if k in FIGURE_LISTS else drawn if on == "figure" else set()
         if CAPTION_LINE.match(s):
             on = "table" if s.startswith("**Table") else "figure"
+        elif on == "figure" and s and drawn and set(norm(strip_md(s))) <= drawn:          # words typed in the figure, which paper.md also has as text
+            pass
         elif on == "table" and s and not s.startswith(("|", "*Data", "*Merged", "Table note", "*Table note")) or on == "figure" and s and not (
                 s.startswith(("*Image", "> **Extraction", "![")) or k in FIGURE_LISTS):
             on = None
@@ -1380,15 +1383,22 @@ while _k < len(mw):
     _gap = (_hi if _hi is not None else _j) - (_lo + N if _lo is not None else _k)
     # anchors the PDF prints several times (tick labels, a caption shared by a series of figures) give one window per
     # copy, and the shortest need not be the copy this run comes from
-    _next = ((l, rs[_n]) for l in ls if (_n := bisect.bisect_left(rs, l)) < len(rs))
+    def _between(ls, rs, gap):
+        """The PDF's text between the two neighbours, when the PDF has them one after the other at about this distance."""
+        pairs = ((l, rs[_n]) for l in ls if (_n := bisect.bisect_left(rs, l)) < len(rs))
+        return [(l, r) for l, r in pairs if r - l <= 6 * gap + 300]
+    windows = _between(ls, rs, _gap)
+    # a figure or a table stands next to these words in paper.md: also what the PDF has between the neighbours in the running text. Never a window that is open
+    # on one side when the place is known: it would excuse a "not" that was put in here because the PDF has one further on
+    _at_float = any(x is not None and ml[x] in FLOAT_LINES for x in (_lo, _hi))
+    if (not windows or _at_float) and ml[_k] not in FLOAT_LINES:
+        _fa, _fb = bisect.bisect_right(_exact_flow, _k - N) - 1, bisect.bisect_left(_exact_flow, _j)
+        if _fa >= 0 and _fb < len(_exact_flow):
+            _fl, _fr = _exact_flow[_fa], _exact_flow[_fb]
+            windows += _between([x + N for x in pdf_gram_pos[tuple(mw[_fl:_fl + N])]], pdf_gram_pos[tuple(mw[_fr:_fr + N])],
+                                bisect.bisect_left(_flow, _fr) - bisect.bisect_left(_flow, _fl + N))
     _near = 2 * _gap + 60       # a float or a page break between the two: look beside each instead
-    windows = [(l, r) for l, r in _next if r - l <= 6 * _gap + 300] or (
-        [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs])
-    # the neighbours in the running text, when a figure or a table stands next to these words in paper.md
-    if ml[_k] not in FLOAT_LINES:
-        for _at, _side in ((bisect.bisect_right(_exact_flow, _k - N) - 1, 1), (bisect.bisect_left(_exact_flow, _j), -1)):
-            if 0 <= _at < len(_exact_flow):
-                windows += [(x + N, x + N + _near) if _side > 0 else (max(0, x - _near), x) for x in pdf_gram_pos[tuple(mw[_exact_flow[_at]:_exact_flow[_at] + N])]]
+    windows = windows or [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs]
     if not windows:
         _unplaced_toks += len(_run)
     extra = None
