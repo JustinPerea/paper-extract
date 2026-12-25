@@ -42,7 +42,7 @@ STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s
 # 7, 7a, S7, A7 and A.7 of an appendix, 3.7 of section 3, and 7.A when a colon, a full stop or the line's end follows ("Figure 7.A plot of" is Figure 7)
 _NUM = r"(?:S|[A-Z]\.?)?\d+(?:\.\d+)*(?:\.[A-Z](?=\s*(?:[.:|]|$))|[a-z])?(?![A-Za-z])"
 CAPTION = re.compile(r"^\s*(?P<label>(?P<sup>(?:Supplementary|SUPPLEMENTARY)\s+)?"
-                     r"(?:(?:Fig\.|Figure|FIG\.|FIGURE)\s*(?P<fn>" + _NUM + r")|(?:Table|TABLE)\s*(?P<tn>" + _NUM + r"|[IVX]+)))"
+                     r"(?:(?:Fig\.|Figure|FIG\.|FIGURE)\s*(?P<fn>" + _NUM + r")|(?:Table|TABLE)\s*(?P<tn>" + _NUM + r"|[IVX]+[A-Da-d]?(?![A-Za-z]))))"
                      r"(?P<sep>\s*[.:|]?\s*)")
 
 

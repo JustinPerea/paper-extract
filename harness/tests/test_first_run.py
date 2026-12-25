@@ -409,6 +409,55 @@ def test_bounds_that_the_layout_mixes(td):
     assert space["unstack"](plain) == plain
 
 
+def test_marks_of_a_large_collaboration(td):
+    """Marks set in math after a name, $^{12A,12C}$ and $^{6,b}$: the letters are compared, a wrong one is found. With REVTeX's date and PACS line."""
+    main = r"""\documentclass[twocolumn,showpacs,aps,prd]{revtex4-2}\begin{document}\title{Boats of Many Hands}
+\author{A.~Quayside$^{12A,12C}$, B.~Harbour$^{6,b}$, C.~Ropemaker$^{7,31}$, D.~Li$^{8}$, E.~Mastwright$^{12A}$\\
+(Harbour Collaboration)\\
+{\it $^{6}$ School of Ropes, $^{7}$ School of Sails, $^{8}$ School of Oars, $^{12}$ School of Tides, $^{31}$ School of Wind\\ $^{b}$ Also at the School of Rain}}\affiliation{}
+\date{\today}\begin{abstract}Many hands build one boat, and nobody counts them. FILLER\end{abstract}\pacs{11.80.Et, 13.25.Gv}\maketitle
+\section{Counting}FILLER FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "Quayside^{12A,12C}", "Harbour^{6,b}", "**Classification (as printed):** PACS numbers: 11.80.Et, 13.25.Gv", "(as printed):** Dated: ")
+    P = td / "paper"
+    for right, wrong in (("Quayside^{12A,12C}", "Quayside^{12B,12C}"), ("Harbour^{6,b}", "Harbour^{6,d}")):
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+        assert "**Verdict: FAIL**" in (P / "out/validation_report.md").read_text(), wrong
+
+
+def test_authors_of_aip_proceedings(td):
+    """\\author{Name}{address={...}} of a class that no TeX system has, and its own environment for the thanks."""
+    main = r"""\documentclass[final]{CLASS}EXTRA\begin{document}\title{Boats at a Conference}
+AUTHOR
+\begin{abstract}Many boats meet once a year. FILLER\end{abstract}\maketitle
+\section{Counting}FILLER FILLER
+THANKS
+\end{document}
+""".replace("FILLER", FILLER)
+    src = main.replace("CLASS", "aipproc").replace("EXTRA", "").replace("AUTHOR", "\\author{Ada Example}{address={School of Ropes, North Quay}\n ,altaddress={School of Sails, South Quay}}") \
+        .replace("THANKS", r"\begin{theacknowledgments}We thank the winter for its patience.\end{theacknowledgments}")
+    pdf = main.replace("CLASS", "article").replace("EXTRA", "").replace("AUTHOR", r"\author{Ada Example\\School of Ropes, North Quay\\School of Sails, South Quay}\date{}") \
+        .replace("THANKS", r"\section*{Acknowledgments}We thank the winter for its patience.")
+    res, md, report = latex_paper(td, src, published=pdf)
+    passes(res, md, report, "> School of Ropes, North Quay", "> School of Sails, South Quay", "## Acknowledgments")
+    assert "address=" not in md
+
+
+def test_picture_that_takes_too_long_to_read(td):
+    """A heat map can keep Tesseract busy for many minutes: the chart reader gives up on that figure, says so, and does not wait."""
+    import time
+    slow = td / "slow-tesseract"
+    slow.write_text("#!/bin/sh\nexec sleep 30\n")
+    slow.chmod(0o755)
+    code = f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import numpy as np, raster_chart as r; r.TESS = {str(slow)!r}; r.OCR_SECONDS = 1; r.ocr_words(np.full((50, 50, 3), 255, np.uint8))"
+    start = time.time()
+    res = subprocess.run([PY, "-c", code], capture_output=True, text=True)
+    assert time.time() - start < 20 and "not read within 1 seconds" in res.stderr and "picture itself is kept" in res.stderr, res.stderr
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf

@@ -91,6 +91,10 @@ def strip_md(t, stack_sep=" ", stack_lead=""):
     # raised citation and affiliation numbers after a word (dataset^{14}, changes^{16,17}): dropped like the PDF's
     # raised marks; after a one-letter base (n^{2}) it is math and stays
     t = re.sub(r"(?<=[A-Za-z]{3})\^\{[\d,–\-*†‡ ]+\}", "", t)
+    if t.startswith("> "):                 # the author block: Ablikim^1, Adlarson^73
+        t = re.sub(r"(?<=[A-Za-z]{2})\^(?:\d{1,3}(?=,|;|\.?$| )|\{[\d,*†‡]+\})", "", t)
+    # marks with letters (72A, note b) are compared: they print glued to the name, Sosio72A,72C (see _whole_lists in pdftext.py)
+    t = re.sub(r"(?<=[A-Za-z]{2})\^\{(\d{1,3}[A-Z]?(?:,(?:\d{1,3}[A-Z]?|[a-z]|[∗*†‡§¶]))*)\}", r"\1", t)
     t = re.sub(r"\b10\.\d{4,9}/\S+|https?://\S+", lambda m: m.group(0).replace("_", " "), t)  # DOIs/URLs: _ is not a subscript
     t = re.sub(r"Σ(?=(?:_(?:\{[^{}]*\}|\w+))?\^)", "P", t)     # an upper limit prints glued to the sum: Σ_{m=1}^{h_n} → "Phn m 1"
     t = re.sub(r"Σ", " P ", t)                                  # cmex summation glyph extracts as "P"

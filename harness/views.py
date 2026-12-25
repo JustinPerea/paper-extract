@@ -280,7 +280,7 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     if tb.get("author"):
         lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {l}  " for l in tb["author"]]
         lines[-1] = lines[-1].rstrip()
-    for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("keywords", tb.get("keywords_label") or "Keywords")):
+    for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("pacs", "Classification"), ("keywords", tb.get("keywords_label") or "Keywords")):
         if tb.get(key):
             lines += ["", f"**{label} (as printed):** {tb[key]}"]
     v = venue_lines(P / "raw/paper.pdf") if venue else []

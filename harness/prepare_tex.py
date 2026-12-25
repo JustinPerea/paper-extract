@@ -258,6 +258,19 @@ _CLASS_AA = bool(re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{aa\}", tex))
 _head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
 tex = re.sub(r"\\begin\{acknowledgements?\}", lambda m: "\\section*{" + _head.group(1).capitalize() + "}" if _head and not _CLASS_AA else "\\paragraph{Acknowledgements.}", tex)
 tex = re.sub(r"\\end\{acknowledgements?\}", "", tex)
+# AIP's class for proceedings: \\author{Name}{address={...}, altaddress={...}}, and an environment of its own for the thanks
+if re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{aipproc\}", re.sub(r"(?m)(?<!\\)%.*$", "", tex)):
+    tex = re.sub(r"\\(begin|end)\{theacknowledgments\}", r"\\\1{acknowledgments}", tex)
+    _at = 0
+    while (_m := re.compile(r"\\author\s*\{").search(tex, _at)):
+        _name, _e = find_group(tex, _m.end() - 1)
+        _at = _e
+        if (_o := re.compile(r"\s*\{").match(tex, _e)):
+            _keys, _end = find_group(tex, _o.end() - 1)
+            _vals = [find_group(_keys, k.end() - 1)[0] for k in re.finditer(r"(?:^|,)\s*(?:address|altaddress|email|homepage|thanks)\s*=\s*\{", _keys)]
+            _new = f"\\author{{{_name}" + "".join(r"\\ " + " ".join(v.split()) for v in _vals) + "}"
+            tex = tex[:_m.start()] + _new + tex[_end:]
+            _at = _m.start() + len(_new)
 if re.search(r"\\begin\{acknowledgments\}|\\acknowledge?ments?(?![A-Za-z}])", tex):       # revtex prints the heading in some of its styles
     _head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
     tex = re.sub(r"\\begin\{acknowledgments\}", lambda m: f"\\section*{{{_head.group(1).capitalize()}}}" if _head else "", tex).replace("\\end{acknowledgments}", "")
@@ -1345,6 +1358,10 @@ def title_block(t):
             key_out = "institute" if cmd == "affiliations" else cmd
             if val and not out.get(key_out):
                 out[key_out] = val
+    if (day := re.search(r"\((Dated: [^()\n]{5,30})\)", printed_text())):         # REVTeX prints its own words, and for \\today the day on which the PDF was made
+        out["date"] = day.group(1)
+    if (m := re.search(r"\\pacs\s*\{", t)) and (lab := re.search(r"PACS(?: numbers?| codes?)?:?", printed_text())):          # printed only with an option of the class
+        out["pacs"] = f"{lab.group(0)} " + cell_to_text(find_group(t, m.end() - 1)[0], bold_markdown=False).strip(" ;,")
     # unnumbered title-page footnote right after \maketitle (remove_definitions strips \let\thefootnote\relax)
     if (mk := re.search(r"\\maketitle\b", t)):
         after_mk = t[mk.end():mk.end() + 400]
@@ -1573,7 +1590,7 @@ def front_lines(pdf, openings, known):
 def front_as_printed(front, openings, pdf):
     """The title block, from the PDF when the LaTeX one is not what the PDF prints. Every class has its own commands for authors and addresses, and a
     command without a rule here loses an address or leaves its name in the text. The PDF's own lines hold exactly what is printed."""
-    texts = lambda f: [f.get("title") or "", *(f.get("author") or []), *(f.get(k) or "" for k in ("institute", "date", "keywords", "correspondingauthor")), *(f.get("thanks") or [])]
+    texts = lambda f: [f.get("title") or "", *(f.get("author") or []), *(f.get(k) or "" for k in ("institute", "date", "pacs", "keywords", "correspondingauthor")), *(f.get("thanks") or [])]
     ours = Counter(w for t in texts(front) for w in _plain_letters(t))
     lines = front_lines(pdf, openings, set(ours)) if pathlib.Path(pdf).is_file() else None
     if not lines or len(lines) > 400:
@@ -1582,7 +1599,7 @@ def front_as_printed(front, openings, pdf):
     author = Counter(w for t in [front.get("title") or "", *(front.get("author") or [])] for w in _plain_letters(t))
     if not printed - ours and not set(author) - set(printed):
         return front
-    out = {k: v for k, v in front.items() if k not in ("author", "institute", "date", "keywords", "correspondingauthor", "thanks")}
+    out = {k: v for k, v in front.items() if k not in ("author", "institute", "date", "pacs", "keywords", "correspondingauthor", "thanks")}
     title = set(_plain_letters(front.get("title") or ""))
     if not title or title - set(printed):                 # the LaTeX title itself has something the page does not print
         meta = json.loads((P / "raw/metadata.json").read_text()) if (P / "raw/metadata.json").exists() else {}
@@ -1597,10 +1614,10 @@ def front_as_printed(front, openings, pdf):
     out["author"] = [t for n, t in enumerate(lines) if n not in of_title]
     # what the block above does not hold is printed elsewhere, as a note at the foot of the page: it stays
     out["thanks"] = [t for t in front.get("thanks") or [] if Counter(_plain_letters(t)) - printed]
-    for k in ("institute", "date", "keywords", "correspondingauthor"):
+    for k in ("institute", "date", "pacs", "keywords", "correspondingauthor"):
         if front.get(k) and Counter(_plain_letters(front[k])) - printed:
             out[k] = front[k]
-    return {**out, "source": "pdf", "source_text": "\n".join(lines + out["thanks"] + [out[k] for k in ("institute", "date", "keywords", "correspondingauthor") if out.get(k)])}
+    return {**out, "source": "pdf", "source_text": "\n".join(lines + out["thanks"] + [out[k] for k in ("institute", "date", "pacs", "keywords", "correspondingauthor") if out.get(k)])}
 
 
 _opening = lambda t: " ".join(re.sub(r"\\[A-Za-z@]+\*?(?:\[[^\]]*\])?|[{}$~]", " ", t).split()[:40])

@@ -83,8 +83,29 @@ def footnote_marks(doc):
                                        and re.fullmatch(r"\d{1,3}", s["text"].strip()) and nxt["text"].lstrip()[:1].isupper()))
                     if raised or note_start or affil_p1:
                         marks.setdefault(pno, set()).add((bi, li, k))
+                _whole_lists(sp, bi, li, marks.setdefault(pno, set()))
     footnote_marks.affiliation_pages = affil
     return marks
+
+
+def _whole_lists(sp, bi, li, found):
+    """A list of marks set in math, $^{69,56}$ or $^{72A,72C}$, comes in pieces. Numbers only: all of it is a mark. With letters (72A is a part of institute 72, b a note)
+    all of it is kept, because paper.md prints it too; before, 72 went and a lone A stayed."""
+    k = 0
+    while k < len(sp):
+        if (bi, li, k) not in found or not k or not re.fullmatch(r"\d{1,3}", sp[k]["text"].strip()):
+            k += 1
+            continue
+        j = k + 1
+        while j < len(sp) and abs(sp[j]["size"] - sp[k]["size"]) < 0.3 and abs(sp[j]["bbox"][3] - sp[k]["bbox"][3]) < 0.3 * sp[k]["size"] and re.fullmatch(r"[\dA-Za-z,∗*†‡§¶ ]{1,6}", sp[j]["text"]):
+            j += 1
+        said = "".join(s["text"] for s in sp[k:j]).replace(" ", "")
+        places = {(bi, li, n) for n in range(k, j)}
+        if re.fullmatch(r"\d{1,3}(?:,(?:\d{1,3}|[∗*†‡§¶]))+,?", said):
+            found |= places
+        elif re.fullmatch(r"\d{1,3}[A-Z]?(?:,(?:\d{1,3}[A-Z]?|[a-z]|[∗*†‡§¶]))*,?", said) and any(MATHFONT.match(s["font"]) and re.search("[A-Za-z]", s["text"]) for s in sp[k:j]):
+            found -= places
+        k = j
 
 
 def mark_boxes(doc, marks):
