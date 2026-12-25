@@ -39,8 +39,10 @@ for sub, dest in (("data", O / "figures"), ("code", O / "code")):
         shutil.copy2(f, dest / f.name)
 meta = json.loads((R / "metadata.json").read_text())
 STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")
+# 7, 7a, S7, A7 and A.7 of an appendix, 3.7 of section 3, and 7.A when a colon, a full stop or the line's end follows ("Figure 7.A plot of" is Figure 7)
+_NUM = r"(?:S|[A-Z]\.?)?\d+(?:\.\d+)*(?:\.[A-Z](?=\s*(?:[.:|]|$))|[a-z])?(?![A-Za-z])"
 CAPTION = re.compile(r"^\s*(?P<label>(?P<sup>(?:Supplementary|SUPPLEMENTARY)\s+)?"
-                     r"(?:(?:Fig\.|Figure|FIG\.|FIGURE)\s*(?P<fn>S?\d+[a-z]?(?![A-Za-z]))|(?:Table|TABLE)\s*(?P<tn>S?\d+[a-z]?(?![A-Za-z])|[IVX]+)))"
+                     r"(?:(?:Fig\.|Figure|FIG\.|FIGURE)\s*(?P<fn>" + _NUM + r")|(?:Table|TABLE)\s*(?P<tn>" + _NUM + r"|[IVX]+)))"
                      r"(?P<sep>\s*[.:|]?\s*)")
 
 
@@ -348,7 +350,7 @@ def join_lines(lines):
                 n.group(1).islower() or m.group(1).isupper() or re.search(r"[a-z][A-Z]|[A-Za-z]\d", m.group(1) + n.group(1))):
             text = text[:-1] + ln
         elif text.endswith("-") or text.endswith("/") or not text or same_address(text, ln) \
-                or re.search(r"(?:https?://|doi\.org/|arxiv\.org/)\S*[.\d]$", text) and re.match(r"[\w/]", ln):
+                or re.search(r"(?:https?://|doi\.org/|arxiv\.org/)\S*[.\d]$", text) and re.match(r"[\w/]", ln) and not re.match(r"\d{1,3}[.)]\s", ln):
             text += ln      # a URL broken at the line end (…/abs/2501. | 13956) has no space in it
         else:
             text += " " + ln
@@ -645,10 +647,16 @@ def esc(c):
     return " ".join((c or "").split()).replace("|", "\\|")
 
 
+def new_id(name, kind):
+    """A file name of its own for each figure and table: two of them can carry one number (one in the text, one in an appendix)."""
+    name, taken = name.replace(".", "_"), {x["id"] for x in man[kind]}
+    return next(i for i in [name, *(f"{name}_{k}" for k in range(2, 999))] if i not in taken)
+
+
 def figure_block(cap, objs):
     m = cap["caption"]
     n = cap_number(m, "fn")
-    fid = f"fig{n}"
+    fid = new_id(f"fig{n}", "figures")
     page = doc[cap["page"] - 1]
     region = pymupdf.Rect()
     for o in objs:
@@ -921,8 +929,8 @@ def agent_table(tid, crops, number, label, caption, ocr_block):
 def table_block(cap, objs):
     m = cap["caption"]
     n = cap_number(m, "tn")
-    num = n if re.fullmatch(r"S?\d+[a-z]?", n) else str(sum(1 for t in man["tables"] if t["number"]) + 1)   # roman → sequential
-    tid = f"table{int(num):02d}" if num.isdigit() else f"table_{num}"
+    num = n if not re.fullmatch(r"[IVX]+", n) else str(sum(1 for t in man["tables"] if t["number"]) + 1)   # roman → sequential
+    tid = new_id(f"table{int(num):02d}" if num.isdigit() else f"table_{num}", "tables")
     rest = join_lines(cap["lines"])[m.end():].strip()
     label = m.group("label").strip()
     ov = TABLE_OV.get(tid) or TABLE_OV.get(num) or {}
