@@ -856,7 +856,7 @@ def test_with_care(td):
     assert "**Can you use it?** Yes. Only words" in plain and "with care" not in plain, plain
     for text, place in ((said(["unaccounted text"], missing=lost("in 1929")), "page 3"), (said(["unaccounted text"], missing=lost("not")), "page 3"), (said(["unaccounted text"], missing=lost("2026a")), "page 3"),
                         (said(["inserted/ungrounded text"], added=[(4, ["not"])]), "line 4"), (said(["inserted/ungrounded text"], added=[(4, ["rope"])]), "line 4"),
-                        (said(["signs"], signs=[(2, 7, "5 % of", "5 of")]), "page 2, line 7"), (said(["word order"], order=[(2, 7, "3 and 5", "5 and 3")]), "page 2, line 7"),
+                        (said(["signs"], signs=[(2, 7, "5 % of", "5 of")]), "page 2, line 7"), (said(["other numbers"], other=[(2, 7, "in 99.9 percent", "in 9.99 percent")]), "page 2, line 7"), (said(["word order"], order=[(2, 7, "3 and 5", "5 and 3")]), "page 2, line 7"),
                         (said(["figures"]), "A figure is missing"), (said(["tables"]), "A table is missing"), (said(["fonts not checked"]), "fonts"),
                         (said(["unaccounted text"], missing=lost("the harbour"), unknown=2), "page 3")):
         assert "**Can you use it?** Yes, with care" in text and place in text, text
@@ -922,7 +922,7 @@ def test_changes_that_must_be_found(td):
                ("in 14 harbours", "in 41 harbours"), ("in 14 harbours", "in 144 harbours"), ("To support", "Not to support"), ("of another reader", "of not another reader"), ("512", "521"),
                ("0.05", "0.50"), ("2026a", "9026a"), ("2026a", "2062a"), ("-3 degrees", "3 degrees"), ("on 5 days", "on −5 days"), ("5 days and 7 nights", "7 days and 5 nights"), ("Table 1", "Table 11"),
                ("Figure 1 for", "Figure 2 for"), ("1,024", "1,042"), ("128 boats with", "182 boats with"), ("34 rowers each", "43 rowers each"), ("34 rowers each", "rowers each"), ("12 weeks", "21 weeks"),
-               ("they never met", "they met"), ("met before", "not met before"), ("96.5%", "96.5"), ("p < 0.05", "p > 0.05"), ("we counted", "we never counted"), ("the work of another", "the work not of another")]
+               ("they never met", "they met"), ("met before", "not met before"), ("96.5%", "96.5"), ("p < 0.05", "p > 0.05"), ("96.5%", "9.65%"), ("96.5%", "965%"), ("Table 1 and Figure 1", "Table 1 and Figure 3"), ("we counted", "we never counted"), ("the work of another", "the work not of another")]
     for P in (td / "paper", Q):
         md = (P / "out/paper.md").read_text()
         verdict = re.search(r"\*\*Verdict: (\w+)", (P / "out/validation_report.md").read_text())[1]

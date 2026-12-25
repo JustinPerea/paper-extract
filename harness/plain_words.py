@@ -15,7 +15,7 @@ _WRONG = {"table rows differ from the page": "Some table rows do not match the p
 _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX could not place it", "figure files": "A figure file could not be used",
           "no reference entries parsed": "The reference list was not found", "references": "Entries of the reference list are missing",
           "unresolved refs": "A reference in the text points to nothing (??)", "figures": "A figure is missing in paper.md", "tables": "A table is missing in paper.md",
-          "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF",
+          "other numbers": "A number is not the one that the PDF prints", "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF",
           "numbered equations": "The number of an equation is missing", "unnumbered equations": "A displayed equation is missing",
           "chart stage stopped": "The charts could not be measured, because a stage of paper-extract stopped with an error", "glyph labels": "A label for an unknown symbol does not fit",
           "fonts not checked": "The fonts of the PDF could not be read, so single letters and symbols can be wrong without a notice",
@@ -58,9 +58,9 @@ def _kind(words):
     return "a word" if len(words) == 1 else f"{len(words)} words"
 
 
-def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=()):
+def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=()):
     """Lines of Markdown. missing: [(page, missing words in order, the text as printed, the words before it)]; added: [(line, words)] of paper.md that the PDF
-    does not print; signs and order: [(page, line, the text as printed, paper.md's text)]; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
+    does not print; signs, order and other (numbers): [(page, line, the text as printed, paper.md's text)]; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
     out, decompose = [HEADING, ""], f"`paper-extract decompose {folder}`"
     notes = (f"{no_figure_notes} figure{'s have' if no_figure_notes != 1 else ' has'} no description yet, only the words printed in {'them' if no_figure_notes != 1 else 'it'}. "
              f"{decompose} lets an AI agent write what they show. Leave it out if you only need the text and the tables.") if no_figure_notes else ""
@@ -89,7 +89,7 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         if left:
             names = list(dict.fromkeys(c for _, c in left))
             out.append(f"- names of LaTeX commands were left in the text: {', '.join(map(code, names[:6]))} (first in line {left[0][0]}). They are no words of the paper")
-        for said, places in (("paper.md has another sign than the PDF", signs), ("paper.md has these words in another order", order)):
+        for said, places in (("paper.md has another number than the PDF", other), ("paper.md has another sign than the PDF", signs), ("paper.md has these words in another order", order)):
             out += [f"- {said}: page {p}, line {k}: the PDF prints {_said(a, 80)}, paper.md has {_said(b, 80)}" for p, k, a, b in places[:4]]
             if len(places) > 4:
                 out.append(f"- and {len(places) - 4} more such places (section 1)")
@@ -98,11 +98,11 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         for f, text in _WRONG.items():
             if f in failures:
                 out += [f"- {text}"] + [f"  - {t}" for t in tables[:4]] + ([f"  - and {len(tables) - 4} more (section 2)"] if len(tables) > 4 else [])
-        known = {*(["signs"] if signs else []), *(["word order"] if order else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
+        known = {*(["signs"] if signs else []), *(["other numbers"] if other else []), *(["word order"] if order else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
         out += [f"- {_OTHER.get(f, 'The check named ' + chr(34) + f + chr(34) + ' failed; the report below has the details')}" for f in dict.fromkeys(failures) if f not in known]
         out = out if out[-1] == "" else out + [""]
         lost = [w for m in missing for w in m[1]] + [w for _, ws in added for w in ws]
-        wrong = [t for t, on in (("a number", numbers or any(c.isdigit() for w in lost for c in w) or any("number" in f for f in failures)), ('a "not"', any(w in _TURNS for w in lost)),
+        wrong = [t for t, on in (("a number", numbers or other or any(c.isdigit() for w in lost for c in w) or any("number" in f for f in failures)), ('a "not"', any(w in _TURNS for w in lost)),
                                  ("a sign", signs or "signs" in failures or "missing signed numbers" in failures), ("the order of some words", order), ("a word that was put in", added),
                                  ("a table", any("table" in f for f in failures)), ("a figure", any("figure" in f or "chart" in f for f in failures)), ("a formula", any("equation" in f for f in failures)),
                                  ("a symbol", unknown or any("glyph" in f or "font" in f for f in failures))) if on]

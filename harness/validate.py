@@ -66,8 +66,11 @@ sidecars += " ".join(p.read_text() for p in (O / "figures").glob("*.json"))
 _NO_PARTS = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ħ": "h", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE"})
 
 
+@functools.lru_cache(maxsize=50_000)
 def plain(t):
     """Drop accents, including the spacing accents PDF text uses (Guti´errez → Gutierrez)."""
+    if t.isascii():          # nearly every line, and this is called several hundred thousand times
+        return re.sub(r"(?<=[A-Za-z])`(?=[A-Za-z])", "", t) if "`" in t else t
     t = re.sub(r"[\u00b4\u00a8\u02c6\u02dc\u00af\u02d8\u02c7\u00b8\u02da\u02d9]|(?<=[A-Za-z])\u0060(?=[A-Za-z])", "", t).replace("ı", "i")
     t = t.translate(_NO_PARTS)
     t = unicodedata.normalize("NFKD", t)
@@ -85,6 +88,7 @@ def stack_parts(m):
     return m.group(1), sub.strip("{}"), sup.strip("{}")
 
 
+@functools.lru_cache(maxsize=100_000)
 def strip_md(t, stack_sep=" ", stack_lead=""):
     """Make Markdown/Unicode math tokenize the way the PDF text layer renders it."""
     t = UNKNOWN_WORD.sub(" ", plain(t))
@@ -647,11 +651,12 @@ def local_window(i, j):
     win_glued[(i, j)] = math_glued(lo, hi)
     # a heading the PDF prints after a float's caption sits before the float in paper.md (and the reverse): when a
     # bracketing 8-gram lies in a caption line, the words just outside that caption belong to the window too
-    k = (j - i) + 20
-    if best[1] > 0 and CAPTION_LINE.match(md_lines[ml[best[1] - 1]]):
+    # (not when the run stands inside the caption: its words are there or nowhere)
+    k = (j - i) + 20 if not (best[1] and best[2] < len(mw) and ml[best[1] - 1] == ml[best[2]]) else 0
+    if k and best[1] > 0 and CAPTION_LINE.match(md_lines[ml[best[1] - 1]]):
         s = ml.index(ml[best[1] - 1])
         win |= free_bag(s - k, s, i, j)
-    if best[2] < len(mw) and CAPTION_LINE.match(md_lines[ml[best[2]]]):
+    if k and best[2] < len(mw) and CAPTION_LINE.match(md_lines[ml[best[2]]]):
         e = len(ml) - ml[::-1].index(ml[best[2]])
         win |= free_bag(e, e + k, i, j)
     for sup_first, sub_first in stacked:
@@ -1199,7 +1204,7 @@ for i, j in runs:
     need = Counter(pw[i:j])
     win = local_window(i, j)
     a, b = win_at.get((i, j), (0, 0))
-    if b - a == j - i and win_beside[(i, j)] == (0, 0) and pw[i:j] != mw[a:b] and Counter(mw[a:b]) == need and len(need) > 1 and in_prose(i, j) and a and b < len(ml) and ml[a - 1] == ml[b] and not md_lines[ml[a]].startswith("|") \
+    if b - a == j - i and win_beside[(i, j)] == (0, 0) and pw[i:j] != mw[a:b] and Counter(mw[a:b]) == need and len(need) > 1 and (in_prose(i, j) or in_caption(i, j) is not None) and a and b < len(ml) and ml[a - 1] == ml[b] and not md_lines[ml[a]].startswith("|") \
             and all(w.isdigit() or w.isalpha() and len(w) > 1 for w in need):          # letters alone are formulas, which print in many orders
         swapped.append((pg[i], " ".join(pw[max(0, i - 3):j + 3]), ml[a] + 1, " ".join(mw[max(0, a - 3):b + 3])))
     if win is not None and not (need - win):
@@ -1281,7 +1286,7 @@ for i, j in runs:
         a, b = win_at.get((i, j), (0, 0))
         # without neighbours on both sides (at a page break, beside a float): the words right behind the ones before the run, or right before the ones after it
         k = j - i + 4
-        stretches = [(a, b)] if b > a else [(l, min(l + k, len(mw))) for l in ([s + N for s in gram_pos.get(tuple(pw[i - N:i]), [])][:3] if i >= N else [])] \
+        stretches = [(a, b)] if (i, j) in win_at else [(l, min(l + k, len(mw))) for l in ([s + N for s in gram_pos.get(tuple(pw[i - N:i]), [])][:3] if i >= N else [])] \
             + [(max(0, r - k), r) for r in gram_pos.get(tuple(pw[j:j + N]), [])[:3]]
         # the window can reach over the words beside the run: they are asked for as well, or paper.md's copy of them would stand in for a word that is gone
         before, after = win_beside.get((i, j), (0, 0)) if b > a else (0, 0)
@@ -1541,7 +1546,7 @@ def run_together(w, k, j, l, r):
         found += any("".join(mw[s:e]) in whole for s in range(max(0, at - 4), at + 1) for e in range(at + 1, min(len(mw), at + 5) + 1) if e - s > 1)
     if w.isalpha():          # "biomarkers" with the raised numbers of its references: biomarkers11
         found = max(found, sum(bool(re.fullmatch(re.escape(w) + r"\d{1,3}", t)) for t in pw[l:r]))
-    return found + (0 if w in NEGATIONS else sum("".join(pw[s:e]) == w for s in range(l, r) for e in range(s + 2, min(r, s + 5) + 1)))
+    return found + (0 if w in NEGATIONS else sum("".join(pw[s:e]) == w for s in range(l, r) if w.startswith(pw[s]) for e in range(s + 2, min(r, s + 5) + 1)))
 
 
 _k = 0
@@ -1589,8 +1594,8 @@ while _k < len(mw):
         continue
     for l, r in windows:
         left = {w: c for w, c in (Counter(_run) - Counter(pw[l:r])).items()
-                if c > run_together(w, _k, _j, max(0, l - 2), min(len(pw), r + 2)) and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2
-                and shed_whole.get(w) not in _pw_vocab}
+                if len(w) >= 2 and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and shed_whole.get(w) not in _pw_vocab
+                and c > run_together(w, _k, _j, max(0, l - 2), min(len(pw), r + 2))}
         if extra is None or sum(left.values()) < sum(extra.values()):
             extra = left
     _said = _run
@@ -1634,8 +1639,14 @@ if inserted_runs:
     failures.append("inserted/ungrounded text")
 
 # percent signs, minus signs and relations are no words, so nothing above sees them
-sign_places, _signs_seen = [], 0
+sign_places, _signs_seen, number_places = [], 0, []
 if not man.get("scan"):
+    _own_text = [(n, re.sub(r"\[\^[^\]]*\]", "", l)) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith("|")]
+    number_places, _numbers_seen = signs.compare_numbers(pages, _own_text)
+    report += ["", f"- Numbers by their place: {_numbers_seen} times a number of a sentence stands between the same words in the PDF and in paper.md; {len(number_places)} times it is another one"]
+    report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in number_places[:20]]
+    if number_places:
+        failures.append("other numbers")
     sign_places, _signs_seen = signs.compare(pages, [(n, l) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES])
     report += ["", f"- Signs: at {_signs_seen} places the PDF or paper.md has one of {signs.SIGNS} or a minus sign between words that both have; they differ at {len(sign_places)}. "
                "Signs in formulas that are cut into words in another way are not compared"]
@@ -2243,7 +2254,7 @@ head += plain_words.explain(
     no_figure_notes=sum(1 for f in (json.loads(mf.read_text()) if mf.exists() else []) if f.startswith("figures/")),
     install=man.get("missing_from_tex") or (_fb_error if "tlmgr" in _fb_error or "install" in _fb_error.lower() else None),
     fell_back=_fb_error or (f"stage {_fb['stage']} failed" if _fb else None), route=man.get("route") or "tex", unknown=published.count("⍰"),
-    signs=sign_places, order=[(p, n, x, y) for p, x, n, y in swapped])
+    signs=sign_places, other=number_places, order=[(p, n, x, y) for p, x, n, y in swapped])
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
