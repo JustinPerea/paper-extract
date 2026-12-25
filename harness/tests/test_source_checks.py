@@ -1358,6 +1358,47 @@ def test_doctor_speaks_to_a_user(td):
     assert "Of 12 test papers, 4 then pass" in missing["pdflatex"] and "29% of the numbers in tables" in missing["pdflatex"], missing["pdflatex"]
 
 
+def test_what_is_missing_from_tex_is_named(td):
+    """The report names a package, class, TikZ library or BibTeX style that TeX does not have, also when the paper builds without it, and how to install it."""
+    text = "\n\n".join(f"We measured the flow of the {n} in spring and again in autumn, and both times the gauge agreed with the weir." for n in ("Alder", "Birch", "Cedar"))
+    page = "\\documentclass{%s}\n%s\\begin{document}\n" + text + "\n%s\\end{document}\n"
+    cases = {"package": (page % ("article", "\\usepackage{no-such-package}\n", ""), "the package no-such-package.sty", "tlmgr install no-such-package"),
+             "class": (page % ("no-such-class", "", ""), "the document class no-such-class.cls", "/no-such-class.cls"),
+             "tikz": (page % ("article", "\\usepackage{tikz}\\usetikzlibrary{nosuchlibrary}\n", ""), "the TikZ library nosuchlibrary", "/tikzlibrarynosuchlibrary.code.tex")}
+    good = td / "good"
+    cp, _ = _build(good, {"main.tex": page % ("article", "", "")})
+    assert not build_tex.missing_from_tex(good / "build") and "missing from" not in cp.stdout, cp
+    for name, (source, want, command) in cases.items():
+        P = td / name
+        cp, _ = _build(P, {"main.tex": source})
+        said = cp.stdout + cp.stderr
+        assert "missing from this computer's TeX: " + want in said and command in said, (name, said[-900:])
+        if name != "package":
+            continue
+        shutil.copy(good / "build/main.pdf", P / "raw/paper.pdf")       # and in the report, after the fallback to the PDF
+        (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00005v1", "title": "Rivers", "authors": ["Ada Brook"], "abstract": "",
+                                                         "published": "2024-01-02T00:00:00Z", "updated": "2024-01-02T00:00:00Z"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli_mod.run_pipeline(str(P), route="auto", ocr="off", quiet=True)
+        assert want in (P / "out/validation_report.md").read_text().split("## 1.")[0]
+
+    # a missing BibTeX style does not stop LaTeX: the paper is built, without its references
+    bib = "@article{a, author={Ada Brook}, title={Rivers}, journal={Water}, year={2020}}\n"
+    P = td / "style"
+    source = page % ("article", "", "As shown before \\cite{a}.\n\\bibliographystyle{%s}\\bibliography{refs}\n")
+    cp, _ = _build(P, {"main.tex": source % "nosuchstyle", "refs.bib": bib})
+    assert (P / "build/main.pdf").exists() and "the BibTeX style nosuchstyle.bst" in cp.stdout, cp
+    shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text((td / "package/raw/metadata.json").read_text())
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli_mod.run_pipeline(str(P), route="tex", ocr="off", quiet=True)
+    assert "- missing from this computer's TeX: the BibTeX style nosuchstyle.bst." in (P / "out/validation_report.md").read_text().split("## 1.")[0]
+    # once it is there, the next run builds the paper again
+    shutil.copy(subprocess.run(["kpsewhich", "plain.bst"], capture_output=True, text=True).stdout.strip(), P / "raw/src/nosuchstyle.bst")
+    cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True)
+    assert "build exists" not in cp.stdout and "missing from" not in cp.stdout and "Water" in (P / "build/main.bbl").read_text(), cp
+
+
 def test_figure_placed_with_epsfbox(td):
     """A figure that LaTeX leaves out because it is placed with a PostScript command is named, and the run fails."""
     long = "a_long_folder_name_for_the_figures_of_this_paper/the_tree_of_the_river_and_its_channels.eps"

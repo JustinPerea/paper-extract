@@ -130,6 +130,8 @@ The build can also fail the run or warn:
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
   pass that is stopped does not, when the later ones finish.
 - **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.
+- **A package, class, font or BibTeX style that this computer's TeX does not have is named** in the report, with the command that finds its package.
+  LaTeX stops at the first missing package, so another can follow after it is installed. The paper is built again on the next run.
 - **A biber that is installed but does not start** is reported as that, by the build and by `doctor`.
 
 **Paper folders.** A paper's folder is named after its arXiv id, DOI or file name. When that folder already holds a

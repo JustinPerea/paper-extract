@@ -356,6 +356,31 @@ def missing_eps_figures(build, stem):
                   and not any(f"(Image:{lead}{pdf}[" in driver for lead in ("", "./")))
 
 
+def missing_from_tex(build):
+    """What the logs say is neither in the paper's source nor in this computer's TeX installation: ["the package needspace.sty", ...]. LaTeX stops at the
+    first package it does not find, so there can be more."""
+    text = lambda name: (build / name).read_text(errors="ignore") if (build / name).is_file() else ""
+    log = "\n".join(text(n) for n in ("l1.log", "l2.log", "l3.log"))
+    joined = re.sub(r"(?<=.{79})\n", "", log)            # TeX breaks its lines after 79 characters
+    kind = {"cls": "document class", "bbx": "biblatex style", "cbx": "biblatex style", "bst": "BibTeX style"}
+    found = [f"the {kind.get(n.rsplit('.', 1)[-1], 'package')} {n}" for n in
+             re.findall(r"File `([\w.+/-]+\.(?:sty|cls|clo|def|cfg|fd|ldf|bbx|cbx|lbx|code\.tex))'\s+not\s+found", joined)]
+    found += [f"the TikZ library {n}" for n in re.findall(r"I did not find the tikz\s+library\s+'([\w.+-]+)'", joined)]
+    found += [f"the font {n}" for n in re.findall(r"Font [^\n=]*=([\w-]+)[^\n]*?not\s+loadable:\s+Metric", joined)]
+    found += [f"the BibTeX style {n}" for n in re.findall(r"I couldn't open style file ([\w.+-]+\.bst)", text("b.log"))]
+    return list(dict.fromkeys(found))
+
+
+def missing_said(names):
+    """How to get what missing_from_tex names. The name of the package that brings a file is often, but not always, that of the file."""
+    if not names:
+        return ""
+    file = names[0].rsplit(" ", 1)[-1]
+    search = file if "." in file else f"tikzlibrary{file}.code.tex" if "TikZ" in names[0] else f"{file}.tfm"
+    guess = f", often it is `tlmgr install {file.split('.')[0]}`" if file.endswith((".sty", ".cls")) else ""
+    return f"missing from this computer's TeX: {', '.join(names[:5])}. Install the package that holds it: `tlmgr search --global --file /{search}` names it{guess}"
+
+
 def detect_engine(main_src):
     """Choose pdflatex, xelatex, or lualatex from TeX magic comments or Unicode/font packages."""
     m = re.search(r"^\s*%\s*!TEX\s+(?:TS-)?program\s*=\s*(pdflatex|xelatex|lualatex)\b", main_src[:1024], re.I | re.M)
@@ -400,7 +425,8 @@ def main(paper_dir, force=False):
     stem = main_rel.stem
 
     record = BUILD / "paper_extract.json"
-    current = record.is_file() and json.loads(record.read_text()).get("version") == BUILD_VERSION
+    made = json.loads(record.read_text()) if record.is_file() else {}
+    current = made.get("version") == BUILD_VERSION and not made.get("missing_from_tex")      # it may have been installed since
     if (BUILD / f"{stem}.aux").exists() and current and not force:
         print(f"build exists ({BUILD}); use --force to rebuild")
         return 0
@@ -568,7 +594,8 @@ def main(paper_dir, force=False):
 
     pdf = BUILD / f"{stem}.pdf"
     if not pdf.exists():
-        stop(f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log{driver_said}"
+        lacks = missing_said(missing_from_tex(BUILD))
+        stop((f"{lacks}; " if lacks else "") + f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log{driver_said}"
              + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
 
     missing = [f"{name}: {eps_failed[name]}" if name in eps_failed else f"{name}: converted, but LaTeX did not put it into the PDF"
@@ -584,7 +611,11 @@ def main(paper_dir, force=False):
         return int(m.group(1)) if m else None
 
     ours, theirs = pages(pdf), pages(P / "raw/paper.pdf")
+    lacks = missing_said(missing_from_tex(BUILD))
+    if lacks:
+        print(f"WARNING: {lacks}")
     write_new(record, json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs,
+                                  **({"missing_from_tex": lacks} if lacks else {}),
                                   **({"pstricks": pstricks} if pstricks else {})}, indent=1) + "\n")
     for m in missing:
         print(f"WARNING: figure missing from the compiled paper: {m}")

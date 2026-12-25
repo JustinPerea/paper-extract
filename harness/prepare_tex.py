@@ -1882,6 +1882,8 @@ if figure_file_problems:
     print("WARNING figure files that were not used:", "; ".join(manifest["figure_file_problems"]))
 if _unsure:
     manifest["labels_without_page"] = _no_page
+if _built.get("missing_from_tex"):
+    manifest["missing_from_tex"] = _built["missing_from_tex"]
 if _built.get("pstricks"):
     manifest["pstricks"] = _built["pstricks"]
 if _built.get("missing_figures"):
