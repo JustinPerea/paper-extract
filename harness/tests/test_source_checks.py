@@ -1853,6 +1853,24 @@ def test_command_names_from_a_linked_bbl_file(td):
     assert not named()
 
 
+def test_requests_name_the_project(td):
+    """Check for the project URL and the absence of an email address in the User-Agent."""
+    import fetch
+    asked = []
+    opener = fetch.urllib.request.Request
+    try:
+        fetch.urllib.request.Request = lambda url, headers=None, **k: asked.append(headers) or opener(url, headers=headers, **k)
+        with contextlib.suppress(Exception):
+            fetch.get("http://127.0.0.1:9/paper.pdf")
+        with contextlib.suppress(Exception):
+            fetch.get("https://192.0.2.1/paper.pdf")
+    finally:
+        fetch.urllib.request.Request = opener
+    for headers in [fetch.UA, *asked]:
+        said = headers["User-Agent"]
+        assert "https://github.com/JustinPerea/paper-extract" in said and "@" not in said and "mailto" not in said, said
+
+
 def test_container_ends_at_the_time_limit(td):
     """At the time limit of a tool its container is stopped too: Python ends only the `docker` program. With a stand-in for docker, and with a real container
     when this computer has one."""
