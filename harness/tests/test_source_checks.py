@@ -2398,6 +2398,25 @@ def test_read_prints_chart_values(td):
     assert "505 values" in read("unnumbered1").stdout and read("7").returncode != 0
 
 
+def test_requests_to_openrouter_name_nobody(td):
+    """A user's requests to OpenRouter carry the key and the question, and no address of this project or its author."""
+    sys.path.insert(0, str(HARNESS / "qa"))
+    import run_track_d
+    sent = []
+
+    class Answer(io.BytesIO):
+        headers = {}
+    for module in (extract_table, run_track_d):
+        was = module.urllib.request.urlopen
+        module.urllib.request.urlopen = lambda req, timeout=0: sent.append(req) or Answer(json.dumps({"choices": [{}]}).encode())
+        try:
+            module._or_call({"model": "m", "messages": []}, "a-key", retries=1)
+        finally:
+            module.urllib.request.urlopen = was
+    assert len(sent) == 2 and all(set(r.headers) == {"Authorization", "Content-type"} for r in sent), [r.headers for r in sent]
+    assert all(json.loads(r.data) == {"model": "m", "messages": []} for r in sent)
+
+
 def test_no_private_paths_in_public_files(td):
     """Code, messages and docs name no personal folder, no wrapper script with a key's label and no link to a chat session."""
     private = re.compile(r"(?i)/Users/[\w.-]+|/home/(?!(?-i:user)/)[\w.-]+|~/\.[a-z]+/scripts|\bwith-(?:[\w-]*key)\b|claude\.ai/(?:code/session|share|chat)")

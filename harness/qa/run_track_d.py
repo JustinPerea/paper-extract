@@ -98,8 +98,6 @@ def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://goodmachines.ai/paper-extract",
-        "X-Title": "paper-extract-eval",
     }
     last_err = None
     for attempt in range(retries):
