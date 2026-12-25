@@ -8,7 +8,7 @@ pandoc 3.7.0.2, poppler 25.08.0, Tesseract 5.5.1, Python packages from `constrai
 | Download | 0 | 41 MB (247 MB with documentation and sources) | 1.5 GB (4.8 GB with documentation and sources); MacTeX 6.9 GB |
 | On disk | 0 | 220 MB | not measured |
 | Papers with LaTeX source that build | 0 of 12, all read from the PDF | 12 of 12 | 12 of 12 |
-| `PASS` among those 12 | 4 | 12 | 12 |
+| `PASS` among those 12 | 4 | 12 | 12 (measured with their `agent/` files) |
 | Numbers in table cells that reach the right table file | 71% (4,240 of 5,958) | the reference | |
 | Tables with the same number of rows and columns | 25 of 85 | the reference | |
 | Displayed equations with LaTeX | 0 of 295 | 295 | |
