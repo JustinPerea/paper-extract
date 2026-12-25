@@ -476,6 +476,60 @@
     "html comments"
    ],
    "unknown_symbols": 0
+  },
+  {
+   "id": "2402.14363v1",
+   "field": "physics",
+   "era": "new",
+   "category": "nucl-th",
+   "year": 2024,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.95,
+   "pdf_words": 17716,
+   "seconds": 949,
+   "route": "pdf",
+   "latex_not_used": "ValueError: CropBox not in MediaBox",
+   "reasons": [
+    "unaccounted text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1201.2061v1",
+   "field": "physics",
+   "era": "middle",
+   "category": "cond-mat.mtrl-sci",
+   "year": 2012,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "PASS",
+   "words_found": 100.0,
+   "pdf_words": 2086,
+   "seconds": 40,
+   "route": "pdf",
+   "reasons": [],
+   "unknown_symbols": 36
+  },
+  {
+   "id": "hep-ex/9911012v1",
+   "field": "physics",
+   "era": "old",
+   "category": "hep-ex",
+   "year": 1999,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "FAIL",
+   "words_found": 99.07,
+   "pdf_words": 3546,
+   "seconds": 35,
+   "route": "pdf",
+   "reasons": [
+    "unaccounted text",
+    "latex commands"
+   ],
+   "unknown_symbols": 0
   }
  ]
 }
