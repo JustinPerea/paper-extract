@@ -45,6 +45,17 @@ def paragraphs(tex):
     return out + (["".join(cur)] if cur else [])
 
 
+def by_items(tex):
+    """A paragraph with a list that pandoc cannot read as a whole: the text before it, each item with its number, and the text after it. None when it holds no list."""
+    m = re.search(r"\\begin\s*\{(enumerate|itemize)\}(.*)\\end\s*\{\1\}", tex, re.S)
+    if not m or "\\begin" in m.group(2):
+        return None
+    read = lambda t: (pandoc(t)[0] or cell_to_text(t)).strip()
+    items = [t for t in re.split(r"\\item(?![A-Za-z])", m.group(2))[1:] if t.strip()]
+    lines = [f"{f'{k}.' if m.group(1) == 'enumerate' else '-'} " + read(t).replace("\n\n", "\n\n    ") for k, t in enumerate(items, 1)]
+    return "\n\n".join(x for x in (read(tex[:m.start()]), "\n\n".join(lines), read(tex[m.end():])) if x)
+
+
 _body = (W / "body.tex").read_text()
 _md, _said = pandoc(_body)
 unread = []             # paragraphs that pandoc cannot read: their words are kept by our own reader, without lists and notes
@@ -54,7 +65,7 @@ if _md is None:
         _one, _why = pandoc(_par)
         if _one is None:
             unread.append(_why.splitlines()[1] if len(_why.splitlines()) > 1 else _why[:200])
-            _one = cell_to_text(re.sub(r"\\(?:section|subsection|subsubsection)\*?\s*\{", r"{", _par))
+            _one = by_items(_par) or cell_to_text(re.sub(r"\\(?:section|subsection|subsubsection)\*?\s*\{", r"{", _par))
         # every piece numbers its notes from 1
         _n = len(re.findall(r"(?m)^\[\^\d+\]:", "\n".join(_parts)))
         _parts.append(re.sub(r"\[\^(\d+)\]", lambda m: f"[^{int(m.group(1)) + _n}]", _one.strip("\n")))

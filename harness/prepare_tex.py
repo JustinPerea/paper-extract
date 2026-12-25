@@ -155,8 +155,8 @@ while (m := re.search(r"\\texorpdfstring\s*(?=\{)", tex)):          # {what the 
     _k += len(tex[_k:]) - len(tex[_k:].lstrip())
     tex = tex[:m.start()] + "{" + _said + "}" + tex[_group(tex, _k)[1] if tex[_k:_k + 1] == "{" else _k:]
 # how titlesec sets headings; it can stand between two sections
-while (m := re.search(r"\\(titleformat|titlespacing)(?![A-Za-z])", tex)):
-    tex = tex[:m.start()] + tex[skip_args(tex, m.end(), {"titleformat": "*{}[]{}{}{}{}[]", "titlespacing": "*{}{}{}{}[]"}[m.group(1)]):]
+while (m := re.search(r"\\(titleformat\*?|titlespacing\*?)(?![A-Za-z])", tex)):
+    tex = tex[:m.start()] + tex[skip_args(tex, m.end(), {"titleformat": "{}[]{}{}{}{}[]", "titleformat*": "{}{}"}.get(m.group(1), "{}{}{}{}[]")):]
 # ---------- what the page prints ----------
 _printed_letters = None
 
@@ -217,7 +217,7 @@ for _cmd, _word in (("facility", "Facilit(?:y|ies)"), ("facilities", "Facilit(?:
 _CLASS_AA = bool(re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{aa\}", tex))
 # A&A's acknowledgements environment is a run-in paragraph; acmart's acks is an unnumbered section
 _head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
-tex = re.sub(r"\\begin\{acknowledgements?\}(?!\s*\{)", lambda m: "\\section*{" + _head.group(1).capitalize() + "}" if _head and not _CLASS_AA else "\\paragraph{Acknowledgements.}", tex)
+tex = re.sub(r"\\begin\{acknowledgements?\}", lambda m: "\\section*{" + _head.group(1).capitalize() + "}" if _head and not _CLASS_AA else "\\paragraph{Acknowledgements.}", tex)
 tex = re.sub(r"\\end\{acknowledgements?\}", "", tex)
 if re.search(r"\\begin\{acknowledgments\}|\\acknowledge?ments?(?![A-Za-z}])", tex):       # revtex prints the heading in some of its styles
     _head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
@@ -857,12 +857,18 @@ _CITE = re.compile(r"(~?)\\(paren|text|auto|foot|full|online|short|[Pp]aren|)[Cc
 
 
 def plain_cite():
-    """What a plain \\cite prints in an author-year paper, "Lee (2009)" or "(Lee, 2009)": packages and classes differ, so the published page says."""
-    page, votes = re.sub(r"\s+", "", printed_text()), {"t": 0, "p": 0}
+    """What a plain \\cite prints in an author-year paper, "Lee (2009)" or "(Lee, 2009)": packages and classes differ, so the published page says, by what
+    stands there after the words before the command."""
+    plain = lambda t: re.sub(r"[^a-z0-9()]", "", unicodedata.normalize("NFKD", t.replace("-\n", "")).lower())
+    page, votes = plain(printed_text()), {"t": 0, "p": 0}
     for m in _CITE.finditer(tex):
         if not (m.group(2) or m.group(3) or m.group(4)):
-            for cmd in votes:
-                votes[cmd] += re.sub(r"\s+", "", unicodedata.normalize("NFKC", cite_text(m.group(5), cmd, []))) in page
+            c = cites.get(m.group(5).split(",")[0].strip()) or {}
+            name, year = plain(str(c.get("label") or "")), plain(str(c.get("year") or ""))
+            before = plain(re.sub(r"\\[A-Za-z@]+\*?|[{}$~()]", " ", tex[max(0, m.start() - 80):m.start()].split("}")[-1]))[-14:]
+            if name and year and len(before) >= 6:
+                votes["t"] += f"{before}{name}({year}" in page
+                votes["p"] += f"{before}({name}{year}" in page
     return "t" if votes["t"] > votes["p"] else "p"
 
 
