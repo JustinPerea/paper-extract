@@ -1073,6 +1073,27 @@ def test_years_in_a_legend_and_bars_beside_text(td):
     assert {r["series"] for r in rows} <= {"2 layers", "3 layers", None}, rows
 
 
+def test_a_legend_in_a_row_under_several_plots(td):
+    """The entries of a row are one legend and speak for every plot that has their colours. A title over the end of a tick mark is no legend entry, and a label of two
+    lines under an axis without numbers is not half read."""
+    def draw(page):
+        for k in range(3):
+            p = Plot(page, (40 + 160 * k, 40, 180 + 160 * k, 160), [], [0, 40, 80], xlim=(0, 4))
+            for j in range(4):
+                p.bar(j + 0.4, 20 + 9 * j + k, 0.4, RED), p.bar(j + 0.8, 60 - 9 * j + k, 0.4, BLUE)
+            p.text("Win rate over time", 110 + 160 * k, 36, "middle")
+            page.draw_line((36 + 160 * k, 33), (40 + 160 * k, 33), color=BLACK, width=0.5)
+            for j, text in enumerate(("Aspect ratio", "(width)", "/ depth")):
+                page.insert_text((60 + 160 * k + 50 * j, 172), text, fontsize=9)
+            p.text("Small model", 110 + 160 * k, 184, "middle")
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_rect((180 + 90 * k, 200, 194 + 90 * k, 206), color=None, fill=colour)
+            page.insert_text((198 + 90 * k, 206), ("Perch", "Trout")[k], fontsize=8)
+    rows, fig = read(td, draw, (520, 300))
+    assert len(rows) == 24 and all(r["series"] == {"#ff0000": "Perch", "#0000ff": "Trout"}[r["colour"]] for r in rows), rows
+    assert not any(r["x_label"] for r in rows), rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

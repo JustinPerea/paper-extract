@@ -1035,7 +1035,7 @@ def legend_entries(ss, marks, rest, words):
         near = [w for w in words if w[1] - 3 <= e.y <= w[3] + 3 and w[0] - e.x1 < 200 and e.x0 - w[2] < 200]
         if not near:
             continue
-        for side, (w, alone) in _beside(near, e.x0, e.x1, e.y, 4 if e.line else 2.2).items():             # pgfplots centres the texts
+        for side, (w, alone) in _beside(near, e.x0, e.x1, e.y, 4 if e.line and e.x1 - e.x0 >= 8 else 2.2).items():             # pgfplots centres the texts
             c = Entry()
             for k in ("x0", "x1", "y", "line", "mark", "patch", "home", "n"):
                 setattr(c, k, getattr(e, k))
@@ -1459,7 +1459,8 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     boxes = [b for b in boxes if any(b is o for o in whole) or not any(o is not b and (cross(b, o) or _inside(o, b) and size(b) > 1.5 * size(o) and len(got[id(b)][0]) < 2) for o in whole)]
     # the clip of a legend: no numbers, no tick marks, and in line with no plot that has them
     numbered = [b for b in boxes if any(got[id(b)])]
-    boxes = [b for b in boxes if any(got[id(b)]) or not numbered or len(_edge_ticks(b, H, V, "left")[0]) >= 2 or len(_edge_ticks(b, H, V, "below")[0]) >= 2
+    large = max(((b[2] - b[0]) * (b[3] - b[1]) for b in numbered), default=0)
+    boxes = [b for b in boxes if any(got[id(b)]) or (b[2] - b[0]) * (b[3] - b[1]) > 0.25 * large or len(_edge_ticks(b, H, V, "left")[0]) >= 2 or len(_edge_ticks(b, H, V, "below")[0]) >= 2
              or any(abs(b[1] - o[1]) < 2 and abs(b[3] - o[3]) < 2 or abs(b[0] - o[0]) < 2 and abs(b[2] - o[2]) < 2 for o in numbered)]
     areas = []
     for b in boxes:
@@ -2508,7 +2509,8 @@ def axis_words(area, runs, others, skip):
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     under = max([w[3] for _, w in area.labels["x"]], default=None)
     row = [w for w in runs if b[3] - 2 <= w[1] <= b[3] + 16 and b[0] - 8 <= (w[0] + w[2]) / 2 <= b[2] + 8] if under is None else []
-    row = [w for w in row if any(o is not w and abs(o[1] - w[1]) < 2 for o in row)]                  # a text on its own line is the label
+    # a text on its own line, of one piece or of several that follow each other closely, is the label
+    row = [w for w in row if any(o is not w and abs(o[1] - w[1]) < 2 for o in row) and not any(o is not w and abs(o[1] + o[3] - w[1] - w[3]) < 0.8 * (w[3] - w[1]) and max(o[0] - w[2], w[0] - o[2]) < 0.45 * (w[3] - w[1]) for o in runs)]
     if len(row) >= 2:                                # categories, of one line or two
         under = max(w[3] for w in row)
     lefts = [w for w in runs if not w[6] and -1 <= b[0] - w[2] < 14 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3] if not area.labels["y"] else []
@@ -2622,9 +2624,10 @@ def panels(page, words):
     groups = legends(ss, marks, rest, runs, [a.b for a in areas])
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
     outside = [g for g in groups if g[0] and not any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for a in areas for e in g[1])]
+    inner = [g for g in groups if g[0] and not any(g is q for q in outside)]
     rows = []                                       # the entries of a row are one legend
     for g in outside:
-        mate = next((r for r in rows if any(abs(e.y - o.y) < 1 and e.side == o.side and min(abs(e.x0 - o.words[0][2]), abs(o.x0 - e.words[0][2])) < 5 * e.h for e in g[1] for o in r[1])), None)
+        mate = next((r for r in rows if any(abs(e.y - o.y) < 1 and e.side == o.side and min(abs(e.x0 - o.words[0][2]), abs(o.x0 - e.words[0][2])) < 8 * e.h for e in g[1] for o in r[1])), None)
         if mate and not g[2] and not mate[2]:
             mate[1] = mate[1] + g[1]
         else:
@@ -2640,8 +2643,6 @@ def panels(page, words):
             want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
             has = [k for d, k in far if d < 40 and want <= {c for s in ss if areas[k].b[0] <= s.x <= areas[k].b[2] and areas[k].b[1] <= s.y <= areas[k].b[3] for c in (s.ink, s.fill)}]
             home[id(g)] = areas[has[0]] if len(has) == 1 and len(want) >= 2 else None
-    inner = [g for g in groups if g[0] and not any(g is q for q in outside)]
-
     def speaks_for(g, a):
         """The only legend of a figure with several plots speaks for each plot that has at least two of its colours."""
         want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
