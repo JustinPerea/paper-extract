@@ -137,6 +137,7 @@ def _untiled(ss, pattern):
     """A shape filled with a pattern (a hatched bar) comes as a clip in its form and the tiles of the pattern in it. In their place: the shape, with the colour
     of the ground of the tile."""
     out, k = [], 0
+    used = collections.Counter(c for s in ss for c in s.clips)
     while k < len(ss):
         s, c = ss[k], ss[k].clips[-1] if ss[k].clips else None
         run = [s]
@@ -146,7 +147,10 @@ def _untiled(ss, pattern):
         parts = [o for o in run if len(o.rects) == 1 and o.fill is not None and o.fill == s.fill] if c and len(run) >= 2 and len(s.rects) == 1 else []
         whole = len(parts) >= 2 and all(area(o.rects[0]) < 0.99 * area(c) and _inside(o.box, c, 0.1) for o in parts) and abs(sum(area(o.rects[0]) for o in parts) / area(c) - 1) < 0.02
         over = lambda o: sum((o.box[0] < c[0] - 1, o.box[1] < c[1] - 1, o.box[2] > c[2] + 1, o.box[3] > c[3] + 1))
-        if whole or pattern and c and len(s.rects) == 1 and s.fill is not None and len(run) >= 2 and (over(s) >= 2 or not (s.box[0] < c[2] and s.box[2] > c[0] and s.box[1] < c[3] and s.box[3] > c[1])) \
+        # one tile of a pattern in a corner of the form: the others were not given
+        corner = pattern and c and len(s.rects) == 1 and s.fill is not None and not white(s.fill) and used[c] <= 6 and max(abs(p - q) for p, q in zip(s.box, c)) > 1.05 and _inside(s.box, c, 0.1) \
+            and min(abs(s.box[0] - c[0]), abs(s.box[2] - c[2])) < 0.1 and min(abs(s.box[1] - c[1]), abs(s.box[3] - c[3])) < 0.1
+        if whole or corner or pattern and c and len(s.rects) == 1 and s.fill is not None and len(run) >= 2 and (over(s) >= 2 or not (s.box[0] < c[2] and s.box[2] > c[0] and s.box[1] < c[3] and s.box[3] > c[1])) \
                 and abs(s.w - s.h) < 0.02 * s.w:
             corners = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])]
             s.subs, s.curved, s.closed, s.rects, s.box, s.clips = [corners], [False], [True], [tuple(c)], tuple(c), s.clips[:-1]
@@ -599,10 +603,13 @@ def symlog(labels, ticks, along):
 
 
 def _two_labels(v, p, powers, log_ok, ticks, doubts, along):
+    def crooked():
+        """Whether the marks between the two numbers stand unevenly, the long ones as well (weeks under quarters do, and time is even)."""
+        found = [sorted({round(t, 1) for t in some if min(p) + 0.6 < t < max(p) - 0.6}) for some in (ticks.major() if isinstance(ticks, Ticks) else [ticks])]
+        found = [np.diff([min(p), *q, max(p)]) for q in found if len(q) >= 3]
+        return bool(found) and all(np.ptp(s) > 0.3 * s.max() for s in found)
     if not log_ok:
-        inner = sorted({round(t, 1) for t in ticks if min(p) + 0.6 < t < max(p) - 0.6})
-        steps = np.diff([min(p), *inner, max(p)])
-        uneven = len(inner) >= 3 and np.ptp(steps) > 0.3 * steps.max()
+        inner, uneven = [t for t in ticks if min(p) + 0.6 < t < max(p) - 0.6], crooked()
         if min(v) == 0 or max(v) == 0:
             doubts.append(f"the {along} axis has only two printed numbers, and nothing shows that its scale is even") if not inner else None
         return not uneven, False
@@ -623,7 +630,7 @@ def _two_labels(v, p, powers, log_ok, ticks, doubts, along):
         k = np.polyfit(np.log10(v), p, 1)
         if want and all(min(abs(np.polyval(k, math.log10(w)) - t) for t in between) < 0.6 for w in want):
             return False, True
-    if len(between) >= 3 and np.ptp(steps) > 0.3 * steps.max():
+    if crooked():
         return False, False                          # neither straight nor logarithmic
     if max(v) / min(v) < 5:
         doubts.append(f"the {along} axis has only two printed numbers, and nothing shows that its scale is even")
@@ -1514,7 +1521,8 @@ class Contents:
         column = [w for g in here if g[0] for e in g[1] if e.side == "right" for w in e.words]
         unsure = [[False, es, None] for g in here if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
         # the row of a legend can go on beyond the edge of the plot
-        unsure += [[False, g[1], None] for g in groups if g[0] and not any(g is h for h in here) and any(abs(e.y - o.y) < 1 and abs(e.x0 - o.x0) < 0.8 * (b[2] - b[0]) for e in g[1] for h in here if h[0] for o in h[1])]
+        unsure += [[False, g[1], None] for g in groups if g[0] and not any(g is h for h in here) and any(abs(e.y - o.y) < 1 and abs(e.x0 - o.x0) < 0.8 * (b[2] - b[0]) for e in g[1] for h in here if h[0] for o in h[1])
+                   and not any(o[0] < e.x0 < o[2] and o[1] < e.y < o[3] for e in g[1] for o in area.others)]
         self.names, self.looks = names([g for g in here if g[0]] + unsure)
         if not self.looks:
             self.names, self.looks = names(beside)
@@ -1604,6 +1612,11 @@ class Contents:
         if aside:
             self.left["mark drawn outside the clip of the data"] += aside
         looks = collections.Counter(m.look for m in self.marks)
+        for look, n in looks.items():
+            size = float(np.median([m.size for m in self.marks if m.look == look])) if n >= 5 and look[0] in ("plus", "cross", "star") else 0
+            for m in self.marks if size else ():
+                if m.look == look and abs(m.size - size) > 0.15 * size:
+                    m.note.append("this mark has another size than the others of its kind, so it may be made of other strokes that cross here")
         for m in self.marks:
             if not m.sure:
                 m.note.append("which point of this triangle marks the value is not certain")
@@ -1690,20 +1703,10 @@ class Contents:
             self.left["rectangle that stands on no axis"] += len(rects)
 
     def _whole_bars(self):
-        """Put together what was drawn in pieces: parts of one colour without an outline that touch each other (the tiles of a hatched bar), and an outline drawn
-        on its own around a filling."""
+        """An outline that is drawn on its own around a filling makes one bar with it."""
         place = lambda q: (round(q["at"]), round((q["rect"][3] - q["rect"][1]) if q["level"] else (q["rect"][2] - q["rect"][0])))
         near = lambda q, p: abs(q["at"] - p["at"]) < 0.3 and abs(place(q)[1] - place(p)[1]) <= 1
-        out = []
-        foot = next((q["from"] for q in self.bars if q["stands"]), self.bars[0]["from"])
-        for q in sorted(self.bars, key=lambda q: abs(q["from"] - foot)):
-            p = next((p for p in reversed(out) if near(p, q) and p["s"].fill == q["s"].fill is not None and p["s"].ink is None and q["s"].ink is None and abs(p["to"] - q["from"]) < 0.15
-                      and (p["to"] - p["from"]) * (q["to"] - q["from"]) > 0), None)
-            if p:
-                a, b = p["rect"], q["rect"]
-                p["to"], p["rect"] = q["to"], (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
-            else:
-                out.append(q)
+        out = list(self.bars)
         for q in out:                                # a clip in the form of the bar, of which the tiles that could be read fill only a part
             i = 0 if q["level"] else 1
             for c in q["s"].clips[-1:]:
@@ -2313,6 +2316,7 @@ def panels(page, words):
     areas.sort(key=lambda a: (max(k for k, t in enumerate(tops) if a.b[1] >= t - 0.01), a.b[0], a.b[1]))
     out = []
     for a in areas:
+        a.others = [o.b for o in areas if o is not a]
         c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a)], everything)
         if not a.silent:
             out.append(_panel(a, c, areas, runs, skip))
