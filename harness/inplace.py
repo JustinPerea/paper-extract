@@ -113,10 +113,25 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
                 found = [(x, x + n) for x in at[tuple(mw[a:a + G])] if x + n <= len(pw)]
             else:
                 found = [(y + G - n, y + G) for y in at[tuple(mw[b - G:b])] if y + G - n >= 0]
+            # the first or the last words of a paragraph: the same words in another order, up to twenty of them
+            def edge(x0, y0):
+                need, m = Counter(mw[x0:y0]), y0 - x0
+                ends = [(z, z + m) for z in at.get(tuple(mw[x0:x0 + G]), ()) if y0 == e] if y0 == e else [(z + G - m, z + G) for z in at.get(tuple(mw[y0 - G:y0]), ())]
+                return [(x, y) for x, y in ends if x >= 0 and y <= len(pw) and Counter(pw[x:y]) == need]
+            if not any(_same(pw[x:y], ours) or Counter(pw[x:y]) == Counter(ours) for x, y in found) and (not found or a is None or b is None):
+                for more in range(9):
+                    for x0, y0 in ((s, (e if b is None else b) + more), ((s if a is None else a) - more, e)):
+                        if s <= x0 and y0 <= e and G < y0 - x0 <= 20 and (better := edge(x0, y0)):
+                            found, lo, hi, ours = better, x0, y0, mw[x0:y0]
+                            break
+                    else:
+                        continue
+                    break
             if not found:
                 alone += 1
                 continue
             n = hi - lo
+            scripts = formula(lo, hi)
             compared += 1
             if any(_same(pw[x:y], ours) for x, y in found) or f" {' '.join(ours)} " in raw:
                 if not scripts and (cut := _cut_words(pw, mw, found, lo, hi, printed, in_text, hyphen)):
