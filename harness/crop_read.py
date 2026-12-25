@@ -264,12 +264,13 @@ def _run_key(prompt, cmd, n, D, legacy=False):
     # until December 2026 the prompt named its images by their full path, and said so in one line less. A saved answer cost a model run, so the key is still
     # that of the old prompt, without the place of the paper's folder (legacy: with it, as the oldest answers have it)
     prompt = prompt.replace("named below, in the folder where you start; do", "named below; do")
-    prompt = re.sub(r"(?m)^(Image[^\n]*: )([^\s/]+\.png)$", lambda m: f"{m[1]}{D if legacy else f'<paper>/work/reading/{D.name}'}/{m[2]}", prompt)
+    prompt = re.sub(r"(?m)^(Image[^\n]*: )(?:/\S*/)?([^\s/]+\.png)$", lambda m: f"{m[1]}{D if legacy else f'<paper>/work/reading/{D.name}'}/{m[2]}", prompt)
     return hashlib.sha256((prompt + " ".join(cmd) + str(n)).encode()).hexdigest()[:16]
 
 
 def _key_matches(key, prompt, cmd, n, D):
-    return key in (_run_key(prompt, cmd, n, D), _run_key(prompt, cmd, n, D, legacy=True))
+    as_it_is = hashlib.sha256((prompt + " ".join(cmd) + str(n)).encode()).hexdigest()[:16]          # a prompt file of then, with the paths of then
+    return key in (_run_key(prompt, cmd, n, D), _run_key(prompt, cmd, n, D, legacy=True), as_it_is)
 
 
 def run_reader(D, k, n, prompt, cmd, force):
@@ -619,7 +620,7 @@ def compare(P, name):
             if pf.exists() and mf.exists():
                 m = json.loads(mf.read_text())
                 n = int(re.search(r"run(\d+)", raw.name).group(1))
-                if not _key_matches(m.get("key"), pf.read_text(), m.get("command") or [], n):
+                if not _key_matches(m.get("key"), pf.read_text(), m.get("command") or [], n, D):
                     problems.append(f"{raw.name}: answer to an older prompt (rerun with the reader, or delete it)")
             a = parse_answer(raw.read_text())
             if a is None:

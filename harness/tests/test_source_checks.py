@@ -1924,6 +1924,17 @@ def test_prompts_name_no_folder_of_the_user(td):
         key = hashlib.sha256((old + "reader --fast" + "1").encode()).hexdigest()[:16]
         assert crop_read._key_matches(key, prompt, ["reader", "--fast"], 1, D), old
         assert not crop_read._key_matches(key, prompt.replace("Flow", "Depth"), ["reader", "--fast"], 1, D)
+    # the comparison takes the saved answer to the old prompt, and leaves out one to another prompt
+    (P / "work/charts/fig1_raster.json").write_text(json.dumps({"figure": "fig1", "panels": [{"panel": 1, "plot_box_px": [0, 0, 9, 9], "series": [], "x_axis": None, "y_axis": None}]}))
+    (D / "panel1.prompt.txt").write_text(prompt)
+    for n, asked in ((1, elsewhere), (2, elsewhere.replace("Flow", "Depth"))):
+        key = hashlib.sha256((asked + "reader --fast" + str(n)).encode()).hexdigest()[:16]
+        (D / f"panel1.run{n}.meta.json").write_text(json.dumps({"key": key, "command": ["reader", "--fast"], "exit": 0, "stderr": ""}))
+        (D / f"panel1.run{n}.txt").write_text(json.dumps({"x_axis": {"ticks": [0, 9]}, "y_axis": {"ticks": [0, 9]}, "series": [{"name": "flow", "points": [[1, n]]}]}))
+    out = crop_read.compare(P, "fig1")
+    assert len(out["problems"]) == 1 and out["problems"][0].startswith("panel1.run2.txt: answer to an older prompt"), out
+    (D / "panel1.prompt.txt").write_text(before.replace(str(D), "/elsewhere/paper/work/reading/fig1"))          # a prompt file that is as old as the answer
+    assert len(crop_read.compare(P, "fig1")["problems"]) == 1
 
 
 def test_requests_name_the_project(td):
