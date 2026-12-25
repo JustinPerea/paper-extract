@@ -1320,6 +1320,12 @@ def test_page_check_places(td):
     assert labelpages._spots("theoremhsand", "h") == [(0, 0), (1, 2), (7, 8)] and labelpages._spots("sand", "") == labelpages._spots("b", "b") == [(0, 0)]
     assert numbers.alike("7clay", 10) == ["7clay", "9clay", "clay"] and numbers.alike("mud", 10) == numbers.alike("15", 10, (0, 2)) == []
     assert numbers.alike("tableivsand", 12, (5, 7)) == [], "letters of another size"
+    assert not labelpages._no_other(numbers, numbers, "mud9", 10, (3, 4), False), "a text that is found in neither PDF is no proof"
+    signs = pdf("signs.pdf", (60, 100, "- a + b!"), (60, 130, "Figure 1: Sand."), (60, 160, "See Figure 2: Sand."), (60, 190, "The grav-"), (60, 202, "el of the hill"), (60, 230, "(c)"), (60, 238, "+"))
+    assert signs.whole(0, 2) == "-a+b!" and signs.whole(1, 2) == "+b!", "signs before the first and after the last letter"
+    assert signs.alike("figure1sand", 10, (6, 7), caption=True) == ["figure1sand"] and len(signs.alike("figure1sand", 10, (6, 7))) == 2, "a caption starts its line"
+    k = signs.text.index("thegravel")
+    assert signs.whole(k, k + 9) == "Thegravel", "a hyphen at the end of a line"
     assert read(30, 130, starts=True) == "water" and read(30, 130) is None and read(60, 115) is None, "an indented line; no line there"
     assert text.row(0, None) is None
     # text set at twice its size: the distances around a mark are twice as long
