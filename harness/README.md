@@ -74,9 +74,10 @@ numbers only, no text of a paper. A round counts once; after its causes are fixe
 | 5 | 5 of 29 | 2 of 20 | 3 of 9 | 99.97% |
 | 6 | 5 of 28 | 2 of 20 | 3 of 8 | 99.91% |
 
-The rounds differ by the draw as much as by the code: do not read a single one as progress. Rounds 2 to 5 were measured with a check that missed
-many a "not" put into a sentence. With the repaired check one PASS of round 3 failed, because of another mistake in the check; with that repaired too, it passes again.
-**Run `plant_errors.py` on two papers after every change of `validate.py`**, not once at the end: that mistake stood for four rounds.
+The rounds differ by the draw as much as by the code: do not read a single one as progress. Rounds 2 to 6 were measured with checks that excused
+some errors: a "not" put into a sentence, and a missing word that is also a heading or stands in the words around a formula. Those rules are repaired,
+and all 33 papers that passed were checked again with the repaired ones: all of them still pass.
+**Run `plant_errors.py` on two papers after every change of `validate.py`**, not once at the end: those mistakes stood for four rounds.
 
 ### Corpus layout (`harness/corpus.py`)
 
