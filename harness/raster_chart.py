@@ -42,6 +42,8 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 import numpy as np
 import pymupdf
 
+from figsource import figure_source
+
 TESS = os.environ.get("PAPER_EXTRACT_TESSERACT") or shutil.which("tesseract") or "/opt/homebrew/bin/tesseract"
 NUM = re.compile(r"^[−–+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$")
 
@@ -1360,10 +1362,9 @@ def _vector_fallback_pdfs(P, man, fig):
     """Vector PDFs of fig whose chart_points JSON has no axis fits and no real text layer (outlined text),
     excluding multi-photo collages (e.g. microscopy panels) where raster axis OCR is meaningless."""
     pdfs = []
-    root = P / man.get("src_root", "raw/src")
     for s in fig.get("sources") or []:
-        if s.lower().endswith(".pdf") and (root / s).exists():
-            pdfs.append((pathlib.Path(s).stem, root / s, s))
+        if s.lower().endswith(".pdf") and (source := figure_source(P, s, man.get("src_root", "raw/src"))):
+            pdfs.append((pathlib.Path(s).stem, source, s))
     if fig.get("drawn_in_tex") and not pdfs:
         fid = fig.get("id")
         p = P / "work/figsrc" / f"{fid}.pdf"
@@ -1405,12 +1406,11 @@ def figure_sources(P, man, fig, doc):
             tol = 48 if "DCT" in doc.xref_get_key(xref, "Filter")[1] else 26
             return [(fig["id"], arr, tol, {"xref": xref, "pdf_page": int(fig["page"]), "pdf_bbox": [round(v, 1) for v in place]})]
     srcs = [s for s in fig.get("sources") or [] if s.lower().endswith((".png", ".jpg", ".jpeg"))]
-    root = P / man.get("src_root", "raw/src")
     out = []
     for k, s in enumerate(srcs, 1):
-        if (root / s).exists():
+        if source := figure_source(P, s, man.get("src_root", "raw/src")):
             name = fig["id"] if len(srcs) == 1 else f"{fig['id']}-{k}"
-            out.append((name, image_file(root / s), 48 if s.lower().endswith((".jpg", ".jpeg")) else 26, {"source": s}))
+            out.append((name, image_file(source), 48 if s.lower().endswith((".jpg", ".jpeg")) else 26, {"source": s}))
     if out:
         return out
     vpdfs = _vector_fallback_pdfs(P, man, fig)

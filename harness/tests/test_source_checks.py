@@ -746,6 +746,37 @@ def _prepared(P, tex, files):
     return json.loads((P / "work/manifest.json").read_text()), cp.stdout
 
 
+def test_figure_file_that_is_a_link(td):
+    """No stage opens a figure file through a link that leads out of the paper, whether prepare_tex.py or a manifest names it."""
+    import raster_chart
+    fig = lambda name: "\\begin{figure}\\includegraphics{" + name + "}\\caption{Flow.}\\end{figure}\n"
+    P = td / "p"
+    (P / "raw/src").mkdir(parents=True)
+    _pdf(td / "secret.pdf", "SECRETWORD 12345 of the north")
+    pymupdf.open(td / "secret.pdf")[0].get_pixmap().save(td / "secret.png")
+    for name in ("secret.pdf", "secret.png"):
+        (P / "raw/src" / name.replace("secret", "flow")).symlink_to(td / name)
+    man, out = _prepared(P, "\\begin{document}\nText.\n" + fig("flow.pdf") + fig("flow.png") + fig("../../../secret.png") + fig("gone.png") + "\\end{document}\n", [])
+    assert [f["sources"] for f in man["figures"]] == [[], [], [], ["gone.png"]] and "flow.pdf: it leads out of raw/src; flow.png" in out, (man["figures"], out)
+
+    names = ["flow.pdf", "flow.png", "../../../secret.pdf", "../../../secret.png"]
+    man["figures"] = [{"id": "fig1", "number": "1", "caption": "Flow.", "sources": names, "source_file": names[0]}]
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    cp = subprocess.run([PY, "-B", str(HARNESS / "chart_points.py"), "--paper", str(P)], capture_output=True, text=True)
+    assert cp.returncode == 0 and not list((P / "work/charts").glob("*.json")), cp
+    for stem in ("flow", "secret"):
+        (P / "work/charts" / f"{stem}.json").write_text(json.dumps({"text_blocks": []}))
+    assert raster_chart._vector_fallback_pdfs(P, man, man["figures"][0]) == []
+    assert raster_chart.figure_sources(P, man, man["figures"][0], None) == []
+    numbers = lambda sources: [v for v, _ in agentnums._figure_evidence(P, {"id": "fig1", "caption": "Flow.", "sources": sources}, [])[0].items]
+    shutil.copy(td / "secret.png", P / "raw/src/mine.png")
+    assert numbers(["mine.png"]) and not numbers(names), "the size of a picture outside the paper"
+
+    # a text file with the name of a picture stops no stage; the report names it (test_ocr_reads_only_images)
+    (P / "raw/src/words.png").write_text("not a picture\n")
+    agentnums._figure_evidence(P, {**man["figures"][0], "sources": ["words.png"]}, [])
+
+
 def test_figure_file_letter_case(td):
     """A figure file is found whatever the case of its letters; of two that differ only in case the exact name wins, else both are reported."""
     fig = lambda name: "\\begin{figure}\\includegraphics{" + name + "}\\caption{Flow in " + name.replace("_", " ") + ".}\\end{figure}\n"
@@ -860,6 +891,66 @@ def test_label_pages_of_the_published_pdf(td):
     assert ", ".join(names) in (P / "out/validation_report.md").read_text() and ", ".join(sorted(moved)) in said, said
 
 
+def _published(P, ours, theirs):
+    """({label: its page in our build}, {label: its page in the published PDF}, {label: the page that prepare_tex.py gives}, what it printed). Both have equally many pages."""
+    a, _ = _label_pages(P, ours)
+    b, _ = _label_pages(P.with_name(P.name + "_published"), theirs)
+    shutil.copy(P.with_name(P.name + "_published") / "build/main.pdf", P / "raw/paper.pdf")
+    count = [len(pymupdf.open(p / "build/main.pdf")) for p in (P, P.with_name(P.name + "_published"))]
+    assert count[0] == count[1], f"{P.name}: {count} pages, so no label would have a page"
+    pages, said = _label_pages(P, ours)
+    return a, b, pages, said
+
+
+def test_object_of_a_label_moved(td):
+    """What the review of 25 December found: the text near a label is still on its page, but its object is on another page of the published PDF."""
+    lower = lambda pt: "\\addtolength{\\textheight}{-%spt}" % pt
+    start = "\\documentclass{article}\n\\usepackage{%s}\n%s\n\\begin{document}\n"
+    river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
+    items = "".join(f"{river * 3}Survey {i} is about reach {i}.\n\nThese are the steps of survey {i}.\n\\begin{{enumerate}}\\item\\label{{a{i}}} Read gauge {i} twice.\n"
+                    f"\\item\\label{{b{i}}} Weigh sample {i} of the sand.\\end{{enumerate}}\n\n" for i in range(15))
+    # three figures at the foot of one page each, whose captions end alike; in the published PDF each stands one page later
+    figure = lambda i: f"\\begin{{figure}}[b]\\centering\\rule{{4cm}}{{2cm}}\\caption{{{('First', 'Second', 'Third')[i - 1]} view. {river}Bars show the standard deviation over five seeds.}}\\label{{fig:{i}}}\\end{{figure}}\n"
+    page = lambda i: f"Reach {i} is wide. {river}\\newpage\n"
+    figures = lambda late: "".join((figure(i) if late < i <= late + 3 and not late else "") + (figure(i - 1) if late and 1 < i <= 4 else "") + page(i) for i in range(1, 6))
+    # the label of the second column's formula stands closer to the text of the first column than to its own formula
+    formula = "Reach %d is wide.\n\\begin{equation}q_{%d} = w h\\label{eq:%d}\\end{equation}\n"
+    fill = "\\clearpage\\loop\\ifnum\\value{page}<%d \\null\\newpage\\repeat\n"
+    columns = "".join(river * (2 + i % 3) + formula % (i, i, i) for i in range(70)) + fill % 9
+    # a figure without a caption that is on another one of two pages, whose text is the same in both PDFs
+    names = "sand", "gravel", "water", "silt", "clay"
+    bare = lambda n: "".join(f"Here the {names[i]} of the {names[-1 - i]} bank lies deep.\n\n" + ("\\begin{figure}[h]\\centering\\rule{4cm}{2cm}\\label{bare}\\end{figure}\n" if i == n else "") + "\\newpage\n" for i in range(5))
+    cases = {
+        "items": (start % ("hyperref", "") + items, start % ("hyperref", lower(24)) + items),
+        "caption after its label": tuple(start % ("graphicx", lower(pt)) + "".join(f"{river * 4}\n\n\\begin{{figure}}[h]\\label{{f{i}}}\\centering\\rule{{4cm}}{{1cm}}\\caption{{Reach {i} of the river.}}\\end{{figure}}\n" for i in range(20)) for pt in (0, 24)),
+        "captions that end alike": tuple(start % ("graphicx", "") + figures(late) for late in (0, 1)),
+        "two columns": tuple((start % ("amsmath", lower(pt))).replace("\\documentclass", "\\documentclass[twocolumn]") + columns for pt in (0, 24)),
+        "no caption": tuple(start % ("graphicx", "") + bare(n) for n in (2, 3)),
+    }
+    for name, (ours, theirs) in cases.items():
+        a, b, pages, said = _published(td / name.replace(" ", "_"), ours + "\n\\end{document}\n", theirs + "\n\\end{document}\n")
+        moved = {k for k in a if a[k] != b[k]}
+        assert moved, (name, a, b)
+        assert not {k: pages[k] for k in moved if pages[k]}, (name, a, b, pages)
+        assert all(k in said for k in moved) and all(pages[k] in (None, b[k]) for k in pages), (name, said)
+        if name != "no caption":        # a label at the top of a page can lose its page, because what stands before it is another page
+            assert sum(not pages[k] for k in a if k not in moved) <= len(a) // 10, (name, "a label that did not move lost its page", a, b, pages)
+    # a label that LaTeX leaves at the foot of the page before its theorem has no page that is certain
+    left = (start % ("amsthm", "\\newtheorem{thm}{Theorem}") + f"{river}\\vspace*{{520pt}}\n\n\\label{{thm}}\\begin{{thm}}Every river ends in the sea.\\end{{thm}} {river}\n\\end{{document}}\n")
+    a, _, pages, said = _published(td / "theorem", left, left)
+    assert [i for i, page in enumerate(pymupdf.open(td / "theorem/build/main.pdf"), 1) if "Theorem 1" in page.get_text()] == [2]
+    assert pages["thm"] is None and "thm" in said, (a, pages)
+
+
+def test_random_labels(td):
+    """Random documents with other page breaks in the published PDF: no label that moved keeps its page. The seeds are fixed; random_labels.py runs more."""
+    import random_labels
+    total, wrong, failed = random_labels.run(500, 10, td)
+    moved = sum(v for k, v in total.items() if k.endswith("moved"))
+    kept = sum(v for k, v in total.items() if k.endswith("stayed")) - sum(v for k, v in total.items() if k.endswith("lost"))
+    assert not wrong and len(failed) < 3 and moved > 80 and kept > 200, (wrong, failed, total)
+
+
 def test_label_number_elsewhere_on_the_page(td):
     """The number of a label also stands elsewhere on its page. When the label itself is on another page of the published PDF, that number proves nothing."""
     fancy = "\\usepackage{fancyhdr}\\pagestyle{fancy}\\fancyhead{}\\fancyfoot{}\\fancyhead[L]{%s}\n"
@@ -889,59 +980,190 @@ def test_label_number_elsewhere_on_the_page(td):
 
 
 def test_page_check_rules(td):
-    """Each rule of labelpages.py by itself: a run of five words, every word of the line, the whole page for a label without a place, no page without text."""
+    """Each rule of labelpages.py by itself, on a pair of small documents: our build and the published PDF."""
+    import labelpages
+    import random_labels
+    made = {}
+
+    def built(source):
+        if source not in made:
+            made[source] = random_labels.build(td / str(len(made)), source)
+        return made[source]
+
+    def kept(ours, theirs, preamble="", published=None):
+        """The labels of our build that keep their page. Without our own check of the look of whole pages, unless `published` changes the PDF."""
+        document = lambda body: "\\documentclass{article}\n\\usepackage{amsmath,graphicx}\n" + preamble + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
+        (a, labels), (b, _) = built(document(ours)), built(document(theirs))
+        return set(labels) - set(labelpages.labels_not_there(a, published(b) if published else b, labels))
+
+    river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring."
+    gauge = "Every gauge was read twice a day by two people who did not know the result of each other."
+    other = "Nothing else on this page is like the page of the other document."
+    hill = "Snow stays on the northern hills until May and feeds the smaller streams for some weeks after that."
+    new = "\n\n\\newpage "
+
+    # the text of the object has to be there, on this page only, and as often as in our build
+    item = f"\n\nThe survey of the river has one step, which the people of the valley carry out in spring.\n\\begin{{enumerate}}\\item \\label{{x}}{gauge}\\end{{enumerate}}"
+    assert kept(river + item, other + item) == {"x"}
+    assert not kept(river + item + new + river, river + new + item + river), "it is on the next page"
+    assert not kept(river + item + new + item.replace("\\label{x}", ""), other + item + new + item.replace("\\label{x}", "")), "nothing tells two copies apart"
+    assert not kept(river + item, other + item + new + item.replace("\\label{x}", "")), "one copy more in the published PDF"
+    assert not kept(river + item + new + item.replace("\\label{x}", ""), other + item), "one copy less in the published PDF"
+    # the same words in letters of another size are something else, such as a heading in the table of contents
+    small = new + f"Twice. {{\\footnotesize\\begin{{enumerate}}\\item {gauge}\\end{{enumerate}}}}"
+    assert kept(river + item + small, other + item + small) == {"x"}
+    # the published PDF can break a line, and the page, earlier than ours: only the first part of a long line counts
+    words = gauge.split()
+    broken = item.replace(gauge, " ".join(words[:14]) + "\\pagebreak\\linebreak{} " + " ".join(words[14:]))
+    assert kept(river + item, river + broken) == {"x"}
+
+    # a label between two paragraphs can stay on the page before its text: what stands before it has to be there too
+    between = f"{gauge}\n\n\\label{{x}}\n\n{river}"
+    assert kept(other + "\n\n" + between, "Something else.\n\n" + between) == {"x"}
+    assert not kept(other + new + between, "Something else. " + gauge + new + river + "\\label{x}"), "the text before it is on another page"
+    # a label whose text starts on the next page of our own build
+    foot = f"{river}\\vspace*{{530pt}}\n\n\\label{{x}}\\begin{{enumerate}}\\item {gauge}\\end{{enumerate}}"
+    source = "\\documentclass{article}\n\\begin{document}\n%s\n\\end{document}\n" % foot
+    pdf, labels = built(source)
+    assert labels["x"]["start"][0] == labels["x"]["page"] + 1 and labelpages.labels_not_there(pdf, pdf, labels) == ["x"], labels
+    # what stands before the label is the text printed last before it, and it is above the label, not between the label and its text
+    sand = "\\hbox{Sand of the north, gravel of the south and water of the west, all from the last year}"
+    assert not kept(f"Water.{new}{gauge}\n\n\\label{{x}}{sand}\n\n{river}", f"{gauge}\n\n\\label{{x}}{new}{sand}\n\n{river}"), "the label is on page 1"
+    # both sides of a label in running text
+    inside = lambda first, second: f"{first}\\label{{x}} {second}"
+    assert kept(river + "\n\n" + inside(gauge, hill), other + "\n\n" + inside(gauge, hill)) == {"x"}
+    assert not kept(river + "\n\n" + inside(gauge, hill), river + gauge + new + "\\label{x}" + hill), "only the text before it is there"
+    assert not kept(other + new + inside(gauge, hill), other + gauge + new + hill + "\\label{x}"), "only the text after it is there"
+    copy = f"{gauge} {hill}"         # printed twice; the page break is in the second copy of our build and in the first of the published PDF, at the label
+    assert not kept(new + inside(gauge, hill) + "\n\n" + gauge + new + hill, gauge + "\\label{x}" + new + hill + "\n\n" + copy + new)
+    assert not kept(new + "Sand" + "\\label{x} " + hill + " Sand.", "Sand\\label{x}" + new + hill + " Sand."), "one word before the label, on the page before"
+
+    # two columns: the label is at the right edge of the first one, and the line beside it in the second one is not its own
+    side = lambda left, right: f"\\noindent\\begin{{minipage}}[t]{{160pt}}{left}\\end{{minipage}}\\hspace{{12pt}}\\begin{{minipage}}[t]{{160pt}}{right}\\end{{minipage}}\n\n"
+    mark = "\\noindent\\hbox to 160pt{Tag of the north\\hfil 7\\label{x}}"
+    assert not kept(side(mark, gauge) + new + river, side("Another line of words.", gauge) + new + mark + river)
+    assert kept(river + side(mark, gauge) + new + river, "Another first line.\n\n" + river + side(mark, "Another line of words.") + new + river) == {"x"}
+    # a formula whose number is alone on its line: the text above it and the number of the page at its foot are not that formula
+    paged = "\\pagestyle{plain}\\setcounter{equation}{0}\\textheight=300pt\\footskip=20pt"
+    formula = "\\begin{equation}+ = -\\label{x}\\end{equation}"
+    assert kept(other + "\n\n" + gauge + formula, river + "\n\n" + gauge + formula) == {"x"}
+    assert not kept(other + "\n\n" + gauge + formula + new, "\\thispagestyle{empty}\\vspace*{0pt}\\vfill " + gauge + "\n\n\\hfil 1\\hfil\\newpage\\setcounter{equation}{0}\\begin{equation}+ = -\\tag{B}\\end{equation}", paged)
+
+    high = "\\begin{equation}\\left(\\begin{array}{c}a\\\\+\\\\b\\end{array}\\right)\\label{x}\\end{equation}"
+    assert kept(river + high + new + "Gauge 1.", river + high + "Sand." + new + "Gauge 1.") == {"x"}, "its number alone is printed on two pages"
+    # the label of a box is in the first line of the box, or above it
+    for lift in "\\kern-14pt", "\\kern-6pt":
+        box = f"\\hbox{{\\label{{x}}}}\\nobreak{lift}\\noindent {gauge}"
+        assert kept(river + "\n\n" + box, river + "\n\n" + box + " " + hill) == {"x"}, lift
+
+    # a label in a float has the page of the caption, and no other text near it counts: not the end of the caption, not the text below it
+    figure = lambda caption, first="": f"\\begin{{figure}}[h]\\centering {first}\\rule{{2cm}}{{1cm}}\\caption{{{caption}}}\\label{{x}}\\end{{figure}}\n"
+    assert kept(river + figure(gauge) + other, other + figure(gauge) + river) == {"x"}
+    assert not kept(river + "\n\nHere \\textbf{Figure 1: Sand.} stands in the text." + new + figure("Sand of the north.") + river, river + new + "Figure 1 shows sand." + new + figure("Sand of the north."))
+    # the number at the start of a line of text is not the caption, which stands between the points that LaTeX recorded
+    short = lambda text: f"{text}\n\n\\noindent Figure 1 shows sand.\n\n\\begin{{figure}}[h]\\centering\\rule{{2cm}}{{1cm}}\\caption[Short]{{Gravel.}}\\label{{x}}\\end{{figure}}\n"
+    assert kept(short(river), short(other)) == {"x"}
+    assert not kept(short(river) + new + other, other + "\n\n\\noindent Figure 1 shows sand." + new + figure("Gravel.")), "the text stayed, the figure moved"
+    # two lines start like the caption, and only LaTeX could tell which one it is
+    twice = lambda text: f"{text}\n\n\\noindent Figure 1: Gravel and sand, which people carry to the gauge.\n\n"
+    drift = figure("Gravel and sand, which the river takes to the sea.")
+    assert not kept(twice(river) + drift + new + other, twice(other) + new + drift)
+    # a class can leave out the list of figures; then the label has the number of the caption
+    silent = "\\renewcommand\\addcontentsline[3]{}"
+    assert kept(river + figure(gauge), other + figure(gauge), silent) == {"x"}
+    # a label in a wrapped figure has no paragraph of its own, and the paragraph after the next label does not stand for it
+    pdf, labels = built("\\documentclass{article}\\usepackage{wrapfig}\\begin{document}" + river + "\n\n\\begin{wrapfigure}{r}{3cm}\\rule{2cm}{1cm}\\caption{Sand}\\label{x}\\end{wrapfigure}\n"
+                        + "\\label{y}\n\n" + gauge * 3 + "\\end{document}")
+    text = labelpages.Printed(pdf)
+    beside = round((text.at[9][1] + 1) * labelpages.SP), round((text.pdf[0].cropbox.height - text.at[9][2]) * labelpages.SP)
+    assert labels["x"]["mode"] == "x" and text.row(0, *beside) and labelpages._own_text(text, {**labels["x"], "at": beside}) == [], labels
+    # a header is a paragraph of its own, which LaTeX sets between this label and its text
+    head = "\\makeatletter\\def\\@oddhead{\\vbox{\\hsize=5cm\\noindent Page \\thepage\\ of the survey\\par}}\\makeatother"
+    pdf, labels = built(f"\\documentclass{{article}}{head}\\begin{{document}}{river}\n\n\\label{{x}}\\newpage {gauge}\\end{{document}}")
+    assert labels["x"]["start"][0] == 2, labels
+
+    # an object without text of its own: both PDFs have to look the same from the first page to the page after it
+    bare = "\\begin{figure}[h]\\centering\\rule{2cm}{1cm}\\label{x}\\end{figure}\n"
+    pages = [f"Here the {name} of the bank lies deep.\n\n" for name in ("sand", "gravel", "water", "silt")]
+    same = pages[0] + new + pages[1] + bare + new + pages[2] + new + pages[3]
+    assert kept(same, same + " More.") == {"x"}
+    assert not kept(same, same.replace("Here the sand", "There the sand")), "the first page differs"
+    assert not kept(same, same.replace("Here the water", "There the water")), "the page after it differs"
+    assert not kept(same, pages[0] + new + bare + pages[1] + new + pages[2] + new + pages[3]), "it stands at another place"
+    assert not kept(same, same.replace(bare, "\\vspace*{60pt}")), "it is not there"
+    assert not kept(same, same.replace("gravel", "gravle")), "another word"
+    assert not kept(same.replace(bare, bare + "Silt."), same.replace(bare, bare + "\\vspace*{9pt}Silt.")), "a line stands lower"
+    rows = lambda first: "".join((f"\\begin{{figure}}[h]\\rule{{2cm}}{{1cm}}{'\\label{x}' if i == first + 1 else ''}\\end{{figure}}\n" if first <= i < first + 3 else "") + "Sand.\n\\newpage " for i in range(6))
+    assert not kept(rows(1), rows(2)), "three figures that look alike, one page later"
+    # arXiv's stamp up the margin of the first page of the published PDF is no difference
+
+    def stamped(pdf):
+        doc = pymupdf.open(pdf)
+        doc[0].insert_text((20, 500), "arXiv:2401.00005v1  [physics.geo-ph]  3 Jan 2024", fontsize=20, rotate=90)
+        doc.save(str(td / "stamped.pdf"))
+        return td / "stamped.pdf"
+
+    assert kept(same, same, published=stamped) == {"x"}
+    # LaTeX does not follow rotated text: on a page in landscape its points mean nothing, but a caption is found by its number and text
+    wide = lambda text, inside: f"{text}\\begin{{landscape}}{river}\n\n{inside}\\end{{landscape}}{text}"
+    for inside, expected in ((item, set()), (figure("Sand of the north."), {"x"})):
+        assert kept(wide("Sand.", inside), wide("Gravel.", inside), "\\usepackage{pdflscape}") == expected, inside
+    # a page without text proves nothing
+    assert not kept("\\pagestyle{empty}\\rule{2cm}{1cm}\\label{x}", "\\pagestyle{empty}\\rule{2cm}{2cm}\\label{x}")
+
+
+def test_page_check_places(td):
+    """labelpages.py takes the line that LaTeX's point belongs to, and the caption between LaTeX's points."""
     import labelpages
 
-    def pdf(name, *pages):
-        doc = pymupdf.open()
-        for lines in pages:
-            page = doc.new_page(width=600, height=800)
-            for y, text in lines:
-                page.insert_text((60, y), text, fontsize=10)
-        doc.save(str(td / name))
-        return td / name
+    def pdf(name, *lines, rotate=0):
+        page = pymupdf.open().new_page(width=600, height=800)
+        for x, y, text in lines:
+            page.insert_text((x, y), text, fontsize=10, rotate=rotate)
+        page.parent.save(str(td / name))
+        return labelpages.Printed(td / name)
 
-    at = lambda y: (int(60 * labelpages.SP), int((800 - y) * labelpages.SP))
-    lost = lambda a, b, place: labelpages.labels_not_there(a, b, {"x": {"page": "1", "number": "7", "at": place}}) == ["x"]
-    top, last = (100, "The river carries sand and gravel to the sea"), (700, "Every gauge was read twice in this survey")
-    ours = pdf("ours.pdf", [top, (400, "deep water of silt"), last])
-    assert not lost(ours, ours, at(400)) and not lost(ours, ours, None), "the same page"
-    # a label without a place needs the whole page; one with a place needs the text there
-    changed = pdf("changed.pdf", [top, (400, "deep water of silt"), (700, "Every gauge was read once in another survey")])
-    assert lost(ours, changed, None) and not lost(ours, changed, at(100)) and not lost(ours, changed, at(400))
-    # four equal words are chance, and so is a part of the line
-    assert lost(ours, pdf("two.pdf", [(100, "Nothing here is like it"), (400, "deep water of silt"), (700, "but these words")]), at(400)), "only four words are equal"
-    assert lost(ours, pdf("part.pdf", [top, (400, "deep water of silt"), (700, "Every gauge was read twice before noon")]), at(700)), "a part of the line is equal"
-    assert not lost(ours, pdf("moved.pdf", [top, (300, "deep water of silt"), last, (720, "One more line")]), at(700))
-    # a label at the left edge of the second column belongs to the line in that column, also when the first column's line is closer
-    side = lambda name, *more: pdf(name, [top, (400, "Every line of this column ends here"), *more])
-    page = pymupdf.open(side("one.pdf"))
-    page[0].insert_text((250, 412), "deep water of silt", fontsize=10)
-    page.save(str(td / "columns.pdf"))
-    x, y = at(403)
-    assert labelpages.labels_not_there(td / "columns.pdf", td / "one.pdf", {"x": {"page": "1", "at": (int(248 * labelpages.SP), y)}}) == ["x"]
-    # nothing near the label, or only a header that every page has
-    assert lost(ours, changed, at(250)), "no text near it"
-    heads = pdf("heads.pdf", [(40, "7 Rivers of the far north and south"), last], [(40, "8 Rivers of the far north and south"), top])
-    other = pdf("heads2.pdf", [(40, "7 Rivers of the far north and south"), top], [(40, "8 Rivers of the far north and south"), last])
-    assert lost(heads, other, at(45)) and lost(heads, other, at(700))
-    # text that the paper prints twice does not say which of the two it is: a table row here is on page 1 of the one PDF and page 2 of the other
-    row = "North gauge read 3 of 2 times"
-    ours = pdf("twice.pdf", [top, (400, row), last], [(100, row), (300, "The sea is far")])
-    assert lost(ours, pdf("twice2.pdf", [(100, row), (300, "Another page of words")], [top, (400, row), last]), at(400))
-    assert not lost(ours, pdf("twice3.pdf", [top, (400, row), last, (720, "One more line")], [(100, row), (300, "The sea is far")]), at(400)), "more text around it tells them apart"
-    # a line that only one PDF has, between two that both have, costs neither of them its page
-    ours = pdf("without.pdf", [top, last])
-    assert not lost(ours, pdf("with.pdf", [top, (400, "deep water of silt"), last]), at(100)) and not lost(ours, td / "with.pdf", at(700))
-    # words that stand together in one PDF only by chance are no run
-    apart = pdf("apart.pdf", [(100, "Nothing here is like it"), (300, "deep water"), (350, "and other words"), (400, "of silt"), (450, "Every"), (700, "but these")])
-    assert lost(pdf("together.pdf", [(400, "deep water of silt Every"), (500, "One line")]), apart, at(400))
-    # a page that holds only its number
-    blank = pdf("blank.pdf", [(40, "1")], [(40, "2"), top])
-    assert lost(blank, blank, None)
-    # a page without text proves nothing, on either side
-    empty = pdf("empty.pdf", [])
-    assert lost(empty, empty, None) and lost(empty, empty, at(400)) and lost(ours, empty, at(400)) and lost(empty, ours, at(400))
+    sp = lambda x, y: (round(x * labelpages.SP), round((800 - y) * labelpages.SP))
+    left, right = "Sand of the north.", "Gravel of the south."
+    end = 60 + pymupdf.get_text_length(left, fontsize=10)
+    text = pdf("columns.pdf", (60, 100, left), (60, 130, "Water"), (end + 4, 100, right))
+    read = lambda x, y, **more: (row := text.row(0, *sp(x, y), **more)) and text.text[row[0]:row[1]]
+    assert (read(end + 1, 100), read(end + 2.5, 100)) == ("sandofthenorth", "gravelofthesouth"), "the nearer one"
+    assert read(end - .5, 100, starts=True) == "gravelofthesouth", "a paragraph does not start at the end of a line"
+    assert read(30, 130, starts=True) == "water" and read(30, 130) is None and read(60, 115) is None, "an indented line; no line there"
+    sideways = pdf("sideways.pdf", *((60 + 20 * i, 700, "The table runs up the page.") for i in range(3)), rotate=90)
+    sideways.at[0][2], sideways.at[0][4] = 100, (1, 0)
+    assert sideways.row(0, *sp(sideways.at[0][1], 100)) is None
+
+    text = pdf("captions.pdf", (60, 80, "Figure 1 shows sand."), (320, 200, "Figure 1 shows gravel."), (60, 200, "Figure 1: Sand."), (60, 270, "Figure 1 is new."))
+    line = lambda y: next(k for k, at in enumerate(text.at) if at[1] == 60 and abs(at[2] - y) < 1)
+    caption = lambda top, to=None, words="", x=60, mode="v", **more: labelpages._caption(text, {
+        "page": 1, "from": (*sp(x, top), mode), "to": to and (*sp(*to[:2]), to[2]), "width": 240, "names": ("Figure", "figure"), "number": "1", "words": words, **more})
+    found = (line(200), line(200) + len("figure1sand"))
+    assert caption(190, (60, 205, "v")) == caption(190, (130, 200, "h")) == caption(190) == caption(190, x=290, mode="h") == found
+    assert caption(190, (60, 280, "v")) is None and caption(100) is None and caption(10, (60, 205, "v")) is None, "two such lines, or none close by"
+    assert caption(500, words="sand") == found and caption(190, number="2") is None and caption(190, number=None) is None
+    ways = [at[4] for at in text.at]
+    for at in text.at[len(found):]:
+        at[4] = (0, 1)
+    assert caption(190) is None and caption(500, words="sand") == found and ways, "on a page in landscape only the words count"
+
+
+def test_recording_moves_nothing(td):
+    """What the build records about labels and captions leaves every word where plain LaTeX puts it."""
+    import random_labels
+    full = "\\begin{figure}[h]\\centering\n\\rule{\\linewidth}{2cm}\n\\caption{A picture as wide as the text.}\n\\label{a}\n\\end{figure}\n"
+    wrapped = ("\\subsection{Gauges}\n\\label{b}\n\\begin{wraptable}{r}{4cm}\\small\\vspace{-10mm}\\begin{tabular}{c}1\\end{tabular}\n\\caption{Loads.}\n\\vspace{-3mm}\n\\label{c}\n"
+               "\\end{wraptable}\n\n" + "Every gauge was read twice a day by two people. " * 12 + "\n\n\\subsection{Sand}\\label{d}\nThe river carries sand. " * 2)
+    source = ("\\documentclass{article}\n\\usepackage{graphicx,wrapfig}\n\\begin{document}\n\\section{Rivers}\\label{e}\n" + full + "\\begin{itemize}\\item\\label{f}\nOne.\n\\item Two.\\label{g}\\end{itemize}\n"
+              + wrapped + "\n\\end{document}\n").replace("\\label{d}", "", 1)
+    ours, labels = random_labels.build(td / "ours", source)
+    (td / "plain").mkdir()
+    (td / "plain/main.tex").write_text(source)
+    for _ in range(2):
+        subprocess.run(["pdflatex", "-no-shell-escape", "-interaction=batchmode", "main.tex"], cwd=td / "plain", capture_output=True)
+    places = lambda pdf: [[(round(w[0], 1), round(w[1], 1), w[4]) for w in page.get_text("words")] for page in pymupdf.open(pdf)]
+    assert set(labels) == set("abcdefg") and places(ours) == places(td / "plain/main.pdf")
 
 
 def test_labels_of_included_files(td):
@@ -1166,8 +1388,12 @@ def test_drawing_in_raw_postscript(td):
     missing = lambda P: json.loads((P / "build/paper_extract.json").read_text())["missing_figures"]
     cp, _ = _build(td / "pdf", {"main.tex": main % ("", simple)})
     assert cp.returncode == 0 and len(missing(td / "pdf")) == 1 and "PostScript code" in missing(td / "pdf")[0], cp
-    _build(td / "none", {"main.tex": main % ("", "color push gray 0")})
-    assert missing(td / "none") == []
+    for name, code in (("ps", "ps: 0 0 moveto 50 50 rlineto stroke"), ("pss", "ps::[begin] 0 0 moveto (sand) show")):
+        cp, _ = _build(td / name, {"main.tex": main % ("", code)})
+        assert cp.returncode == 0 and len(missing(td / name)) == 1 and "PostScript code" in missing(td / name)[0], (name, cp)
+    for name, code in (("none", "color push gray 0"), ("nothing", "ps: /strokes 5 def")):
+        _build(td / name, {"main.tex": main % ("", code)})
+        assert missing(td / name) == [], name
     if can_run(shutil.which("xelatex"), "raw PostScript with XeLaTeX", "xelatex is not installed"):
         for name, code in (("simple", simple), ("hard", hard)):
             cp, _ = _build(td / name, {"main.tex": main % ("\\usepackage{fontspec}\n", code)})
@@ -1176,9 +1402,10 @@ def test_drawing_in_raw_postscript(td):
     if can_run(shutil.which("lualatex"), "raw PostScript with LuaLaTeX", "lualatex is not installed"):
         work = td / "lua"        # its command is run here as it would be inside a sandbox
         work.mkdir()
-        (work / "main.tex").write_text(main % ("", simple))
-        subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
-        assert build_tex.raw_postscript(work, "main") == 1
+        for code, expected in ((simple, 1), ("ps: 0 0 moveto 50 50 rlineto stroke", 1), ("ps: /strokes 5 def", 0)):
+            (work / "main.tex").write_text(main % ("", code))
+            subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
+            assert build_tex.raw_postscript(work, "main") == expected, code
 
 
 def test_eps_time_limit(td):
@@ -1475,6 +1702,60 @@ def test_ocr_reads_only_images(td):
     said = meaning.WARNINGS[before:]
     del meaning.WARNINGS[before:]
     assert len(said) == 2 and all("fig1.png` is not an image" in w for w in said), said
+
+
+def test_our_pdf_is_a_link(td):
+    """A link in the place of the PDF that we built, a hard link too, proves no page."""
+    P, main = td / "p", "\\documentclass{article}\n\\begin{document}\n\\section{Rivers}\\label{here}\nA river carries sand.\n\\end{document}\n"
+    _label_pages(P, main)
+    shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
+    shutil.copy(P / "build/main.pdf", td / "elsewhere.pdf")
+    assert _label_pages(P, main)[0] == {"here": "1"}
+    for link in (lambda: (P / "build/main.pdf").symlink_to(td / "elsewhere.pdf"), lambda: os.link(td / "elsewhere.pdf", P / "build/main.pdf")):
+        (P / "build/main.pdf").unlink()
+        link()
+        cp = subprocess.run([PY, "-B", str(HARNESS / "prepare_tex.py"), str(P)], capture_output=True, text=True)
+        pages = {k: v["page"] for k, v in json.loads((P / "work/manifest.json").read_text())["labels"].items()}
+        assert cp.returncode == 0 and pages == {"here": None} and "None was guessed: here" in cp.stdout, (pages, cp)
+
+
+def test_command_names_from_a_linked_bbl_file(td):
+    """validate.py takes the paper's command names from a .bbl file in build/, but not from one that is a hard link to another file."""
+    P = clone("2611.34624", td)
+    (P / "build").mkdir(exist_ok=True)
+    (P / "out/paper.md").write_text((P / "out/paper.md").read_text() + "\nThe zyxcommand stands here.\n")
+    (td / "other.bbl").write_text("\\zyxcommand{}\n")
+    named = lambda: "`zyxcommand` in" in validate(P)[2]
+    shutil.copy(td / "other.bbl", P / "build/extra.bbl")
+    assert named()
+    (P / "build/extra.bbl").unlink()
+    os.link(td / "other.bbl", P / "build/extra.bbl")
+    assert not named()
+
+
+def test_docker_command(td):
+    """In a container the command itself starts, not the image's own program, as the user who runs this, with the TeX settings and no other variable."""
+    sb = build_tex.sb_mod
+    which, key = shutil.which, os.environ.get("OPENROUTER_API_KEY")
+    try:
+        sb.shutil.which = lambda name, *a, **k: "/usr/bin/docker" if name == "docker" else which(name, *a, **k)
+        os.environ["OPENROUTER_API_KEY"] = "[BOX.TEST]"
+        env = {**build_tex._tex_env(openin_mode="p", tmp_dir=td), "OPENROUTER_API_KEY": "[BOX.TEST]"}
+        tex, backend = sb.wrap_command(["pdflatex", "main.tex"], mode="tex", requested="docker", build_dir=td, tmp_dir=td, allow_network=False, env=env)
+        reader, _ = sb.wrap_command(["claude"], mode="reader", requested="docker", packet_dir=td, tmp_dir=td, env=env)
+    finally:
+        sb.shutil.which = which
+        os.environ.pop("OPENROUTER_API_KEY") if key is None else os.environ.update(OPENROUTER_API_KEY=key)
+    image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
+    options, command = tex[:tex.index(image)], tex[tex.index(image) + 1:]
+    assert backend == "docker" and command == ["pdflatex", "main.tex"] and "--network=none" in options
+    given = dict(options[i + 1].split("=", 1) for i, part in enumerate(options) if part == "-e")
+    host = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFCONFIG", "OPENROUTER_API_KEY")
+    assert given == {**{k: v for k, v in env.items() if k not in host}, "HOME": "/tmp"}, given
+    assert given["openin_any"] == given["openout_any"] == "p" and given["shell_escape"] == "f" and given["MKTEXPK"] == "0" and "SYSVAR" in given["TEXFORMATS"]
+    assert options[options.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    for made in (tex, reader):
+        assert made[made.index("--entrypoint") + 1] == "" and made.index("--entrypoint") < made.index(image) and not [part for part in made if "BOX.TEST" in part], made
 
 
 def test_link_in_a_closed_folder(td):

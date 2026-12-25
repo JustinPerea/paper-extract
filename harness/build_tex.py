@@ -20,7 +20,8 @@ A paper must not be able to start a program:
   that has no conversion command and with a PATH on which it finds no program (driver_command).
 - LuaLaTeX and biber run only inside an OS sandbox. LuaLaTeX runs Lua code of the paper. Biber evaluates text of the paper as Perl:
   the replacements in \\DeclareSourcemap or a biber.conf, sort keys, the sorting locale and the type of a .bib file. That is too much
-  to filter. Without a sandbox the .bbl file that comes with the paper is used.
+  to filter. Without a sandbox the .bbl file that comes with the paper is used, and a paper that asks for LuaLaTeX is tried with
+  XeLaTeX first; when that fails it takes the PDF route.
 - TeX's own scripts that make a missing font, format or input file (mktexpk, mktextfm, mktexmf, mktexfmt ...) are switched off. They
   read font sources from the paper's folder, and for some fonts they start Ghostscript without -dSAFER. A font that exists only as a
   bitmap borrows the shapes of cmr10 in our build (borrow_shapes). Its widths, and so the pages, stay as they are.
@@ -35,7 +36,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
-BUILD_VERSION = 5       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 6       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -66,7 +67,22 @@ TEX_SETUP = (r"\makeatletter"
              r"paper-extract page: \the\numexpr\ReadonlyShipoutCounter+1\relax\space printed \thepage}\endgroup\fi}"
              r"\ifdefined\pdfsavepos\let\pe@savepos\pdfsavepos\let\pe@x\pdflastxpos\let\pe@y\pdflastypos"
              r"\else\let\pe@savepos\savepos\let\pe@x\lastxpos\let\pe@y\lastypos\fi"
-             r"\AddToHook{label}{\if@filesw\pe@savepos\write\@auxout{\@percentchar\space paper-extract at: \the\pe@x\space\the\pe@y}\fi}"
+             r"\newcount\pe@n\newcount\pe@f\def\pe@float{0}\let\pe@wait=0"
+             r"\def\pe@rec#1{\if@filesw\pe@savepos\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
+             r"\def\pe@pos{\noexpand\the\noexpand\pe@x\space\noexpand\the\noexpand\pe@y}"
+             r"\AddToHook{label}{\pe@rec{at: \pe@pos\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
+             r"\space\the\pe@n\space\pe@float}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\fi\fi}"
+             r"\def\pe@wants{\@ifundefined{@captype}{\global\let\pe@wait=1}{}}"
+             r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\if1\pe@wait\pe@rec{text: \pe@pos\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi\fi}"
+             r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}}"
+             # headers and footers are paragraphs of their own, which LaTeX can set between a label and its text
+             r"\let\pe@output\@outputpage\def\@outputpage{\let\pe@saved\pe@float\def\pe@float{-1}\pe@output\let\pe@float\pe@saved}"
+             r"\let\pe@caption\caption\protected\def\caption{\pe@mark\pe@caption}}"
+             r"\def\pe@mark{\ifnum\pe@float>\z@\ifx\@captype\@undefined\else\begingroup\let\protect\noexpand"
+             r"\protected@edef\pe@name{\csname\@captype name\endcsname}"
+             # a space before \caption stays the last thing of its line, where LaTeX drops it
+             r"\ifhmode\skip@\lastskip\unskip\fi\pe@rec{caption: \pe@pos\space\ifhmode h\else v\fi\space\number\hsize\space\pe@float\space\@captype\space\expandafter\strip@prefix\meaning\pe@name}"
+             r"\ifhmode\hskip\skip@\fi\endgroup\fi\fi}"
              r"\AddToHook{package/graphics/after}{\let\pe@orgsetfile\Gin@setfile\let\Gin@setfile\pe@setfile}"
              r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"
              r"\IfFileExists{\pe@pdf}{\pe@includeeps{\pe@pdf}}{\pe@includeeps{#1}}}"
@@ -262,7 +278,7 @@ def convert_eps(folder, backend):
         with tempfile.TemporaryDirectory(prefix="pe_eps_") as td:
             tmp = pathlib.Path(td).resolve()
             shutil.copyfile(eps, tmp / "in.eps")
-            cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False)
+            cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False, env=_tex_env(tmp_dir=tmp))
             try:
                 r = subprocess.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
                                    stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
@@ -301,13 +317,18 @@ def ignored_figures(build, stem):
     return sorted(names)
 
 
+# PostScript code in a \\special: after a quote it is a picture of its own; after "ps:" or "ps::" it draws only when it paints something (PSTricks and
+# others use such commands also to load and set things)
+PS_CODE = r'(?:"|ps:[^\n]*\b(?:e?o?fill|stroke|show)\b)'
+
+
 def raw_postscript(build, stem):
-    """Drawings in PostScript code of the paper (\\special{" ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
+    """Drawings in PostScript code of the paper (\\special{" ...}, \\special{ps: ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
     after XeLaTeX draws only simple ones. How many the logs show, with 1 where they do not say."""
     log = (build / f"{stem}.log").read_text(errors="ignore")
-    left_out = len(re.findall(r'special ignored!?\s*<special>\s*"', log))
+    left_out = len(re.findall(r"special ignored!?\s*<special>\s*" + PS_CODE, log))
     if not left_out and re.search(r"special ignored!(?!\s*<special>)", log):      # LuaLaTeX does not say what it ignored
-        left_out = int(any(re.search(r'\\special\s*\{\s*"', re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))) for f in build.rglob("*.tex")))
+        left_out = int(any(re.search(r"\\special\s*\{\s*" + PS_CODE, re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))) for f in build.rglob("*.tex")))
     driver = (build / "x.log").read_text(errors="ignore") if (build / "x.log").exists() else ""
     return left_out + driver.count("Interpreting PS code failed")
 
@@ -429,6 +450,7 @@ def main(paper_dir, force=False):
                 build_dir=BUILD,
                 tmp_dir=tex_tmp,
                 allow_network=False,
+                env=cmd_env,
             )
             try:
                 r = subprocess.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,

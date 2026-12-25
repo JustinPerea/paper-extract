@@ -1306,7 +1306,8 @@ if _no_figure:
         f"  - `work/charts/{name}_raster.json` is about {fid}" for name, fid in _no_figure.items()]
     failures.append("chart files without a figure")
 if man.get("figure_file_problems"):
-    report += ["- figure files that differ only in the case of letters: FAIL; the LaTeX names none of them exactly, so none was used"] + [
+    report += ["- figure files that were not used: FAIL; the LaTeX names one that leads out of the source folder, or none exactly of several that "
+               "differ only in the case of letters"] + [
         f"  - {b}" for b in man["figure_file_problems"]]
     failures.append("figure files")
 if man.get("missing_figures"):

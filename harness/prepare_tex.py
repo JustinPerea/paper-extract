@@ -9,7 +9,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
 import json, os, re, sys, pathlib
 from collections import Counter
 from build_tex import BUILD_VERSION
-from labelpages import labels_not_there, labels_said
+from labelpages import labels_not_there, labels_said, places
 from texmath import PAGE_SETTING, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -285,10 +285,14 @@ def expand_arg_macros(text):
 
 
 # ---------- aux: labels and citations ----------
+def _is_from_build(path):
+    """Whether this is a file that the build left, and no link out of build/. A second name (a hard link) can lead out of it too."""
+    return bool(_safe_under(BUILD.resolve(), path)) and path.is_file() and path.stat().st_nlink == 1
+
+
 def _from_build(name):
-    """A file that the build left, or "" when it is not there or is a link out of build/. A second name (a hard link) can lead out of it too."""
-    path = BUILD / name
-    return path.read_text(errors="ignore") if _safe_under(BUILD.resolve(), path) and path.is_file() and path.stat().st_nlink == 1 else ""
+    """The text of a file that the build left, or ""."""
+    return (BUILD / name).read_text(errors="ignore") if _is_from_build(BUILD / name) else ""
 
 
 def _aux_text(name, seen=()):
@@ -340,20 +344,16 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
     # the second part of a label is its printed page, which can hold braces and spaces of its own: {{number}{\textbf  {2}}...}
     same = at and at[1] and re.match(r"\{\{(?:[^{}]|\{[^{}]*\})*\}\{" + re.escape("".join(at[2].split())) + r"\}", "".join(m.group(2).split()))
     lab["page"] = at[1] if same and not no_pages else None
-    # the line right before the label says where on its page it is
-    where = re.search(r"^% paper-extract at: (-?\d+) (-?\d+)\n\Z", aux[aux.rfind("\n", 0, max(m.start() - 1, 0)) + 1:m.start()])
-    lab["at"] = (int(where.group(1)), int(where.group(2))) if where else None
     # hyperref anchors ("table.caption.3", "section.2") say what kind of object a label points to
     if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):
         lab["kind"] = kind.group(1)
-# as many pages do not prove the same page breaks: the published page must print the text at the label
+# as many pages do not prove the same page breaks: the published page must print the label's object
 _not_there = []
-if (P / "raw/paper.pdf").is_file() and _safe_under(BUILD.resolve(), BUILD / f"{stem}.pdf") and (BUILD / f"{stem}.pdf").is_file():
-    _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf", {k: lab for k, lab in labels.items() if lab["page"]})
+if (P / "raw/paper.pdf").is_file():
+    _placed = {k: place for k, place in places(aux).items() if labels.get(k, {}).get("page")}
+    _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf", _placed) if _is_from_build(BUILD / f"{stem}.pdf") else list(_placed)
     for k in _not_there:
         labels[k]["page"] = None
-for lab in labels.values():
-    lab.pop("at", None)
 _unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)
 _no_page = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {}), **({"not_confirmed": sorted(_not_there)} if _not_there else {})}
 if _unsure:
@@ -1045,7 +1045,8 @@ IMG_EXT = (".pdf", ".png", ".jpg", ".jpeg", ".eps")
 graphics_dirs = [d for g in re.findall(r"\\graphicspath\{((?:\{[^}]*\})+)\}", tex) for d in re.findall(r"\{([^}]*)\}", g)]
 
 
-figure_file_problems = {}    # {name in the LaTeX: files that differ from it, and from each other, only in the case of letters}
+figure_file_problems = {}    # {name in the LaTeX: why no file was used: several that differ only in the case of letters, or a link out of raw/src}
+LEADS_OUT = "it leads out of raw/src"
 
 
 def _any_case(path):
@@ -1077,6 +1078,8 @@ def resolve_image(name):
             return None
         if fits:
             return str(fits[0].relative_to(SRC_ROOT))
+    if any(c.is_symlink() or c.exists() for c in tries if c.is_relative_to(SRC) and ".." not in c.parts):
+        figure_file_problems[name.strip()] = [LEADS_OUT]
     return None
 
 
@@ -1142,7 +1145,7 @@ def image_source(im):
     if not rel:
         # Never propagate an escaping or absolute path from TeX source into manifest.json
         p = pathlib.Path(name.strip())
-        return None if (p.is_absolute() or ".." in p.parts) else name.strip()
+        return None if p.is_absolute() or ".." in p.parts or figure_file_problems.get(name.strip()) == [LEADS_OUT] else name.strip()
     if not rel.lower().endswith(".pdf"):
         return rel
     pm = re.search(r"(?:^|,)\s*page\s*=\s*(\d+)", opt)
@@ -1876,7 +1879,7 @@ doc = doc.replace("~", " ")
 (WORK / "body.tex").write_text(doc)
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
-    print("WARNING figure files that differ only in the case of letters, none used:", "; ".join(manifest["figure_file_problems"]))
+    print("WARNING figure files that were not used:", "; ".join(manifest["figure_file_problems"]))
 if _unsure:
     manifest["labels_without_page"] = _no_page
 if _built.get("pstricks"):
