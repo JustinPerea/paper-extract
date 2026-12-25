@@ -367,7 +367,11 @@ def plot_boxes(ss, H, V, page):
     holds = collections.Counter(c for s in ss for c in s.clips)
     clip = [c for s in ss for k, c in enumerate(s.clips) if big(c) and (k == 0 or holds[c] > 1)]
     pale = lambda s: s.fill is None or min(s.fill) > 0.8                    # a coloured rectangle is a bar
-    drawn = [r for s in ss for r in s.rects if big(r) and pale(s) and (not s.clips or s.ink is not None)]
+    drawn = [(r, s) for s in ss for r in s.rects if big(r) and pale(s) and (not s.clips or s.ink is not None)]
+    # large open squares are marks: many of one size and look, and small
+    form = lambda r, s: (round(r[2] - r[0], 1), round(r[3] - r[1], 1), s.ink, s.width)
+    many = collections.Counter(form(r, s) for r, s in drawn)
+    drawn = [r for r, s in drawn if many[form(r, s)] < 4 or r[2] - r[0] > SMALL or r[3] - r[1] > SMALL]
     corner = []
     LH, LV = sorted({(round(y, 1), round(a, 1), round(b, 1)) for y, a, b, _ in H if b - a >= 20}), sorted({(round(x, 1), round(a, 1), round(b, 1)) for x, a, b, _ in V if b - a >= 15})
     for x, y0, y1 in LV[:400]:
@@ -1273,7 +1277,7 @@ class Ticks(list):
 
 def _other_marks_at_the_right(b, H, V):
     """Whether the tick marks at the right edge are even and stand at other heights than those at the left: they are of another scale."""
-    left, right = _edge_ticks(b, H, V, "left")[0], _edge_ticks(b, H, V, "right")[0].major()[0]
+    left, right = _edge_ticks(b, H, V, "left")[0].major()[0], _edge_ticks(b, H, V, "right")[0].major()[0]
     steps = np.diff(right)
     if len(right) < 3 or len(left) < 2 or np.ptp(steps) > 0.3 or steps.min() < 4:
         return False
@@ -1520,6 +1524,8 @@ class Contents:
 
         frame = lambda x, y: b[0] - ON <= x <= b[2] + ON and b[1] - ON <= y <= b[3] + ON
         own = [s for s in rest if s.home == b or s.home is None and not s.away and (inside(s.x, s.y) or s.kind == "s" and any(inside(*p) for q in s.subs for p in q))]
+        if getattr(area, "inset", False):              # a line of the plot around it runs on beyond an inset
+            own = [s for s in own if s.home or _inside(s.box, b, 1.5)]
         points = [m for m in marks if m.s.home == b and frame(m.x, m.y) or m.s.home is None and not m.s.away and inside(m.x, m.y)]
         self.cut = any(s.home for s in own if s.kind == "s")                                    # the lines of this plot are cut at its edge
         self.every = marks
@@ -1795,7 +1801,16 @@ class Contents:
                 across[look(s)].append(at_tick(p[0][0], "x") or abs(p[0][0] - b[0]) < 1 or abs(p[0][0] - b[2]) < 1)
         named = {k[1:] for k in self.looks if k[0] == "line"}
         plain = lambda s: _line_look(s)[1:]
-        grid = {k for k, v in across.items() if (len(v) >= 2 and sum(v) >= 0.6 * len(v) or len(v) >= 5) and max(collections.Counter(w for w, _ in ways[k]).values()) >= 2}
+        def one_each(k):
+            """One level and one upright line: a grid only where they stand at (nearly) all numbers of an axis, or where an axis has one number."""
+            if max(collections.Counter(w for w, _ in ways[k]).values()) >= 2:
+                return False
+            def share(along, way):
+                sets = [[t["pos"] for t in a.fit[along]["ticks"]]] if a.fit[along] else []
+                sets += [a.ticks[along][0].major()[0]] if isinstance(a.ticks[along][0], Ticks) else []              # a logarithmic axis can have one long mark
+                return max((sum(any(w == way and abs(t - p) < 1 for w, p in ways[k]) for t in q) / len(q) for q in sets if q), default=1)
+            return max(share("x", "upright"), share("y", "level")) < 0.4
+        grid = {k for k, v in across.items() if (len(v) >= 2 and sum(v) >= 0.6 * len(v) or len(v) >= 5) and not one_each(k)}
         stems, caps, small, level_bars, self.shafts = [], [], [], [], []
         samples = [e for e in maybe if e.line]
         tips = collections.defaultdict(list)                  # the ends of upright strokes
