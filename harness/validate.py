@@ -28,7 +28,7 @@ import scan
 import tablecheck
 from labelpages import labels_said
 from safetext import code, harmless
-from pdftext import MATHFONT, footnote_marks, running_heads, text_dict
+from pdftext import MATHFONT, STAMP, Margins, footnote_marks, running_heads, text_dict
 from texmath import FUNC_NAMES, tex_to_text
 from views import VALUES_LINK, without_explanations
 from collections import Counter, defaultdict
@@ -44,7 +44,7 @@ _ocr_md = P / "work/paper_ocr.md"
 md = _ocr_md.read_text() if man.get("scan") and _ocr_md.exists() else published
 PDF = P / man.get("text_pdf", "raw/paper.pdf")   # PDF route on a scan: the OCRed copy
 # the stamp of papers before 2007 has no subject class; arXiv's own TeX adds the notice about figures that it could not place
-EXCLUDE = [("arXiv identifier stamp in the page margin", r"arXiv:(?:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]|[a-z-]+(?:\.[A-Z]{2})?/\d{7}v\d+(?:\s*\[[^\]\n]+\])?)\s*\d{1,2}\s+\w{3}\s+\d{4}"),
+EXCLUDE = [("arXiv identifier stamp in the page margin", STAMP.pattern),
            ("arXiv's notice about a figure", r"This figure \"[^\"\n]+\" is available in \"\w+\"\s+format from:\s+https?://arxiv\.org/ps/\S+")]
 # a glyph the PDF maps to no character prints as ⍰ (glyphs.py); the word it touches cannot be checked, so word pieces
 # joined to one are taken out on both sides and counted
@@ -213,6 +213,7 @@ def join_split_words(page_blocks):
 
 RUNNING = running_heads(_doc)
 running_words = sum(len(re.findall(r"[a-z0-9]+", plain(t).lower())) for t in RUNNING.values())
+MARGINS = Margins(_doc)
 def join_spans(spans):
     """A line's spans, with a space where the gap between two spans is a word space the PDF stores no
     character for (math italic next to text: "units i and" would otherwise read "iand")."""
@@ -247,6 +248,7 @@ def page_numbers(doc):
 
 PAGE_NUMBERS = page_numbers(_doc)
 page_blocks = []
+lone_numbers = {}          # 1-based page -> page and line numbers that are left out, for the report
 margin_text = {}   # 1-based page -> text printed in page margins (for independent furniture verification)
 for pno, page in enumerate(_doc):
     blks, mlines = [], []
@@ -259,11 +261,14 @@ for pno, page in enumerate(_doc):
                 if (pno, bi, li) in PAGE_NUMBERS:
                     mlines.append("".join(s["text"] for s in l["spans"]))
                 continue
+                    lone_numbers.setdefault(pno + 1, []).append(mlines[-1].strip())
             txt = join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ())])
             if _in_margin(page, l["bbox"], frac=0.14):
                 mlines.append(txt)
-                # Strip standalone 1-3 digit page/line numbers ONLY in page margins (never in body/table text)
-                if re.fullmatch(r"\s*\d{1,3}\s*", txt):
+                # A number alone in the margin beside the text (a line number), or above or below it when it counts with the pages. Any other one can be the
+                # cell of a table at the top of the page, and has to be in paper.md like the rest
+                if re.fullmatch(r"\s*\d{1,3}\s*", txt) and (MARGINS.is_head(txt, pno) or l["bbox"][2] < 0.14 * page.rect.width or l["bbox"][0] > 0.86 * page.rect.width):
+                    lone_numbers.setdefault(pno + 1, []).append(txt.strip())
                     continue
             lines_out.append(txt)
         blks.append(lines_out)
@@ -304,7 +309,9 @@ for pno, blocks in enumerate(page_blocks, 1):
             pat = r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])" if rx else ""
             verified = bool(pat) and any(op != pno and re.search(pat, ot) for op, ot in _page_raw.items())
         else:
-            verified = bool(re.fullmatch(r"\s*\d{1,4}\s*", clean_fu)) or (bool(fu_toks) and " ".join(fu_toks) in m_norm)
+            # a line that no other page prints in this place is text until something else accounts for it
+            _run = Counter(w for (p, _, _), x in RUNNING.items() if p + 1 == pno for w in re.findall(r"[a-z0-9]+", plain(x).lower()))
+            verified = (not fu_toks or " ".join(fu_toks) in m_norm) and (MARGINS.is_head(clean_fu, pno - 1) or not Counter(w for w in fu_toks if not re.fullmatch(r"\d{1,3}", w)) - _run)
         # whole words only (a footer "7" is not the 7 in "37000"); footers are printed last, headers first
         hits = list(re.finditer(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])", t)) if (rx and verified) else []
         # A margin page number on its own PyMuPDF line was already stripped above while Docling may merge it
@@ -925,7 +932,7 @@ for t in man["tables"]:
 eq_blocks = re.findall(r"```text\n(.*?)```", md, re.S)
 header = md[:md.find("\n## ")]
 if man.get("route") == "pdf":
-    front_bag = Counter(norm(man["title_block"].get("source_text", "")))
+    front_bag = Counter(norm(man["title_block"].get("source_text", ""))) + Counter(norm(" ".join(man["title_block"].get("page_notes") or [])))
 else:
     tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text(errors="replace")
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
@@ -1125,7 +1132,7 @@ for i, j in runs:
     # a copy of a repeated passage whose other copy matched: the reference list's bag would count the surviving copy's
     # words a second time (figures legitimately print a sentence or the title again, so they keep their credit)
     repeat_run = any(k in repeat_tok for k in range(i, j))
-    for kind, name, src, out in objects.get(pg[i], []) + (objects.get(pg[j - 1], []) if pg[j - 1] != pg[i] else []):
+    for kind, name, src, out in [o for p in dict.fromkeys(pg[i:j]) for o in objects.get(p, [])]:          # a run can go over pages with a figure and nothing else
         if (prose_run and kind in ("figure", "table", "equation")) or (repeat_run and kind == "references"):
             continue
         joined = eq_joined.get(id(out), "")
@@ -1317,9 +1324,16 @@ if furniture_seen:
     report += [f"- p{p} ({k}): `{t[:120]}`" + ("" if ok else " NOT FOUND") for p, k, t, ok in furniture_seen]
 if RUNNING:
     report += ["", f"Running heads/feet excluded ({len(RUNNING)} lines; margin text repeated on several pages):", ""]
-    report += [f"- p{p + 1}: `{t[:120]}`" for (p, _, _), t in sorted(RUNNING.items())][:12]
-    if len(RUNNING) > 12:
-        report.append(f"- … {len(RUNNING) - 12} more")
+    _where = {}
+    for (p, _, _), t in sorted(RUNNING.items()):
+        _where.setdefault(re.sub(r"\d+", "#", t), []).append((p + 1, t))
+    for _same in _where.values():
+        _pp = sorted({p for p, _ in _same})
+        report.append(f"- p{', '.join(map(str, _pp[:12]))}{' …' if len(_pp) > 12 else ''}: {code(_same[0][1][:120])}" + (" (with other numbers)" if len({t for _, t in _same}) > 1 else ""))
+if lone_numbers:
+    _all = [(p, n) for p, ns in sorted(lone_numbers.items()) for n in ns]
+    report += ["", f"Numbers alone in the page margin excluded ({len(_all)}; page numbers and line numbers): "
+               + ", ".join(f"{n} (p{p})" for p, n in _all[:40]) + (" …" if len(_all) > 40 else "")]
 report += ["", f"Unaccounted runs ({len(unaccounted)}):", ""]
 for p, run, left, before, after, diag in unaccounted:
     report.append(f"- p{p}: …{before} **`{run[:300]}`** {after}… — missing: {left} ({diag})")

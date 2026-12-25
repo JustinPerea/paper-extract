@@ -18,7 +18,7 @@ from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
 import scan
 from ocr_pdf import ocr_paper
-from pdftext import footnote_marks, running_heads, mark_boxes, script_words, text_dict
+from pdftext import STAMP, Margins, footnote_marks, running_heads, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
 from eqlayout import CMEX_CODES, layout as eq_layout, layout_marked as eq_layout_marked
@@ -38,7 +38,6 @@ for sub, dest in (("data", O / "figures"), ("code", O / "code")):
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, dest / f.name)
 meta = json.loads((R / "metadata.json").read_text())
-STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")
 # 7, 7a, S7, A7 and A.7 of an appendix, 3.7 of section 3, and 7.A when a colon, a full stop or the line's end follows ("Figure 7.A plot of" is Figure 7)
 _NUM = r"(?:S|[A-Z]\.?)?\d+(?:\.\d+)*(?:\.[A-Z](?=\s*(?:[.:|]|$))|[a-z])?(?![A-Za-z])"
 CAPTION = re.compile(r"^\s*(?P<label>(?P<sup>(?:Supplementary|SUPPLEMENTARY)\s+)?"
@@ -445,6 +444,7 @@ def apply_layout_overrides():
 
 reclassed = apply_layout_overrides()
 items, furniture, front, title_lines = [], list(moved_heads), [], []
+page_notes, _margins = [], Margins(doc)
 seen_heading = False
 # the layout model often classes the title as a section heading; a page-1 block before the abstract whose words are
 # the arXiv title's words is the title (some papers print it twice, in capitals and in sentence case)
@@ -465,9 +465,17 @@ for pg in layout.pages:
             cls = b.boxclass = "list-item"
         if cls in ("page-header", "page-footer"):
             t = " ".join(" ".join(box_lines(b, pno)).split())
-            if t:
+            if t and ({"page": pno + 1, "kind": cls, "text": t} in moved_heads or all(_of_heads(re.sub(r"\s", "", l), _heads.get(pno, set())) for l in box_lines(b, pno) if l.strip())
+                      or _margins.is_head(t, pno)):
                 furniture.append({"page": pno + 1, "kind": cls, "text": t})
-            continue
+                continue
+            # no other page prints it there, so it is no head for certain, and nothing would notice that it is gone: page 1 keeps it as a note, other pages as text
+            if not (t := STAMP.sub("", t).strip()) or pno == 0 and re.fullmatch(r"arX|iv:\d{4}\.\d{4,5}v\d.*", t):
+                continue
+            if pno == 0:
+                page_notes.append(t)
+                continue
+            cls = b.boxclass = "text"
         if cls in ("text", "list-item", "caption", "footnote", "section-header", "title") and any(inside(r, q) for q in pics) \
                 and not CAPTION.match(" ".join(box_lines(b, pno))):
             continue      # label inside a figure: reported with the figure
@@ -672,7 +680,7 @@ _ids = {id(it): k for k, it in enumerate(items)}
 man = {"route": "pdf", "text_pdf": text_pdf, "ocr": ocr, "scan": SCAN, "glyph_repair": glyph_fix, "broken_math_glyphs": len(broken_math), "src_root": "work/figsrc", "labels": {}, "bibliography": [],
        "prompts": [], "source_comments": [], "abstract": None, "figures": [], "tables": [], "equations": [],
        "furniture": furniture, "equation_engine": engine,
-       "title_block": {"author": front, "title_lines": title_lines, "source_text": "\n".join(title_lines + front)}}
+       "title_block": {"author": front, "title_lines": title_lines, "source_text": "\n".join(title_lines + front), **({"page_notes": page_notes} if page_notes else {})}}
 V = Views(O, meta, man)
 missing = []
 ocr_of = {}      # published block -> (kind, id, page, the OCR text's own version of it), on a scan

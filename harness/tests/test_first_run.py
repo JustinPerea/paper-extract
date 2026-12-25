@@ -648,6 +648,60 @@ def test_heads_that_come_in_pieces(td):
         assert sorted(t for (p, _, _), t in said.items() if p == n) == sorted(t for t in row if not t.isdigit()), (n, said)
 
 
+def test_labels_are_no_heads(td):
+    """Lines that stand alone at the top of several pages and differ only in their number are no running head: "Table 1", "Figure 2", "Lemma 4", "Theorem 3 holds for boats". A
+    head whose number counts with the pages, or stays, is one."""
+    import pdftext
+    def heads(rows):
+        doc = pymupdf.open()
+        for n, t in enumerate(rows):
+            page = doc.new_page(width=400, height=600)
+            for k, x in enumerate([t] if isinstance(t, str) else t):
+                page.insert_text((40 + 200 * k, 40), x, fontsize=9)
+            page.insert_text((40, 120), f"The {['first', 'second', 'third', 'fourth', 'fifth'][n]} harbour is wide at its mouth", fontsize=10)
+        return sorted(set(pdftext.running_heads(doc).values())), pdftext.Margins(doc)
+    for t in ("Table {}", "TABLE {}.", "Figure S{}", "Fig. {}:", "Appendix {}", "Lemma {}", "Table {} (continued)", "Exhibit {}"):
+        rows = [t.format("ABCDE"[n] if "App" in t else n + 1) for n in range(5)]
+        said, margins = heads(rows)
+        assert said == [] and not any(margins.is_head(r, n) for n, r in enumerate(rows)), (t, said)
+    rows = [f"Theorem {n} holds for boats" for n in (3, 4, 9, 11, 17)]          # the first two count with the pages, the others do not
+    said, margins = heads(rows)
+    assert said == [] and not any(margins.is_head(r, n) for n, r in enumerate(rows)), said
+    for rows in ([f"Boats and rivers, page {n + 7} of 40" for n in range(5)], ["Journal of Boats 15 (1929)"] * 5, [["Journal of Boats", str(n + 200)] for n in range(5)]):
+        said, margins = heads(rows)
+        assert len({t for t in said if not t.isdigit()}) in (1, 5), said
+        assert all(margins.is_head(r if isinstance(r, str) else " ".join(r), n) for n, r in enumerate(rows)), rows
+    said, margins = heads(["Journal of Boats", "Journal of Boats", "And for a wide river its", "Journal of Boats", "Journal of Boats"])
+    assert said == ["Journal of Boats"] and not margins.is_head("And for a wide river its", 2) and margins.is_head("Journal of Boats", 3)
+
+
+def test_tables_with_their_label_at_the_top_of_a_page(td):
+    """Five tables at the end of a PDF, each with its label alone on the first line of a page: paper.md has all five labels, and a paper.md without one of them fails."""
+    doc = pymupdf.open()
+    for n in range(5):
+        page = doc.new_page()
+        for x, y, text in _paragraph(100, FILLER.split(), 8):
+            page.insert_text((x, y), text, fontsize=11)
+    for n in range(5):
+        page = doc.new_page()
+        page.insert_text((280, 60), f"Table {n + 1}", fontsize=11)
+        page.insert_text((200, 78), ["Boats in spring", "Rain by month", "Wages of rowers", "Depth of rivers", "Length of oars"][n], fontsize=11)
+        for r in range(6):
+            for c, t in enumerate(("Place", "First", "Second") if not r else (f"Town {'ABCDEF'[r]}", f"{n + 1}{r}.{r + 2}", f"{r + 3}{n}.{r}")):
+                page.insert_text((150 + 110 * c, 110 + 16 * r), t, fontsize=10)
+    P = td / "paper"
+    doc.save(td / "boats.pdf")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(td / "boats.pdf"), "--dir", str(P)], capture_output=True)
+    md = (P / "out/paper.md").read_text()
+    for n in range(1, 6):
+        assert re.search(rf"Table {n}\b", md), (n, md[-1500:])
+    assert "unnumbered" not in md
+    k = [m.start() for m in re.finditer(r"Table 3\b", md)]
+    (P / "out/paper.md").write_text(re.sub(r"Table 3\b", "Table", md))
+    out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+    assert k and "failures: []" not in out, out[-600:]
+
+
 def _live(markdown, bare=True):
     """What works in this Markdown as HTML or as a link, by pandoc's reading of GitHub's Markdown. bare: also a printed address, which leads where it says."""
     html = subprocess.run(["pandoc", "-f", "gfm" if bare else "gfm-autolink_bare_uris", "-t", "html"], input=markdown, capture_output=True, text=True).stdout
