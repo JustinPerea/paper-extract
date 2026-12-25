@@ -5,6 +5,8 @@ dropping braces when the argument is a single token, e.g. `y_v^(b)`, `y_{i,q}`.
 """
 import re, unicodedata
 
+import symbols
+
 SYMBOLS = {
     "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε",
     "zeta": "ζ", "eta": "η", "theta": "θ", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν",
@@ -53,6 +55,8 @@ FUNC_NAMES = {"log", "ln", "exp", "max", "min", "arg", "lim", "sin", "cos", "tan
               "cosh", "tanh", "coth", "arcsin", "arccos", "arctan", "det", "dim", "ker", "deg", "gcd", "inf", "sup",
               "Pr", "hom", "lg", "liminf", "limsup"}
 SYMBOLS.update({f: f for f in FUNC_NAMES})
+SYMBOLS.update({name: char for name, char in symbols.SYMBOLS.items() if name not in SYMBOLS})
+SYMBOLS.update({"bmod": " mod ", "mod": " mod ", **{name: "" for name in ("bigm", "Bigm", "biggm", "Biggm", "middle", "mathstrut", "nobreak", "mathsurround")}})
 SYMBOLS.update({"liminf": "lim inf", "limsup": "lim sup"})
 FRAKTUR = {c: chr(0x1D504 + i) for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")}
 FRAKTUR.update({"C": "ℭ", "H": "ℌ", "I": "ℑ", "R": "ℜ", "Z": "ℨ"})
@@ -61,7 +65,8 @@ STRIKE = {"cancel", "bcancel", "xcancel", "sout", "cancelto"}
 UNKNOWN_COMMANDS = set()   # commands tex_to_text had no rule for (written as their name); callers may report them
 STYLE_PASSTHRU = {"mathrm", "text", "textrm", "operatorname", "mathit", "textit", "mathsf",
                   "texttt", "textnormal", "mbox", "emph", "textsf", "boldsymbol", "bm", "textsc", "textup",
-                  "hbox", "mathnormal", "textmd", "ensuremath",
+                  "hbox", "mathnormal", "textmd", "ensuremath", "mathtt", "pmb", "bold", "mathsl", "mathup", "mathbfit", "mathbfsf", "operatornamewithlimits",
+                  "lefteqn", "intertext", "shortintertext", "symbf", "symrm", "symit", "symup", "textsl",
                   # spacing classes, which print only their argument: \mathord{\sim} is ∼
                   "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner"}
 # \baselineskip=11pt, \parindent 0pt: settings of the page that print nothing, though pandoc and the text-mode reader
@@ -69,14 +74,22 @@ STYLE_PASSTHRU = {"mathrm", "text", "textrm", "operatorname", "mathit", "textit"
 _LENGTH = r"[-+]?[\d.]+\s*(?:pt|em|ex|cm|mm|in|pc|bp|sp|fil+)(?![A-Za-z])"
 PAGE_SETTING = re.compile(r"(?<![\d.])\\(?:baselineskip|parindent|parskip|lineskip|leftskip|rightskip|topskip|hangindent|hsize|textwidth|tabcolsep"
                           rf"|arraycolsep|(?:above|below)displayskip)\s*(?:=?\s*{_LENGTH}(?:\s*(?:plus|minus)\s*{_LENGTH})*|=\s*[-+]?[\d.]*\\[A-Za-z]+)[ \t]*")
+PAGE_SETTING = re.compile(PAGE_SETTING.pattern + r"|\\(?:looseness|hyphenpenalty|exhyphenpenalty|tolerance|pretolerance|clubpenalty|widowpenalty|displaywidowpenalty"
+                          r"|interlinepenalty|binoppenalty|relpenalty|brokenpenalty|penalty)\s*=?\s*-?\d+[ \t]*"
+                          rf"|\\(?:emergencystretch|spaceskip|xspaceskip|parfillskip|fboxsep|fboxrule|columnsep|textheight|topsep|itemsep|parsep|partopsep)\s*=?\s*{_LENGTH}"
+                          rf"(?:\s*(?:plus|minus)\s*{_LENGTH})*[ \t]*")
+# \hskip 1em plus 1fil: a space; \vskip 2ex, \kern-2pt: nothing that is seen
+GLUE = re.compile(rf"\\(hskip|vskip|kern|mskip|mkern)\s*({_LENGTH.replace('fil+', 'fil+|mu')}|\\[A-Za-z]+)(?:\s*(?:plus|minus)\s*{_LENGTH})*[ \t]*")
 BOLD = {"mathbf", "textbf"}
 SCRIPT = {c: s for c, s in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
           "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵")}
 BB = {c: s for c, s in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ")}
+BB["1"] = "𝟙"
 BOLD_MAP = {c: chr(0x1D41A + i) for i, c in enumerate("abcdefghijklmnopqrstuvwxyz")}
 BOLD_MAP.update({c: chr(0x1D400 + i) for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")})
 ACCENT = {"bar": "\u0304", "overline": "\u0305", "hat": "\u0302", "widehat": "\u0302",
-          "tilde": "\u0303", "widetilde": "\u0303", "vec": "\u20d7", "dot": "\u0307"}
+          "tilde": "\u0303", "widetilde": "\u0303", "vec": "\u20d7", "dot": "\u0307", "ddot": "\u0308", "dddot": "\u20db", "acute": "\u0301", "grave": "\u0300",
+          "breve": "\u0306", "check": "\u030c", "widecheck": "\u030c", "mathring": "\u030a", "overrightarrow": "\u20d7", "overleftarrow": "\u20d6"}
 
 
 TEXT_ACCENTS = {'"': "\u0308", "'": "\u0301", "`": "\u0300", "^": "\u0302", "~": "\u0303", "=": "\u0304",
@@ -93,6 +106,63 @@ DROP_NOARG = {"small", "tiny", "scriptsize", "footnotesize", "normalsize", "larg
               "leavevmode", "indent", "hfil", "break", "nolinebreak", "newpage", "clearpage", "ignorespaces", "unskip"}
 DROP_ARGS = {"tag": 1, "vspace": 1, "hspace": 1, "vskip": 0, "label": 1, "fontsize": 2, "phantom": 1, "hphantom": 1,
              "vphantom": 1, "rule": 2, "color": 1}
+
+
+# Commands that print nothing, by the arguments they take ("[]" may be missing), and boxes and links that print only the argument after those.
+# A command in neither list, and with no rule below, keeps its name in the text, and the validator then fails the run: that is how a symbol without a
+# rule is noticed. So a command belongs here only when it really prints nothing.
+NO_PRINT = {"addlinespace": "[]", "setcounter": "{}{}", "addtocounter": "{}{}", "stepcounter": "{}", "refstepcounter": "{}", "setlength": "{}{}",
+            "addtolength": "{}{}", "includegraphics": "*[][]{}", "pagestyle": "{}", "thispagestyle": "{}", "definecolor": "{}{}{}", "colorlet": "{}{}",
+            "phantomsection": "", "pdfbookmark": "[]{}{}", "index": "{}", "hypertarget": "{}", "hypersetup": "{}", "captionsetup": "[]{}", "bgroup": "", "egroup": "",
+            "begingroup": "", "endgroup": "", "hss": "", "vss": "", "vfil": "", "hfilneg": "", "allowdisplaybreaks": "[]", "pagebreak": "[]", "nopagebreak": "[]",
+            "cleardoublepage": "", "samepage": "", "sloppy": "", "fussy": "", "singlespacing": "", "onehalfspacing": "", "doublespacing": "", "frenchspacing": "",
+            "nonfrenchspacing": "", "flushbottom": "", "raggedbottom": "", "maketitle": "", "bigbreak": "", "medbreak": "", "smallbreak": "", "goodbreak": "",
+            "filbreak": "", "nocite": "{}", "balance": "", "looseness": "", "linespread": "{}", "bibliographystyle": "{}", "vspace": "*{}", "enlargethispage": "*{}",
+            "expandafter": "", "ignorespacesafterend": "", "nobreakdash": "", "hyphenation": "{}", "markboth": "{}{}", "markright": "{}", "selectlanguage": "{}",
+            "normalcolor": "", "leftline": "", "rightline": "", "centerline": "", "hline": "", "toprule": "[]", "midrule": "[]", "bottomrule": "[]", "cline": "{}",
+            "cmidrule": "[](){}", "rowcolor": "[]{}[][]", "cellcolor": "[]{}", "columncolor": "[]{}[][]", "rowcolors": "[]{}{}{}", "arrayrulecolor": "[]{}", "urlstyle": "{}", "footnotesep": "", "rmdefault": "", "textfloatsep": "", "href@noop": "{}"}
+PRINTS_LAST = {"raisebox": "{}[][]", "rlap": "", "llap": "", "clap": "", "smash": "[]", "mathrlap": "", "mathllap": "", "mathclap": "", "textcolor": "[]{}", "colorbox": "[]{}",
+               "fcolorbox": "[]{}[]{}", "scalebox": "{}[]", "resizebox": "*{}{}", "rotatebox": "[]{}", "parbox": "[][][]{}", "makebox": "[][]", "framebox": "[][]", "href": "[]{}",
+               "hyperref": "[]", "hyperlink": "{}", "adjustbox": "{}", "foreignlanguage": "{}", "IEEEauthorblockN": "", "IEEEauthorblockA": "",
+               "IEEEmembership": "", "nohyphens": "", "uppercase": "", "lowercase": "", "MakeLowercase": "", "url": "", "path": "", "protect": "", "boxed": "",
+               "underline": "", "uline": "", "ul": "", "hl": "", "fbox": "", "textls": "[]", "email": "", "ead": "[]", "orcidlink": "", "textlf": "", "textln": "", "textmdf": "",
+               "textsl": "", "textscale": "{}", "textulc": "", "scalerel": "*"}
+SPACES = {"enskip", "enspace", "thinspace", "medspace", "thickspace", "nobreakspace", "space", "quad", "qquad", "textvisiblespace", "hfill", "hfil"}
+
+
+def _skip_ws(s, i):
+    while i < len(s) and s[i] in " \t\n":
+        i += 1
+    return i
+
+
+def skip_args(s, i, signature):
+    """The place after a command's arguments. signature: {} needed, [] and () and * may be missing."""
+    for kind in re.findall(r"\*|\[\]|\{\}|\(\)", signature):
+        j = _skip_ws(s, i) if kind != "*" else i
+        if kind == "*":
+            i += s.startswith("*", i)
+        elif kind == "{}":
+            if j < len(s):
+                _, i = _read_arg(s, j)
+        elif s.startswith(kind[0], j):
+            end, depth = j + 1, 0
+            while end < len(s) and (s[end] != kind[1] or depth):
+                depth += {"{": 1, "}": -1}.get(s[end], 0)
+                end += 1
+            i = end + 1
+    return i
+
+
+ENV_ARGS = {"tabular": "[]{}", "tabular*": "{}[]{}", "tabularx": "{}[]{}", "array": "[]{}", "minipage": "[][][]{}", "adjustbox": "{}", "spacing": "{}", "multicols": "{}",
+            "itemize": "[]", "enumerate": "[]", "tablenotes": "[]", "threeparttable": "[]"}
+
+
+def gap(length):
+    """What a horizontal space of this length prints: nothing when it is zero, negative or thinner than a fifth of a letter."""
+    m = re.match(r"\s*(-?[\d.]*)\s*([a-z]{2})?", length)
+    size = float(m.group(1)) if m and re.fullmatch(r"-?(\d+\.?\d*|\.\d+)", m.group(1)) else 0.0 if length.strip().startswith("-") else 1.0
+    return " " if size * {"em": 1, "ex": .5, "pt": .1, "mm": .28, "cm": 2.8, "in": 7, "bp": .1, "mu": .06}.get(m.group(2) or "em", 1) >= 0.2 else ""
 
 
 EXTENSIBLE_ARROWS = {"xrightarrow": "→", "xleftarrow": "←", "xleftrightarrow": "↔", "xRightarrow": "⇒", "xLeftarrow": "⇐", "xmapsto": "↦"}
@@ -115,12 +185,6 @@ def find_group(s, i):
                 return s[i + 1:j], j + 1
         j += 1
     raise ValueError("unbalanced braces near: " + s[i:i + 60])
-
-
-def _skip_ws(s, i):
-    while i < len(s) and s[i] in " \t\n":
-        i += 1
-    return i
 
 
 def _read_arg(s, i):
@@ -148,10 +212,12 @@ def _wrap_script(text):
 
 
 def tex_to_text(s):
-    s = re.sub(r"\\penalty-?\d+\s*", "", s)
+    s = GLUE.sub(" ", PAGE_SETTING.sub("", re.sub(r"\\penalty-?\d+\s*", "", s)))
     # {\cal S} and \cal{S} are \mathcal{S}: 𝒮 and S can name different things in one paper
     s = re.sub(r"\{\s*\\cal\s*([A-Z])\s*\}|\\cal\s*(?:\{\s*([A-Z])\s*\}|([A-Z])(?![A-Za-z]))",
                lambda m: "\\mathcal{" + (m[1] or m[2] or m[3]) + "}", s)
+    if not re.search(r"\\(?:text|mbox|hbox|begin)", s):
+        s = re.sub(r"(?<=\d)[ \t]+(?=\d)", "", s)      # math mode prints no spaces: $2 2$ is 22
     s = re.sub(r"\\\\\*?\s*\[[^\]]*\]", r"\\\\", s)   # \\[2mm], \\*[2mm]: drop the spacing argument of a line break
     s = re.sub(r"\\\\\*", r"\\\\", s)
     out, i = [], 0
@@ -211,7 +277,12 @@ def tex_to_text(s):
             elif name in ("mathcal", "mathscr"):
                 a, i = _read_arg(s, i)
                 out.append("".join(SCRIPT.get(ch, ch) for ch in tex_to_text(a)))
-            elif name == "mathbb":
+            elif name == "not":                        # \not\in: the next symbol, struck through
+                a, i = _read_arg(s, i)
+                t = tex_to_text(a).strip()
+                one = unicodedata.normalize("NFC", t[:1] + "\u0338")
+                out.append((one if t else "") + t[1:])
+            elif name in ("mathbb", "Bbb", "mathds", "mathbbm", "mathbbmss"):
                 a, i = _read_arg(s, i)
                 out.append("".join(BB.get(ch, ch) for ch in tex_to_text(a)))
             elif name in BOLD:
@@ -234,7 +305,7 @@ def tex_to_text(s):
             elif name in STYLE_PASSTHRU:
                 a, i = _read_arg(s, i)
                 out.append(tex_to_text(a))
-            elif name == "mathfrak":
+            elif name in ("mathfrak", "frak"):
                 a, i = _read_arg(s, i)
                 out.append("".join(FRAKTUR.get(ch, ch) for ch in tex_to_text(a)))
             elif name in STRIKE:                       # a struck-through term: kept, and marked as struck
@@ -277,6 +348,13 @@ def tex_to_text(s):
                     while i < len(s) and s[i] == "[":
                         i = s.index("]", i) + 1
                     _, i = _read_arg(s, i)  # column spec
+            elif name in PRINTS_LAST:
+                a, i = _read_arg(s, skip_args(s, i, PRINTS_LAST[name]))
+                out.append(tex_to_text(a))
+            elif name in SPACES and name not in SYMBOLS:
+                out.append(" ")
+            elif name in NO_PRINT:
+                i = skip_args(s, i, NO_PRINT[name])
             elif name in DROP_NOARG:
                 pass
             elif name in DROP_ARGS:
@@ -340,9 +418,20 @@ def tex_to_text(s):
     return text
 
 
+_SMALL = {"sub": str.maketrans("0123456789+-", "₀₁₂₃₄₅₆₇₈₉₊₋"), "super": str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻")}
+
+
+def small_script(t, kind):
+    """A lowered or raised piece of text: CO₂, 1^{st}, a note mark as itself."""
+    if re.fullmatch(r"[\d+-]+", t):
+        return t.translate(_SMALL[kind])
+    return t if not t or re.fullmatch(r"[∗*†‡§¶‖,]+", t) else ("_" if kind == "sub" else "^") + "{" + t + "}"
+
+
 def cell_to_text(s, bold_markdown=True):
     """Convert a LaTeX text-mode snippet (table cell, caption) to plain text with inline math converted."""
     s = PAGE_SETTING.sub("", re.sub(r"\\penalty-?\d+\s*|\\footnotemark(?:\[[^\]]*\])?", "", s))
+    s = GLUE.sub(lambda m: "" if m.group(1) == "vskip" else gap(m.group(2)), s)
     res, i = [], 0
     while i < len(s):
         if s[i] == "$":
@@ -414,8 +503,34 @@ def cell_to_text(s, bold_markdown=True):
             res.append(TEXT_LETTERS[let.group(1)])
             i += len(let.group(0))
             continue
-        cmd = re.match(r"\\([A-Za-z]+)(?:\*|\b)\s*", s[i:])
+        script = re.match(r"\\text(sub|super)script(?![A-Za-z])\s*", s[i:])
+        if script:
+            a, i = _read_arg(s, i + len(script.group(0)))
+            res.append(small_script(cell_to_text(a, False), script.group(1)))
+            continue
+        cmd = re.match(r"\\([A-Za-z]+)(?:\*|(?![A-Za-z]))\s*", s[i:])
         cname = cmd.group(1) if cmd else None
+        if cmd and cname == "hspace":
+            a, i = _read_arg(s, i + len(cmd.group(0)))
+            res.append(gap(a))
+            continue
+        if cmd and cname in ("begin", "end"):     # an environment inside a cell or a title: its content without its settings
+            env, i = _read_arg(s, i + len(cmd.group(0)))
+            if cname == "begin" and env in ENV_ARGS:
+                i = skip_args(s, i, ENV_ARGS[env])
+            res.append(" ")
+            continue
+        if cmd and cname in SPACES:
+            res.append(" ")
+            i += len(cmd.group(0))
+            continue
+        if cmd and cname in NO_PRINT:
+            i = skip_args(s, i + len(cmd.group(1)) + 1, NO_PRINT[cname])
+            continue
+        if cmd and cname in PRINTS_LAST:
+            a, i = _read_arg(s, skip_args(s, i + len(cmd.group(1)) + 1, PRINTS_LAST[cname]))
+            res.append(cell_to_text(a, bold_markdown))
+            continue
         if cmd and cname in DROP_ARGS:
             i += len(cmd.group(0))
             for _ in range(DROP_ARGS[cname]):

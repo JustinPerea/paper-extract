@@ -7,7 +7,7 @@ sidecar files: references.json, equations.json, source_comments.md, figures/*.pn
 usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys
-from texmath import tex_to_text
+from texmath import small_script, tex_to_text
 import latex_tables
 from views import Views, auto_header, count_tokens
 
@@ -34,6 +34,15 @@ md = re.sub(r"(?m)^ZZBULLETZZ ", "- ", md)
 md = re.sub(r"(?m)^<div class=\"[\w-]+\">\n\n?|^</div>\n?", "", md)  # wrappers pandoc keeps for unknown environments
 
 
+def plain_html(text):
+    """The HTML pandoc falls back to, as plain text: CO<sub>2</sub> is CO₂, 1<sup>st</sup> is 1^{st}, an address without http:// is the address."""
+    text = re.sub(r"<(sub|sup)>(.*?)</\1>", lambda m: small_script(m.group(2).replace("\\", ""), "sub" if m.group(1) == "sub" else "super"), text)
+    text = re.sub(r'<a href="([^"]*)" class="uri">(.*?)</a>', lambda m: m.group(2) if m.group(2).strip() == m.group(1).strip() else f"[{m.group(2)}]({m.group(1)})", text)
+    while (t := re.sub(r"<span(?: [\w-]+=\"[^\"]*\")*>((?:(?!</?span).)*)</span>", r"\1", text)) != text:
+        text = t
+    return re.sub(r"</?u>", "", text)
+
+
 def unescape_prose(text):
     """Pandoc's defensive escapes outside code: \\[11, 7\\] (reads like LaTeX display math), Task \\#1, a \\* b, and
     small-caps spans. Only escapes whose removal cannot start a link, heading or emphasis are removed."""
@@ -45,7 +54,7 @@ def unescape_prose(text):
         s = re.sub(r"(?m)(?<=\S)\\#", "#", s)
         return re.sub(r"(?<= )\\\*(?= )", "*", s)
     parts = re.split(r"(```.*?```|`[^`\n]+`)", text, flags=re.S)
-    return "".join(p if k % 2 else fix(p) for k, p in enumerate(parts))
+    return "".join(p if k % 2 else fix(plain_html(p)) for k, p in enumerate(parts))
 
 
 md = unescape_prose(md)
@@ -292,9 +301,9 @@ sc = ["# Commented-out passages in the LaTeX source", "",
 for c in prose:
     sc += [f"## {c.get('file', 'main.tex')} line {c['start_line']}", "", c["text"].strip(), ""]
 (O / "source_comments.md").write_text("\n".join(sc))
-header = agent_file("header.md") or auto_header(P, meta, man)
+header = agent_file("header.md") or auto_header(P, meta, man, *(["the PDF"] if man["title_block"].get("source") == "pdf" else []))
 overview = agent_file("overview.md") or ""
-abstract = f"## Abstract\n\n{man['abstract']}"
+abstract = f"## Abstract\n\n{man['abstract']}" if man["abstract"].strip() else ""
 paper, slim = V.write("\n\n".join(x for x in [header, overview, abstract, md.strip()] if x) + "\n")
 
 (W / "missing_agent_files.json").write_text(json.dumps(missing))
