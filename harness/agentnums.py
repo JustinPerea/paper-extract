@@ -624,7 +624,10 @@ def _figure_evidence(P, f, doc):
     for im in [P / "out/figures" / f"{fid}.png"] + [
             source for s in sources if s.lower().endswith((".png", ".jpg", ".jpeg")) and (source := figure_source(P, s))]:
         if im.is_file():
-            px = pymupdf.Pixmap(str(im))
+            try:
+                px = pymupdf.Pixmap(str(im))
+            except Exception:       # no image; the report names it (meaning.py)
+                continue
             printed.append(f"{px.width} {px.height}")
     return Pool(_with_parts(parse("\n".join(printed), words=True))), docs
 

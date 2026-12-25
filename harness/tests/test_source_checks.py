@@ -769,6 +769,10 @@ def test_figure_file_that_is_a_link(td):
     shutil.copy(td / "secret.png", P / "raw/src/mine.png")
     assert numbers(["mine.png"]) and not numbers(names), "the size of a picture outside the paper"
 
+    # a text file with the name of a picture stops no stage; the report names it (test_ocr_reads_only_images)
+    (P / "raw/src/words.png").write_text("not a picture\n")
+    agentnums._figure_evidence(P, {**man["figures"][0], "sources": ["words.png"]}, [])
+
 
 def test_figure_file_letter_case(td):
     """A figure file is found whatever the case of its letters; of two that differ only in case the exact name wins, else both are reported."""
