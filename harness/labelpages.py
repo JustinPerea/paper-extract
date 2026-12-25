@@ -323,8 +323,6 @@ def _own_text(text, lab):
         return [line[:2], (max(min(line[0], line[1] - LONG), first), line[1])]
     elif lab["mode"] == "h" or not lab["start"]:
         return []
-    elif lab["start"][0] != lab["page"]:
-        return None
     else:                                                        # between two paragraphs, or in a box such as a tcolorbox
         line = text.row(page, text.point(page, lab["start"][1]), starts=True)
         if not line:
