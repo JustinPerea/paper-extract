@@ -210,6 +210,7 @@ def text_runs(page, ss=()):
             elif old and old.group(1) in ("mi", "sy", "ex") and c.isascii():                     # the place in the font, not the character
                 c, wrong = ({"=": "/", ":": ".", ";": ","}.get(c, c), False) if old.group(1) == "mi" else (c, True)
             c = "−" if c == "\u00a1" else c                       # the minus of Computer Modern, stored without its meaning
+            c = "●" if re.search(r"dingbat|wingding|webding|marvosym", sp["font"], re.I) else c         # a letter of such a font is a sign
             if not c.strip():
                 if p is not None and not p["text"].endswith(" "):
                     p["text"] += " "
@@ -274,8 +275,12 @@ def text_runs(page, ss=()):
             out.append(p)
     # a character can be drawn as a shape, such as a bracket that its font lacks: it touches the text on the same line
     glyphs = [s.box for s in ss if s.kind == "f" and len(s.subs) == 1 and s.w < 10 and 4 < s.h < 30 and s.h > 1.5 * s.w]
-    for p in out if len(glyphs) < 3000 else ():
+    lying = [s.box for s in ss if s.kind == "f" and len(s.subs) == 1 and s.h < 10 and 4 < s.w < 30 and s.w > 1.5 * s.h]
+    for p in out if len(glyphs) + len(lying) < 3000 else ():
         x0, y0, x1, y1 = p["b"]
+        if p["up"] == 1 and any(0.5 * p["size"] < g[2] - g[0] < 1.6 * p["size"] and g[0] > x0 - 0.3 * p["size"] and g[2] < x1 + 0.3 * p["size"] and
+                                (-0.1 * p["size"] < y0 - g[3] < 0.12 * p["size"] or -0.1 * p["size"] < g[1] - y1 < 0.12 * p["size"] or y0 < g[1] and g[3] < y1) for g in lying):
+            p["open"] = True
         if not p["up"] and any(0.5 * p["size"] < g[3] - g[1] < 1.6 * p["size"] and g[1] > y0 - 0.3 * p["size"] and g[3] < y1 + 0.3 * p["size"] and
                                (-0.1 * p["size"] < x0 - g[2] < 0.12 * p["size"] or -0.1 * p["size"] < g[0] - x1 < 0.12 * p["size"] or x0 < g[0] and g[2] < x1) for g in glyphs):
             p["open"] = True
@@ -410,7 +415,7 @@ def plot_boxes(ss, H, V, page):
     n = len(clip) + len(drawn)
     sure = {tuple(r) for r in [*clip, *drawn][:n]}
     size = lambda r: (r[2] - r[0]) * (r[3] - r[1])
-    out = [r for r in out if r in sure or not any(o in sure and abs(r[0] - o[0]) <= 2 and abs(r[3] - o[3]) <= 2 and abs(r[1] - o[1]) <= 2 for o in out)]
+    out = [r for r in out if r in sure or not any(o in sure and abs(r[0] - o[0]) <= 4 and abs(r[3] - o[3]) <= 2 and abs(r[1] - o[1]) <= 4 for o in out)]
     return [r for r in out if r in sure or not any(size(o) > size(r) and _inside(r, o) and abs(r[0] - o[0]) <= 2 and abs(r[3] - o[3]) <= 2 for o in out)]
 
 
@@ -420,6 +425,15 @@ E_LABEL = re.compile(r"[-−+]?\d(?:\.\d+)?e[-−+]?\d+")
 def _real(group):
     """The labels of one row or column; 1e+05 is a label only next to others of its kind, alone it is the factor of the axis."""
     e = [E_LABEL.fullmatch(w[4]) is not None for _, w in group]
+    if sum(e) == 1 and len(group) >= 3:              # 1, 100, 10000, 1e+06: the next number of the row
+        far = lambda q: (q[1][1] + q[1][3]) if max(abs(o[1][1] - group[0][1][1]) for o in group) > 6 else (q[1][0] + q[1][2])
+        row = [v for v, _ in sorted(group, key=far)]
+        k = next(i for i, q in enumerate(sorted(group, key=far)) if E_LABEL.fullmatch(q[1][4]))
+        row = row[::-1] if k == 0 else row
+        if k in (0, len(row) - 1):
+            a, b, last = row[-3:]
+            if a and b and (abs(last - b - (b - a)) < 1e-3 * abs(last) or a * b > 0 and abs(last / b / (b / a) - 1) < 1e-3):
+                return group
     return group if sum(e) != 1 else [q for q, k in zip(group, e) if not k]
 
 
@@ -732,9 +746,9 @@ def _exponent(m):
     return int(re.sub(r"\s", "", next(g for g in m.groups() if g)).replace("−", "-").replace("–", "-"))
 
 
-def factor(runs, b, along, labels):
+def factor(runs, b, along, labels, others=()):
     """(what the tick labels are multiplied by, the text that says so, trouble): a factor such as 1e6 or ×10^3 stands at the end of the axis."""
-    used = {id(w) for _, w in labels}
+    used = {id(w) for _, w in labels} | set(others)
     if along == "y":
         lo, hi = min(w[0] for _, w in labels) - 6, b[0] + 45
         near = [w for w in runs if (lo <= (w[0] + w[2]) / 2 <= hi or abs(w[0] - b[0]) < 4) and b[1] - 24 <= (w[1] + w[3]) / 2 <= b[1] + 1]
@@ -837,7 +851,7 @@ def symbol(s):
     n, ratio = len(pts), min(w, h) / max(w, h)
     open_ = "" if s.fill and not white(s.fill) else "open_"
     mean = (sum(p[0] for p in pts) / n, sum(p[1] for p in pts) / n) if n else (0, 0)
-    if n == 3 and ratio > 0.75:
+    if n == 3 and (ratio > 0.75 or ratio > 0.5 and max(w, h) < 5):
         flat = max(((pts[k], pts[k - 1]) for k in range(3)), key=lambda e: max(abs(e[0][0] - e[1][0]), abs(e[0][1] - e[1][1])) - 9 * min(abs(e[0][0] - e[1][0]), abs(e[0][1] - e[1][1])))
         level = abs(flat[0][1] - flat[1][1]) < 0.05
         upright = abs(flat[0][0] - flat[1][0]) < 0.05
@@ -975,7 +989,7 @@ def legend_entries(ss, marks, rest, words):
                 ends[round(s.x)].append((s.x, y))
     cap = lambda s: any(abs(x - s.x) < 0.3 and abs(y - s.y) < 0.3 for k in (-1, 0, 1) for x, y in ends[round(s.x) + k])
     for s in rest:
-        if s.ink is not None and len(s.subs) == 1 and not s.curved[0] and s.h < 0.05 and 4 <= s.w <= 65 and s.kind == "s" and len(s.subs[0]) <= 3 and not cap(s):
+        if s.ink is not None and len(s.subs) == 1 and not s.curved[0] and s.h < 0.05 and 2.5 <= s.w <= 65 and s.kind == "s" and len(s.subs[0]) <= 3 and not cap(s):
             e = Entry()
             e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, _line_look(s), None, None, s.home, s.n
             # the mark stands exactly in the middle; a point of the data can lie close to it
@@ -989,6 +1003,10 @@ def legend_entries(ss, marks, rest, words):
             e = Entry()
             e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, None, None, ("patch", s.fill, s.alpha[1]), s.home, s.n
             samples.append(e)
+        elif s.fill is None and s.ink is not None and len(s.rects) == 1 and len(s.subs) == 1 and 8 <= s.w <= 65 and 2.5 <= s.h <= 25 and s.w >= 1.5 * s.h:
+            e = Entry()                                 # the outline that stands for a histogram drawn as a step line
+            e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, _line_look(s), None, None, s.home, s.n
+            samples.append(e)
     for m in marks:
         if id(m) not in taken:
             e = Entry()
@@ -998,6 +1016,13 @@ def legend_entries(ss, marks, rest, words):
     for e in samples:
         if e.mark is not None and e.mark.look[0] == "square" and e.mark.s.fill is not None:
             e.patch = ("patch", e.mark.s.fill, e.mark.s.alpha[1])
+    # the pale ground that ggplot draws under each sample
+    ground = lambda e: e.patch and min(e.patch[1]) > 0.8 and max(e.patch[1]) - min(e.patch[1]) < 0.05
+    real = collections.defaultdict(list)
+    for e in samples:
+        if not ground(e):
+            real[round(e.y)].append(e)
+    samples = [e for e in samples if not (ground(e) and any(abs((o.x0 + o.x1 - e.x0 - e.x1) / 2) < 0.8 and abs(o.y - e.y) < 0.8 for k in (-1, 0, 1) for o in real[round(e.y) + k]))]
     seen = lambda e: not e.home or e.home[0] - 1 <= (e.x0 + e.x1) / 2 <= e.home[2] + 1 and e.home[1] - 1 <= e.y <= e.home[3] + 1
     samples = [e for e in samples if seen(e)]
     if len(samples) > 4000:
@@ -1082,7 +1107,7 @@ def legends(ss, marks, rest, words, boxes):
     while rest_:
         a = rest_[0]
         col = [e for e in rest_ if e.side == a.side and house[id(e)] == house[id(a)] and abs(e.x0 + e.x1 - a.x0 - a.x1) < 1 and (e.mark and not e.line and a.mark and not a.line or abs(e.x0 - a.x0) < 1.2)
-               and (abs(text(e)[0] - text(a)[0]) < 1.5 if a.side == "right" else abs(text(e)[1] - text(a)[1]) < 1.5)]
+               and ((abs(text(e)[0] - text(a)[0]) < 1.5 if a.side == "right" else abs(text(e)[1] - text(a)[1]) < 1.5) or abs(sum(text(e)) - sum(text(a))) < 3)]
         col.sort(key=lambda e: e.y)
         rest_ = [e for e in rest_ if not any(e is o for o in col)]
         gaps = [q.y - p.y for p, q in zip(col, col[1:])]
@@ -1095,7 +1120,7 @@ def legends(ss, marks, rest, words, boxes):
                 and (all(e.line and not e.mark for e in col) or any(m.s.home == home for m in marks))
         if home is None:
             sure = different and (len(col) == 1 or even)
-        if len(col) == 1 and a.mark and not a.line and sum(m.look == a.mark.look and m.s.home is None for m in marks) > 1:
+        if home is not None and len(col) == 1 and a.mark and not a.line and sum(m.look == a.mark.look and m.s.home is None for m in marks) > 1:
             sure = False                                        # a series that is not cut to the plot, with a word beside one of its points
         out.append([sure and not any(e.mark and not e.line and plotted(e) for e in col), col, None])
     sides = collections.defaultdict(list)                       # a text on both sides of a sample: neither is its name for certain
@@ -1114,6 +1139,10 @@ def legends(ss, marks, rest, words, boxes):
                 step = min((o.words[0][1] - last[1] for o in g[1] if o is not e and o.words[0][1] > last[1] + 1 and abs(o.words[0][0] - first[0]) < 3), default=1e9)
                 if len(more) != 1 or more[0][1] - last[1] > 0.95 * step:
                     break
+                mid = (more[0][1] + more[0][3]) / 2
+                if any(max(1.5, 0.3 * (e.x1 - e.x0)) > abs((q[0] + q[2] - e.x0 - e.x1) / 2) and abs((q[1] + q[3]) / 2 - mid) < 0.5 * size(first) and q[2] - q[0] < 1.6 * max(4, e.x1 - e.x0)
+                       for q in [s.box for s in ss if s.h < 2 * size(first)] + [w[:4] for w in words if w is not more[0]]):
+                    break                            # it has a sample of its own
                 last = more[0]
                 taken.add(id(last))
                 over = any(w is not last and min(w[2], last[2]) - max(w[0], last[0]) > 1 and min(w[3], last[3]) - max(w[1], last[1]) > 0.2 * size(last) for w in words)
@@ -1128,6 +1157,9 @@ def legends(ss, marks, rest, words, boxes):
     lost = set()
     for row in rows.values():
         full = [q for q in ("right", "left") if len(row) >= 2 and all(q in s for s in row.values())]
+        if len(full) == 2:                           # a title stands at the start of the row: the texts are nearer to their own samples
+            gap = {q: float(np.mean([(s[q].words[0][0] - s[q].x1) if q == "right" else (s[q].x0 - s[q].words[0][2]) for s in row.values()])) for q in full}
+            full = [q for q in full if gap[q] < 0.8 * gap["left" if q == "right" else "right"]]
         if len(full) == 1:
             lost |= {id(e) for s in row.values() for q, e in s.items() if q != full[0]}
     for g in out:
@@ -1422,6 +1454,10 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
     whole = [b for b in boxes if is_clip(b) or any(_same(b, q) for s in ss for q in s.rects)]
     boxes = [b for b in boxes if any(b is o for o in whole) or not any(o is not b and (cross(b, o) or _inside(o, b) and size(b) > 1.5 * size(o) and len(got[id(b)][0]) < 2) for o in whole)]
+    # the clip of a legend: no numbers, no tick marks, and in line with no plot that has them
+    numbered = [b for b in boxes if any(got[id(b)])]
+    boxes = [b for b in boxes if any(got[id(b)]) or not numbered or len(_edge_ticks(b, H, V, "left")[0]) >= 2 or len(_edge_ticks(b, H, V, "below")[0]) >= 2
+             or any(abs(b[1] - o[1]) < 2 and abs(b[3] - o[3]) < 2 or abs(b[0] - o[0]) < 2 and abs(b[2] - o[2]) < 2 for o in numbered)]
     areas = []
     for b in boxes:
         a = Area(b)
@@ -1467,7 +1503,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                         fit, doubts = s, more
                 if unit and fit:
                     doubts = [*doubts, f"on the {along} axis {unit}"]
-                f, said, trouble = factor(runs, b, along, labels) if side in ("left", "below") else (1.0, [], None)
+                f, said, trouble = factor(runs, b, along, labels, {id(w) for o in boxes if o is not b for q in got[id(o)] for _, w in q}) if side in ("left", "below") else (1.0, [], None)
                 if trouble:
                     fit, doubts = None, [trouble]
                 if said:
@@ -1708,6 +1744,9 @@ class Contents:
             e = next((e for e in sure if e.mark is m or e.mark and abs(e.mark.x - m.x) < 0.3 and abs(e.mark.y - m.y) < 0.3), None)
             if e:
                 self.symbols.append({"label": e.label, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
+                continue
+            if m.s.home is None and any(g[0] and g[2] and any(e.x0 - 1 <= m.x <= e.x1 + 1 and abs(m.y - e.y) < 0.3 * e.h for e in g[1]) for g in groups):
+                self.left["mark on a sample in the frame of a legend"] += 1
                 continue
             near = next((g for g in groups if g[0] and self._beside_legend(m, g)), None)
             if near and near[2] and m.s.home is None:
@@ -2041,6 +2080,9 @@ class Contents:
             if any(o is not l and o["s"].n > l["s"].n and o["s"].width < l["s"].width and len(o["pts"]) == len(l["pts"]) and all(math.dist(p, q) < 0.05 for p, q in zip(o["pts"], l["pts"])) for o in self.lines):
                 self.lines = [o for o in self.lines if o is not l]
                 self.left["line under another one with the same points"] += 1
+        for l in self.lines:                         # two lines with the same points: only one can be seen
+            if any(o is not l and len(o["pts"]) == len(l["pts"]) and all(math.dist(p, q) < 0.02 for p, q in zip(o["pts"], l["pts"])) for o in self.lines):
+                l["note"].append("another line lies exactly over or under this one")
         # strokes from mark to mark that stop short of them
         by = collections.defaultdict(list)
         for l in self.lines:
@@ -2081,7 +2123,10 @@ class Contents:
         """Small open angles are the heads of arrows; the stroke that ends in one is its shaft."""
         for s, p in small:
             tip = p[len(p) // 2]
-            self.heads.append({"colour": s.ink, "center_pt": [round(tip[0], 1), round(tip[1], 1)]}) if len(p) == 3 else self.left.update({"small stroke": 1})
+            if len(p) == 3 and not s.closed[0]:
+                self.heads.append({"colour": s.ink, "center_pt": [round(tip[0], 1), round(tip[1], 1)]})
+            else:
+                self.left["small stroke"] += 1
         gone = [h["center_pt"] for h in self.heads]
         keep = []
         for l in self.lines:
@@ -2325,7 +2370,7 @@ class Contents:
 
     def _doubt_marks(self, maybe):
         for e in maybe:
-            if e.mark is None or not re.search(r"[^\W\d_]{2}", e.words[0][4]):
+            if e.mark is None or not re.search(r"[^\W\d_].|[%=]", e.words[0][4]):
                 continue
             for m in self.marks:
                 if m is e.mark and not m.turn and e.words and self.inside((e.words[0][0] + e.words[-1][2]) / 2, e.y):
@@ -2439,7 +2484,11 @@ def axis_words(area, runs, others, skip):
     b, gone = area.b, {id(w) for w in skip}
     free = [w for w in runs if id(w) not in gone and re.search(r"\w", w[4]) and not any(o.b[0] < (w[0] + w[2]) / 2 < o.b[2] and o.b[1] < (w[1] + w[3]) / 2 < o.b[3] for o in others)]
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-    under = max([w[3] for _, w in area.labels["x"]], default=b[3])
+    under = max([w[3] for _, w in area.labels["x"]], default=None)
+    row = [w for w in runs if b[3] - 2 <= w[1] <= b[3] + 16 and b[0] - 8 <= (w[0] + w[2]) / 2 <= b[2] + 8] if under is None else []
+    if len(row) >= 2:                                # categories, of one line or two
+        under = max(w[3] for w in row)
+    lefts = [w for w in runs if not w[6] and -1 <= b[0] - w[2] < 14 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3] if not area.labels["y"] else []
     slack = max(3, 0.04 * (b[2] - b[0]))
     row = [o.b for o in others if o is not area and o.b[0] < b[2] - 5 and o.b[2] > b[0] + 5]
     below, above = min((o[1] for o in row if o[1] > b[3] - 1), default=1e9), max((o.labels["x"][0][1][3] if o.labels["x"] else o.b[3] for o in others if o is not area and o.b[0] < b[2] - 5 and o.b[2] > b[0] + 5 and o.b[3] < b[1] + 1), default=-1e9)
@@ -2475,6 +2524,9 @@ def axis_words(area, runs, others, skip):
             if len(more) != 1:
                 break
             n = more[0]
+            if w[6] == 1 and any(abs(q[0] - n[0]) < 1 and q[6] == 1 and q is not n and q[4] != n[4] and abs(q[1] + q[3] - n[1] - n[3]) > 20 for q in area.all_runs) \
+                    and any(abs(q[0] - w[0]) < 1 and q[6] == 1 and q is not w and q[4] == w[4] for q in area.all_runs):
+                break                                # each row of plots has another text there, and the same one here: headings, and one label
             if any(q is not n and q is not last and (0 < n[0] - q[2] < 1.2 * height(w) and q[1] < b[3] and q[3] > b[1] if w[6] == 1 else
                                                      0.4 * height(w) < (n[1] - q[1] if away == "up" else q[1] - n[1]) < 1.9 * height(w) and q[0] < b[2] and q[2] > b[0]) for q in area.all_runs):
                 return None                          # something else follows closely: the second line may be its title, such as that of an axis at the top of the next plot
@@ -2498,7 +2550,7 @@ def axis_words(area, runs, others, skip):
         # between two plots stand the label of one and the title of the next: a single text can be either
         return lines_of(ws[0], [w for w in free if w[6] == 1] if away == "left" else level, away) if ws and not ws[0][8] and gap(ws[0]) < (0.6 if other(ws[0]) > 40 or len(ws) == 2 else 0.3) * other(ws[0]) else None
     xl = None
-    if area.labels["x"] and area.side["x"] == "below":
+    if under is not None and area.side["x"] == "below":
         xl = nearest([w for w in level if under - 1 <= w[1] <= under + 22], lambda w: max(0.5, w[1] - under + 2), lambda w: max(0.1, below - w[3]), "down")
         if xl and any(g[0] and any(0 < e.y - w[1] < (4 if g[2] and _inside(w[:4], g[2], 1) else 2) * height(w) for e in g[1]) and min(e.x0 for e in g[1]) - 30 < (w[0] + w[2]) / 2 < max(e.words[0][2] for e in g[1]) + 30 for g in area.groups for w in level if w[7] and xl.startswith(w[7])):
             xl = None                                # the title of a legend under the plot
@@ -2512,8 +2564,8 @@ def axis_words(area, runs, others, skip):
         if high and not any(w is not high[0] and not w[6] and abs(w[3] - high[0][3]) < 2 and any(q[0] < (w[0] + w[2]) / 2 < q[2] for q in peers if q != b) for w in runs):
             title = None
     yl = None
-    if area.labels["y"] and area.side["y"] == "left":
-        left = min(w[0] for _, w in area.labels["y"])
+    if area.labels["y"] and area.side["y"] == "left" or len(lefts) >= 2:
+        left = min([w[0] for _, w in area.labels["y"]] or [w[0] for w in lefts])
         ws = [w for w in free if w[6] == 1 and left - 30 <= w[2] <= left + 2 and abs((w[1] + w[3]) / 2 - cy) <= max(3, 0.05 * (b[3] - b[1]))]
         near = [o.b[2] for o in others if o is not area and o.b[2] < b[0] and o.b[1] < b[3] and o.b[3] > b[1]]
         yl = nearest(ws, lambda w: max(0.5, left - w[2] + 1), lambda w: max(0.1, w[0] - max(near, default=-1e9)), "left")
@@ -2685,6 +2737,13 @@ def _panel(a, c, areas, runs, skip):
     if not (fx or fy) and not a.why:
         return None
     p = {"bbox_pt": [round(v, 1) for v in b], "x_axis": fx, "y_axis": fy, "x_categorical": fx is None, "title": title, "x_label": xl, "y_label": yl, "markers": markers, "bars": bars, "lines": lines}
+    nameless = {(str(d.get("stroke") or d.get("fill")), str(d.get("dashes")), d.get("shape")) for d in [*markers, *lines, *bars, *bands] if not d.get("series")}
+    if len(nameless) >= 2:
+        told = any(d.get("series") for d in [*markers, *lines, *bars, *bands])
+        read_ = any(len(g[1]) >= 2 for g in a.groups)
+        p["names_unread"] = ("some series have no name: no entry of a legend has their look and theirs alone" if told else
+                             "no series has a name: there may be a legend, but which entry belongs to which series could not be read for certain" if read_ else
+                             "no series has a name: no legend was found")
     for name, what in (("bands", bands), ("reference_lines", levels), ("legend_symbols", c.symbols), ("axis_frames", c.frames), ("arrowheads", c.heads), ("doubts", a.doubts), ("scale_from", getattr(a, "shared", [])),
                        ("why", a.why)):
         if what:

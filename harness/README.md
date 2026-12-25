@@ -318,24 +318,28 @@ command that it does not know. Nothing that the page does not print is added thi
 - **Chart panels** (`panels` in the same JSON, made by `plot_areas.py`). One rule: a value is given only when the drawing explains it.
   1. *Plot areas* come first: a clip rectangle, a drawn frame, or an axis line on the left that meets one at the bottom, with numbers at its edge. Every plot
      has its own numbers: a row that belongs to the plot beside it is not used. A plot without numbers takes the scale printed at the end of its row or
-     column only when its own tick marks stand at the same places (`scale_from` says whose it is).
+     column only when its own tick marks stand at the same places; `scale_from` and a note at every value say whose it is.
   2. *The scale* is fitted to the tick marks at the numbers, straight or logarithmic, and must meet every one of them within 0.3 points. Labels printed as
-     powers (`10^{6}`, `3 × 10^{6}`, also with a drawn minus) make the axis `log10`; an x axis with powers on both sides of a 0 is `symlog`. A factor at the
-     end of the axis (`1e6`, `×10^3`) is applied. Labels that fit no scale (a break, a misprint), an offset such as `+1.2e3`, and a factor that could belong to
-     two axes give no scale, and `why` says so.
+     powers (`10^{6}`, `3 × 10^{6}`, also with a drawn minus) make the axis `log10`; powers around a 0 are `symlog`, whose threshold follows from the
+     places of the numbers. Numbers that stand beside their mark (slanted ones, or ones over a grid line) are used only when there is one mark for each: after a
+     shift the marks of a finer step fit as well. A factor at the end of the axis (`1e6`, `×10^3`, `×1,000`, `(thousands)`) is applied; one inside the axis label
+     stays there, and the values are in the units printed. Labels that fit no scale (a break, a misprint), an offset such as `+1.2e3`, and a factor that could
+     belong to two axes give no scale, and `why` says so. Endings that can be a unit as well (`77K`, `30m`) give a note.
   3. *Every drawn object* is a frame, a grid line, a tick, a legend, an error bar, a bar, a mark, a line or a band. What is none of them is counted in
-     `not_measured`: a heat map, a line stored as its outline, an area with steps, an image, a letter drawn as a shape, arrows, and so on.
-  4. *Names*: a series gets one only when exactly one entry of a legend has its whole look (colour, dashes, width, mark). The label is the text as it was
-     written in one go, so that a text printed over it does not mix with it.
+     `not_measured`: a heat map, a line stored as its outline, an area with steps, an image, a letter drawn as a shape, points printed as characters of a font,
+     arrows, stems, level error bars, brackets, box plots, and so on.
+  4. *Names*: a series gets one only when exactly one entry of a legend has its whole look (colour, dashes, width, opacity, mark with its outline and size). The label is the
+     text as it was written in one go, so that a text printed over it does not mix with it. The same holds for axis labels and titles: one that lost a part (a
+     letter with an accent of its own, a symbol drawn as a shape), a caption, or one of several texts in a row is left out.
 
   In the JSON: `markers` (with `lo` and `hi` when they have an error bar), `lines` (every vertex; `error_bars` with `at`, the number of the vertex), `bars`
-  (`value`, `baseline_value`, `category_word`, `at` on an axis with numbers, `level` when they lie), `bands`, `reference_lines`, `point_cloud` (dots under
+  (`value`, `baseline_value`, `category_word`, `at` on an axis with numbers: the middle of the group when bars stand side by side, `level` when they lie), `bands`, `reference_lines`, `point_cloud` (dots under
   2 pt), and what is no data: `legend_symbols`, `axis_frames`, `arrowheads`. An error bar is a stroke of its own through a point, and most points of its series
-  have one. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. What stays doubtful has a `note`: a second
+  have one; the stem of a mark, a line to a fit and the mark `|` are none. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. What stays doubtful has a `note`: a second
   y axis, only two numbers on an axis, no tick marks at the numbers, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
-  `>32` that the scale does not explain. A panel whose data is an embedded image says `image_only`.
-  Not read: pies, box plots, curves with fewer than four nodes, bars with slanted category labels get no category, and figures whose text is drawn as
-  shapes. For those the scales in `work/charts/` are read with OCR and are not published.
+  `>32` that the scale does not explain, a bar or an error bar that ends at the edge. A panel whose data is an embedded image says `image_only`.
+  Not read: pies, box plots, violins, level error bars, contour maps (their lines are given as lines), curves with fewer than four nodes, and figures whose text is
+  drawn as shapes. Bars with slanted labels, or with a label under some of them only, get no category. For figures with drawn text the scales in `work/charts/` are read with OCR and are not published.
 - **How right the values are** is measured with charts whose data is known: `tests/random_charts.py` draws hundreds of random charts with matplotlib, pgfplots, gnuplot
   and R (`draw_charts.py`, `draw_charts_other.py`; the tool itself needs none of them) and compares every row of the CSV with the data. Run it after a change to
   `plot_areas.py`, `chart_points.py`, `raster_chart.py` or `chart_values.py`, with seeds that were never used:
