@@ -7,6 +7,7 @@ sidecar files: references.json, equations.json, source_comments.md, figures/*.pn
 usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys, unicodedata
+from safetext import no_html, no_links
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
 from views import Views, auto_header, count_tokens
@@ -27,6 +28,9 @@ tables = latex_tables.main(P)
 
 
 
+LT = "\ue010"         # a "<" of the paper in a text that still has pandoc's own HTML
+
+
 def pandoc(tex):
     """(Markdown, or None when pandoc cannot read it; its message). --sandbox: the text is untrusted; pandoc may read only what it is given."""
     cp = subprocess.run(["pandoc", "--sandbox", "-f", "latex", "-t", "gfm", "--wrap=none", "--shift-heading-level-by=1"], input=tex, capture_output=True, text=True)
@@ -45,12 +49,17 @@ def paragraphs(tex):
     return out + (["".join(cur)] if cur else [])
 
 
+def own_text(tex):
+    """A paragraph read by our own reader. pandoc escapes what would be HTML or a link in Markdown; here nobody has."""
+    return no_links(cell_to_text(tex)).replace("<", LT)
+
+
 def by_items(tex):
     """A paragraph with a list that pandoc cannot read as a whole: the text before it, each item with its number, and the text after it. None when it holds no list."""
     m = re.search(r"\\begin\s*\{(enumerate|itemize)\}(.*)\\end\s*\{\1\}", tex, re.S)
     if not m or "\\begin" in m.group(2):
         return None
-    read = lambda t: (pandoc(t)[0] or cell_to_text(t)).strip()
+    read = lambda t: (pandoc(t)[0] or own_text(t)).strip()
     items = [t for t in re.split(r"\\item(?![A-Za-z])", m.group(2))[1:] if t.strip()]
     lines = [f"{f'{k}.' if m.group(1) == 'enumerate' else '-'} " + read(t).replace("\n\n", "\n\n    ") for k, t in enumerate(items, 1)]
     return "\n\n".join(x for x in (read(tex[:m.start()]), "\n\n".join(lines), read(tex[m.end():])) if x)
@@ -65,7 +74,7 @@ if _md is None:
         _one, _why = pandoc(_par)
         if _one is None:
             unread.append(_why.splitlines()[1] if len(_why.splitlines()) > 1 else _why[:200])
-            _one = by_items(_par) or cell_to_text(re.sub(r"\\(?:section|subsection|subsubsection)\*?\s*\{", r"{", _par))
+            _one = by_items(_par) or own_text(re.sub(r"\\(?:section|subsection|subsubsection)\*?\s*\{", r"{", _par))
         # every piece numbers its notes from 1
         _n = len(re.findall(r"(?m)^\[\^\d+\]:", "\n".join(_parts)))
         _parts.append(re.sub(r"\[\^(\d+)\]", lambda m: f"[^{int(m.group(1)) + _n}]", _one.strip("\n")))
@@ -73,7 +82,7 @@ if _md is None:
     print(f"WARNING: pandoc could not read {len(unread)} paragraph(s): {'; '.join(unread[:3])}")
 (W / "pandoc.md").write_text(_md)
 md = (W / "pandoc.md").read_text()
-md = re.sub(r"\$`(.+?)`\$", lambda m: tex_to_text(m.group(1).replace("\n", " ")), md, flags=re.S)
+md = re.sub(r"\$`(.+?)`\$", lambda m: tex_to_text(m.group(1).replace("\n", " ")).replace("<", LT), md, flags=re.S)
 md = re.sub(r"(?m)^ZZBULLETZZ ", "- ", md)
 # \\'{\\i} in a word is the letter í, not a dotless i with an accent beside it: Rodríguez can be searched for
 md = re.sub("(?<=[^\\W\\d_])\u0131([\u0300-\u0308])|\u0131([\u0300-\u0308])(?=[^\\W\\d_])", lambda m: unicodedata.normalize("NFC", "i" + (m.group(1) or m.group(2))), md)
@@ -96,7 +105,7 @@ def table_of(html):
 
         def handle_endtag(self, tag):
             if tag in ("td", "th") and self.open:
-                rows[-1] += [" ".join("".join(self.open[0]).split()).replace("|", "\\|")] + [""] * (self.open[1] - 1)
+                rows[-1] += [no_links(" ".join("".join(self.open[0]).split())).replace("|", "\\|").replace("<", LT)] + [""] * (self.open[1] - 1)
                 self.open = None
 
         def handle_data(self, data):
@@ -113,12 +122,12 @@ def table_of(html):
 
 def plain_html(text):
     """The HTML pandoc falls back to, as plain text: CO<sub>2</sub> is CO₂, 1<sup>st</sup> is 1^{st}, an address without http:// is the address."""
-    text = re.sub(r"<(sub|sup)>(.*?)</\1>", lambda m: small_script(m.group(2).replace("\\", ""), "sub" if m.group(1) == "sub" else "super"), text)
+    text = re.sub(r"<(sub|sup)>(.*?)</\1>", lambda m: small_script(no_links(m.group(2).replace("\\", "")).replace("<", LT), "sub" if m.group(1) == "sub" else "super"), text)
     text = re.sub(r'<a href="([^"]*)" class="uri">(.*?)</a>', lambda m: m.group(2) if m.group(2).strip() == m.group(1).strip() else f"[{m.group(2)}]({m.group(1)})", text)
     while (t := re.sub(r"<span(?: [\w-]+=\"[^\"]*\")*>((?:(?!</?span).)*)</span>", r"\1", text)) != text:
         text = t
     text = re.sub(r"<table>.*?</table>", lambda m: table_of(m.group(0)), text, flags=re.S)
-    return re.sub(r"</?u>", "", text)
+    return re.sub(r"(?<!\\)</?(?:u|a|div|span|p|br)(?:\s[^<>]*)?/?>", "", text)          # the paper's own "<a>" comes as \\<a>
 
 
 def unescape_prose(text):
@@ -136,7 +145,7 @@ def unescape_prose(text):
     return "".join(p if k % 2 else fix(plain_html(p)) for k, p in enumerate(parts))
 
 
-md = unescape_prose(md)
+md = no_html(unescape_prose(md).replace(LT, "<"))
 float_notes = {}
 md = re.sub(r"ZZ(FIGURE|TABLE)(\w+?)ZZ((?:\[\^\d+\])+)",
             lambda m: float_notes.__setitem__(m.group(2), m.group(3)) or f"ZZ{m.group(1)}{m.group(2)}ZZ", md)

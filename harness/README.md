@@ -68,18 +68,19 @@ numbers only, no text of a paper. A round counts once; after its causes are fixe
 | Round (seed) | End with PASS | With LaTeX source | Without | Words found, median |
 |---|---:|---:|---:|---:|
 | 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.87% |
-| 2 | 5 of 30 | 3 of 20 | 2 of 10 | 99.95% |
-| 3 | 13 of 28 | 6 of 20 | 7 of 8 | 100.00% |
+| 2 | 2 of 30 | 1 of 20 | 1 of 10 | 99.95% |
+| 3 | 12 of 28 | 6 of 20 | 6 of 8 | 100.00% |
 | 4 | 3 of 28 | 1 of 20 | 2 of 8 | 99.91% |
-| 5 | 5 of 29 | 2 of 20 | 3 of 9 | 99.97% |
-| 6 | 5 of 28 | 2 of 20 | 3 of 8 | 99.91% |
+| 5 | 4 of 29 | 2 of 20 | 2 of 9 | 99.97% |
+| 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.84% |
 
-The rounds differ by the draw as much as by the code: do not read a single one as progress. Rounds 2 to 6 were measured with checks that excused
-some errors: a "not" put into a sentence, and a missing word that is also a heading or stands in the words around a formula. Those rules are repaired,
-and all 33 papers that passed were checked again with the repaired ones: all of them still pass.
-**After every change of `validate.py`, run `compare_checks.py <old harness> harness --papers ...`:** it runs the old and the new checks on the same planted errors and
-names each one that only the old ones catch. Those mistakes stood for four rounds because `plant_errors.py` was left for the end. On 600 errors in six
-papers the checks of 2026-12-24 and those of now catch the same 578.
+The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 December.** When they were measured 33 papers passed, but some rules of the checks
+excused real errors. The 33 conversions of then were checked again with the repaired checks: 26 pass, and 7 had lost something, which the page shows (`verdict_when_measured` in the result files): an equation
+number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place.
+
+**After every change of `validate.py`, run `compare_checks.py <old harness> harness --wide --papers ...`.** It plants errors of 37 kinds, many in one copy, and names each one that only the old checks catch.
+The 700 errors that were used before were planted in one way for each kind and hid three holes. On 25 December, 4,655 errors in the 20 papers and in six that nobody had worked on: the checks of `5f6fe17` catch 3,547 and those of now 4,308. Four were caught by the old ones only, and
+are caught since.
 
 ### Corpus layout (`harness/corpus.py`)
 
@@ -122,8 +123,29 @@ for an open-access or arXiv mirror (with DNS-pinned public-IP connections to blo
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
 agent workers run inside an OS sandbox (`harness/sandbox.py`): macOS Seatbelt by default on Darwin. **On Linux there is none by default.** With docker and
 the image of the repo-root `Dockerfile`, `PAPER_EXTRACT_SANDBOX=docker PAPER_EXTRACT_DOCKER_IMAGE=<image>` runs the TeX tools and Ghostscript in a
-container without network that sees only the build folder and a temporary one. This was tried with all three engines and two papers. The image has no
+container without network that sees only the build folder and a temporary one. This was tried with all three engines and two papers. A tool that reaches its time limit takes its container with it. The image has no
 `claude` or `codex`, so chart readers and agent workers cannot run in it. `pandoc` runs with `--sandbox`.
+
+**The environment of an agent.** `decompose`, `--audit` and the chart readers do not pass on the shell's environment, because an agent reads a paper that anybody can
+have written. An agent gets only (`agent_env()` in `sandbox.py`):
+- what a program needs to start and to reach the network: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, the proxy variables
+  (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, also in small letters) and those for certificates (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`);
+- our own settings, `PAPER_EXTRACT_*`: put no secret into one;
+- what the program that is started needs to sign in, and never another agent's: for `claude` `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` and the switches `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY` and `_MANTLE`; for
+  `codex` `CODEX_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` and `CODEX_CA_CERTIFICATE`; for `droid` `FACTORY_API_KEY`;
+- with the Docker sandbox, `DOCKER_*` for the `docker` program itself. They do not enter the container.
+
+`OPENROUTER_API_KEY` is not among them. **To pass on more names, list them in `PAPER_EXTRACT_AGENT_ENV`:** `PAPER_EXTRACT_AGENT_ENV="AWS_PROFILE,AWS_REGION"` for Claude on Bedrock, or
+the key of an agent of your own. An agent that says it is not signed in, and was before, needs its variable here. The files in your home folder that an agent may read are the sandbox's
+matter; without one it can read what you can.
+
+**Paths in prompts** are relative to the folder where the agent starts: the paper's folder for `decompose` and `--audit`, `work/reading/<name>/` for a chart reader. A full path
+often has the user's name in it, and a prompt goes to the agent's maker. Two full paths stay, because the relative one would not work: this README in the `decompose` prompt, which is outside the
+paper's folder, and the folder and prompt file in the command line of `droid`, `codex` and your own `--agent-cmd` (`{paper_dir}`, `{prompt_file}`), which the program reads and not the
+model. An agent can still tell its model by itself where it was started.
+
 A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
 - runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures and a `PATH` on which it finds no program. XeLaTeX
@@ -387,7 +409,7 @@ command that it does not know. Nothing that the page does not print is added thi
   0.03–0.6% of the value on four raster figures with printed ground truth). Neither is trusted alone. For each
   chart with a `_raster.json`, the stage writes `work/reading/<name>/`: `figure.png` (long side at least
   2000 px), `panelK.png` per panel when there are several, or when the one panel covers less than half the
-  image (tick labels and title included), and `panelK.prompt.txt`, which asks for one JSON object of series and
+  image (tick labels and title included), and `panelK.prompt.txt`, which names the images without a folder (start the reader there) and asks for one JSON object of series and
   points. The prompt fixes how series are split: a curve with a few marked points (ROC operating points) is the
   curve plus a `"<name> marker"` series; a histogram or stacked bars gives one series per colour with a point at
   every bin centre, 0 where it has no bar, and each segment's own height; a shaded band is two series only when
@@ -564,9 +586,11 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   no heading (revtex letters) is ordered the same way.
 - **Debugging:** `work/layout_items.json` lists every layout box after pairing: page, class, first line,
   caption number, the objects a caption owns, and whether a box was taken by an object.
-- **Furniture:** boxes the layout model classes as page header or footer, and the arXiv margin stamp, are
-  left out of `paper.md`. The validator excludes exactly those texts from accounting (whole words only) and
-  lists each one in the report, marked NOT FOUND if it could not be excluded.
+- **Furniture:** running heads and feet, page numbers and the arXiv margin stamp are left out of `paper.md`, and the validator
+  leaves out the same texts (`running_heads()` and `Margins` in `pdftext.py`). No check sees what both sides leave out, so a line goes only
+  when other pages print it in the same place, with the same numbers or numbers that count with the pages. "Table 3", "Figure S2" or
+  "Appendix A" alone on a line is never a head. What the layout model alone calls a header is not enough: it takes first lines of text, captions
+  and formulas for one. Such a line stays in the text, or in the notes on page 1. The report lists every line and number that was left out.
 
 Tested on five PDF-only papers, three TeX papers forced through the PDF route and one synthetic scan: all at
 100% accounting; then on two more PDF-only papers, an APS letter (1602.03837) and a
@@ -713,6 +737,14 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   each side: in the body, appendices, captions, table notes, footnotes and the reference list. A word the PDF does not
   print there fails the run (`inserted/ungrounded text`). The harness's own labels, author names repeated in a citation
   and link addresses are allowed.
+- **Signs, numbers and order** (section 1b, `signs.py`). The accounting compares words of letters and digits, so it cannot see "+3" as "−3", "5 %" as "5", or 99.9
+  as 9.99, which has the same pieces. Where the PDF and `paper.md` have the same words around a place, its signs (`%`, `=`, `<`, `+`, a minus sign and others) must be the same (`signs`), and so must a
+  number between them (`other numbers`). The report says how many places were compared. Formulas whose words are cut in another way are not, and a scan is not compared at all.
+- **The text place by place** (section 1b, `inplace.py`). The accounting asks whether each printed word is somewhere in the right window. It cannot say that two words changed places, or that a "no" is gone
+  beside another "no". Every three words that follow each other in a line of `paper.md` have to follow each other in the PDF; where they do not, the words between the nearest that do are compared with what
+  the PDF prints there (`other words in place`). This covers captions, notes and references too. A passage of eight words that `paper.md` has more often than the PDF fails as `copied text`, two paragraphs that
+  changed places as `order of paragraphs`, and a heading that is not printed as it stands as `word order`. What it does not see: a letter or a number inside a formula with raised or lowered parts, brackets,
+  quotation marks, and words at a page break.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
@@ -757,6 +789,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     for it. On the PDF route the reference list is an object too; its output is only the words of the list in
     `paper.md` that no exact 8-gram already covers, and each credit uses them up;
   - a brace piece: each `\underbrace`/`\overbrace` prints one stray "z", allowed once per brace on its page;
+  - a piece of a formula that the PDF cuts in another place ("a2k" for `a 2k`). No bag of letters and digits excuses anything: every printed piece has to stand in the same place of `paper.md`,
+    in the printed order, on characters that no other word uses, and its digits must be a whole number of one word there. A word of four letters or more must be there in pieces, and "not" never counts;
   - or removed by a named rule in `EXCLUDE` (only the arXiv margin stamp). On the PDF route, page
     headers/footers and repeated table header rows are excluded too and listed one by one.
 

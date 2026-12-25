@@ -283,8 +283,8 @@ def convert_eps(folder, backend):
             shutil.copyfile(eps, tmp / "in.eps")
             cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False, env=_tex_env(tmp_dir=tmp))
             try:
-                r = subprocess.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
-                                   stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
+                r = sb_mod.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
+                               stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
             except subprocess.TimeoutExpired:
                 failed[name] = (f"Ghostscript took over {EPS_TIMEOUT} seconds" if left > EPS_TIMEOUT else
                                 f"the EPS figures of this paper took over {EPS_TOTAL_TIMEOUT} seconds together")
@@ -322,16 +322,42 @@ def ignored_figures(build, stem):
 
 # PostScript code in a \\special: after a quote it is a picture of its own; after "ps:" or "ps::" it draws only when it paints something (PSTricks and
 # others use such commands also to load and set things)
-PS_CODE = r'(?:"|ps:[^\n]*\b(?:e?o?fill|stroke|show)\b)'
+PS_CODE = r'(?:"|ps:.*?\b(?:e?o?fill|stroke|show)\b)'
+
+
+def specials(build):
+    """What stands in the \\special{...} commands of the paper's own files, with the braces inside."""
+    out = []
+    for f in sorted(build.rglob("*")):
+        if f.suffix.lower() not in (".tex", ".sty", ".cls", ".def", ".ltx", ".clo", ".inc") or not f.is_file():
+            continue
+        source = re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))
+        for m in re.finditer(r"\\special\s*\{", source):
+            depth, k = 1, m.end()
+            while k < len(source) and depth:
+                depth += {"{": 1, "}": -1}.get(source[k], 0) if source[k - 1] != "\\" else 0
+                k += 1
+            out.append(" ".join(source[m.end():k - 1].split()))
+    return out
 
 
 def raw_postscript(build, stem):
     """Drawings in PostScript code of the paper (\\special{" ...}, \\special{ps: ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
-    after XeLaTeX draws only simple ones. How many the logs show, with 1 where they do not say."""
-    log = (build / f"{stem}.log").read_text(errors="ignore")
-    left_out = len(re.findall(r"special ignored!?\s*<special>\s*" + PS_CODE, log))
+    after XeLaTeX draws only simple ones. How many the logs show, with 1 where they do not say. pdfLaTeX's log has the first 64 characters of each command: what paints can
+    come after them, so for a longer one the paper's files are read."""
+    log = re.sub(r"(?m)^(.{79})\n", r"\1", (build / f"{stem}.log").read_text(errors="ignore"))      # TeX breaks its lines after 79 characters
+    left_out, paints = 0, None
+    for m in re.finditer(r"special ignored!?\s*<special>\s*(.*)", log):
+        said = " ".join(m.group(1).split())
+        if re.match(PS_CODE, said):
+            left_out += 1
+        elif said.endswith("...") and said.startswith("ps:"):
+            if paints is None:
+                paints = [(s, bool(re.match(PS_CODE, s, re.S))) for s in specials(build) if s.startswith("ps:")]
+            same = [p for s, p in paints if s.startswith(said[:-3].rstrip())]
+            left_out += any(same or [p for _, p in paints])          # written with commands, its start reads differently: any drawing can be this one
     if not left_out and re.search(r"special ignored!(?!\s*<special>)", log):      # LuaLaTeX does not say what it ignored
-        left_out = int(any(re.search(r"\\special\s*\{\s*" + PS_CODE, re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))) for f in build.rglob("*.tex")))
+        left_out = int(any(re.match(PS_CODE, s, re.S) for s in specials(build)))
     driver = (build / "x.log").read_text(errors="ignore") if (build / "x.log").exists() else ""
     return left_out + driver.count("Interpreting PS code failed")
 
@@ -441,6 +467,20 @@ def _uses_biblatex(main_src):
     return bool(re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\bbiblatex\b|\\addbibresource\b|\\printbibliography\b", active))
 
 
+def drop_names_of_ours(build, stem):
+    """Remove files of the paper that have the name of something this build makes. A run that stops would leave them, and they would count as its result: the authors' own main.pdf
+    and main.aux, or a paper_extract.json that says that all is done. Names are compared without case, because a Mac's disk does not tell A from a. A .bbl stays: the
+    references of many papers are only there. An .aux that \\externaldocument reads stays too, unless it is that of the paper itself."""
+    ours = {f"{stem}{x}".lower() for x in (".pdf", ".aux", ".out", ".log", ".bcf", ".run.xml", ".blg", ".xdv")}
+    ours |= {"paper_extract.json", "error.txt", "l1.log", "l2.log", "l3.log", "b.log", "bv.log", "x.log"}
+    read = {pathlib.PurePath(m.group(1).strip()).name.lower() + ".aux" for f in build.rglob("*.tex") if f.is_file()
+            for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", f.read_text(errors="ignore"))}
+    for p in sorted(build.rglob("*"), key=lambda p: -len(p.parts)):
+        name = p.name.lower()
+        if p.parent == build and name in ours or name.endswith(".aux") and name not in read:
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+
+
 def main(paper_dir, force=False):
     P = pathlib.Path(paper_dir).resolve()
     SRC, BUILD = P / "raw/src", P / "build"
@@ -463,7 +503,11 @@ def main(paper_dir, force=False):
     stem = main_rel.stem
 
     record = BUILD / "paper_extract.json"
-    made = json.loads(record.read_text()) if record.is_file() else {}
+    try:
+        made = json.loads(record.read_text()) if record.is_file() and not record.is_symlink() else {}
+    except (OSError, ValueError):
+        made = {}
+    made = made if isinstance(made, dict) else {}
     current = made.get("version") == BUILD_VERSION and not made.get("missing_from_tex")      # it may have been installed since
     if (BUILD / f"{stem}.aux").exists() and current and not force:
         print(f"build exists ({BUILD}); use --force to rebuild")
@@ -479,6 +523,7 @@ def main(paper_dir, force=False):
         # TeX would load the paper's pdflatex.fmt instead of its own (see TEXFORMATS), and a paper's .xdv file is no output of ours
         if p.suffix.lower() in (".fmt", ".xdv") and not p.is_dir():
             p.unlink()
+    drop_names_of_ours(BUILD, stem)
     if not (BUILD / main_rel).resolve().is_relative_to(build_root):
         stop(f"main TeX file escapes build dir: {main_name!r}")
 
@@ -517,8 +562,8 @@ def main(paper_dir, force=False):
                 env=cmd_env,
             )
             try:
-                r = subprocess.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,
-                                   errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
+                r = sb_mod.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,
+                               errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
                 return r.returncode, r.stdout + r.stderr
             except subprocess.TimeoutExpired as ex:
                 # what it had printed comes as bytes, also with text=True, or as None

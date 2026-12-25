@@ -484,13 +484,17 @@
    "year": 2011,
    "latex_source": false,
    "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 3012,
    "seconds": 20,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "other words in place",
+    "copied text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "quant-ph/0003147v2",

@@ -1,4 +1,5 @@
 """PDF text-layer helpers shared by validate.py and the PDF route (assemble_pdf.py)."""
+import difflib
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -281,12 +282,38 @@ def script_words(page):
     return out
 
 
+# "Table 3", "Figure S2.", "Appendix A", "Chapter 4", "Table 1 (continued)": a caption's label or a heading, alone on its line. It says what the next lines are, so it is never
+# a head of the page, however often such lines stand at the top
+LABEL_LINE = re.compile(r"(?i)\W*(?:(?:supplementary|supplemental|supporting|extended\s+data|online|web)\s+)*(?:fig(?:ure|s?\.)?|tables?|tab\.|algorithm|appendix|annex|section|chapter|part|listing|"
+                        r"scheme|box|exhibit|panel|plate|chart|map|theorem|lemma|definition|proposition|corollary|example|remark|case|step|note|model|experiment|study|question|eq(?:uation|\.)?)"
+                        r"\s*(?:[A-Z]{1,2}|[IVXLC]+|[A-Z]?[.-]?\d+(?:[.-]\d+)*[a-z]?)(?:\s*[.:)]|\s*\(?cont(?:inued|['’]?d|\.)\)?)*\W*")
+
+
+def _numbers_count_with_pages(group):
+    """Of the lines [(page, text)] that are the same without their digits, the pages of those whose numbers may be left out: each number is the same as on the other pages (a volume, a
+    year) or counts with the pages (a page number). "Table 1" and "Table 2", or "Theorem 3" and "Theorem 7", are other lines, not one that recurs."""
+    rows = [(p, [int(n) for n in re.findall(r"\d+", t)]) for p, t in group]
+    if not rows[0][1]:
+        return {p for p, _ in rows}
+    fits = []
+    for k in range(len(rows[0][1])):
+        same, shift = Counter(), Counter()
+        for p, n in dict(rows).items():
+            same[n[k]] += 1
+            shift[n[k] - p] += 1
+        # half of the pages have to agree: two tables that happen to stand on pages with the right distance prove nothing
+        enough = max(2, len(dict(rows)) / 2)
+        fits.append(({v for v, c in same.items() if c >= enough}, {v for v, c in shift.items() if c >= enough}))
+    return {p for p, n in rows if all(v in fits[k][0] or v - p in fits[k][1] for k, v in enumerate(n))}
+
+
 def running_heads(doc):
-    """Lines in the top or bottom page margin whose text (digits ignored) recurs on several pages: the class's
-    running heads and feet ("Field notes, page 5 of 19", "Harbor survey, draft B"). A margin line on
-    page 1 next to a line that shares three words with one of them is the first-page banner of the same class."""
+    """Lines in the top or bottom page margin that recur on several pages: the class's running heads and feet ("Field notes, page 5 of 19", "Harbor survey, draft B").
+    Their numbers are the same everywhere or count with the pages. A margin line on page 1 next to a line that shares three words with one of them is the first-page
+    banner of the same class. The converter and the validator both leave these lines out, so no check would notice one that belongs to the paper: when in doubt a line stays."""
     words = lambda t: re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", t).lower())
     edge = set()                    # (page, block, line) of the first and the last line of each page
+    size, letters = {}, []          # size: the largest type of each line; letters: every line of the paper, letters only
     cand, counts = {}, {}           # counts: (page, block, line) -> how far a number alone in the margin beside the line is from the page's place in the file
     for pno, page in enumerate(doc):
         H = page.rect.height
@@ -300,34 +327,138 @@ def running_heads(doc):
         for bi, b in enumerate(text_dict(page)["blocks"]):
             for li, l in enumerate(b.get("lines", [])):
                 y0, y1 = l["bbox"][1], l["bbox"][3]
+                letters.append(re.sub(r"[\W\d_]", "", "".join(s["text"] for s in l["spans"]).lower()))
                 if y1 < 0.1 * H or y0 > 0.9 * H or (pno, bi, li) in ends:
                     t = " ".join("".join(s["text"] for s in l["spans"]).split())
-                    if re.search(r"[A-Za-z]{2}", t):
+                    if re.search(r"[A-Za-z]{2}|(?:[A-Za-z] ){3}", t) and not LABEL_LINE.fullmatch(t):
                         cand[(pno, bi, li)] = (t, y0)
+                        size[(pno, bi, li)] = max(s["size"] for s in l["spans"])
                         counts[(pno, bi, li)] = {n - pno for y, n in alone if abs(y - (y0 + y1) / 2) < 4}
                         if y1 < 0.1 * H and (own := re.match(r"(\d{1,4})(?!\d)|.*?\D(\d{1,4})$", t)):          # ... or in one piece with it
                             counts[(pno, bi, li)].add(int(own.group(1) or own.group(2)) - pno)
     key = lambda t: re.sub(r"[^\w#]", "", re.sub(r"\d+", "#", t.lower())) or t          # without its points and commas, which OCR reads now so, now so
-    pages_of = defaultdict(set)
+    groups = defaultdict(list)
     for (pno, _, _), (t, _) in cand.items():
-        pages_of[key(t)].add(pno)
+        groups[key(t)].append((pno, t))
+    pages_of = {k: _numbers_count_with_pages(g) if len({len(re.findall(r"\d+", t)) for _, t in g}) == 1 else set() for k, g in groups.items()}
     need = max(3, len(doc) // 4)
-    heads = {k for k, v in cand.items() if len(pages_of[key(v[0])]) >= need}
+    heads = {k for k, v in cand.items() if len(pages_of[key(v[0])]) >= need and k[0] in pages_of[key(v[0])]}
     # a head that is one piece on this page and two on another: "TIDE LOG: J. LAKE", "TIDE LOG: J." "LAKE"
+    # Only when the whole row looks like that of other pages: a PDF that stores each word by itself has words of the text in its first lines too
+    side = lambda k: (k[0], cand[k][1] < doc[k[0]].rect.height / 2)
     row = defaultdict(str)
     for k in sorted(edge & set(cand)):
-        row[k[0]] += key(cand[k][0])
-    heads |= {k for k in edge & set(cand) if len(key(cand[k][0])) >= 6 and sum(key(cand[k][0]) in r for r in row.values()) >= need}
-    # the title of a section beside the page number: it recurs only as long as the section is
+        row[side(k)] += key(cand[k][0])
+    alike = {r: sum(q[0] != r[0] and q[1] == r[1] and difflib.SequenceMatcher(None, row[r], row[q], autojunk=False).ratio() >= 0.6 for q in row) for r in row}
+    recurring = {r for r in row if alike[r] >= need - 1}
+    heads |= {k for k in edge & set(cand) if side(k) in recurring and len(key(cand[k][0])) >= 6 and not re.search(r"\d", cand[k][0])
+              and sum(key(cand[k][0]) in row[r] for r in recurring) >= need}
+    # the title of a section beside the page number: it recurs only as long as the section is. It stands alone with the number, and the paper has the same words as its heading
     beside = Counter(shift for shifts in counts.values() for shift in shifts)
-    heads |= {k for k, shifts in counts.items() if any(beside[s] >= max(3, len(doc) // 2) for s in shifts)}
-    # what stands beside a head on the first or last line of its page belongs to it: "Field notes:-" beside "TIDE LOG: J. LAKE", as OCR read it on one page
+    printed = "|".join(letters)
+    of_row = lambda k: "".join(key(cand[q][0]) for q in sorted(cand) if q[0] == k[0] and abs(cand[q][1] - cand[k][1]) < 4)
+    heads |= {k for k, shifts in counts.items() if any(beside[s] >= max(3, len(doc) // 2) for s in shifts)
+              and len(t := re.sub(r"[\W\d_]", "", cand[k][0].lower())) >= 8 and of_row(k).replace("#", "") == t and printed.count(t) >= 2}
+    # what stands beside a head on the first or last line of its page, and on another page too, belongs to it: "Vol. 3, 2025" beside "TIDE LOG: J. LAKE". OCR can read
+    # it as "Vou. 15, 1929", but its numbers must be the same
+    def elsewhere(k):
+        t = cand[k][0]
+        return k[0] in pages_of[key(t)] and len(pages_of[key(t)]) >= 2 or any(
+            q[0] != k[0] and re.findall(r"\d+", t) == re.findall(r"\d+", u) and difflib.SequenceMatcher(None, key(t), key(u)).ratio() >= 0.6 for q in edge & set(cand) for u in [cand[q][0]])
     rows = {(p, round(cand[(p, bi, li)][1])) for p, bi, li in heads if (p, bi, li) in edge}
-    heads |= {k for k, (t, y) in cand.items() if k in edge and any((k[0], round(y) + d) in rows for d in (-2, -1, 0, 1, 2))}
+    heads |= {k for k, (t, y) in cand.items() if k in edge and any((k[0], round(y) + d) in rows for d in (-2, -1, 0, 1, 2)) and elsewhere(k)}
     grams = {tuple(g) for k in heads for w in [words(cand[k][0])] for g in zip(w, w[1:], w[2:])}
-    banner = [k for k, (t, y) in cand.items() if k[0] == 0 and k not in heads
+    largest = max((size[k] for k in heads), default=0)          # the title is often the head of the pages after it, in larger type
+    banner = [k for k, (t, y) in cand.items() if k[0] == 0 and k not in heads and size[k] <= 1.1 * largest
               and any(g in grams for w in [words(t)] for g in zip(w, w[1:], w[2:]))]
     for k in banner:
         y = cand[k][1]
-        heads |= {k2 for k2, (t2, y2) in cand.items() if k2[0] == 0 and abs(y2 - y) < 15}
+        heads |= {k2 for k2, (t2, y2) in cand.items() if k2[0] == 0 and abs(y2 - y) < 15 and size[k2] <= 1.1 * largest}
+    of_heads = " ".join(" ".join(words(cand[k][0])) for k in heads if k[0])
+    pieces = defaultdict(list)          # every line of the margins by its row, also those without letters
+    for pno, page in enumerate(doc):
+        for bi, b in enumerate(text_dict(page)["blocks"]):
+            for li, l in enumerate(b.get("lines", [])):
+                t = "".join(s["text"] for s in l["spans"]).strip()
+                if t and ((pno, bi, li) in cand or l["bbox"][3] < 0.1 * page.rect.height or l["bbox"][1] > 0.9 * page.rect.height or (pno, bi, li) in edge):
+                    pieces[pno].append((l["bbox"][1], (pno, bi, li), t))
+    recurs = lambda t, y: sum(any(u == t and abs(v - y) < 3 for v, _, u in pieces[p]) for p in range(len(doc)))
+    for k in sorted(heads):
+        beside_it = [(q, t) for y, q, t in pieces[k[0]] if q != k and abs(y - cand[k][1]) < 3]
+        ws = words(cand[k][0])
+        # page 1 prints the title once, as the title, also where the pages after it repeat it as their head
+        if k[0] == 0 and not beside_it and len(ws) >= 3 and sum(w in of_heads.split() for w in ws) >= 0.8 * len(ws) and not re.search(r"\d|@", cand[k][0]):
+            heads.discard(k)
+        # "Task", "10 au": the first cell of a table that goes on over pages, or an axis of the same chart. A short head counts only beside another one, or when
+        # nearly every second page has it ("BLOOM", "DRAFT")
+        elif len(re.sub(r"[\W\d_]", "", cand[k][0])) < 8 and not any(q in heads for q, _ in beside_it) \
+                and recurs(*cand[k]) < 0.4 * len(doc):
+            heads.discard(k)
+        # a row of short pieces with a word of the text among them is a line of the text, stored word by word
+        elif len(ws) <= 2 and any(q not in heads and len(re.sub(r"[\W\d_]", "", t)) >= 2 and recurs(t, cand[k][1]) < need for q, t in beside_it):
+            heads.discard(k)
     return {k: cand[k][0] for k in heads}
+
+
+STAMP = re.compile(r"arXiv:(?:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]|[a-z-]+(?:\.[A-Z]{2})?/\d{7}v\d+(?:\s*\[[^\]\n]+\])?)\s*\d{1,2}\s+\w{3}\s+\d{4}")
+
+
+class Margins:
+    """What the pages print in their margins, to test a line that only the layout model calls a head or a foot. It takes the first lines of a page for one as well
+    ("And for k > 0 its solutions are", "Appendix A", a formula), and what the converter and the validator both leave out is seen by no check."""
+
+    def __init__(self, doc):
+        self.pages, self.rows, self.shifts = len(doc), {}, Counter()          # rows: page -> [(y, letters, numbers, text)], single lines and whole rows
+        for pno, page in enumerate(doc):
+            H, lines = page.rect.height, []
+            for b in text_dict(page)["blocks"]:
+                for l in b.get("lines", []):
+                    t = " ".join("".join(s["text"] for s in l["spans"]).split())
+                    if t and (l["bbox"][3] < 0.2 * H or l["bbox"][1] > 0.8 * H):
+                        lines.append(((l["bbox"][1] + l["bbox"][3]) / 2, l["bbox"][0], t))
+            bands = []
+            for y, x, t in sorted(lines):
+                if bands and y - bands[-1][0] < 4:
+                    bands[-1][1].append((x, t))
+                else:
+                    bands.append((y, [(x, t)]))
+            whole = [(y, " ".join(t for _, t in sorted(ts))) for y, ts in bands if len(ts) > 1]
+            self.rows[pno] = [(y, _letters(t), _numbers(t), t) for y, t in [(y, t) for y, _, t in lines] + whole]
+            self.shifts.update({n - pno for _, _, ns, t in self.rows[pno] for n in ns if len(ns) == 1 or n == ns[-1] or n == ns[0]})
+
+    def _recurs(self, y, letters, numbers, text, pno):
+        """Whether other pages have this line in the same place, with the same numbers or numbers that count with the pages."""
+        if LABEL_LINE.fullmatch(text):
+            return False
+        counts = lambda n: self.shifts[n - pno] >= min(3, self.pages)
+        like = re.sub(r"\d+", "#", text)
+        on = {p for p, rows in self.rows.items() if p != pno for v, u, ns, x in rows
+              if abs(v - y) < 6 and (u == letters if letters else re.sub(r"\d+", "#", x) == like) and all(n in ns or counts(n) for n in numbers)}
+        if not letters:          # "7", "061102-7": the last number counts; a number that only stands there again is a cell of a table
+            return bool(numbers) and counts(numbers[-1]) and len(on) + 1 >= min(3, self.pages)
+        return len(on) + 1 >= (min(3, max(2, self.pages // 3)) if len(letters) >= 8 else max(3, 0.4 * self.pages))
+
+    def is_head(self, text, pno):
+        """Whether all of the text is made of lines that recur."""
+        text = " ".join(text.split())
+        if re.fullmatch(r"(?i)[ivxlc]{1,7}", text):          # a page number in Roman numerals
+            return any(re.fullmatch(r"(?i)[ivxlc]{1,7}", u) and u.lower() != text.lower() for p in (pno - 1, pno + 1) for _, _, _, u in self.rows.get(p, ()))
+        if LABEL_LINE.fullmatch(text):
+            return False
+        if m := re.fullmatch(r"(?i)[-–—]?\s*(?:p(?:age|\.)\s*)?(\d{1,4})\s*[-–—]?", text):
+            return self.shifts[int(m.group(1)) - pno] >= min(3, self.pages)
+        rest, numbers, squeezed = _letters(text), Counter(_numbers(text)), re.sub(r"\s", "", text)
+        for y, u, ns, t in sorted(self.rows.get(pno, ()), key=lambda r: -len(r[3])):
+            if u and not (u in rest or len(rest) >= 8 and rest in u) or not u and re.sub(r"\s", "", t) not in squeezed or not self._recurs(y, u, ns, t, pno):
+                continue
+            rest = rest.replace(u, "", 1) if u in rest else ""
+            numbers -= Counter(ns)
+        return not rest and not numbers
+
+
+def _numbers(t):
+    return [int(n) for n in re.findall(r"\d+", t)]
+
+
+def _letters(t):
+    return re.sub(r"[\W\d_]", "", unicodedata.normalize("NFKC", t).lower())

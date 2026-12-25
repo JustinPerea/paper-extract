@@ -31,7 +31,9 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-UA = {"User-Agent": "paper-extract-harness/0.2 (research use)"}
+# The December 2026 change uses the project URL as the contact in the User-Agent.
+# The original notes cited Crossref limits of 5 lookups a second, one at a time, in place of 10.
+UA = {"User-Agent": "paper-extract/0.2 (+https://github.com/JustinPerea/paper-extract; research use)"}
 MAX_FETCH_BYTES = 150 * 1024 * 1024        # 150 MiB cap for PDF / source archives
 MAX_META_BYTES = 15 * 1024 * 1024          # 15 MiB cap for HTML / JSON / XML
 MAX_TAR_MEMBERS = 5000

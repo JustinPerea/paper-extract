@@ -38,6 +38,7 @@ import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 import plain_words  # noqa: E402
+import safetext  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -212,9 +213,9 @@ def _stopped_report(P, label, rc, out, route, had_paper):
             todo.append("Or leave out `--route tex`: the paper is then read from its PDF when its LaTeX does not build.")
     failure = f"stage {label} stopped"
     (P / "out").mkdir(parents=True, exist_ok=True)
-    (P / "out/validation_report.md").write_text("\n".join([
+    (P / "out/validation_report.md").write_text(safetext.harmless("\n".join([
         "# Validation report", "", f"**Verdict: FAIL** (failures: {failure})", "", f"The run stopped in stage {label}. {state}", "",
-        f"- Error: `{error}`", *(f"- {t}" for t in todo), ""]))
+        f"- Error: {safetext.code(error)}", *(f"- {t}" for t in todo), ""])))
     print(f"\nThe run stopped in stage {label}: {error}\n{state}\n" + "\n".join(todo), file=sys.stderr)
 
 
@@ -227,6 +228,27 @@ def _chart_files(P):
     return [f.relative_to(P) for pat in ("work/charts/*_raster.*", "work/charts/*_reading.*", "work/reading/**/*") for f in P.glob(pat) if f.is_file()]
 
 
+def _put_back(P):
+    """The LaTeX result that a run laid aside while it read the PDF, when that run was killed: back to its place, or later runs would skip the comparison and work without its chart
+    readings. Not while the other run is still going."""
+    aside = P / ".latex_route"
+    if not aside.is_dir() or aside.is_symlink():
+        return
+    try:
+        os.kill(int((aside / "run").read_text()), 0)
+        return
+    except PermissionError:          # it runs, for somebody else
+        return
+    except (OSError, ValueError):          # no such process, or no number: an older version wrote none
+        pass
+    for d in ("out", "work"):
+        if (aside / d).is_dir():
+            shutil.rmtree(P / d, ignore_errors=True)
+            (aside / d).rename(P / d)
+    (aside / "run").unlink(missing_ok=True)
+    aside.rmdir()
+
+
 def _pdf_is_better(P, stages, env, before, quiet, kept=()):
     """Convert the PDF's own text too, and keep that result when it passes or loses less than half as many words; else put the first one back. `kept`: the
     chart files that were there before this run; they stay in either case."""
@@ -234,6 +256,7 @@ def _pdf_is_better(P, stages, env, before, quiet, kept=()):
     if aside.exists():
         return False
     aside.mkdir()
+    (aside / "run").write_text(str(os.getpid()))
     for d in parts:
         (P / d).rename(aside / d)
     (P / "work").mkdir()
@@ -259,6 +282,7 @@ def _pdf_is_better(P, stages, env, before, quiet, kept=()):
             else:
                 shutil.rmtree(P / d, ignore_errors=True)
                 (aside / d).rename(P / d)
+        (aside / "run").unlink(missing_ok=True)
         aside.rmdir()
     return better
 
@@ -294,6 +318,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
             raise SystemExit(f"Could not get the paper: {_stage_error(rc, out)[0]}\nCheck the id or address and your internet connection, or download the PDF "
                              "in a browser and give its path instead.")
 
+    _put_back(P)
     ocr_cmd = [PY, str(HARNESS / "ocr_pdf.py"), str(P)] + (["--force"] if ocr == "force" else [])
     pdf_stages = ([] if ocr == "off" else [("1c OCR check", ocr_cmd)]) + [
         ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),
@@ -670,13 +695,22 @@ def _report_diagnostics(P):
     return out[:40]
 
 
+def _in_folder(P, text):
+    """A prompt with every path relative to the paper's folder, where the agent starts. A full path often has the user's name in it, and a prompt goes to the
+    agent's maker."""
+    for folder in dict.fromkeys((str(P), str(P.resolve()))):
+        text = re.sub(re.escape(folder) + r"/(?=[\w.])", "", text)
+        text = re.sub(re.escape(folder) + r"/?(?![\w-]|\.\w)", ".", text)
+    return text
+
+
 def _write_decompose_prompt(P, wl, round_num):
-    readme = HARNESS / "README.md"
+    readme = HARNESS / "README.md"          # the one full path in the prompt: this file is not in the paper's folder, so the agent could not find it otherwise
     lines = [
-        f"You are completing the agent-authored extraction files for the paper bundle at `{P}` (round {round_num}).",
+        f"You are completing the agent-authored extraction files for the paper bundle in the folder where you start (round {round_num}). Paths are relative to it.",
         "",
         "## Hard rules",
-        f"- Write ONLY inside `{P}/agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
+        "- Write ONLY inside `agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
         f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
         "- Do NOT use `#` or `##` headings inside `agent/figures/*.md` or `agent/equations/*.md` (Markdown headings are reserved for paper sections and `agent/header.md`).",
@@ -714,11 +748,11 @@ def _write_decompose_prompt(P, wl, round_num):
                 lines.append("  - Evidence: " + ", ".join(f"`{e}`" for e in it["evidence"]))
     lines += [
         "",
-        f"When finished writing all files in `{P}/agent/`, summarize which files you created or updated.",
+        "When finished writing all files in `agent/`, summarize which files you created or updated.",
     ]
     pf = P / "work/decompose_prompt.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
-    pf.write_text("\n".join(lines) + "\n")
+    pf.write_text(_in_folder(P, "\n".join(lines) + "\n"))
     return pf
 
 
@@ -827,10 +861,10 @@ def _write_audit_prompt(P, focus, wl):
     ev = _audit_evidence_files(P, focus)
     lines = [
         f"You are an INDEPENDENT REVIEWER running a focused audit pass (`focus={focus}`: {spec['title']}) "
-        f"on the verified paper bundle at `{P}`.",
+        "on the verified paper bundle in the folder where you start. Paths are relative to it.",
         "",
         "## Hard rules",
-        f"- Write ONLY inside `{P}/agent/` if you find a genuine defect.",
+        "- Write ONLY inside `agent/` if you find a genuine defect.",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
         "- Stay strictly within this focus checklist. Do not rewrite stylistic phrasing that is already accurate.",
         "- If you inspected every item on the checklist below and all of it is already accurate and complete, make NO file edits and reply with `AUDIT_OK`.",
@@ -854,7 +888,7 @@ def _write_audit_prompt(P, focus, wl):
     ]
     pf = P / f"work/audit_prompt_{focus}.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
-    pf.write_text("\n".join(lines) + "\n")
+    pf.write_text(_in_folder(P, "\n".join(lines) + "\n"))
     return pf
 
 
@@ -1033,10 +1067,10 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
                 paper_dir=P,
                 tmp_dir=pathlib.Path(td),
             )
-            env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
+            env = sb_mod.agent_env(cmd, **({"TMPDIR": td} if active_sb != "none" else {}))
             if not quiet:
                 print(f"== agent worker [sandbox={active_sb}]: {' '.join(cmd[:6])} ...")
-            cp = subprocess.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
+            cp = sb_mod.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
         wall_s = round(time.monotonic() - t0, 3)
         return cp.returncode, {
             "agent": "custom",
@@ -1083,10 +1117,10 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
                 tmp_dir=pathlib.Path(td),
                 cli_name=name,
             )
-            env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
+            env = sb_mod.agent_env(cmd, **({"TMPDIR": td} if active_sb != "none" else {}))
             if not quiet:
                 print(f"== agent worker ({name}, sandbox={active_sb}): {' '.join(cmd[:6])} ...")
-            cp = subprocess.run(
+            cp = sb_mod.run(
                 wrapped,
                 cwd=str(P),
                 env=env,
@@ -1249,6 +1283,9 @@ def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
     cmd = [PY, str(HARNESS / "crop_read.py"), "--paper", str(P), "--tiebreak"]
     if pending_omitted:
         cmd.append("--omitted")
+    import sandbox as sb_mod  # local import
+    readers = [shlex.split(env.get(name, "")) for name in ("PAPER_EXTRACT_READER", "PAPER_EXTRACT_READER_2", "PAPER_EXTRACT_READER_3")]
+    env = sb_mod.agent_env(*readers, base=env)
     rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
     after_readings = {f.name for f in charts_dir.glob("*_reading.json")} if charts_dir.is_dir() else set()
     if after_readings - before_readings:
