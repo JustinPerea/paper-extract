@@ -735,6 +735,31 @@ def test_a_paper_cannot_write_into_the_report(td):
     assert "FileNotFoundError" in said and not _live(said), said
 
 
+def _functions(script, *names, **space):
+    """These functions of a script that runs as a whole, to be tested without a paper."""
+    import ast
+    text = (HARNESS / script).read_text()
+    for f in ast.walk(ast.parse(text)):
+        if isinstance(f, ast.FunctionDef) and f.name in names:
+            exec(ast.get_source_segment(text, f), space)
+    return [space[n] for n in names]
+
+
+def test_order_carries_meaning(td):
+    """Words of a formula that the PDF cuts in another way are the same words only in the printed order: no letters or digits in another order, no part of a longer number, none used
+    twice, and no "not"."""
+    import itertools
+    from collections import Counter, defaultdict
+    cut, = _functions("validate.py", "cut_elsewhere", re=re, itertools=itertools, Counter=Counter, defaultdict=defaultdict, NEGATIONS={"not", "no"}, operator_letters=defaultdict(list),
+                      operator_glyphs=defaultdict(Counter))
+    same = lambda printed, ours: cut(printed.split(), [1] * len(printed.split()), ours.split(), Counter())
+    for printed, ours in (("a2k", "a 2k"), ("a 2k", "a2k"), ("lett", "l e t t"), ("c1 c2 1 2", "c 1 1 2 c 2"), ("dk 3", "d k 3"), ("expression 5", "expression13 5")):
+        assert same(printed, ours), (printed, ours)
+    for printed, ours in (("28", "82"), ("83 8", "38 8"), ("1 28", "12 8"), ("13 3", "133"), ("12", "21"), ("2014", "2104"), ("2 m", "12"), ("2023", "1023"), ("2026a", "9026a"), ("12", "1 2"), ("2", "12"),
+                          ("a2k", "ak2"), ("is", "this"), ("candidate", "candidates"), ("a a", "a"), ("a2k a", "a 2k"), ("not", "n o t"), ("the boats", "the")):
+        assert not same(printed, ours), (printed, ours)
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf

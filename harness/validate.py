@@ -488,7 +488,7 @@ def _stands_alone(t, i):
 
 
 for _num, _t in _notes:
-    _hits = [i for i in _pw_at[_t[0]] if pw[i:i + min(len(_t), N)] == _t[:N] and i not in _note_taken and (_num or len(_t) >= N or _stands_alone(_t, i))]
+    _hits = [i for i in _pw_at[_t[0]] if pw[i:i + min(len(_t), N)] == _t[:N] and i not in _note_taken and (len(_t) >= N or _num and (i and pw[i - 1].isdigit() and len(pw[i - 1]) < 4 or _t[0] in ("http", "https", "www") and len(_t) >= 4) or _stands_alone(_t, i))]
     _short = len(_t) < N
     # of several places take the one that starts with the note's own number, then one that nothing else accounts for
     _hits.sort(key=lambda i: (not (i and pw[i - 1] == _num), not (_short and any(s is None for s in status[i:i + len(_t)]))))
@@ -1080,7 +1080,10 @@ for _k, _l in enumerate(md_lines):
         _on = not _on and "math" in _l
     elif _on:
         LATEX_LINES.add(_k)
-noted_words = {a + str(k) for a, b in re.findall(r"(\d+)\[\^(\d+)\]", md) for k in range(1, int(b) + 1)}
+noted_words = defaultdict(set)
+for _a, _b in re.findall(r"(\d+)\[\^(\d+)\]", md):
+    for _k in range(1, int(_b) + 1):
+        noted_words[_a + str(_k)].add(_a)
 # some fonts have no character for an accented letter, and the text layer leaves it out: Rodríguez extracts as "rodrguez"
 shed = {}
 for _w in {x for x in re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", md.replace("ı\u0301", "\u00ed").replace("ı", "i"))) if not x.isascii()}:
@@ -1091,14 +1094,84 @@ shed_whole = {v: k for k, v in shed.items()}
 figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
 
 
-def in_pieces(w, toks):
-    """Whether these tokens have w in pieces, cut at one place at least: "l e t t", and not "candidate" within "candidates"."""
-    ends = set(itertools.accumulate(map(len, toks)))
-    s, at = "".join(toks), -1
-    while (at := s.find(w, at + 1)) >= 0:
-        if any(e in ends for e in range(at + 1, at + len(w))):
+NEGATIONS = {"no", "not", "nor", "never", "without", "neither", "none", "cannot"}
+
+
+def cut_elsewhere(printed, on_page, here, elsewhere):
+    """Whether these printed words are the ones that paper.md has here, cut in other places ("a2k" for "a 2k"). Order carries meaning, so no bag of letters and digits
+    excuses anything: 28 is not 82 and 1.28 is not 12.8. Each printed word has to stand in paper.md with its characters in the printed order, on characters that no other word uses,
+    and its digits have to be a whole run of digits in one word of paper.md. This is for pieces of formulas: no word that says "not", and no word of four letters or more unless
+    paper.md has it in pieces ("l e t t"). elsewhere: words that something else accounts for, which need no place here."""
+    chars = "".join(here)
+    starts = [0, *itertools.accumulate(map(len, here))]
+    word_at = [n for n, w in enumerate(here) for _ in w]
+    free = [True] * len(chars)
+
+    def fits(w, at):
+        end = at + len(w)
+        if not all(free[at:end]):
+            return False
+        n, m = word_at[at], word_at[end - 1]
+        if n == m and at == starts[n] and end == starts[n + 1]:
             return True
-    return False
+        if n == m and at == starts[n] and w.isalpha() and re.fullmatch(re.escape(w) + r"\d{1,3}", here[n]):          # "expression" with the raised number 13 of a reference
+            return True
+        if w in NEGATIONS:
+            return False
+        for d in re.finditer(r"\d+", w):
+            x, y = at + d.start(), at + d.end()
+            k = word_at[x]
+            if word_at[y - 1] != k or x > starts[k] and chars[x - 1].isdigit() or y < starts[k + 1] and chars[y].isdigit():
+                return False
+        if not w.isalpha():
+            return True
+        if n == m:          # within one word: of a formula, not of a word of the text ("is" in "this")
+            return len(w) < 4 and (len(here[n]) <= 3 or not here[n].isalpha())
+        return at == starts[n] and end == starts[m + 1] or len(w) < 4 and all(len(here[k]) <= 3 or not here[k].isalpha() for k in range(n, m + 1))
+
+    has, order = Counter(here), []
+    for w, p in zip(printed, on_page):          # the words that are cut elsewhere choose first, then those that paper.md has as words
+        order.append((has[w] > 0, -len(w), w, p))
+        has[w] -= 1
+    seen, spare, drawn = Counter(), Counter(elsewhere), Counter()
+    for whole, _, w, p in sorted(order, key=lambda x: x[:2]):
+        forms = [w]
+        if by := operator_letters[p, w][seen[p, w]:seen[p, w] + 1]:          # "2h" is 2 and a tall brace
+            seen[p, w] += 1
+            for back in (False, True):
+                x = list(w)
+                for c, count in by[0].items():
+                    for _ in range(count):
+                        if c in x:
+                            del x[len(x) - 1 - x[::-1].index(c) if back else x.index(c)]
+                forms.append("".join(x))
+        for x in forms:
+            places = [k for k in range(len(chars) - len(x) + 1) if chars.startswith(x, k) and fits(x, k)] if x else [-1]
+            if places:          # as a word of its own when it can be, so that it leaves the pieces to others
+                at = min(places, key=lambda k: k >= 0 and not (k in starts and k + len(x) in starts))
+                if at >= 0:
+                    free[at:at + len(x)] = [False] * len(x)
+                break
+        else:
+            if spare[w] > 0:
+                spare[w] -= 1
+            elif operator_glyphs[p][w] > drawn[p, w]:          # drawn by a symbol font as a whole: X for a sum. As often as the page has it
+                drawn[p, w] += 1
+            else:
+                return False
+    for (p, w), n in drawn.items():
+        operator_glyphs[p][w] -= n
+    return True
+
+
+# where the PDF's words match the text of paper.md itself, not its title block or its reference list
+_after_title = next((k for k, l in enumerate(md_lines) if l.startswith("## ")), 0)
+_at_refs = next((k for k, l in enumerate(md_lines) if re.match(r"##\s+(?:(?:\d+|[IVX]+|[A-Z])\.?\s+)?(?:References|Bibliography|Literature cited|Works cited)\b", l, re.I)), len(md_lines))
+_after_refs = next((k for k in range(_at_refs + 1, len(md_lines)) if md_lines[k].startswith("## ")), len(md_lines))
+in_body = [False] * len(pw)
+for s in range(len(pw) - N + 1):
+    if any(_after_title <= ml[t] and ml[t + N - 1] < len(md_lines) and not _at_refs <= ml[t] < _after_refs for t in gram_pos.get(tuple(pw[s:s + N]), ())):
+        in_body[s:s + N] = [True] * N
 
 
 unaccounted = []
@@ -1117,7 +1190,8 @@ for i, j in runs:
     left = Counter(need)
     credit = Counter()
     for k in range(i, j):
-        if left[pw[k]] > 0 and pw[k] in noted_words:           # 2010[^1] prints as 20101
+        if left[pw[k]] > 0 and any(f" {' '.join([*pw[max(0, k - 2):k], x])} " in mw_text or f" {' '.join([*pw[max(0, k - 1):k], x, *pw[k + 1:k + 2]])} " in mw_text
+                                   for x in noted_words.get(pw[k], ())):          # 2010[^1] prints as 20101, between the same words
             left[pw[k]] -= 1
             credit["reordered"] += 1
     for w in [w for w in left if w in shed]:
@@ -1134,6 +1208,9 @@ for i, j in runs:
     repeat_run = any(k in repeat_tok for k in range(i, j))
     for kind, name, src, out in [o for p in dict.fromkeys(pg[i:j]) for o in objects.get(p, [])]:          # a run can go over pages with a figure and nothing else
         if (prose_run and kind in ("figure", "table", "equation")) or (repeat_run and kind == "references"):
+            continue
+        # a number that is gone from a sentence is not the [1] of the reference list on the same page, nor one of the title block
+        if prose_run and kind in ("references", "front matter") and i and j < len(pw) and in_body[i - 1] and in_body[j]:
             continue
         joined = eq_joined.get(id(out), "")
         # a figure repeats labels across panels (shared axes, the same sentence in each panel) and a transcription
@@ -1154,14 +1231,14 @@ for i, j in runs:
         if take > 0:
             credit["brace glyph"] += take; left["z"] -= take; brace_glyphs[p] -= take
     for p in dict.fromkeys((pg[i], pg[j - 1])):
-        take = +(left & operator_glyphs[p])
+        take = +((left - (win or brk or Counter())) & operator_glyphs[p])          # what paper.md has here needs no other account
         credit["operator glyph"] += sum(take.values())
         left -= take
         operator_glyphs[p] -= take
     left = +left
     # two words that the text layer glues ("payoffmatrix", after a ligature; "Hausdorffpairs"): paper.md has them one after the other in the same place
     a, b = win_at.get((i, j), (0, 0))
-    for w in [w for w in left if len(w) >= 4 and not w.isdigit()]:
+    for w in [w for w in left if len(w) >= 4 and w.isalpha()]:          # letters only: "2026a" is no two words
         pairs = sum(mw[k] + mw[k + 1] == w or mw[k] + mw[k + 1] + (mw[k + 2] if k + 2 < b else "") == w for k in range(a, max(a, b - 1)))
         if not pairs:          # no window: the two printed words before it say where it stands
             pairs = sum(any(w[:c] in vocab and w[c:] in vocab and f" {' '.join([*pw[k - 2:k], w[:c], w[c:]])} " in mw_text for c in range(2, len(w)) if len(w) - c > 1 or c > 2) for k in range(max(2, i), j) if pw[k] == w)
@@ -1169,25 +1246,22 @@ for i, j in runs:
         credit["reordered"] += take
         left[w] -= take
     left = +left
-    # Formulas in the text print without word breaks, and the PDF and paper.md cut them into words in other places (a^2 K: "a2k", "a 2k"). When every letter
-    # and digit of the run is in paper.md between the same two passages, as often as the PDF prints it, only the breaks differ. A digit that changed or a
-    # letter that is gone is missing in that count. It speaks for pieces of formulas only: no words of four letters or more, unless
-    # paper.md has them there in pieces ("l e t t"), and no "not".
-    a, b = win_at.get((i, j), (0, 0))
-    pieces = [mw[a:b], [w for k, w in enumerate(mw[a:b], a) if ml[k] not in LATEX_LINES or w not in LATEX_WORDS]]
-    here = [mw[k] for k in range(a, b) if ml[k] not in OWN_LINES and (not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k]))]          # "fig2.png" is no 2 of the paper
-    noted = {w for w in left if any(re.fullmatch(re.escape(w) + r"\d{1,3}", x) for x in here)} if left else set()          # "expression" with the raised number 13 of a reference
-    lacking = [w for w in left - Counter(here) if w not in noted]          # what the window has as a word is no piece
-    if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or any(in_pieces(w, p) for p in pieces) for w in lacking):
-        letters = Counter("".join(here))
-        signs = Counter("".join(w for p in dict.fromkeys((pg[i], pg[j - 1])) for w in pw[i:j] if w in operator_words[p]))
-        for w, p in {(pw[k], pg[k]) for k in range(i, j)}:
-            for by in operator_letters[p, w][:sum(pw[k] == w and pg[k] == p for k in range(i, j))]:
-                signs += by
-        # the window can reach over the words beside the run: their letters are asked for as well, or they would stand in for a word that is gone
-        if not Counter("".join(pw[i - win_beside[(i, j)][0]:j + win_beside[(i, j)][1]])) - signs - letters:
-            credit["reordered"] += sum(left.values())
-            left = Counter()
+    # Formulas in the text print without word breaks, and the PDF and paper.md cut them into words in other places (a^2 K: "a2k", "a 2k")
+    if left:
+        a, b = win_at.get((i, j), (0, 0))
+        # without neighbours on both sides (at a page break, beside a float): the words right behind the ones before the run, or right before the ones after it
+        k = j - i + 4
+        stretches = [(a, b)] if b > a else [(l, min(l + k, len(mw))) for l in ([s + N for s in gram_pos.get(tuple(pw[i - N:i]), [])][:3] if i >= N else [])] \
+            + [(max(0, r - k), r) for r in gram_pos.get(tuple(pw[j:j + N]), [])[:3]]
+        # the window can reach over the words beside the run: they are asked for as well, or paper.md's copy of them would stand in for a word that is gone
+        before, after = win_beside.get((i, j), (0, 0)) if b > a else (0, 0)
+        for a, b in stretches:
+            here = [mw[k] for k in range(a, b) if ml[k] not in OWN_LINES and (ml[k] not in LATEX_LINES or mw[k] not in LATEX_WORDS)          # "fig2.png" is no 2 of the paper
+                    and (not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k]))]
+            if cut_elsewhere(pw[i - before:j + after], pg[i - before:j + after], here, need - left):
+                credit["reordered"] += sum(left.values())
+                left = Counter()
+                break
     for kind, bag in (("reordered", win), ("break", brk)):
         if bag is not None:
             take = left & bag
@@ -1456,6 +1530,20 @@ while _k < len(mw):
             _fgap = bisect.bisect_left(_flow, _fr) - bisect.bisect_left(_flow, _fl + N)
             # a page of figures between the two in the PDF: right behind the words before them, or right before the words after them
             windows += _between(_fls, _frs, _fgap) or ([(l, l + _fgap + 5) for l in _fls] + [(max(0, r - _fgap - 5), r) for r in _frs] if _fgap <= 40 else [])
+
+
+def run_together(w, k, j, l, r):
+    """How many times w in paper.md's words [k, j) is there because the PDF, in its words [l, r), cuts the text in other places: "pairs" where it prints "Hausdorffpairs", or "problem" where
+    it prints "prob lem". It has to be the whole printed word: the "not" of "another" is none."""
+    whole = {t for t in pw[l:r] if len(t) > len(w) and w in t}
+    found = 0
+    for at in (x for x in range(k, j) if mw[x] == w):
+        found += any("".join(mw[s:e]) in whole for s in range(max(0, at - 4), at + 1) for e in range(at + 1, min(len(mw), at + 5) + 1) if e - s > 1)
+    if w.isalpha():          # "biomarkers" with the raised numbers of its references: biomarkers11
+        found = max(found, sum(bool(re.fullmatch(re.escape(w) + r"\d{1,3}", t)) for t in pw[l:r]))
+    return found + (0 if w in NEGATIONS else sum("".join(pw[s:e]) == w for s in range(l, r) for e in range(s + 2, min(r, s + 5) + 1)))
+
+
     _near = 2 * _gap + 60       # a float or a page break between the two: look beside each instead
     windows = windows or [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs]
     if not windows:
