@@ -146,6 +146,9 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
                             same = [less]
                         elif 0 <= more[0] and more[1] <= len(pw) and any(pw[more[0]:more[0] + i] + pw[more[0] + i + 1:more[1]] == ours for i in range(1, n) if len(pw[more[0] + i]) > 1):
                             same = [more]
+                        # "extracted on 1 November 226" at the end, where the PDF has a number too, but never this one
+                        elif [u == v for u, v in zip(pw[x:y], ours)].count(False) == 1 and all(u == v or u.isdigit() and v.isdigit() and len(u) > 1 for u, v in zip(pw[x:y], ours)):
+                            same = [(x, y)]
                         if same:
                             break
                 found = same

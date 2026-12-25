@@ -68,18 +68,18 @@ numbers only, no text of a paper. A round counts once; after its causes are fixe
 | Round (seed) | End with PASS | With LaTeX source | Without | Words found, median |
 |---|---:|---:|---:|---:|
 | 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.87% |
-| 2 | 5 of 30 | 3 of 20 | 2 of 10 | 99.95% |
-| 3 | 13 of 28 | 6 of 20 | 7 of 8 | 100.00% |
+| 2 | 2 of 30 | 1 of 20 | 1 of 10 | 99.95% |
+| 3 | 12 of 28 | 6 of 20 | 6 of 8 | 100.00% |
 | 4 | 3 of 28 | 1 of 20 | 2 of 8 | 99.91% |
-| 5 | 5 of 29 | 2 of 20 | 3 of 9 | 99.97% |
-| 6 | 5 of 28 | 2 of 20 | 3 of 8 | 99.91% |
+| 5 | 4 of 29 | 2 of 20 | 2 of 9 | 99.97% |
+| 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.84% |
 
-The rounds differ by the draw as much as by the code: do not read a single one as progress. Rounds 2 to 6 were measured with checks that excused
-some errors: a "not" put into a sentence, and a missing word that is also a heading or stands in the words around a formula. Those rules are repaired,
-and all 33 papers that passed were checked again with the repaired ones: all of them still pass.
-**After every change of `validate.py`, run `compare_checks.py <old harness> harness --papers ...`:** it runs the old and the new checks on the same planted errors and
-names each one that only the old ones catch. Those mistakes stood for four rounds because `plant_errors.py` was left for the end. On 600 errors in six
-papers the checks of 2026-12-24 and those of now catch the same 578.
+The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 December.** When they were measured 33 papers passed, but some rules of the checks
+excused real errors. The 33 conversions of then were checked again with the repaired checks: 26 pass, and 7 had lost something, which the page shows (`verdict_when_measured` in the result files): an equation
+number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place.
+
+**After every change of `validate.py`, run `compare_checks.py <old harness> harness --wide --papers ...`.** It plants errors of 37 kinds, many in one copy, and names each one that only the old checks catch.
+The 700 errors that were used before were planted in one way for each kind and hid three holes. @@WIDE@@
 
 ### Corpus layout (`harness/corpus.py`)
 
@@ -738,8 +738,12 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   and link addresses are allowed.
 - **Signs, numbers and order** (section 1b, `signs.py`). The accounting compares words of letters and digits, so it cannot see "+3" as "−3", "5 %" as "5", or 99.9
   as 9.99, which has the same pieces. Where the PDF and `paper.md` have the same words around a place, its signs (`%`, `=`, `<`, `+`, a minus sign and others) must be the same (`signs`), and so must a
-  number between them (`other numbers`). Two words or numbers of the text that changed places fail as `word order`. The report says how many places were compared. Formulas whose words are cut in
-  another way are not, and a scan is not compared at all.
+  number between them (`other numbers`). The report says how many places were compared. Formulas whose words are cut in another way are not, and a scan is not compared at all.
+- **The text place by place** (section 1b, `inplace.py`). The accounting asks whether each printed word is somewhere in the right window. It cannot say that two words changed places, or that a "no" is gone
+  beside another "no". Every three words that follow each other in a line of `paper.md` have to follow each other in the PDF; where they do not, the words between the nearest that do are compared with what
+  the PDF prints there (`other words in place`). This covers captions, notes and references too. A passage of eight words that `paper.md` has more often than the PDF fails as `copied text`, two paragraphs that
+  changed places as `order of paragraphs`, and a heading that is not printed as it stands as `word order`. What it does not see: a letter or a number inside a formula with raised or lowered parts, brackets,
+  quotation marks, and words at a page break.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
