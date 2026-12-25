@@ -139,6 +139,7 @@ tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|auto
 
 
 tex = units.to_formula(tex)
+tex = re.sub(r"\\textsuperscript\s*\{\s*\\(texttrademark|textregistered|textcopyright)\s*(?:\{\})?\s*\}", r"\\\1{}", tex)          # it is raised already
 # the appendix package's environment, and IEEE's \\appendices, start the appendix as \\appendix does
 tex = re.sub(r"\\begin\s*\{(?:appendices|appendix)\}(?:\s*\[[^\]]*\])?|\\appendices(?![A-Za-z])", r"\\appendix ", tex)
 tex = re.sub(r"\\end\s*\{(?:appendices|appendix)\}", "", tex)
@@ -308,6 +309,7 @@ def collect_macros(text, package=False):
         if ours(m.group(2), body) or m.group(2) in DROP_NOARG:      # \\small set anew is still a size
             continue
         if m.group(1) == "provide" and (m.group(2) in macros or m.group(2) in KNOWN_TO_LATEX or m.group(2) in PROVIDED or m.group(2).startswith("BIB")
+                                         or m.group(2) in ("keywords", "subjclass", "address", "email", "affiliation", "institute") and not re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{(?:article|report|book|scrartcl)\}", text)
                                          or re.search(r"@|\\csname|\\href\s*$|\\spaceskip|\\relax\s*$", body)):
             continue        # \\providecommand is for a TeX that does not have the command
         if re.fullmatch(r"label(?:enum|item)i{1,4}", m.group(2)):   # list labels: explicit_items reads them
@@ -1185,6 +1187,7 @@ for _i, (_, _label, key, _from) in enumerate(_heads):
     # natbib prints the a/b year suffix only in author-year mode
     body = re.sub(r"\\natexlab\{([^}]*)\}", "" if cites.get(key, {}).get("style") == "numeric" else r"\1", body)
     body = re.sub(r"\\doi\{([^}]*)\}", r"doi: \1", body)
+    body = re.sub(r"\\BIB(?:entry\w+|decl)(?![A-Za-z])", "", re.sub(r"\\BIBforeignlanguage\s*\{[^{}]*\}", "", body))          # IEEE's spacing and language switches
     # revtex: marks around an entry, and links given by their address and their text
     body = re.sub(r"\\BibitemShut\s*\{NoStop\}", ".", re.sub(r"\\BibitemOpen(?![A-Za-z])|\\BibitemShut\s*\{Stop\}|\\bibitem(?:No)?Stop(?![A-Za-z])|\\EOS(?![A-Za-z])", "", body))
     body = re.sub(r"\\(?:Eprint|eprint|href@noop|Doi)\s*(\{[^{}]*\})\s*(?=\{)", r"\\href\1", body)
@@ -1369,7 +1372,6 @@ def own_counters(t):
                   r"|\\the(" + any_ + r")(?![A-Za-z])|\\(arabic|roman|Roman|alph|Alph)\s*\{(" + any_ + r")\}", one, t)
 
 
-doc = own_counters(doc)
 doc = re.sub(r"\\begin\{filecontents(\*?)\}.*?\\end\{filecontents\1\}", "", doc, flags=re.S)       # files the paper writes for its plots
 # scaling boxes print their content (in headings too, where pandoc would drop it)
 doc = re.sub(r"\\scalebox\s*\{[^{}]*\}(?:\[[^\]]*\])?|\\resizebox\*?\s*\{[^{}]*\}\s*\{[^{}]*\}", r"\\mbox", doc)
@@ -1381,9 +1383,10 @@ def _amsthm(code):
 
 
 for _env, (_b, _e) in user_envs.items():
-    _b, _e = _amsthm(_b), _amsthm(_e)
+    _b, _e = _amsthm(remove_definitions(_b)), _amsthm(remove_definitions(_e))          # a command that the environment defines is known already
     if _env not in ("figure", "table", "abstract", "proof"):
         doc = doc.replace("\\begin{" + _env + "}", _b + " ").replace("\\end{" + _env + "}", " " + _e)
+doc = own_counters(doc)          # an environment can set its counter to 0 when it starts
 preamble = expand_arg_macros(tex.split("\\begin{document}", 1)[0])
 
 
