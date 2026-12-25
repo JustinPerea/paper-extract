@@ -1233,6 +1233,16 @@ def test_pages_that_only_seem_to_look_the_same(td):
     with ThreadPoolExecutor(4) as pool:
         for name, same, swapped in pool.map(pair, pairs):
             assert (same, swapped) == ([], ["a", "b"]), (name, same, swapped)
+    # a line too pale for the comparison of the pictures counts by its place
+    def pale(name, *boxes):
+        page = pymupdf.open().new_page()
+        page.insert_text((60, 60), "Sand")
+        for box in boxes:
+            page.draw_rect(box, color=(.99, .99, .99))
+        page.parent.save(str(td / name))
+        return labelpages.Printed(td / name)
+    lines = pale("p1.pdf", (60, 80, 200, 90))
+    assert labelpages._same_look(lines, lines, 0) and not labelpages._same_look(lines, pale("p2.pdf", (60, 180, 200, 190)), 0) and not labelpages._same_look(lines, pale("p3.pdf"), 0)
     # what is printed beside the paper is on no page
     beside = "\\documentclass{article}\\begin{document}The river.\n\n%s\n\\newpage The gauge.\n\n%s\n\\end{document}"
     hidden = "\\noindent\\rlap{\\hspace*{700pt}Sand and gravel\\label{x}}"
