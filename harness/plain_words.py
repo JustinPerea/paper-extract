@@ -15,10 +15,21 @@ _WRONG = {"table rows differ from the page": "Some table rows do not match the p
 _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX could not place it", "figure files": "A figure file could not be used",
           "no reference entries parsed": "The reference list was not found", "references": "Entries of the reference list are missing",
           "unresolved refs": "A reference in the text points to nothing (??)", "figures": "A figure is missing in paper.md", "tables": "A table is missing in paper.md",
+          "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF",
           "numbered equations": "The number of an equation is missing", "unnumbered equations": "A displayed equation is missing",
           "chart stage stopped": "The charts could not be measured, because a stage of paper-extract stopped with an error", "glyph labels": "A label for an unknown symbol does not fit",
           "fonts not checked": "The fonts of the PDF could not be read, so single letters and symbols can be wrong without a notice",
           "claims": "A calculation in agent/claims.json does not hold", "placeholders": "A place holder was left where an object should be"}
+
+
+# nothing but words of the text is missing or left over: every other failure can make a number or a statement wrong
+_ONLY_WORDS = {"unaccounted text", "LaTeX left in the text", "latex commands", "unresolved refs", "references", "no reference entries parsed", "index ranges", "slim view expansion"}
+_TURNS = {"no", "not", "nor", "never", "without", "neither", "none", "cannot"}
+
+
+def _turns(words):
+    """Whether one of these words is a number or says "not": without it a sentence says something else."""
+    return any(any(c.isdigit() for c in w) or w in _TURNS for w in words)
 
 
 def as_printed(words, text):
@@ -29,6 +40,11 @@ def as_printed(words, text):
 
 def _short(t, n=110):
     return t if len(t) <= n else t[:n - 1].rsplit(" ", 1)[0] + " …"
+
+
+def _said(t, n=110):
+    """A piece of the paper's text in quotation marks, as code: none of its characters does anything in Markdown."""
+    return code(f'"{_short(t, n)}"')
 
 
 def _kind(words):
@@ -42,14 +58,9 @@ def _kind(words):
     return "a word" if len(words) == 1 else f"{len(words)} words"
 
 
-def _said(t, n=110):
-    """A piece of the paper's text in quotation marks, as code: none of its characters does anything in Markdown."""
-    return code(f'"{_short(t, n)}"')
-
-
-def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0):
+def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=()):
     """Lines of Markdown. missing: [(page, missing words in order, the text as printed, the words before it)]; added: [(line, words)] of paper.md that the PDF
-    does not print; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
+    does not print; signs and order: [(page, line, the text as printed, paper.md's text)]; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
     out, decompose = [HEADING, ""], f"`paper-extract decompose {folder}`"
     notes = (f"{no_figure_notes} figure{'s have' if no_figure_notes != 1 else ' has'} no description yet, only the words printed in {'them' if no_figure_notes != 1 else 'it'}. "
              f"{decompose} lets an AI agent write what they show. Leave it out if you only need the text and the tables.") if no_figure_notes else ""
@@ -57,10 +68,13 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         out += ["The paper is a scan, so its text was read from pictures of the pages. Nothing was lost between that reading and paper.md, but letters and digits that were read "
                 "wrongly are not noticed. Compare every number you need with the page.", ""]
     elif verdict == "PASS":
-        out += ["Every word and number that the PDF prints was found in paper.md. You can use it.", ""]
+        out += ["Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. You can use it. Only partly checked are the signs in "
+                "formulas (= or ≠, + or −), the order of the letters in a formula, and what a figure shows. Compare a formula with the PDF before you calculate with it.", ""]
     n = sum(len(m[1]) for m in missing)
     share = n / max(1, total)
     if verdict == "FAIL":
+        # a lost number or "not" first
+        missing, added = sorted(missing, key=lambda m: not _turns(m[1])), sorted(added, key=lambda a: not _turns(a[1]))
         if n:
             out.append(f"{n:,} of the {total:,} words that the PDF prints ({share:.2%}) {'is' if n == 1 else 'are'} missing in paper.md or not where {'it' if n == 1 else 'they'} should be:")
             out += [""] + [f"- page {p}: {_kind(w)}, {_said(text)}" + (f", after {_said(before, 60)}" if before else "") for p, w, text, before in missing[:8]]
@@ -70,26 +84,38 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         else:
             out += ["Every word that the PDF prints was found in paper.md, but another check failed:", ""]
         if added:
-            out.append("- paper.md has words that the PDF does not print there: " + "; ".join(f"line {k}, \"{_short(' '.join(w), 60)}\"" for k, w in added[:4])
+            out.append("- paper.md has words that the PDF does not print there: " + "; ".join(f"line {k}, {_said(' '.join(w), 60)}" for k, w in added[:4])
                        + (f"; and {len(added) - 4} more (section 1)" if len(added) > 4 else ""))
         if left:
             names = list(dict.fromkeys(c for _, c in left))
             out.append(f"- names of LaTeX commands were left in the text: {', '.join(map(code, names[:6]))} (first in line {left[0][0]}). They are no words of the paper")
+        for said, places in (("paper.md has another sign than the PDF", signs), ("paper.md has these words in another order", order)):
+            out += [f"- {said}: page {p}, line {k}: the PDF prints {_said(a, 80)}, paper.md has {_said(b, 80)}" for p, k, a, b in places[:4]]
+            if len(places) > 4:
+                out.append(f"- and {len(places) - 4} more such places (section 1)")
         if numbers and not n:
             out.append("- numbers that are nowhere in paper.md: " + ", ".join(f"{x} (page {p})" if p else x for x, p in numbers[:8]))
         for f, text in _WRONG.items():
             if f in failures:
                 out += [f"- {text}"] + [f"  - {t}" for t in tables[:4]] + ([f"  - and {len(tables) - 4} more (section 2)"] if len(tables) > 4 else [])
-        known = {"unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
+        known = {*(["signs"] if signs else []), *(["word order"] if order else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
         out += [f"- {_OTHER.get(f, 'The check named ' + chr(34) + f + chr(34) + ' failed; the report below has the details')}" for f in dict.fromkeys(failures) if f not in known]
         out = out if out[-1] == "" else out + [""]
-        wrong = [f for f in failures if f in _WRONG]
+        lost = [w for m in missing for w in m[1]] + [w for _, ws in added for w in ws]
+        wrong = [t for t, on in (("a number", numbers or any(c.isdigit() for w in lost for c in w) or any("number" in f for f in failures)), ('a "not"', any(w in _TURNS for w in lost)),
+                                 ("a sign", signs or "signs" in failures or "missing signed numbers" in failures), ("the order of some words", order), ("a word that was put in", added),
+                                 ("a table", any("table" in f for f in failures)), ("a figure", any("figure" in f or "chart" in f for f in failures)), ("a formula", any("equation" in f for f in failures)),
+                                 ("a symbol", unknown or any("glyph" in f or "font" in f for f in failures))) if on]
+        wrong = wrong or (["something that is not text"] if any(f not in _ONLY_WORDS and f != "inserted/ungrounded text" for f in failures) else [])
         if share >= 0.02:
             out += [f"**Can you use it?** Not as it is: {share:.0%} of the words is too much. Read the pages above in the PDF.", ""]
-        elif share >= 0.002 or wrong:
-            out += ["**Can you use it?** Yes, with care: everything not named here was found. Check the places above in the PDF before you quote or calculate with them.", ""]
+        elif wrong:
+            out += [f"**Can you use it?** Yes, with care: the places above can be wrong or incomplete ({', '.join(wrong)}). Take them from the PDF before you quote or calculate with them. "
+                    "Everything else was found.", ""]
+        elif share >= 0.002:
+            out += ["**Can you use it?** Yes, with care: everything not named here was found. Check the places above in the PDF before you quote them.", ""]
         else:
-            out += ["**Can you use it?** Yes. Everything not named here was found; look up the places above in the PDF.", ""]
+            out += ["**Can you use it?** Yes. Only words of the text are missing, no number and no \"not\", and everything not named here was found; look up the places above in the PDF.", ""]
     step = []
     if install:
         step.append(f"{install} Then run the same command again.")

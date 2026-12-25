@@ -745,6 +745,24 @@ def _functions(script, *names, **space):
     return [space[n] for n in names]
 
 
+def test_with_care(td):
+    """\"Can you use it?\" is a plain yes only when words of the text are missing and nothing else: a number, a "not", a sign, a word that was put in, a table, a figure or an unread
+    font gives "with care", and the line above names the place."""
+    import plain_words
+    lost = lambda w: [(3, w.split(), w, "the boats of")]
+    said = lambda failures, **k: "\n".join(plain_words.explain("FAIL", failures, 9000, k.pop("missing", []), k.pop("added", []), [], [], [], "papers/x", **k))
+    plain = said(["unaccounted text"], missing=lost("the harbour"))
+    assert "**Can you use it?** Yes. Only words" in plain and "with care" not in plain, plain
+    for text, place in ((said(["unaccounted text"], missing=lost("in 1929")), "page 3"), (said(["unaccounted text"], missing=lost("not")), "page 3"), (said(["unaccounted text"], missing=lost("2026a")), "page 3"),
+                        (said(["inserted/ungrounded text"], added=[(4, ["not"])]), "line 4"), (said(["inserted/ungrounded text"], added=[(4, ["rope"])]), "line 4"),
+                        (said(["signs"], signs=[(2, 7, "5 % of", "5 of")]), "page 2, line 7"), (said(["word order"], order=[(2, 7, "3 and 5", "5 and 3")]), "page 2, line 7"),
+                        (said(["figures"]), "A figure is missing"), (said(["tables"]), "A table is missing"), (said(["fonts not checked"]), "fonts"),
+                        (said(["unaccounted text"], missing=lost("the harbour"), unknown=2), "page 3")):
+        assert "**Can you use it?** Yes, with care" in text and place in text, text
+    fifty = [(p, ["rope"], "rope", "a") for p in range(1, 50)] + lost("1929")
+    assert '"1929"' in said(["unaccounted text"], missing=fifty)          # among many places, the number is one of those that are shown
+
+
 def test_order_carries_meaning(td):
     """Words of a formula that the PDF cuts in another way are the same words only in the printed order: no letters or digits in another order, no part of a longer number, none used
     twice, and no "not"."""
@@ -822,7 +840,7 @@ def test_report_in_plain_words(td):
     import plain_words
     say = lambda *a, **k: "\n".join(plain_words.explain(*a, "papers/x", **k))
     small = say("FAIL", ["unaccounted text"], 10000, [(17, ["example", "org", "lists"], "https://example.org/lists", "read the")], [], [], [], [])
-    assert all(t in small for t in ("3 of the 10,000 words", "0.03%", "page 17: a web address, \"https://example.org/lists\", after \"read the\"", "**Can you use it?** Yes.",
+    assert all(t in small for t in ("3 of the 10,000 words", "0.03%", "page 17: a web address, `\"https://example.org/lists\"`, after `\"read the\"`", "**Can you use it?** Yes.",
                                     "decompose papers/x", "nothing is wrong on your side")), small
     large = say("FAIL", ["unaccounted text", "table rows differ from the page"], 100, [(1, ["a"] * 9, "a a a", "")], [], [], [], ["table01.csv row 2: other numbers"])
     assert "Not as it is: 9% of the words" in large and "table01.csv row 2" in large and "--route pdf" in large, large
@@ -838,7 +856,7 @@ def test_report_in_plain_words(td):
     (P / "out/paper.md").write_text(md.replace("evening", "", 1))
     subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
     report = (P / "out/validation_report.md").read_text()
-    assert report.index("**Verdict: FAIL**") < report.index("## In plain words") < report.index("## 1. Text accounting") and 'a word, "evening' in report, report[:2500]
+    assert report.index("**Verdict: FAIL**") < report.index("## In plain words") < report.index("## 1. Text accounting") and 'a word, `"evening' in report, report[:2500]
 
 
 def test_old_and_faulty_latex(td):
