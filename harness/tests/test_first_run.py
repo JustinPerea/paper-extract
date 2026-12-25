@@ -885,6 +885,21 @@ def test_changes_that_must_be_found(td):
         assert not bad, bad
 
 
+def test_tilde_in_code_and_addresses(td):
+    """In LaTeX ~ is a space, but in a listing, in \\verb and in \\url it is a character that the page prints: "EC & ~B" is not "EC & B"."""
+    main = r"""\documentclass{article}\usepackage{url}\title{Signs of Code}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The lists are at \url{https://example.org/~ada/lists} and \verb|a = ~b| turns the bits of~all boats. The next lines count them \cite{one}.
+\begin{verbatim}
+last = seen & ~gone
+\end{verbatim}
+FILLER
+\begin{thebibliography}{9}\bibitem{one} A. Pier. Lists. \url{https://example.org/~pier/a.pdf}.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "https://example.org/~ada/lists", "a = ~b", "bits of all boats", "last = seen & ~gone", "https://example.org/~pier/a.pdf")
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf

@@ -1364,7 +1364,7 @@ for _i, (_, _label, key, _from) in enumerate(_heads):
     body = re.sub(r"\\(?:newline|linebreak)(?![A-Za-z])\s*", " ", body)
     body = re.sub(r"\\urlprefix\b\s*", "URL ", body)
     body = re.sub(r"\\etalchar\s*\{([^{}]*)\}", r"\1", body)
-    body = re.sub(r"\\url\{([^}]*)\}", r"\1", body)
+    body = re.sub(r"\\url\{([^}]*)\}", lambda u: u.group(1).replace("~", "\\textasciitilde{}"), body)
     hrefs = re.findall(r"\\href\s*\{([^}]*)\}", body)
     body = re.sub(r"\\href\s*\{[^}]*\}\s*", "", body)          # \href{url}{text} prints only the text
     printed = [cell_to_text(b, bold_markdown=False).strip() for b in body.split("\\newblock")]
@@ -3350,7 +3350,9 @@ doc = re.sub(r"\\noindent\s*", "", doc)
 # (\smallskip{\sf Case 1:} loses "Case 1:")
 doc = re.sub(r"\\(?:small|med|big)(?:skip|break)(?![A-Za-z])|\\(?:goodbreak|filbreak|clearpage|newpage|pagebreak|indent|centering|raggedleft)"
              r"(?![A-Za-z])(?:\[\d\]|\[[^\]]*\])?[ \t]*", "", doc)
-doc = doc.replace("~", " ")
+# ~ is a space, but not in code or an address: EC & ~B, example.org/~ada
+doc = re.sub(r"(\\begin\{(" + VERBATIM[3:-1] + r")\*?\}.*?\\end\{\2\*?\}|\\(?:url|nolinkurl|path|href)\s*\{[^{}]*\}|\\(?:verb|lstinline)\*?(?:\[[^\]]*\])?([^\w\s*{\[])[^\n]*?\3)|~",
+             lambda m: m.group(1) or " ", doc, flags=re.S)
 doc = GLUE.sub(lambda m: "\n\n" if m.group(1) == "vskip" else " " if m.group(1) == "hskip" else "", doc)
 doc = groups_around_blocks(styles_around_blocks(boxes_and_rules(doc)))
 for _ in range(3):              # what is kept can hold such a command itself
