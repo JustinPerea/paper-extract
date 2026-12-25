@@ -970,8 +970,10 @@ def test_random_labels(td):
     moved = sum(v for k, v in total.items() if k.endswith("moved"))
     kept = sum(v for k, v in total.items() if k.endswith("stayed")) - sum(v for k, v in total.items() if k.endswith("lost"))
     assert not wrong and len(failed) < 3 and moved > 80 and kept > 150, (wrong, failed, total)
-    total, wrong, failed = random_labels.run(9001, 1, td)        # small pages full of objects that are printed alike: the first version of the check gave a formula there a wrong page
+    total, wrong, failed = random_labels.run(52024, 1, td)       # small pages full of objects that are printed alike: the first version of the check gave a formula there a wrong page
     assert not wrong and not failed and total["small pages, moved"] > 5, (wrong, failed, total)
+    total, wrong, failed = random_labels.run(32430, 1, td)       # text and boxes: a label in a scaled one had a wrong page while TeX's own record of the place was used
+    assert not wrong and not failed and total["boxes, moved"] > 1, (wrong, failed, total)
 
 
 def test_label_number_elsewhere_on_the_page(td):
@@ -1010,7 +1012,7 @@ def test_page_check_rules(td):
 
     def built(source):
         if source not in made:
-            made[source] = random_labels.build(td / str(len(made)), source)
+            made[source] = random_labels.build(td / str(len(made)), source, passes=2 if "\\listof" in source else 1)
         return made[source]
 
     def kept(ours, theirs, preamble="", published=None):
@@ -1185,6 +1187,14 @@ def test_page_check_rules(td):
     wide = lambda text, inside: f"{text}\\begin{{landscape}}{river}\n\n{inside}\\end{{landscape}}{text}"
     for inside, expected in ((item, set()), (figure("Sand of the north."), {"x"})):
         assert kept(wide("Sand.", inside), wide("Gravel.", inside), "\\usepackage{pdflscape}") == expected, inside
+    # on a page in landscape too, a label can stay on the page before its text
+    left = "\\documentclass{article}\\usepackage{pdflscape}\\begin{document}\\begin{landscape}%s\\vspace*{327pt}\n\n\\label{x}\\begin{itemize}\\item %s\\end{itemize}\\end{landscape}\\end{document}" % (river, gauge)
+    pdf, labels = built(left)
+    assert (labels["x"]["page"], labels["x"]["start"][0]) == (1, 2) and labelpages.labels_not_there(pdf, pdf, labels) == ["x"], labels
+    # two pages printed on one sheet: LaTeX counts its own pages, and the PDF has fewer
+    sheets = "\\usepackage{pgfpages}\\pgfpagesuselayout{2 on 1}[a4paper,landscape]"
+    assert not kept(river + new + hill + new + item + new + other, river + new + hill + new + item + new + other, sheets)
+    assert not kept(river + new + figure(gauge) + new + hill + new + other, river + new + figure(gauge) + new + hill + new + other, sheets), "page 2 of LaTeX is on sheet 1"
     # a page without text proves nothing
     assert not kept("\\pagestyle{empty}\\rule{2cm}{1cm}\\label{x}", "\\pagestyle{empty}\\rule{2cm}{2cm}\\label{x}")
 

@@ -73,12 +73,16 @@ class Printed:
             self.pages.append((first, len(out)))
         self.text = "".join(out)
 
+    def printed(self, mark):
+        """[(page, matrix)] of each time our build printed a mark."""
+        if self.marks is None:
+            self.marks = marks(self.pdf)
+        return self.marks.get(mark, ())
+
     def point(self, n, mark):
         """Where our build put a mark, as (along the line, across it, how many times larger than normal). None when nobody can say: it is not on page n, it is
         printed more than once, as in a box that is used twice, or it stands in something turned or mirrored."""
-        if self.marks is None:
-            self.marks = marks(self.pdf)
-        found = self.marks.get(mark, ())
+        found = self.printed(mark)
         if len(found) != 1 or found[0][0] != n:
             return None
         a, b, c, d, u, v = found[0][1]
@@ -303,6 +307,8 @@ def _own_text(text, lab):
         return [_first(text, *spots[0])] if spots else []       # a float is never broken, so one of its captions is enough
     if not lab["mode"] or lab["mode"] == "x":                    # x: in a wrapped figure, whose caption LaTeX does not tell us
         return []
+    if lab["mode"] == "v" and lab["start"] and lab["start"][0] != lab["page"]:
+        return None
     if not (at := text.point(page, lab["at"])):
         return []
     first, last = text.pages[page]
@@ -349,7 +355,9 @@ def labels_not_there(ours, theirs, labels):
     missing = []
     for name, lab in labels.items():
         n = lab["page"] and lab["page"] - 1
-        own = _own_text(ours, lab) if lab["page"] else None
+        # LaTeX's number of the page is not that of the sheet when several of its pages are printed on one: the mark has to be on the page as well
+        there = lab["page"] and n < len(ours.pages) and (lab["at"] is None or any(page == n for page, _ in ours.printed(lab["at"])))
+        own = _own_text(ours, lab) if there else None
         if own is None:
             missing.append(name)
             continue
