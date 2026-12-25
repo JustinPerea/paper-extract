@@ -607,8 +607,9 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
   `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
-  `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. An axis
-  without numbers leaves its column empty; a panel whose value axis could not be read has no values, and the JSON and the report say so. The folder is
+  `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. A panel whose value axis
+  could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
+  name both cases. The folder is
   made again on every run, and the run fails when it differs from what `work/charts/` holds
 - `tables/tableNN.csv|json` (JSON adds bold cells and merged-cell spans), `figures/figN.png|json`,
   `equations.json` (LaTeX + plain text; PDF route: glyphs, engine proposal and its check), `equations/eqN.png`

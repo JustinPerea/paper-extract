@@ -1726,7 +1726,8 @@ def test_chart_values_are_published(td):
         for name in files:
             for p in json.loads((paper / "work/charts" / name).read_text())["panels"]:
                 want += [(m["x"], m["y"]) for m in p["markers"]] + [(None, b["value"]) for b in p["bars"]]
-                want += [tuple(q) for l in p["lines"] for q in l["points"]] + [tuple(q) for q in p.get("point_cloud", {}).get("points", [])]
+                if p["x_axis"]:       # a line or a dot without a scale on x is left out
+                    want += [tuple(q) for l in p["lines"] for q in l["points"]] + [tuple(q) for q in p.get("point_cloud", {}).get("points", [])]
         rows, num = _chart_rows(paper, "fig1"), lambda v: float(v) if v else None
         assert len(want) > 100 and sorted(((num(r["x"]) if r["mark"] != "bar" else None, num(r["y"])) for r in rows), key=str) == sorted(want, key=str), route
         assert {r["how_obtained"] for r in rows} == {"from the drawing"} and all(r["panel"] for r in rows)
@@ -1786,9 +1787,9 @@ def test_chart_values_say_how_they_were_obtained(td):
         ("1", "a", "", "", "1.25", "40.123456789", "from pixels", ""), ("1", "a", "", "", "2.5", "41.5", "from pixels", ""),
         ("1", "a", "", "", "3.5", "42.5", "from pixels", ""),
         ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
-        ("2", "b", "", "Stock", "", "0.75", "from pixels", ""), ("2", "b", "", "", "", "0.5", "from pixels", ""),
+        ("2", "b", "", "Stock", "", "0.75", "from pixels", ""),
         ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
-    assert "runs differ" in rows[4]["note"] and "image column 133" in rows[6]["note"], rows
+    assert "runs differ" in rows[4]["note"], rows
     data = json.loads((td / "out/charts/fig2.json").read_text())
     pixels, model = data["panels"][0]["measurements"]
     assert (pixels["axes"]["x"]["label"], pixels["axes"]["x"]["unit"], pixels["axes"]["x"]["one_pixel"]) == ("Time (s)", "s", 0.25), pixels["axes"]
@@ -1797,7 +1798,8 @@ def test_chart_values_say_how_they_were_obtained(td):
     assert "777" not in json.dumps(data["panels"]), "a value from a panel whose y axis was not read"
     report, failures = chart_values.report(td, td / "out", man)
     said = "\n".join(report)
-    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 3 panels; 5 from pixels, 3 read by a model" in said, said
+    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 3 panels; 4 from pixels, 3 read by a model" in said, said
+    assert "- Figure 2, panel 2 (b): 1 value of lines or dots left out, from pixels: the scale of its x axis could not be read" in said, said
     assert "- Figure 2, panel 3: no values from pixels: the scale of its y axis could not be read" in said and "found in Figure 1:" in said, said
 
     # someone compared the image with the bar and found the measurement wrong: the value stays, marked
@@ -1823,6 +1825,27 @@ def test_chart_values_of_files_with_one_name(td):
     assert (first["y_low"], first["y_high"], first["series"], first["colour"]) == ("1.5", "2.5", "S", "#ff0000") and "limit of the axis" in second["note"]
     assert json.loads((td / "out/charts/fig2.json").read_text())["panels"][0]["measurements"][0]["axes"]["y"]["scale"] == "log10"
     assert "- Figure 1, `a/plot.pdf`: no values" in "\n".join(chart_values.report(td, td / "out", man)[0])
+
+
+def test_chart_values_need_a_scale(td):
+    """A line without a scale on its x axis is left out, bars are kept, scales without a plot area are used, and a file without any is named."""
+    fit = lambda scale=None: {"slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 1.0, "pos": 0}, {"value": 9.0, "pos": 9}], **({"scale": scale} if scale else {})}
+    line = {"stroke": [0, 0, 0], "series": None, "points": [[None, 2.0], [None, 3.0]]}
+    bar = {"category_word": "Elbe", "series": None, "fill": [0, 0, 1], "value": 4.0, "baseline_value": 0.0}
+    files = {"lines": {"panels": [{"x_axis": None, "y_axis": fit(), "lines": [line], "bars": [], "markers": []}]},
+             "both": {"panels": [{"x_axis": None, "y_axis": fit(), "lines": [line], "bars": [bar], "markers": []}]},
+             "whole": {"panels": [], "x_axis": fit("log10"), "y_axis": fit(), "markers": [], "paths": [{"kind": "dashed_polyline", "stroke": [1, 0, 0], "points_data": [[0.01, 5.0], [0.1, 6.0]]}]},
+             "photo": {"panels": [], "x_axis": None, "y_axis": None, "markers": [], "paths": []}}
+    (td / "work/charts").mkdir(parents=True)
+    for name, chart in files.items():
+        (td / f"work/charts/{name}.json").write_text(json.dumps({"file": f"/x/{name}.pdf", **chart}))
+    man = {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": [f"{n}.pdf" for n in files]}, {"id": "fig2", "number": "2", "sources": ["photo.pdf"]}]}
+    (td / "work/manifest.json").write_text(json.dumps(man))
+    chart_values.main(td)
+    assert [(r["panel_name"], r["category"], r["x"], r["y"]) for r in _chart_rows(td, "fig1")] == [("both", "Elbe", "", "4.0"), ("whole", "", "0.01", "5.0"), ("whole", "", "0.1", "6.0")]
+    said = "\n".join(chart_values.report(td, td / "out", man)[0])
+    assert "panel 1 (lines): no values from the drawing: the scale of its x axis could not be read" in said and "found in Figure 2:" in said, said
+    assert "panel 2 (both): 2 values of lines or dots left out" in said and "- Figure 1, `photo.pdf`: no values; no scale was found in it" in said, said
 
 
 def test_extract_treats_chart_values_as_measurements(td):
@@ -1851,12 +1874,12 @@ def test_read_prints_chart_values(td):
     (td / "out/parts/fig2.md").write_text("The note about fish.\n")
     read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True)
     out = read("2").stdout
-    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 506 values (503 from pixels, 3 read by a model) ---"), out[:600]
+    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 505 values (502 from pixels, 3 read by a model) ---"), out[:600]
     assert str(td / "out/charts/fig2.csv") in out and str(td / "out/charts/fig2.json") in out
-    assert "| Stock | 0.75 |" in out and "(12 of 500 rows, evenly spaced)" in out and "18 of 506 rows are printed here" in out, out
+    assert "| Stock | 0.75 |" in out and "(12 of 500 rows, evenly spaced)" in out and "17 of 505 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
-    assert "506 values" in read("unnumbered1").stdout and read("7").returncode != 0
+    assert "505 values" in read("unnumbered1").stdout and read("7").returncode != 0
 
 
 def test_no_private_paths_in_public_files(td):
