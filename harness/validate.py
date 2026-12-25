@@ -686,11 +686,13 @@ def split_window(i, j):
     need = Counter(pw[i:j])
     return min((a + b for a in halves_l for b in halves_r), key=lambda bag: sum((need - bag).values()))
 
-def section(start, stops):
+def section(start, stops, nth=0):
+    """The text of paper.md from the nth line that starts so to the next line that starts with a stop."""
     lines = md.split("\n")
-    a = next((k for k, l in enumerate(lines) if l.startswith(start)), None)
-    if a is None:
+    at = [k for k, l in enumerate(lines) if l.startswith(start)]
+    if not at:
         return ""
+    a = at[min(nth, len(at) - 1)]
     # a figure or table ends at the next "**Figure N.**" / "**Table N.**" the assembler writes, not at an agent's
     # "**Figure N: title**" line inside a transcription
     obj = lambda l, s: re.match(r"\*\*(Figure|Table) [^*\n]*?\.\*\*", l) if s in ("**Figure ", "**Table ") else True
@@ -811,6 +813,7 @@ def split_alnum(t):
     return re.sub(r"(?<=[^\W\d_])(?=\d)|(?<=\d)(?=[^\W\d_])", " ", t)
 
 
+_titles_seen = Counter()
 for f in man["figures"]:
     src = Counter()
     drawn = [f"{f['id']}.pdf"] if f.get("drawn_in_tex") and f.get("id") and not f.get("sources") else []
@@ -826,7 +829,8 @@ for f in man["figures"]:
         src += Counter(norm(" ".join(f"{int(n):,}" for n in re.findall(r"(?<![\d.])\d{4,}(?![\d.])", pj))))
     title = f"Figure {f['number']}" if f["number"] else "Figure (unnumbered)"
     src += tex_tokens(f"{title}: " + f["caption"]) + Counter(norm(f.get("source_text", "")))
-    out = section(f"**{title}.**", ["## ", "**Figure ", "**Table "])
+    out = section(f"**{title}.**", ["## ", "**Figure ", "**Table "], _titles_seen[title])      # the parts (a), (b) of a figure carry its number too
+    _titles_seen[title] += 1
     fj = O / "figures" / f"{f.get('id', 'fig' + str(f['number']))}.json"
     out += fj.read_text() if fj.exists() else ""
     # ... and a script printed apart from its base (10^5 drawn as "10" and a raised "5")
@@ -871,6 +875,7 @@ else:
     tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text(errors="replace")
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
     front_bag |= Counter(norm(" ".join([man["title_block"].get("title") or "", *(man["title_block"].get("author") or [])])))    # the paper's own macros written out
+    front_bag |= Counter(norm(man["title_block"].get("institute") or ""))       # with its accents put together
     front_bag += Counter(norm(" ".join(man["title_block"].get("page_notes") or [])))
     front_bag |= Counter(norm(man["title_block"].get("source_text", "")))      # taken from the PDF, where the LaTeX block has other words
     if man["title_block"].get("keywords"):      # the class prints the label ("Key words." or "Keywords:")
@@ -970,6 +975,7 @@ def in_prose(i, j):
     t = prose_text.get(pg[i], "")
     return f" {' '.join(pw[max(0, i - 3):j])} " in t or f" {' '.join(pw[i:j + 3])} " in t
 
+figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
 unaccounted = []
 for i, j in runs:
     need = Counter(pw[i:j])
@@ -985,6 +991,11 @@ for i, j in runs:
         continue
     left = Counter(need)
     credit = Counter()
+    # paper.md writes "Figure 3" where the caption prints "Fig. 3", in a caption as large as the text too: the same number and the same words must follow
+    for k in range(i, j):
+        if pw[k] == "fig" and tuple(pw[k + 1:k + 5]) in figure_captions:
+            left["fig"] -= 1
+            credit["figure"] += 1
     prose_run = in_prose(i, j)
     # a copy of a repeated passage whose other copy matched: the reference list's bag would count the surviving copy's
     # words a second time (figures legitimately print a sentence or the title again, so they keep their credit)
@@ -1389,7 +1400,7 @@ miss = sorted((n for n in pdf_nums if n not in md_nums), key=lambda s: (len(s), 
 _neg_rx = re.compile(r"(?:^|[\s(\[=<>≤≥≈~±,;:])([-−]\d+(?:\.\d+)?)")
 pdf_negs = {n for m in _neg_rx.finditer(pdf_n) if float(n := m.group(1).replace("−", "-")) != 0.0}
 out_neg_norm = re.sub(r"-\s+(\d)", r"-\1", out_n.replace("−", "-").replace("–", "-"))
-md_negs = set(re.findall(r"-\d+(?:\.\d+)?", out_neg_norm))
+md_negs = set(re.findall(r"-\d+(?:\.\d+)?", out_neg_norm)) | set(re.findall(r"-\d+", re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_neg_norm)))       # -2^{53} prints as -253
 miss_neg = sorted(n for n in pdf_negs if n not in md_negs)
 report.append(f"- distinct numeric tokens in PDF: {len(pdf_nums)}; missing from output: {len(miss)}; signed negatives: {len(pdf_negs)} (missing sign: {len(miss_neg)})")
 if miss:
