@@ -1707,7 +1707,8 @@ if not man.get("scan"):
         ws, at = _pieces(ml[a])
         return any(re.search(r"^\[\^|(?<!\[)\^|[_{}\\\u0370-\u03ff\u2100-\u2bff\U0001d400-\U0001d7ff]", ws[k]) for k in range(len(ws)) if at[k] < b and at[k + 1] > a)
 
-    _moved, _n_compared, _n_alone = inplace.compare(pw, mw, _spans := [(bisect.bisect_left(ml, n), bisect.bisect_left(ml, n + 1)) for n in _own], _has_scripts, _raw_text, lambda x, y: f"{x}-{y}" in md_flat)
+    _moved, _n_compared, _n_alone = inplace.compare(pw, mw, _spans := [(bisect.bisect_left(ml, n), bisect.bisect_left(ml, n + 1)) for n in _own], _has_scripts, _raw_text, lambda x, y: f"{x}-{y}" in md_flat,
+                                                   {**noted_words, **{k: {v} for k, v in shed.items()}})
     in_place = [(pg[x], ml[a] + 1, " ".join(pw[x:y]), " ".join(mw[a:b])) for x, y, a, b in _moved]
     report += ["", f"- Words in a row: at {_n_compared} places paper.md and the PDF have other words between the same neighbours, or cut them in another way; {len(in_place)} of them are differences. "
                f"{_n_alone} more places were not compared (formulas, page breaks, floats)"]
