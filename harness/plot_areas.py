@@ -150,7 +150,14 @@ def _untiled(ss, pattern):
         # one tile of a pattern in a corner of the form: the others were not given
         corner = pattern and c and len(s.rects) == 1 and s.fill is not None and not white(s.fill) and used[c] <= 6 and max(abs(p - q) for p, q in zip(s.box, c)) > 1.05 and _inside(s.box, c, 0.1) \
             and min(abs(s.box[0] - c[0]), abs(s.box[2] - c[2])) < 0.1 and min(abs(s.box[1] - c[1]), abs(s.box[3] - c[3])) < 0.1
-        if whole or corner or pattern and c and len(s.rects) == 1 and s.fill is not None and len(run) >= 2 and (over(s) >= 2 or not (s.box[0] < c[2] and s.box[2] > c[0] and s.box[1] < c[3] and s.box[3] > c[1])) \
+        # the clip of a hatched form holds its tiles and nothing else: that of a plot holds more, and a mark out of sight looks like a tile
+        own = pattern and c and used[c] == len(run) and all(c == o.clips[-1] for o in run)
+        if own:
+            meet = lambda o: max(0, min(o.box[2], c[2]) - max(o.box[0], c[0])) * max(0, min(o.box[3], c[3]) - max(o.box[1], c[1]))
+            tiles = [o for o in run if len(o.rects) == 1 and o.fill == s.fill and abs(o.w - s.w) < 0.05 and abs(o.h - s.h) < 0.05]
+            # all tiles that cover the form, or one that stands for all, at the origin of the page
+            own = sum(map(meet, tiles)) > 0.98 * area(c) or len(tiles) == 1 and (not any(map(meet, run)) or abs(s.box[0]) < 0.1 and abs(s.box[3]) < 0.1)
+        if whole or corner or own and len(s.rects) == 1 and s.fill is not None and len(run) >= 2 and (over(s) >= 2 or not (s.box[0] < c[2] and s.box[2] > c[0] and s.box[1] < c[3] and s.box[3] > c[1])) \
                 and abs(s.w - s.h) < 0.02 * s.w:
             corners = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])]
             s.subs, s.curved, s.closed, s.rects, s.box, s.clips = [corners], [False], [True], [tuple(c)], tuple(c), s.clips[:-1]
@@ -1264,6 +1271,15 @@ class Ticks(list):
         return [[p for p in self if self.long[p] >= n - 0.05] for n in sizes] or [[]]
 
 
+def _other_marks_at_the_right(b, H, V):
+    """Whether the tick marks at the right edge are even and stand at other heights than those at the left: they are of another scale."""
+    left, right = _edge_ticks(b, H, V, "left")[0], _edge_ticks(b, H, V, "right")[0].major()[0]
+    steps = np.diff(right)
+    if len(right) < 3 or len(left) < 2 or np.ptp(steps) > 0.3 or steps.min() < 4:
+        return False
+    return sum(any(abs(t - u) < 0.4 for u in left) for t in right) <= 0.5 * len(right)
+
+
 def _written_at_the_right(b, runs, mine, boxes, H, V, ss):
     """Whether tick labels that are no plain numbers ("2 ms"), or a title along the edge, stand at tick marks on the right."""
     ticks = _edge_ticks(b, H, V, "right")[0]
@@ -1378,7 +1394,9 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 a.fit[along] = fit
                 a.doubts += doubts
             a.used += [w for _, w in labels] + said
-            if len(found) == 1 and along == "y" and side == "left" and _written_at_the_right(a.b, runs, [w for _, w in labels], boxes, H, V, ss):
+            if len(found) == 1 and along == "y" and side == "left" and _other_marks_at_the_right(a.b, H, V):
+                a.doubts.append("the tick marks at the right edge are those of a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
+            elif len(found) == 1 and along == "y" and side == "left" and _written_at_the_right(a.b, runs, [w for _, w in labels], boxes, H, V, ss):
                 a.doubts.append("something is written along the right edge as on a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
             if len(found) == 2:
                 second = found[1]
@@ -1504,6 +1522,7 @@ class Contents:
         own = [s for s in rest if s.home == b or s.home is None and not s.away and (inside(s.x, s.y) or s.kind == "s" and any(inside(*p) for q in s.subs for p in q))]
         points = [m for m in marks if m.s.home == b and frame(m.x, m.y) or m.s.home is None and not m.s.away and inside(m.x, m.y)]
         self.cut = any(s.home for s in own if s.kind == "s")                                    # the lines of this plot are cut at its edge
+        self.every = marks
         self.cut_marks = any(m.s.home or m.s.away for m in marks)
         here = [g for g in groups if any(inside((e.x0 + e.x1) / 2, e.y) for e in g[1])]
         if getattr(area, "inset", False):               # the legend of the plot around it can lie over an inset
@@ -1515,17 +1534,19 @@ class Contents:
                 [s for s in own + [m.s for m in points]], [s for s in rest + [m.s for m in marks] if any(h[0] < s.x < h[2] and h[1] < s.y < h[3] for h in area.holes)]))
             around, within = (len(want & c) for c in inks)
             return within >= around and within >= 2
-        if area.holes:
-            here = [g for g in here if not inner(g)]
+        dropped = [[False, g[1], None] for g in here if area.holes and inner(g)]
+        here = [g for g in here if not (area.holes and inner(g))]
         # a sample that only may belong to the legend still says that its look has another name
-        column = [w for g in here if g[0] for e in g[1] if e.side == "right" for w in e.words]
-        unsure = [[False, es, None] for g in here if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
+        def maybe_of(mine, pool):
+            column = [w for g in mine if g[0] for e in g[1] if e.side == "right" for w in e.words]
+            return [[False, es, None] for g in pool if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
+        unsure = maybe_of(here, here)
         # the row of a legend can go on beyond the edge of the plot
         unsure += [[False, g[1], None] for g in groups if g[0] and not any(g is h for h in here) and any(abs(e.y - o.y) < 1 and abs(e.x0 - o.x0) < 0.8 * (b[2] - b[0]) for e in g[1] for h in here if h[0] for o in h[1])
                    and not any(o[0] < e.x0 < o[2] and o[1] < e.y < o[3] for e in g[1] for o in area.others)]
-        self.names, self.looks = names([g for g in here if g[0]] + unsure)
+        self.names, self.looks = names([g for g in here if g[0]] + unsure + dropped)
         if not self.looks:
-            self.names, self.looks = names(beside)
+            self.names, self.looks = names([*beside, *maybe_of(beside, groups)])
         # one legend for the colours and one for the dashes: a dashed black sample then stands for every colour
         drawn = {(s.ink, s.dash) for s in own if s.kind == "s" and s.ink is not None and s.dash not in (None, "[] 0") and max(s.w, s.h) > 30}
         for k in [k for k in self.names if k[0] == "line"]:
@@ -1581,8 +1602,11 @@ class Contents:
         def boxed(m):
             """A box of a box plot that happens to be a square: a stroke crosses it from edge to edge."""
             x0, y0, x1, y1 = m.s.box
-            return any(abs(p[1] - q[1]) < 0.05 and y0 < p[1] < y1 and abs(min(p[0], q[0]) - x0) < 1 and abs(max(p[0], q[0]) - x1) < 1 or
-                       abs(p[0] - q[0]) < 0.05 and x0 < p[0] < x1 and abs(min(p[1], q[1]) - y0) < 1 and abs(max(p[1], q[1]) - y1) < 1 for p, q in strokes)
+            cap = lambda p, q: any(math.dist(e, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) < 0.4 for s in strokes for e in s)          # the cap of an error bar as wide as the mark
+            return any(not cap(p, q) for p, q in strokes if abs(p[1] - q[1]) < 0.05 and y0 < p[1] < y1 and abs(min(p[0], q[0]) - x0) < 1 and abs(max(p[0], q[0]) - x1) < 1 or
+                       abs(p[0] - q[0]) < 0.05 and x0 < p[0] < x1 and abs(min(p[1], q[1]) - y0) < 1 and abs(max(p[1], q[1]) - y1) < 1)
+        inner = {m.look for m in self.every if any(h[0] < m.x < h[2] and h[1] < m.y < h[3] for h in self.a.holes)}
+        cut_here = any(s.home for s in own)
         for m in points:
             if m.look[0] == "square" and m.size > 5 and boxed(m):
                 self.left["box of a box plot"] += 1
@@ -1607,6 +1631,8 @@ class Contents:
                     and (m.look[0].endswith("turned") or not on_line(m)) and self._arrow(m, points, on_line):
                 self.heads.append({"colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
+            if m.s.home is None and m.look in inner and cut_here:
+                m.note.append("this mark is not cut to the plot area as the rest is, and looks like those of the inset: it may belong to that")
             m.turn = on_line(m)
             self.marks.append(m)
         if aside:
@@ -1921,6 +1947,16 @@ class Contents:
             if ls:
                 self.lines = [l for l in self.lines if not any(l is o for o in ls)]
                 self.left["stroke between two marks"] += len(ls)
+        # a step line that leaves the plot and comes back is cut into upright pieces
+        for q in [q for q in self.levels if not q["level"]]:
+            if any(look(l["s"]) == look(q["s"]) and any(abs(u[0] - v[0]) < 0.02 and abs(u[1] - v[1]) > 1 for u, v in zip(l["pts"], l["pts"][1:])) for l in self.lines):
+                self.levels = [o for o in self.levels if o is not q]
+                self.left["upright piece of a line that leaves the plot"] += 1
+        # a line over the full height that looks like the stems of other marks: its own mark lies out of sight
+        for q in [q for q in self.levels if not q["level"]]:
+            if sum(look(st[3]) == look(q["s"]) for st in stems) >= 3:
+                self.levels = [o for o in self.levels if o is not q]
+                stems.append((q["pos"], b[1], b[3], q["s"]))
         self._arrowheads(small)
         self.caps = caps                                  # the caps of level error bars are upright
         self.stems = [st for st in stems if not any(min(abs(st[0] - x) for x in q[:2]) < 0.3 and abs((st[1] + st[2]) / 2 - q[2]) < 0.4 for q in level_bars)]

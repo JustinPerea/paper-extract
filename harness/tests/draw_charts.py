@@ -178,21 +178,22 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
         width = r.choice([.5, .8, .9]) * unit
         base = np.zeros(n)
         negative = how in ("simple", "grouped") and r.random() < .2
+        hatch = {"hatch": r.choice(["//", "xx", "\\\\"])} if r.random() < .2 else {}
         for j in range(g):
             v = c.np.uniform(.05, 1, n) * sy * (np.where(c.np.random(n) < .4, -1, 1) if negative else 1)
             if how == "stacked":
-                ax.bar(at, v, width, bottom=base, color=colours[4 + j], label=names[j])
+                ax.bar(at, v, width, bottom=base, color=colours[4 + j], label=names[j], **hatch)
                 add(names[j], "bar", at if numeric else None, base + v, colours[4 + j], base=base.tolist(), cats=None if numeric else cats, left=(at - width / 2).tolist())
                 base = base + v
             elif how == "horizontal":
-                ax.barh(at, v, .8, color=colours[4 + j], label=names[j], left=base)
+                ax.barh(at, v, .8, color=colours[4 + j], label=names[j], left=base, **hatch)
                 add(names[j], "hbar", base + v, None, colours[4 + j], base=base.tolist(), cats=cats)
                 base = base + v
             else:
                 w = width / g
                 err = np.abs(v) * .1 if r.random() < .3 else None
                 p = at - width / 2 + w * (j + .5)
-                ax.bar(p, v, w, color=colours[4 + j], label=names[j], yerr=err, capsize=r.choice([0, 2]), **({"edgecolor": "black"} if r.random() < .3 else {}))
+                ax.bar(p, v, w, color=colours[4 + j], label=names[j], yerr=err, capsize=r.choice([0, 2]), **({"edgecolor": "black"} if r.random() < .3 else {}), **(hatch if j % 2 == 0 else {}))
                 add(names[j], "bar", p if numeric else None, v, colours[4 + j], base=[0] * n, cats=None if numeric else cats, left=(p - w / 2).tolist(),
                     **({"lo": (v - err).tolist(), "hi": (v + err).tolist()} if err is not None else {}))
         if how == "horizontal":
@@ -385,6 +386,11 @@ def draw(c):
                 right = ax.twinx()
                 x, y = np.linspace(*sorted(ax.get_xlim()), 12)[1:-1], c.curve(10) * c.scale()[0]
                 right.plot(x, y, color="crimson", marker="o")
+                if r.random() < .3:              # numbers with a unit, or a title without numbers
+                    right.yaxis.set_major_formatter(lambda v, _: f"{v:g} ms")
+                elif r.random() < .2:
+                    right.set_yticklabels([])
+                    right.set_ylabel("Memory use")
                 c.panels.append((right, {"kind": "lines", "right": True, "series": [{"name": None, "mark": m, "x": x.tolist(), "y": y.tolist(), "colour": "#dc143c", "dash": "-"} for m in ("line", "marker")]}))
     elif layout == "shared":              # tick labels only at the edge of the grid
         rows, cols = r.choice([(1, 2), (1, 3), (2, 2), (2, 1), (3, 2)])

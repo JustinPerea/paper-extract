@@ -619,6 +619,228 @@ def test_shadows_and_marks_over_bars(td):
     assert {r["colour"] for r in rows} == {"#0000ff"} and not any(r["y_low"] for r in rows) and "shadow" in said(fig), (rows, said(fig))
 
 
+def test_scale_straight_around_zero(td):
+    """symlog: the threshold is not printed. It follows from where the numbers stand, also when the first power printed lies inside the straight part."""
+    def draw(limit, ticks):
+        def go(page):
+            d, a = 25, 10 / 9
+            X = lambda v: 230 + math.copysign(d * (a * abs(v) / limit if abs(v) <= limit else a + math.log10(abs(v) / limit)), v)
+            p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 1))
+            page.insert_font(fontname="helv")
+            for v in ticks:
+                page.draw_line((X(v), 240), (X(v), 244), color=BLACK, width=0.8)
+                if v == 0:
+                    p.text("0", X(v), 256, "middle")
+                else:
+                    e, sign = str(round(math.log10(abs(v)))), "-" if v < 0 else ""
+                    w = pymupdf.get_text_length(sign + "10", fontsize=9)
+                    x = X(v) - (w + pymupdf.get_text_length(e, fontsize=6)) / 2
+                    append(page, f"BT /helv 9 Tf {x} {300 - 256} Td ({sign}10) Tj /helv 6 Tf {w} 4 Td ({e}) Tj ET")
+            page.draw_polyline([(X(x), p.Y(y)) for x, y in ((-3e6, 10), (-2e5, 30), (0, 20), (5e5, 50), (4e6, 70), (5e7, 60))], color=RED, width=1)
+        return go
+    rows, _ = read(td, draw(2e6, (-1e8, -1e7, -1e6, 0, 1e6, 1e7, 1e8)))
+    assert len(rows) == 6 and all(close(r["x"], v, 0.02) for r, v in zip(rows, (-3e6, -2e5, 0, 5e5, 4e6, 5e7))) and len(sure(rows)) == 6, rows
+    rows, _ = read(td, draw(2e4, (-1e8, -1e7, -1e6, 0, 1e6, 1e7, 1e8)))
+    assert not sure(rows), rows
+
+
+def test_decimal_commas_and_uneven_marks(td):
+    """0,250 is a quarter. Two numbers with uneven marks between them are no straight scale."""
+    def comma(page):
+        p = Plot(page, BOX, [0, 0.5, 1, 1.5], [0, 0.2, 0.4, 0.6, 0.8], xnums=["0,000", "0,500", "1,000", "1,500"], ynums=["0,000", "0,200", "0,400", "0,600", "0,800"])
+        p.line([(0, 0.3), (1, 0.72), (1.5, 0.1)])
+    rows, _ = read(td, comma)
+    assert [(round(r["x"], 2), round(r["y"], 2)) for r in rows] == [(0, 0.3), (1, 0.72), (1.5, 0.1)], rows
+
+    def root(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 100])
+        for v in (10, 20, 40, 60, 80):
+            y = 240 - 210 * math.sqrt(v / 100)
+            page.draw_line((57, y), (60, y), color=BLACK, width=0.6)
+        p.line([(0, 30), (4, 72), (8, 10)])
+    rows, _ = read(td, root)
+    assert not sure(rows), rows
+
+
+def test_a_second_axis_in_other_words(td):
+    """Numbers with a unit at the right edge, or a title along it, are a second axis too."""
+    def draw(texts, title):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for v, text in zip((0, 40, 80), texts):
+                page.draw_line((400, p.Y(v)), (404, p.Y(v)), color=BLACK, width=0.8)
+                p.text(text, 407, p.Y(v) + 3)
+            if title:
+                page.insert_text((412, 160), title, fontsize=9, rotate=90)
+            p.line(UP), p.line([(x, 80 - y) for x, y in UP], BLUE)
+        return go
+    for case in (("1 ms", "2 ms", "3 ms"), None), ((), "Memory use"):
+        rows, _ = read(td, draw(*case))
+        assert len(rows) == 10 and not sure(rows), (case, rows)
+
+
+def test_strokes_that_are_no_error_bars(td):
+    """The mark "|" on a line, and the strokes from points to a fit."""
+    def ticks(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP[:4])
+        for x, y in p.at(UP[:4]):
+            page.draw_line((x, y - 3), (x, y + 3), color=RED, width=1)
+    rows, _ = read(td, ticks)
+    assert len(rows) == 4 and not any(r["y_low"] or r["y_high"] for r in rows), rows
+
+    def fit(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line([(0, 10), (8, 70)], BLACK)
+        pts = [(1, 30), (2, 15), (3, 32), (4, 55), (5, 40), (6, 70), (7, 62)]
+        for x, y in pts:
+            page.draw_line((p.X(x), p.Y(y)), (p.X(x), p.Y(10 + 7.5 * x)), color=GREY, width=0.6)
+        p.dots(pts)
+    rows, _ = read(td, fit)
+    assert len(rows) == 9 and not any(r["y_low"] or r["y_high"] for r in rows), rows
+
+
+def test_labels_under_some_of_the_bars(td):
+    """When every third bar has a label, or a second line names a group, no bar gets the label of another."""
+    def draw(names, width=0.8):
+        def go(page):
+            p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, len(names)))
+            for k, text in enumerate(names):
+                p.bar(k + 0.5, 20 + 4 * k, width)
+                for j, line in enumerate(text.split("\n")):
+                    p.text(line, p.X(k + 0.5), 254 + 11 * j, "middle")
+        return go
+    rows, _ = read(td, draw(["", "Feb", "", "", "May", "", "", "Aug", "", "", "Nov", ""]))
+    assert len(rows) == 12 and not sure(rows) and not any(r["category"] for r in rows), rows
+    rows, _ = read(td, draw(["a", "b\nSet 1", "c", "d", "e\nSet 2", "f"]))
+    assert len(rows) == 6 and not sure(rows), rows
+
+
+def test_looks_that_differ_in_little(td):
+    """Faint points and points with a rim are not the full ones that the legend shows. Two lines of a legend entry are one name. (a) is no label."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for k, (x, y) in enumerate(p.at([(1, 20), (2, 30), (3, 25), (4, 60), (5, 50), (6, 70)])):
+            page.draw_circle((x, y), 3, color=None, fill=RED, fill_opacity=1 if k % 2 else 0.3)
+        for x, y in p.at([(1.5, 60), (3.5, 70), (5.5, 10)]):
+            page.draw_circle((x, y), 3, color=BLACK, fill=BLUE, width=0.6)
+        for x, y in p.at([(0.5, 40), (2.5, 50), (7, 30)]):
+            page.draw_circle((x, y), 3, color=None, fill=BLUE)
+        for k, (text, colour) in enumerate((("mean\n(this paper)", RED), ("raw", BLUE))):
+            page.draw_circle((430, 50 + 23 * k), 3, color=None, fill=colour)
+            for j, line in enumerate(text.split("\n")):
+                p.text(line, 440, 53 + 23 * k + 10 * j)
+        p.text("(a)", 230, 272, "middle")
+    rows, _ = read(td, draw, (520, 300))
+    got = {n: sorted(round(r["x"], 1) for r in rows if r["series"] == n) for n in {r["series"] for r in rows}}
+    assert got == {"mean (this paper)": [2, 4, 6], "raw": [0.5, 2.5, 7], None: [1, 1.5, 3, 3.5, 5, 5.5]} and {r["x_label"] for r in rows} <= {None, ""}, (got, rows[0]["x_label"])
+
+
+def test_more_things_that_are_no_data(td):
+    """A bracket over two bars, the box of a box plot that is a square, the rim of a line, and strokes that stop short of their points."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.bar(1, 30, 1), p.bar(3, 40, 1)
+        page.draw_polyline(p.at([(1, 50), (1, 53), (3, 53), (3, 50)]), color=BLACK, width=0.8)
+    rows, _ = read(td, draw)
+    assert {r["mark"] for r in rows} == {"bar"}, rows
+
+    def boxes(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in p.at([(2, 30), (4, 40), (6, 60)]):
+            page.draw_line((x, y - 40), (x, y + 40), color=BLACK, width=0.8)
+            page.draw_rect((x - 9, y - 9, x + 9, y + 9), color=BLACK, fill=BLUE, width=0.8)
+            page.draw_line((x - 9, y + 2), (x + 9, y + 2), color=RED, width=0.8)
+        p.dots([(2, 70), (4, 72)])
+    rows, fig = read(td, boxes)
+    assert {r["mark"] for r in rows} <= {"marker (circle)"} and "box" in said(fig), (rows, said(fig))
+
+    def lines(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP, BLACK, width=3), p.line(UP, RED)
+        pts = p.at([(0, 60), (2, 70), (4, 50), (6, 20), (8, 40)])
+        for a, b in zip(pts, pts[1:]):
+            n = math.dist(a, b)
+            u = ((b[0] - a[0]) / n * 5, (b[1] - a[1]) / n * 5)
+            page.draw_line((a[0] + u[0], a[1] + u[1]), (b[0] - u[0], b[1] - u[1]), color=BLUE, width=0.8)
+        for q in pts:
+            page.draw_circle(q, 2.5, color=None, fill=BLUE)
+    rows, _ = read(td, lines)
+    assert {(r["colour"], r["mark"]) for r in rows} == {("#ff0000", "line"), ("#0000ff", "marker (circle)")} and len(rows) == 10, rows
+
+
+def test_reference_lines_and_font_marks(td):
+    """One level and one upright line of one style are no grid. Points that are characters of a font are counted as left out."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        page.draw_line((60, p.Y(40)), (400, p.Y(40)), color=BLACK, width=0.5), page.draw_line((p.X(4), 30), (p.X(4), 240), color=BLACK, width=0.5)
+        p.line(UP)
+        for x, y in p.at([(1, 60), (2, 70), (3, 10), (5, 30), (7, 20)]):
+            page.insert_text((x, y), "l", fontname="zadb", fontsize=7)
+    rows, fig = read(td, draw)
+    assert sorted((r["x"], r["y"]) for r in rows if r["mark"] == "reference line" for r in [{k: None if r[k] is None else round(r[k]) for k in "xy"}] if r["x"] is None) == [(None, 40)] \
+        and [round(r["x"]) for r in rows if r["mark"] == "reference line" and r["x"] is not None] == [4] and "5 marks printed as a character" in said(fig), (rows, said(fig))
+
+
+def test_hatched_bars(td):
+    """A bar that is filled with a pattern has the colour of the pattern's ground and its own height, not that of the tiles."""
+    def draw(page):
+        p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 4))
+        doc = page.parent
+        tiles = {}
+        for name, rgb in (("P1", "0 0 1"), ("P2", "1 0 0")):
+            xref = doc.get_new_xref()
+            doc.update_object(xref, "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 72 72]/XStep 72/YStep 72/Resources<<>>>>")
+            doc.update_stream(xref, f"{rgb} rg 0 0 72 72 re f 0 0 0 RG 1 w 0 0 m 72 72 l S".encode())
+            tiles[name] = xref
+        kind, res = doc.xref_get_key(page.xref, "Resources")
+        where, key = (int(res.split()[0]), "Pattern") if kind == "xref" else (page.xref, "Resources/Pattern")
+        doc.xref_set_key(where, key, "<<" + "".join(f"/{n} {x} 0 R" for n, x in tiles.items()) + ">>")
+        for k, (y, name) in enumerate(((50, "P1"), (70, "P2"), (30, "P1"), (15, "P2"))):
+            x0, w, top = p.X(k + 0.2), p.X(k + 0.8) - p.X(k + 0.2), p.Y(y)
+            append(page, f"/Pattern cs /{name} scn {x0} 60 {w} {240 - top} re f")
+        if marks:                                    # squares cut to the plot, and one of them out of sight: that is no tile
+            squares = "".join(f"{x - 3} {y - 3} 6 6 re f " for x, y in ((430, 280), (100, 250), (200, 255), (300, 245)))
+            append(page, f"q 60 60 340 210 re W n 0 0.6 0 rg {squares} Q")
+    marks = False
+    rows, _ = read(td, draw)
+    assert [(round(r["y"]), r["colour"], r["mark"]) for r in rows] in ([(50, "#0000ff", "bar"), (30, "#0000ff", "bar"), (70, "#ff0000", "bar"), (15, "#ff0000", "bar")],), rows
+    marks = True
+    rows, _ = read(td, draw)
+    assert sum(r["mark"] == "marker (square)" for r in rows) == 3 and sum(r["mark"] == "bar" for r in rows) == 4, rows
+
+
+def test_more_signs_of_other_things(td):
+    """Tick marks at other heights on the right are a second axis. A stem whose mark is out of sight is no reference line. Caps as wide as a square do not make it
+    the box of a box plot."""
+    def right(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for v in (5, 28, 51, 74):
+            page.draw_line((400, p.Y(v)), (404, p.Y(v)), color=BLACK, width=0.8)
+        p.line(UP), p.line([(x, 80 - y) for x, y in UP], BLUE)
+    rows, _ = read(td, right)
+    assert len(rows) == 10 and not sure(rows), rows
+
+    def stems(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in ((1, 30), (2.7, 50), (3, 80), (5, 40), (7, 20)):
+            page.draw_line((p.X(x), 240), (p.X(x), p.Y(y)), color=GREEN, width=0.8)
+            if y < 80:
+                p.dots([(x, y)], GREEN)
+    rows, _ = read(td, stems)
+    assert len(rows) == 4 and {r["mark"] for r in rows} == {"marker (circle)"}, rows
+
+    def caps(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in p.at(UP[:-1]):
+            page.draw_line((x, y - 2), (x, y + 2), color=BLACK, width=0.6)
+            for v in (y - 2, y + 2):
+                page.draw_line((x - 4, v), (x + 4, v), color=BLACK, width=0.6)
+            page.draw_rect((x - 4, y - 4, x + 4, y + 4), color=None, fill=BLUE)
+    rows, _ = read(td, caps)
+    assert sum(r["mark"] == "marker (square)" for r in rows) == 4, rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
