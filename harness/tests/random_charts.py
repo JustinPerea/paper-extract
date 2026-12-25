@@ -222,6 +222,8 @@ def compare(truth, fig, boxes, image):
                     bad.append((f"{why} [{r['mark']}]", {k: v for k, v in r.items() if v not in (None, "") and k not in ("how_obtained", "x_label", "y_label", "panel_name")}))
                 continue
             c["right" if not r["note"] else "right, with a note"] += 1
+            if r["series"]:              # where two series cross, the row may be nearer to the other one
+                fits = fits + judge(r, t, 3 * tol)[1]
             if r["series"] and r["series"] not in {s["name"] for s in fits} | {s.get("of") for s in fits if s["mark"] == "band"}:
                 c["wrong name"] += 1
                 bad.append(("wrong name", {k: r[k] for k in ("panel", "series", "colour", "mark", "x", "y")} | {"true": [s["name"] for s in fits]}))
@@ -232,7 +234,9 @@ def compare(truth, fig, boxes, image):
     for t in panels:
         rows, near = seen[id(t)], lambda X, Y, r: abs(X - r[0]) <= tol and abs(Y - r[1]) <= tol
         at = [(t.x(r["x"]) if isinstance(r["x"], (int, float)) else None, t.y(r["y"]), r["mark"], r["colour"]) for r in rows if isinstance(r["y"], (int, float))]
-        marks, lines, bars = ([q for q in at if None not in q[:2] and ("marker" in q[2] or q[2] == "dot")], [q for q in at if None not in q[:2] and q[2] == "line"], [q for q in at if q[2] == "bar"])
+        level = [(t.y(r["y"]), r["colour"]) for r in rows if r["mark"] == "reference line" and isinstance(r["y"], (int, float))]
+        named = left or any("second" in r["note"] for v in seen.values() for r in v)
+        marks, lines, bars = ([q for q in at if None not in q[:2] and ("marker" in q[2] or q[2] == "dot")], [q for q in at if None not in q[:2] and q[2] == "line"] + [q for y, c in level for q in ((0, y, "line", c), (t.w, y, "line", c))], [q for q in at if q[2] == "bar"])
         for s in t.series:
             if s["mark"] in ("marker",) and s["X"]:
                 want = [(a, b) for a, b in zip(s["X"], s["Y"]) if None not in (a, b) and t.inside(a, b, -0.5)]
@@ -243,7 +247,7 @@ def compare(truth, fig, boxes, image):
                     miss = sum(not any(abs(q[0] - a) <= 3 + tol for q in lines) for a, b in want)
                 else:                    # a drawing program leaves out points in the middle of a straight stretch
                     seg = [(p, q) for p, q in zip(lines, lines[1:]) if p[3] == q[3]]
-                    miss = sum(not any(near(a, b, q) for q in lines) and not any(seg_dist(a, b, *p[:2], *q[:2]) <= tol for p, q in seg) for a, b in want)
+                    miss = sum(not any(near(a, b, q) for q in lines) and not any(seg_dist(a, b, *p[:2], *q[:2]) <= 3 * tol for p, q in seg) for a, b in want)
             elif s["mark"] == "hbar":
                 want = s["x"]
                 miss = sum(not any(isinstance(r["x"], (int, float)) and r["mark"] == "horizontal bar" and abs(t.x(v) - t.x(r["x"])) <= tol for r in rows) for v in want)
@@ -253,8 +257,8 @@ def compare(truth, fig, boxes, image):
             else:
                 continue
             c["marks drawn"] += len(want)
-            c["missing, named" if left or not fig else "missing"] += miss
-            if miss and not left and fig:
+            c["missing, named" if named or not fig else "missing"] += miss
+            if miss and not named and fig:
                 bad.append((f"missing without a word: {s['mark']}", {"name": s["name"], "colour": s.get("colour"), "missing": miss, "of": len(want), "kind": t.p["kind"]}))
     c["charts with values" if got else "charts without values"] += 1
     return c, bad

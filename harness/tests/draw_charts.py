@@ -372,17 +372,18 @@ def main(folder, first, count, form="pdf"):
         how = {"pdf": "pdf", "png": "png"}.get(form) or c.r.choice(["pdf"] * 6 + ["shapes", "png", "png"])
         how = "shapes" if how == "pdf" and c.r.random() < .06 else how
         dpi = c.r.choice([150, 200, 300])
+        name = out / f"m{seed}"
+        if how == "shapes":
+            fig.savefig(f"{name}.svg")
+        else:
+            fig.savefig(f"{name}.{how}", dpi=dpi)
+        # the layout is only final once the figure has been saved
         truth = {"seed": seed, "by": "matplotlib", "form": how, "size": [W, H], "panels": []}
         for ax, note in c.panels:
             b = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
             truth["panels"].append({"bbox": [b.x0 * 72, H - b.y1 * 72, b.x1 * 72, H - b.y0 * 72], "xlim": list(map(float, ax.get_xlim())), "ylim": list(map(float, ax.get_ylim())),
                                     "xlog": ax.get_xscale() == "log", "ylog": ax.get_yscale() == "log",
                                     "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel(), **note})
-        name = out / f"m{seed}"
-        if how == "shapes":
-            fig.savefig(f"{name}.svg")
-        else:
-            fig.savefig(f"{name}.{how}", dpi=dpi)
         plt.close(fig)
         pathlib.Path(f"{name}.json").write_text(json.dumps(truth, default=float))
 
