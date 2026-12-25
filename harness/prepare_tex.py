@@ -6,7 +6,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
          <paper_dir>/work/manifest.json figures, tables, equations, prompts, labels, citations,
                                         bibliography, abstract, source comments
 """
-import json, os, re, subprocess, sys, pathlib, unicodedata
+import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places
@@ -208,20 +208,45 @@ def _group(text, i):
         return "", i + 1
 
 
+KNOWN_TO_LATEX = STANDARD | {"part", "subparagraph", "endabstract", "quote", "quotation", "thebibliography", "hyperref"}
+
+
+# what reference lists provide for themselves and the code below reads by its name
+PROVIDED = {"natexlab", "url", "urlprefix", "urlstyle", "href", "doi", "nolinkurl", "burlalt", "bibinfo", "bibfield", "bibnamefont", "bibfnamefont", "citenamefont", "enquote", "eprint",
+            "etalchar", "newblock", "bysame", "selectlanguage", "providecommand", "BibitemOpen", "BibitemShut", "bibitemStop", "bibitemNoStop", "EOS", "showCODEN", "showISBNx",
+            "showISBNxiii", "showISSN", "showLCCN", "shownote", "showarticletitle", "showURL", "showeprint"}
+
+
+def if_undefined(text):
+    """\\@ifundefined{name}{a}{b} of what LaTeX itself defines is b: a definition for another TeX is not what this paper uses."""
+    out, pos = [], 0
+    for m in re.finditer(r"\\@ifundefined\s*\{([A-Za-z]+)\}\s*(?=\{)", text):
+        if m.start() < pos or m.group(1) not in KNOWN_TO_LATEX:
+            continue
+        _, end = _group(text, m.end())
+        nxt = re.compile(r"[\s%]*(?=\{)").match(text, end)
+        other, stop = _group(text, nxt.end()) if nxt else ("", end)
+        out += [text[pos:m.start()], other]
+        pos = stop
+    return "".join(out) + text[pos:]
+
+
 def collect_macros(text, package=False):
     """name -> (number of args, body, default for an optional first arg or None).
 
     From .sty files only new user-level macros are taken: redefinitions and @-internals (\\maketitle and
     friends) are class/package machinery, not paper notation."""
-    macros = {}
+    macros, text = {}, if_undefined(text)
     # \\footnote or \\section written anew with TeX's conditionals is still a footnote or a section
     ours = lambda name, body: name in STANDARD and re.search(r"\\(?:if[a-z]+|expandafter|@[a-z]+|[a-z]*@[a-z@]*)", body)
-    for m in re.finditer(r"\\(re|provide)?newcommand\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[(\d)\])?\s*(\[[^\]]*\])?\s*\{", text):
+    for m in re.finditer(r"\\(renew|provide|new)command\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[(\d)\])?\s*(\[[^\]]*\])?\s*\{", text):
         body, _ = _group(text, m.end() - 1)
-        if package and (m.group(1) == "re" or "@" in body or MACHINERY.search(body)):
+        if package and (m.group(1) == "renew" or "@" in body or MACHINERY.search(body)):
             continue
         if ours(m.group(2), body):
             continue
+        if m.group(1) == "provide" and (m.group(2) in macros or m.group(2) in KNOWN_TO_LATEX or m.group(2) in PROVIDED or re.search(r"@|\\csname|\\href\s*$", body)):
+            continue        # \\providecommand is for a TeX that does not have the command
         if re.fullmatch(r"label(?:enum|item)i{1,4}", m.group(2)):   # list labels: explicit_items reads them
             continue
         body = body.replace("\\xspace", "")  # the source keeps its own spaces once the macro is substituted
@@ -241,10 +266,6 @@ def collect_macros(text, package=False):
         body, _ = _group(text, m.end() - 1)
         if not (package and ("@" in body or MACHINERY.search(body))) and not ours(m.group(1), body):
             macros.setdefault(m.group(1), (m.group(2).count("#"), body, None))
-    for m in re.finditer(r"\\(?:long\s*\\|[egx])?def\s*\\([A-Za-z]+)\s*((?:#\d\s*)+)\{", text):        # \\def\\norm#1{...}
-        body, _ = _group(text, m.end() - 1)
-        if not (package and ("@" in body or MACHINERY.search(body))) and not ours(m.group(1), body):
-            macros.setdefault(m.group(1), (m.group(2).count("#"), body, None))
     for m in re.finditer(r"\\DeclareMathOperator(\*?)\s*\{\\([A-Za-z]+)\}\s*\{", text):
         op = _group(text, m.end() - 1)[0]
         macros[m.group(2)] = (0, "\\operatorname" + m.group(1) + "{" + op + "}", None)
@@ -254,7 +275,7 @@ def collect_macros(text, package=False):
 def remove_definitions(text):
     """Drop macro/environment definitions with brace matching (bodies may span lines)."""
     # list labels set in the body (\renewcommand{\labelenumi}{..} inside an enumerate) are kept for explicit_items
-    head = re.compile(r"\\(?:(?:re|provide)?newcommand\*?\s*(?!\{?\\label(?:enum|item)i{1,4}\b)(?:\{\\[A-Za-z@]+\}|\\[A-Za-z@]+)\s*(?:\[\d\])?\s*(?:\[[^\]]*\])?"
+    head = re.compile(r"\\(?:(?:renew|provide|new)command\*?\s*(?!\{?\\label(?:enum|item)i{1,4}\b)(?:\{\\[A-Za-z@]+\}|\\[A-Za-z@]+)\s*(?:\[\d\])?\s*(?:\[[^\]]*\])?"
                       r"|def\s*\\[A-Za-z@]+[^{]*"
                       r"|(?:re)?newenvironment\*?\s*\{[^}]*\}\s*(?:\[\d\])?\s*(?:\[[^\]]*\])?"
                       r"|DeclareMathOperator\*?\s*\{\\[A-Za-z]+\}"
@@ -322,6 +343,8 @@ for sty in SRC.glob("*.sty"):
     if not (_safe_under(SRC_ROOT, sty) and sty.is_file()):
         continue
     macros.update(collect_macros(strip_comments(read_tex(sty))[0], package=True))
+KNOWN_JOURNALS = {"prl", "pra", "prb", "prc", "prd", "pre", "rmp", "apl", "apj", "apjl", "apjs", "aj", "aap", "aaps", "mnras", "araa", "nat", "pasp", "pasj", "jcap", "physrep", "ssr", "icarus",
+                  "aplett", "grl", "jgr", "solphys", "planss", "aapr", "apss", "baas", "ao", "gca", "nphysa", "physscr", "na", "nar", "pasa", "memras", "qjras", "sovast"}
 _cls = re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}", tex)
 if _cls and re.match(r"revtex|aastex|mnras|mn2e|aa$|emulateapj|elsart", _cls.group(1)):
     # journal names that these classes define for reference lists
@@ -330,8 +353,16 @@ if _cls and re.match(r"revtex|aastex|mnras|mn2e|aa$|emulateapj|elsart", _cls.gro
                        "apj": "ApJ", "apjl": "ApJ", "apjs": "ApJS", "aj": "AJ", "aap": "A&A", "aaps": "A&AS", "mnras": "MNRAS", "araa": "ARA&A", "nat": "Nature", "pasp": "PASP",
                        "pasj": "PASJ", "jcap": "J. Cosmology Astropart. Phys.", "physrep": "Phys. Rep.", "ssr": "Space Sci. Rev.", "icarus": "Icarus", "aplett": "Astrophys. Lett."})}.items():
         macros.setdefault(_n, (0, _j.replace("&", r"\&"), None))
-PAPER_MACROS = {**{k: v for k, v in macros.items() if k in ("prl", "pra", "prb", "prc", "prd", "pre", "rmp", "apl", "apj", "apjl", "apjs", "aj", "aap", "aaps", "mnras", "araa", "nat", "pasp", "pasj", "jcap",
-                                                           "physrep", "ssr", "icarus", "aplett")}, **collect_macros(tex)}
+# the journal names of the class that the paper was built with, whichever version that is: \\newcommand\\apjl{\\ref@jnl{ApJL}}
+JOURNALS = {}
+if _cls and (_own_class := _safe_under(SRC_ROOT, SRC / f"{_cls.group(1).strip()}.cls")) and _own_class.is_file() or _cls and shutil.which("kpsewhich"):
+    _file = str(_own_class) if _own_class and _own_class.is_file() else subprocess.run(["kpsewhich", "--format=tex", f"{_cls.group(1).strip()}.cls"], cwd="/", capture_output=True, text=True).stdout.strip() if re.fullmatch(r"[\w.-]+", _cls.group(1).strip()) else ""
+    _text = pathlib.Path(_file).read_text(errors="replace") if _file else ""
+    for m in re.finditer(r"\\(?:(?:renew|provide|new)command\*?|def)\s*\{?\\([a-z]+)\}?\s*\{\s*(?:\\(?:ref@jnl|jnl@style)\s*)?\{?([A-Z][^{}@]*)\}", _text):
+        if (_t := m.group(2).strip()) and re.fullmatch(r"(?:[A-Za-z.,&/() ~]|\\&|\\ )+", _t) and (m.group(1) in KNOWN_JOURNALS or "ref@jnl" in m.group(0) or "jnl@style" in m.group(0)):
+            JOURNALS[m.group(1)] = (0, _t.replace("~", " "), None)
+macros.update(JOURNALS)
+PAPER_MACROS = {**{k: v for k, v in macros.items() if k in KNOWN_JOURNALS or k in JOURNALS}, **collect_macros(tex)}
 macros.update(PAPER_MACROS)
 # astronomy's plain-TeX "less/greater than about" macros (\halign boxes) print as ≲ and ≳
 for _n, _sym in (("la", "\\lesssim"), ("ga", "\\gtrsim"), ("lsim", "\\lesssim"), ("gsim", "\\gtrsim")):
@@ -689,7 +720,7 @@ def cite_sub(m):
     elif pre_cmd == "text":
         cmd = "t"
     else:
-        cmd = {"": "p", "p": "p", "t": "t", "author": "author", "year": "year", "alp": "alp", "alt": "t",
+        cmd = {"": "p" if m.group(4) or pre_cmd else PLAIN_CITE, "p": "p", "t": "t", "author": "author", "year": "year", "alp": "alp", "alt": "t",
                "yearpar": "yearpar", "num": "num", "N": "t", "A": "t", "NP": "alp", "year*": "year"}.get(post_cmd, "p")
     notes = [n for n in re.findall(r"\[([^\]]*)\]", m.group(4) or "")]
     keys = [k.strip() for k in m.group(5).split(",")]
@@ -706,9 +737,21 @@ def cite_sub(m):
 
 
 _cited = set()
+_CITE = re.compile(r"(~?)\\(paren|text|auto|foot|full|online|short|[Pp]aren|)[Cc]ite(p|t|author|yearpar|year|alp|alt|num|NP|N|A|)(?![A-Za-z])\*?((?:\[[^\]]*\]){0,2})\{([^}]*)\}")
 
 
-tex = re.sub(r"(~?)\\(paren|text|auto|foot|full|online|short|[Pp]aren|)[Cc]ite(p|t|author|yearpar|year|alp|alt|num|NP|N|A|)(?![A-Za-z])\*?((?:\[[^\]]*\]){0,2})\{([^}]*)\}", cite_sub, tex)
+def plain_cite():
+    """What a plain \\cite prints in an author-year paper, "Lee (2009)" or "(Lee, 2009)": packages and classes differ, so the published page says."""
+    page, votes = re.sub(r"\s+", "", printed_text()), {"t": 0, "p": 0}
+    for m in _CITE.finditer(tex):
+        if not (m.group(2) or m.group(3) or m.group(4)):
+            for cmd in votes:
+                votes[cmd] += re.sub(r"\s+", "", unicodedata.normalize("NFKC", cite_text(m.group(5), cmd, []))) in page
+    return "t" if votes["t"] > votes["p"] else "p"
+
+
+PLAIN_CITE = plain_cite() if style != "numeric" else "p"
+tex = _CITE.sub(cite_sub, tex)
 KIND_NAMES = {"section": "Section", "subsection": "Section", "subsubsection": "Section", "appendix": "Appendix",
               "table": "Table", "figure": "Figure", "equation": "Equation", "theorem": "Theorem", "lemma": "Lemma",
               "proposition": "Proposition", "corollary": "Corollary", "definition": "Definition", "algorithm": "Algorithm"}
@@ -862,15 +905,7 @@ BBL_STRUCTURE = {"newblock", "bibitem", "etalchar", "bibinfo", "bibfield", "bibn
 for _name in sorted((n for n in PAPER_MACROS if PAPER_MACROS[n][0] == 0 and n not in BBL_STRUCTURE), key=len, reverse=True):
     bbl = re.sub(r"\\" + _name + r"(?![A-Za-z])(\{\})?", macros[_name][1].replace("\\", "\\\\"), bbl)
 # Springer's styles define the marks of a reference in the .bbl itself (\\bauthor{\\bsnm{Moor}, \\binits{A.}}), and what they do is print their argument
-if (_own := {k: v for k, v in collect_macros(bbl).items() if k not in BBL_STRUCTURE}):
-    _entries = bbl[bbl.index("\\bibitem"):] if "\\bibitem" in bbl else bbl
-    _entries = re.sub(r"\\(?:begin|end)\{(?:barticle|bbook|bchapter|botherref|binproceedings|btechreport|bmisc|bunpublished|bphdthesis|bmastersthesis|bproceedings)\}|\\endbibitem", "", _entries)
-    _entries = expand_arg_macros(_entries, {k: v for k, v in _own.items() if v[0]})
-    for _name in sorted((k for k, v in _own.items() if not v[0]), key=len, reverse=True):
-        _entries = re.sub(r"\\" + _name + r"(?![A-Za-z])(\{\})?", lambda m: _own[_name][1], _entries)
-    bbl = _entries
-# Springer's styles define the marks of a reference in the .bbl itself (\\bauthor{\\bsnm{Moor}, \\binits{A.}}), and what they do is print their argument
-if (_own := {k: v for k, v in collect_macros(bbl).items() if k not in BBL_STRUCTURE}):
+if (_own := {k: v for k, v in {**{k: v for k, v in PAPER_MACROS.items() if v[0]}, **collect_macros(bbl)}.items() if k not in BBL_STRUCTURE and re.search(r"\\" + k + r"(?![A-Za-z])", bbl)}):
     _entries = bbl[bbl.index("\\bibitem"):] if "\\bibitem" in bbl else bbl
     _entries = re.sub(r"\\(?:begin|end)\{(?:barticle|bbook|bchapter|botherref|binproceedings|btechreport|bmisc|bunpublished|bphdthesis|bmastersthesis|bproceedings)\}|\\endbibitem", "", _entries)
     _entries = expand_arg_macros(_entries, {k: v for k, v in _own.items() if v[0]})

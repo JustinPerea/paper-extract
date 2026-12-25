@@ -421,6 +421,24 @@ By \eqref{e} we are done. FILLER
     passes(res, md, report, "I The First Rule", "II The Second Rule", "A Lists of Boats", "**Theorem I.1.**", "**Remark I.2 (Moor", "By (1) we", "(ii) the short boats", "4: stop here")
 
 
+def test_definitions_of_other_files(td):
+    """A file of definitions for another TeX does not replace \\section, a plain \\cite takes its brackets from the page, and journal names and link macros of a class or a
+    reference list print what they print there."""
+    other = r"\@ifundefined{section}{\def\section#1{\par(Section head:)#1\par }}{}\@ifundefined{abstract}{\def\abstract{(Abstract:)}}{}\def\harbour#1{Port of #1}"
+    cls = r"\ProvidesClass{owncls}\LoadClass{article}\RequirePackage{natbib}\def\ref@jnl#1{{\rmfamily #1}}\newcommand\apjl{\ref@jnl{ApJL}}\newcommand\jobo{\ref@jnl{J.~Boats}}"
+    main = r"""\documentclass{owncls}\makeatletter\input{other}\makeatother
+\title{Boats in the Harbour}\author{Ada Example}\begin{document}\maketitle\begin{abstract}FILLER\end{abstract}
+\section{Counting}FILLER We follow the lists that were proposed by \cite{one} in the \harbour{Example}. FILLER Others keep no list at all \citep{two}.
+\begin{thebibliography}{2}\providecommand{\dodoi}[1]{doi:~#1}
+\bibitem[Moor(1999)]{one} Moor, A. 1999, \apjl, 8, 14, \dodoi{10.5555/boats.8}
+\bibitem[Pier(2003)]{two} Pier, C. 2003, \jobo, 3, 7, \dodoi{10.5555/boats.9}
+\end{thebibliography}\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("other.tex", other), ("owncls.cls", cls)])
+    passes(res, md, report, "## 1 Counting", "proposed by Moor (1999) in the Port of Example", "at all (Pier, 2003)", "ApJL, 8, 14, doi: 10.5555/boats.8", "J. Boats, 3, 7")
+    assert "head:" not in md and "(Abstract:)" not in md, md[:2000]
+
+
 def test_class_that_no_tex_has(td):
     """A journal class that this computer lacks gets a stand-in: the paper keeps the LaTeX route, and the report names the class."""
     body = r"""\usepackage{amsmath}\title{Boats in Print}\author{Ada Example}
