@@ -316,13 +316,18 @@ def ignored_figures(build, stem):
     return sorted(names)
 
 
+# PostScript code in a \\special: after a quote it is a picture of its own; after "ps:" or "ps::" it draws only when it paints something (PSTricks and
+# others use such commands also to load and set things)
+PS_CODE = r'(?:"|ps:[^\n]*\b(?:e?o?fill|stroke|show)\b)'
+
+
 def raw_postscript(build, stem):
-    """Drawings in PostScript code of the paper (\\special{" ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
+    """Drawings in PostScript code of the paper (\\special{" ...}, \\special{ps: ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
     after XeLaTeX draws only simple ones. How many the logs show, with 1 where they do not say."""
     log = (build / f"{stem}.log").read_text(errors="ignore")
-    left_out = len(re.findall(r'special ignored!?\s*<special>\s*"', log))
+    left_out = len(re.findall(r"special ignored!?\s*<special>\s*" + PS_CODE, log))
     if not left_out and re.search(r"special ignored!(?!\s*<special>)", log):      # LuaLaTeX does not say what it ignored
-        left_out = int(any(re.search(r'\\special\s*\{\s*"', re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))) for f in build.rglob("*.tex")))
+        left_out = int(any(re.search(r"\\special\s*\{\s*" + PS_CODE, re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))) for f in build.rglob("*.tex")))
     driver = (build / "x.log").read_text(errors="ignore") if (build / "x.log").exists() else ""
     return left_out + driver.count("Interpreting PS code failed")
 

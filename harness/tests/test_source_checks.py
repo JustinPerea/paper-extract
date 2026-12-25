@@ -1338,8 +1338,12 @@ def test_drawing_in_raw_postscript(td):
     missing = lambda P: json.loads((P / "build/paper_extract.json").read_text())["missing_figures"]
     cp, _ = _build(td / "pdf", {"main.tex": main % ("", simple)})
     assert cp.returncode == 0 and len(missing(td / "pdf")) == 1 and "PostScript code" in missing(td / "pdf")[0], cp
-    _build(td / "none", {"main.tex": main % ("", "color push gray 0")})
-    assert missing(td / "none") == []
+    for name, code in (("ps", "ps: 0 0 moveto 50 50 rlineto stroke"), ("pss", "ps::[begin] 0 0 moveto (sand) show")):
+        cp, _ = _build(td / name, {"main.tex": main % ("", code)})
+        assert cp.returncode == 0 and len(missing(td / name)) == 1 and "PostScript code" in missing(td / name)[0], (name, cp)
+    for name, code in (("none", "color push gray 0"), ("nothing", "ps: /strokes 5 def")):
+        _build(td / name, {"main.tex": main % ("", code)})
+        assert missing(td / name) == [], name
     if can_run(shutil.which("xelatex"), "raw PostScript with XeLaTeX", "xelatex is not installed"):
         for name, code in (("simple", simple), ("hard", hard)):
             cp, _ = _build(td / name, {"main.tex": main % ("\\usepackage{fontspec}\n", code)})
@@ -1348,9 +1352,10 @@ def test_drawing_in_raw_postscript(td):
     if can_run(shutil.which("lualatex"), "raw PostScript with LuaLaTeX", "lualatex is not installed"):
         work = td / "lua"        # its command is run here as it would be inside a sandbox
         work.mkdir()
-        (work / "main.tex").write_text(main % ("", simple))
-        subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
-        assert build_tex.raw_postscript(work, "main") == 1
+        for code, expected in ((simple, 1), ("ps: 0 0 moveto 50 50 rlineto stroke", 1), ("ps: /strokes 5 def", 0)):
+            (work / "main.tex").write_text(main % ("", code))
+            subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
+            assert build_tex.raw_postscript(work, "main") == expected, code
 
 
 def test_eps_time_limit(td):
