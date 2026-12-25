@@ -459,6 +459,26 @@ def test_fonts_without_characters(td):
     assert info["ran"] and "every boat" in " ".join(pymupdf.open(P / "work/ocr.pdf")[0].get_text().split()), info
 
 
+def test_sentence_broken_by_a_figure(td):
+    """A sentence that starts at the foot of a page and goes on behind the figure at the top of the next is one sentence of paper.md, and a word lost there is still named."""
+    fig = pymupdf.open()
+    page = fig.new_page(width=340, height=330)
+    for k in range(800):        # many words, so the text before and after the figure stands far apart
+        page.insert_text((8 + 13 * (k % 25), 10 + 10 * (k // 25)), "abcdefghij"[k % 10] + "klmnopqrst"[k // 80], fontsize=5)
+    main_ = (r"\documentclass{article}\usepackage{graphicx}\setlength{\parindent}{0pt}\begin{document}\title{Boats in the Harbour}\author{Ada Example}\date{}\maketitle "
+             r"\section{Lists}\suppressfloats[t] " + FILLER + "\n\n" r"\begin{figure}[t]\includegraphics{parts}\caption{Names of the parts that a third person paints.}\end{figure}" "\n\n"
+             r"Without naming all the smaller\pagebreak\linebreak{} vessels, we say that $J_c(j)$ of each of them has a flag of its own, which nobody may take down before the owner "
+             r"has left the pier and the bell has rung twice. \end{document}")
+    res, md, report = latex_paper(td, main_, [("parts.pdf", fig.tobytes())])
+    passes(res, md, report, "we say that J_c(j) of each of them")
+    P = td / "paper"
+    for wrong, said in (("naming the smaller", "all"), ("naming all green the smaller", "green")):
+        (P / "out/paper.md").write_text(md.replace("naming all the smaller", wrong))
+        subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+        report = (P / "out/validation_report.md").read_text()
+        assert "**Verdict: FAIL**" in report and said in report, report[:1500]
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

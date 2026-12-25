@@ -615,6 +615,46 @@ def local_window(i, j):
     return win
 
 
+def _figure_lists():
+    """paper.md lines that list the words drawn in a figure: the page prints them wherever the figure stands, so they are no neighbours of the text."""
+    out, on = set(), False
+    for k, l in enumerate(md_lines):
+        s = l.strip()
+        on = s.startswith("Text printed inside the figure, machine-extracted") or on and (not s or s.startswith(("- ", "Panel ")))
+        if on:
+            out.add(k)
+    return out
+
+
+FIGURE_LISTS = _figure_lists()
+
+
+def _float_lines():
+    """paper.md lines of figures and tables, from the caption to the last line the harness writes for them. A float stands between two sentences in one place
+    in the PDF and in another in paper.md, so the text goes on behind it."""
+    out, on = set(FIGURE_LISTS), None
+    for k, l in enumerate(md_lines):
+        s = l.strip()
+        if CAPTION_LINE.match(s):
+            on = "table" if s.startswith("**Table") else "figure"
+        elif on == "table" and s and not s.startswith(("|", "*Data", "*Merged", "Table note", "*Table note")) or on == "figure" and s and not (
+                s.startswith(("*Image", "> **Extraction", "![")) or k in FIGURE_LISTS):
+            on = None
+        if on:
+            out.add(k)
+    return out
+
+
+FLOAT_LINES = _float_lines()
+_flow = [k for k in range(len(mw)) if ml[k] not in FLOAT_LINES]          # paper.md's words without its floats
+
+
+def flow_bag(at, k, i, j):
+    """The k words of the running text after the place `at` (before it when k is negative)."""
+    n = bisect.bisect_left(_flow, at)
+    return Counter(mw[x] for x in (_flow[n:n + k] if k > 0 else _flow[max(0, n + k):n]) if not md_src.get(x) or any(p + N > i - N and p < j + N for p in md_src[x]))
+
+
 def split_window(i, j):
     """A run cut by a page, column or footnote break: its words continue the output right after the PDF
     text before it, and/or lead up to the output of the PDF text after it (footnotes sit at the end of
@@ -622,13 +662,14 @@ def split_window(i, j):
     is missing text, not a break: None. Returns the bag of the two short stretches, or None."""
     lefts = [s + N for s in gram_pos.get(tuple(pw[i - N:i]), [])][:5] if i >= N else []
     rights = gram_pos.get(tuple(pw[j:j + N]), [])[:5] if j + N <= len(pw) else []
+    lefts, rights = [l for l in lefts if ml[l - 1] not in FIGURE_LISTS], [r for r in rights if ml[r] not in FIGURE_LISTS]
     cap = 6 * (j - i) + 600
     if any(0 <= r - l <= cap for l in lefts for r in rights) or not (lefts or rights):
         return None
     k = (j - i) + 20
     halves_l = []
     for l in lefts:
-        b = free_bag(l, l + k, i, j) | math_variants(l, min(l + k, len(mw)))
+        b = free_bag(l, l + k, i, j) | flow_bag(l, k, i, j) | math_variants(l, min(l + k, len(mw)))
         if l > 0 and CAPTION_LINE.match(md_lines[ml[l - 1]]):
             s = ml.index(ml[l - 1])
             b |= free_bag(s - k, s, i, j)
@@ -636,7 +677,7 @@ def split_window(i, j):
     halves_l = halves_l or [Counter()]
     halves_r = []
     for r in rights:
-        b = free_bag(r - k, r, i, j) | math_variants(max(0, r - k), r)
+        b = free_bag(r - k, r, i, j) | flow_bag(r, -k, i, j) | math_variants(max(0, r - k), r)
         if r < len(mw) and CAPTION_LINE.match(md_lines[ml[r]]):
             e = len(ml) - ml[::-1].index(ml[r])
             b |= free_bag(e, e + k, i, j)
@@ -1218,6 +1259,7 @@ def _plain_words(li):
 # Every run of words with no exact 8-gram match is compared with the PDF text between the nearest exact matches on
 # each side, wherever they are: text added at the end of a paragraph has none after it on its own line
 _exact_at = [k for k in range(len(mw) - N + 1) if all(md_cov[k:k + N]) and tuple(mw[k:k + N]) in pdf_gram_pos]
+_exact_flow = [k for k in _exact_at if ml[k] not in FLOAT_LINES]
 inserted_runs, _unplaced_toks = [], 0
 _k = 0
 while _k < len(mw):
@@ -1240,6 +1282,11 @@ while _k < len(mw):
     _near = 2 * _gap + 60       # a float or a page break between the two: look beside each instead
     windows = [(l, r) for l, r in _next if r - l <= 6 * _gap + 300] or (
         [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs])
+    # the neighbours in the running text, when a figure or a table stands next to these words in paper.md
+    if ml[_k] not in FLOAT_LINES:
+        for _at, _side in ((bisect.bisect_right(_exact_flow, _k - N) - 1, 1), (bisect.bisect_left(_exact_flow, _j), -1)):
+            if 0 <= _at < len(_exact_flow):
+                windows += [(x + N, x + N + _near) if _side > 0 else (max(0, x - _near), x) for x in pdf_gram_pos[tuple(mw[_exact_flow[_at]:_exact_flow[_at] + N])]]
     if not windows:
         _unplaced_toks += len(_run)
     extra = None
