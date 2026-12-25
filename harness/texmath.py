@@ -738,7 +738,7 @@ def cell_to_text(s, bold_markdown=True):
         if s[i] in "{}":
             i += 1
             continue
-        res.append(" " if s[i] in "~\n" else s[i])
+        res.append(" " if s[i] in "~\n" else "'" if s[i] == "`" else s[i])          # `word' prints as a word in single quotation marks
         i += 1
     return re.sub(r"\s+", " ", "".join(res)).strip()
 

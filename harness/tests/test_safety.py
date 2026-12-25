@@ -414,6 +414,11 @@ def test_a_file_ends_what_it_begins(td):
     assert safetext.link("a](b", "https://e.example/x(1)") == "[a\\](b](https://e.example/x%281%29)" and "](" not in safetext.link("a", "javascript:x").replace("\\](", "")
 
 
+def test_quotation_marks_of_tex(td):
+    """A word between ` and ' in a caption is a word in quotation marks, and no beginning of code."""
+    assert texmath.cell_to_text(r"the verb `making', and ``both'' \texttt{a}") == "the verb 'making', and \"both\" `a`"
+
+
 def test_the_judge_fails_a_run(td):
     """validate.py lets pandoc read the finished files: HTML, a picture, a link that the converter did not write and a hidden character fail the run and are named, an agent's own tag does not. The
     report is judged too: should something work in it, it comes out as text, with FAIL. Without pandoc the report says that nobody judged."""
