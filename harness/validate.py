@@ -1464,6 +1464,7 @@ md_nums |= {a + b for a, b in re.findall(r"(\d+)[–—](\d+)", out_n)}
 # the mark of a note stands glued to a number before it: 2010[^1] prints as 20101
 noted = {a + str(k) for a, b in re.findall(r"(\d+(?:\.\d+)?)\[\^(\d+)\]", out_n) for k in range(1, int(b) + 1)}         # a mark of the title page can shift the count
 noted |= {a + b for a, b in re.findall(r"(\d+\.\d+) ?([01])(?![\d.])", out_n)}          # 0.5 before a vector of ones: 0.51
+noted |= {re.sub(r"\s", "", x) for x in re.findall(r"(?<![\d.])\d{1,3}(?:[ \u2009\u202f\u00a0]\d{3})+(?!\d)", out_n)}         # 39 872 with a thin space, which a text layer can leave out
 md_nums |= noted
 miss = sorted((n for n in pdf_nums if n not in md_nums), key=lambda s: (len(s), s))
 # Signed negative numbers: flipping -12.5 to +12.5 must be caught even though "12.5" is in md_nums
