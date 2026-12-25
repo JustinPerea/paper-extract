@@ -1036,6 +1036,8 @@ def legend_entries(ss, marks, rest, words):
         if not near:
             continue
         for side, (w, alone) in _beside(near, e.x0, e.x1, e.y, 4 if e.line and e.x1 - e.x0 >= 8 else 2.2).items():             # pgfplots centres the texts
+            if side == "left" and e.x0 - w[2] > 2.2 * (w[3] - w[1]):
+                continue
             c = Entry()
             for k in ("x0", "x1", "y", "line", "mark", "patch", "home", "n"):
                 setattr(c, k, getattr(e, k))
