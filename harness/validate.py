@@ -231,7 +231,7 @@ def page_numbers(doc):
                  if abs(l.get("dir", (1, 0))[1]) < 0.1]
         lines = sorted(x for x in lines if x[3])
         for y, bi, li, t in lines[:1] + lines[-1:] if len(lines) > 1 else []:
-            if re.fullmatch(r"[-–—]?\s*\d{1,4}\s*[-–—]?", t):
+            if re.fullmatch(r"[-–—]?\s*\d{1,4}\s*[-–—]?|(?:[Pp]age\s+)?\d{1,4}\s*(?:/|of)\s*\d{1,4}", t):          # 7, – 7 –, 7/40, page 7 of 40
                 found[(pno, bi, li)] = int(re.search(r"\d+", t).group()) - pno
     often = Counter(found.values())
     return {k for k, shift in found.items() if often[shift] >= 2 or len(doc) == 1 and shift == 1}
@@ -1023,6 +1023,7 @@ for _k, _l in enumerate(md_lines):
         _on = not _on and "math" in _l
     elif _on:
         LATEX_LINES.add(_k)
+noted_words = {a + str(k) for a, b in re.findall(r"(\d+)\[\^(\d+)\]", md) for k in range(1, int(b) + 1)}
 figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
 unaccounted = []
 for i, j in runs:
@@ -1039,6 +1040,10 @@ for i, j in runs:
         continue
     left = Counter(need)
     credit = Counter()
+    for k in range(i, j):
+        if left[pw[k]] > 0 and pw[k] in noted_words:           # 2010[^1] prints as 20101
+            left[pw[k]] -= 1
+            credit["reordered"] += 1
     # paper.md writes "Figure 3" where the caption prints "Fig. 3", in a caption as large as the text too: the same number and the same words must follow
     for k in range(i, j):
         if pw[k] == "fig" and tuple(pw[k + 1:k + 5]) in figure_captions:
@@ -1429,6 +1434,7 @@ if (P / "raw/src").is_dir():
                    for m in re.finditer(r"\{?\\([A-Za-z]{3,})\}?\s*\{\s*(?:\\(?:operatorname\*?|mathrm|text|textrm|textsf|mathsf|textsc|texttt|mathtt|mathop|mathbf|textbf|textit|mathit|ensuremath)\s*\{\s*)*\1\s*\}",
                                         f.read_text(errors="ignore"))}
     _pdf_flat = unicodedata.normalize("NFKC", pdf)
+    _pdf_flat += "\n" + re.sub(r"([A-Za-z])-\s*\n\s*(?=[a-z])", r"\1", _pdf_flat)            # words broken at a line's end are printed too
     _pdf_letters = {w.lower() for w in re.findall(r"[A-Za-z]+", _pdf_flat)}
     _leaks, _code = [], False
     for _li, _ln in enumerate(md_lines):
@@ -1455,12 +1461,16 @@ _joined = re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_n)        # 10^{18} prints as 1
 md_nums = set(re.findall(r"\d+(?:\.\d+)?", out_n)) | set(re.findall(r"\d+", out_n)) | set(re.findall(r"\d+(?:\.\d+)?|\d+", _joined)) | set(re.findall(r"\d+", _joined))     # 0.94^{31} (a note) too
 # a range whose dash the PDF does not store: 17–39 extracts as 1739
 md_nums |= {a + b for a, b in re.findall(r"(\d+)[–—](\d+)", out_n)}
+# the mark of a note stands glued to a number before it: 2010[^1] prints as 20101
+noted = {a + str(k) for a, b in re.findall(r"(\d+(?:\.\d+)?)\[\^(\d+)\]", out_n) for k in range(1, int(b) + 1)}         # a mark of the title page can shift the count
+noted |= {a + b for a, b in re.findall(r"(\d+\.\d+) ?([01])(?![\d.])", out_n)}          # 0.5 before a vector of ones: 0.51
+md_nums |= noted
 miss = sorted((n for n in pdf_nums if n not in md_nums), key=lambda s: (len(s), s))
 # Signed negative numbers: flipping -12.5 to +12.5 must be caught even though "12.5" is in md_nums
 _neg_rx = re.compile(r"(?:^|[\s(\[=<>≤≥≈~±,;:])([-−]\d+(?:\.\d+)?)")
 pdf_negs = {n for m in _neg_rx.finditer(pdf_n) if float(n := m.group(1).replace("−", "-")) != 0.0}
 out_neg_norm = re.sub(r"-\s+(\d)", r"-\1", out_n.replace("−", "-").replace("–", "-"))
-md_negs = set(re.findall(r"-\d+(?:\.\d+)?", out_neg_norm)) | set(re.findall(r"-\d+", re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_neg_norm)))       # -2^{53} prints as -253
+md_negs = set(re.findall(r"-\d+(?:\.\d+)?", out_neg_norm)) | {f"-{n}" for n in re.findall(r"-\s*\(+(\d+(?:\.\d+)?)", out_neg_norm)} | set(re.findall(r"-\d+", re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_neg_norm)))       # -2^{53} prints as -253
 miss_neg = sorted(n for n in pdf_negs if n not in md_negs)
 report.append(f"- distinct numeric tokens in PDF: {len(pdf_nums)}; missing from output: {len(miss)}; signed negatives: {len(pdf_negs)} (missing sign: {len(miss_neg)})")
 if miss:

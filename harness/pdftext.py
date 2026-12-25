@@ -77,7 +77,10 @@ def footnote_marks(doc):
                                 and re.fullmatch(r"\d{1,2}", s["text"].strip())
                                 and bool(nxt["text"].lstrip()[:1].isupper()))
                     note_start = (k == 0 and 0.5 * body <= s["size"] <= 0.75 * body and k + 1 < len(sp)
-                                  and (s["bbox"][1] > 0.5 * page.rect.height or pno in affil))
+                                  and (s["bbox"][1] > 0.5 * page.rect.height or pno in affil
+                                       # on a page of a small format printed on a large sheet: a line in the size of a note that starts with a raised number
+                                       or nxt is not None and nxt["size"] < 0.95 * body and s["size"] <= 0.75 * nxt["size"] and s["bbox"][3] < nxt["bbox"][3] - 0.2 * nxt["size"]
+                                       and re.fullmatch(r"\d{1,3}", s["text"].strip()) and nxt["text"].lstrip()[:1].isupper()))
                     if raised or note_start or affil_p1:
                         marks.setdefault(pno, set()).add((bi, li, k))
     footnote_marks.affiliation_pages = affil
