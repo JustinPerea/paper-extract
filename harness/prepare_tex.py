@@ -109,7 +109,7 @@ def load(name, depth=0):
     text, com = strip_comments(read_tex(f).replace("\r\n", "\n").replace("\r", "\n"))
     rel = str(f.relative_to(SRC_ROOT))
     comments.extend({"file": rel, **c} for c in com)
-    return re.sub(r"\\(?:input|include)\s*\{([^}]+)\}", lambda m: load(m.group(1).strip(), depth + 1), text)
+    return re.sub(r"\\(?:input|include)\s*\{([^}]+)\}|\\input\s+([\w./+-]+)", lambda m: load((m.group(1) or m.group(2)).strip(), depth + 1), text)
 
 
 def left_out(t):
@@ -175,6 +175,11 @@ def _letters(t):
 _page_lines = [" ".join(l.split()) for l in printed_text().split("\n") if l.strip()]
 
 
+if "\\today" in tex:         # the day on which arXiv's TeX made the PDF; ours would be another one
+    _day = re.search(r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+(?:19|20)\d\d\b", printed_text()[:6000])
+    tex = re.sub(r"\\today(?![A-Za-z])(\{\})?", _day.group(0) if _day else "", tex)
+
+
 SUBSCRIPT_DIGITS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 SUPERSCRIPT_CHARGE = str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻")
 
@@ -189,6 +194,10 @@ def _ce(m):
     return body + charge.translate(SUPERSCRIPT_CHARGE)
 
 
+while (m := re.search(r"\\accentset\s*(?=\{)", tex)):         # an accent of the paper's own making: dots of a font of its choice
+    _over, _k = _group(tex, m.end())
+    _over = cell_to_text(re.sub(r"\\hspace\*?\s*\{[^{}]*\}", "", _over), bold_markdown=False).replace(" ", "")
+    tex = tex[:m.start()] + ({".": "\\dot", "..": "\\ddot", "...": "\\dddot"}.get(_over) or f"\\overset{{{_over}}}") + tex[_k:]
 tex = re.sub(r"\\ce\s*\{((?:[^{}]|\{[^{}]*\})*)\}", _ce, tex)
 # AASTeX prints the label of these run-in paragraphs itself
 for _cmd, _word in (("facility", "Facilit(?:y|ies)"), ("facilities", "Facilit(?:y|ies)"), ("software", "Software")):
@@ -253,7 +262,7 @@ def collect_macros(text, package=False):
         body, _ = _group(text, m.end() - 1)
         if package and (m.group(1) == "renew" or "@" in body or MACHINERY.search(body)):
             continue
-        if ours(m.group(2), body):
+        if ours(m.group(2), body) or m.group(2) in DROP_NOARG:      # \\small set anew is still a size
             continue
         if m.group(1) == "provide" and (m.group(2) in macros or m.group(2) in KNOWN_TO_LATEX or m.group(2) in PROVIDED or re.search(r"@|\\csname|\\href\s*$", body)):
             continue        # \\providecommand is for a TeX that does not have the command
@@ -348,6 +357,7 @@ def split_redefinitions(text):
 
 
 tex = split_redefinitions(tex)
+_tex_as_read = tex
 macros = {}
 for sty in SRC.glob("*.sty"):
     if not (_safe_under(SRC_ROOT, sty) and sty.is_file()):
@@ -586,6 +596,18 @@ _acmart_numeric = (_CLASS == "acmart"
 if re.search(r"\bnumbers\b|\bsuper\b", natbib_opts) or _acmart_numeric:  # natbib still writes author-year labels to the .aux
     for c in cites.values():
         c["style"] = "numeric"
+for m in re.finditer(r"\\harvardcite\s*(?=\{)", aux):         # the harvard package: {key}{all names}{short}{year}
+    _f, _k = [], m.end()
+    while len(_f) < 4 and aux[_k:_k + 1] == "{":
+        _a, _k = _group(aux, _k)
+        _f.append(_a)
+    if len(_f) == 4 and _f[0] not in cites:
+        cites[_f[0]] = {"n": len(cites) + 1, "year": _f[3].strip(), "label": cell_to_text(_f[2], bold_markdown=False).strip(), "long": cell_to_text(_f[1], bold_markdown=False).strip(),
+                        "style": "author-year"}
+if "\\harvardcite" in aux:
+    tex = re.sub(r"\\citeasnoun(?![A-Za-z])", r"\\citet", re.sub(r"\\citename(?![A-Za-z])", r"\\citeauthor", tex))
+    tex = re.sub(r"\\possessivecite\s*\{([^{}]*)\}", r"\\citeauthor{\1}'s (\\citeyear{\1})", tex)
+    tex = re.sub(r"\\citeaffixed\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"\\citep[\2][]{\1}", tex)
 sort_cites = "sort" in natbib_opts or _acmart_numeric
 compress_cites = "compress" in natbib_opts or _acmart_numeric
 style = "numeric" if cites and all(c["style"] == "numeric" for c in cites.values()) else "author-year"
@@ -633,6 +655,20 @@ if style == "numeric" and (_ranges := ranges_printed()) is not None:
 def tex_label(c):
     """A citation's label (plain text) as TeX source: a bare & would split the table cell it is cited in."""
     return re.sub(r"(?<!\\)([&%#_$])", r"\\\1", str(c["label"]))
+
+
+def _name_year_separator():
+    """Between name and year in brackets: a comma, or only a space (harvard, some economics journals), as the page prints it most often."""
+    page, votes = re.sub(r"\s+", "", printed_text()), Counter()
+    for c in cites.values():
+        name = re.sub(r"\s+", "", str(c.get("label") or ""))
+        if name and c.get("year"):
+            votes[", "] += f"{name},{c['year']}" in page
+            votes[" "] += f"{name}{c['year']}" in page
+    return " " if votes[" "] > votes[", "] else ", "
+
+
+NAME_YEAR_SEP = _name_year_separator()
 
 
 def cite_text(keys, cmd, notes):
@@ -691,7 +727,7 @@ def cite_text(keys, cmd, notes):
             elif cmd == "year":
                 parts.append(c["year"])
             else:
-                parts.append(f"{tex_label(c)}, {c['year']}")
+                parts.append(f"{tex_label(c)}{NAME_YEAR_SEP}{c['year']}")
     body = ("; " if cmd != "author" else ", ").join(parts)
     if cmd in ("t", "author", "year", "alp"):
         return body + (f", {post}" if post and cmd == "alp" else "")
@@ -914,6 +950,7 @@ def _expand_bbl_cmd(s, cmd, nargs=1, keep=1):
 bbl = _bbl_pre
 # Strip BibTeX %\n line-wrap continuations (including inside wrapped \url{...}),
 # then strip TeX % comments outside \url/\nolinkurl/\href so percent-encoded URLs (%20) survive.
+bbl = re.sub(r"(?m)^[ \t]*%.*\r?\n", "", bbl)            # whole lines first: INSPIRE's "%%CITATION = ...;%%" would swallow the entry below it
 bbl = re.sub(r"(?<!\\)%\r?\n[ \t]*", "", bbl)
 bbl = re.sub(
     r"(\\(?:url|nolinkurl|href)\s*\{[^{}]*\})|(?<!\\)%[^\n]*\n[ \t]*",
@@ -925,8 +962,27 @@ bbl = re.sub(r"\\harvarditem\s*(?:\[[^\]]*\])?\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\{[
 bbl = re.sub(r"\\bysame\b\s*", "——— ", bbl)
 bbl = re.sub(r"\\urlstyle\{[^}]*\}\s*", "", bbl)
 bbl = re.sub(r"\\nolinkurl\{([^}]*)\}", r"\1", bbl)
-_ENTRY = re.compile(r"\\bibitem\s*(?:\[(?:[^\[\]{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\])?\s*\{[^{}\\#]+\}")
-if not _ENTRY.search(bbl):          # the paper lists its references itself; revtex writes a .bbl without entries then
+
+
+def bib_entries(t):
+    """(start, label or None, key, end of the head) of each \\bibitem[label]{key}, whatever braces the label holds."""
+    out = []
+    for m in re.finditer(r"\\bibitem(?![A-Za-z])\s*", t):
+        i, label = m.end(), None
+        if t[i:i + 1] == "[":
+            depth = 0
+            for j in range(i, len(t)):
+                depth += {"{": 1, "}": -1}.get(t[j], 0) if t[j - 1] != "\\" else 0
+                if t[j] == "]" and depth == 0:
+                    break
+            label, i = t[i + 1:j], j + 1
+        k = re.compile(r"\s*\{([^{}\\#]+)\}").match(t, i)
+        if k:
+            out.append((m.start(), label, k.group(1), k.end()))
+    return out
+
+
+if not bib_entries(bbl):          # the paper lists its references itself; revtex writes a .bbl without entries then
     m = re.search(r"\\begin\{thebibliography\}.*?\\end\{thebibliography\}", tex, re.S)
     bbl = m.group(0) if m else ""
 # journal abbreviations (\apj, \mnras) are the paper's own zero-argument macros
@@ -936,7 +992,7 @@ for _name in sorted((n for n in PAPER_MACROS if PAPER_MACROS[n][0] == 0 and n no
     bbl = re.sub(r"\\" + _name + r"(?![A-Za-z])(\{\})?", macros[_name][1].replace("\\", "\\\\"), bbl)
 # Springer's styles define the marks of a reference in the .bbl itself (\\bauthor{\\bsnm{Moor}, \\binits{A.}}), and what they do is print their argument
 if (_own := {k: v for k, v in {**{k: v for k, v in PAPER_MACROS.items() if v[0]}, **collect_macros(bbl)}.items() if k not in BBL_STRUCTURE and re.search(r"\\" + k + r"(?![A-Za-z])", bbl)}):
-    _entries = bbl[bbl.index("\\bibitem"):] if "\\bibitem" in bbl else bbl
+    _entries = bbl[_first[0][0]:] if (_first := bib_entries(bbl)) else bbl       # not \\bibitemStop, which revtex defines before them
     _entries = re.sub(r"\\(?:begin|end)\{(?:barticle|bbook|bchapter|botherref|binproceedings|btechreport|bmisc|bunpublished|bphdthesis|bmastersthesis|bproceedings)\}|\\endbibitem", "", _entries)
     _entries = expand_arg_macros(_entries, {k: v for k, v in _own.items() if v[0]})
     for _name in sorted((k for k, v in _own.items() if not v[0]), key=len, reverse=True):
@@ -952,8 +1008,9 @@ if _brf and re.search(r"\\usepackage\[[^\]]*\b(?:hyperpageref|pagebackref)\b[^\]
             if bm.group(2) not in lst:
                 lst.append(bm.group(2))
 bib = []
-for m in re.finditer(r"\\bibitem(?:\[([^\]]*)\])?\s*\{([^}]*)\}(.*?)(?=\\bibitem|\\end\{thebibliography\})", bbl, re.S):
-    key, body = m.group(2), m.group(3)
+_heads = bib_entries(bbl)
+for _i, (_, _label, key, _from) in enumerate(_heads):
+    body = re.split(r"\\end\{thebibliography\}", bbl[_from:_heads[_i + 1][0] if _i + 1 < len(_heads) else len(bbl)])[0]
     # ACM-Reference-Format.bst macros: \urldef\tempurl\url{...}\showURL{\tempurl}, \bibfield, \bibinfo, \show*
     body = re.sub(r"\\urldef\\tempurl\s*", "", body)
     body = re.sub(r"\\showURL\s*\{\s*\\tempurl\s*\}", "", body)
@@ -968,6 +1025,9 @@ for m in re.finditer(r"\\bibitem(?:\[([^\]]*)\])?\s*\{([^}]*)\}(.*?)(?=\\bibitem
     # natbib prints the a/b year suffix only in author-year mode
     body = re.sub(r"\\natexlab\{([^}]*)\}", "" if cites.get(key, {}).get("style") == "numeric" else r"\1", body)
     body = re.sub(r"\\doi\{([^}]*)\}", r"doi: \1", body)
+    # revtex: marks around an entry, and links given by their address and their text
+    body = re.sub(r"\\BibitemShut\s*\{NoStop\}", ".", re.sub(r"\\BibitemOpen(?![A-Za-z])|\\BibitemShut\s*\{Stop\}|\\bibitem(?:No)?Stop(?![A-Za-z])|\\EOS(?![A-Za-z])", "", body))
+    body = re.sub(r"\\(?:Eprint|eprint|href@noop|Doi)\s*(\{[^{}]*\})\s*(?=\{)", r"\\href\1", body)
     body = re.sub(r"\\burlalt\s*\{([^}]*)\}\s*\{[^}]*\}", r"\1", body)
     body = re.sub(r"\\urlprefix\b\s*", "URL ", body)
     body = re.sub(r"\\etalchar\s*\{([^{}]*)\}", r"\1", body)
@@ -980,7 +1040,7 @@ for m in re.finditer(r"\\bibitem(?:\[([^\]]*)\])?\s*\{([^}]*)\}(.*?)(?=\\bibitem
         printed[-1] += " " + ", ".join(backrefs[key])
     blocks = [b.replace("URL ", "").strip() for b in printed]
     c = dict(cites.get(key, {}))
-    if c.get("style") == "numeric" and m.group(1) is None:
+    if c.get("style") == "numeric" and _label is None:
         c["n"] = len(bib) + 1      # thebibliography counts its items; a key used twice still prints two numbers
     urls = list(dict.fromkeys(re.findall(r"https?://\S+", " ".join(blocks)) + hrefs))
     label = str(c.get("n")) if c.get("style") == "numeric" else f"{c.get('label')}, {c.get('year')}"
@@ -2007,6 +2067,8 @@ def optional(body):
 
 
 def theorem_handler(env, body):
+    if env in user_envs and re.search(r"\\renewenvironment\*?\s*\{" + env + r"\}", _tex_as_read):          # the paper's own proof or remark: its words, no number, and [...] in print
+        return f"\n\n{user_envs[env][0]}{body.strip()} {re.sub(r'.rule *{[^{}]*} *{[^{}]*}', '∎', user_envs[env][1])}\n\n"
     if env == "proof":
         opt, body = optional(body)
         head = opt or "Proof"
@@ -2082,6 +2144,117 @@ alg_counter = [0]
 NO_END_LINES = bool(re.search(r"\\usepackage\s*\[[^\]]*\bnoend\b[^\]]*\]\s*\{(?:algorithmic|algpseudocode|algorithmicx|algcompatible)\}|\\(?:algnotext|algtext\*)\s*\{End", tex))
 
 
+ALGORITHM2E = bool(re.search(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^{}]*\balgorithm2e\b[^{}]*\}", _tex_as_read))
+
+
+def algorithm_word(name, usual):
+    """The word that the paper sets for a keyword: \\renewcommand{\\algorithmicrequire}{\\textbf{Input:}}."""
+    m = re.search(r"\\(?:algre|re|new)(?:new)?command\*?\s*\{?\\algorithmic" + name + r"\}?\s*(?=\{)", _tex_as_read)
+    said = cell_to_text(_group(_tex_as_read, m.end())[0], bold_markdown=False).strip() if m else ""
+    return said if said and "\\" not in said else usual
+
+
+def _render_algorithm2e(body):
+    """algorithm2e's commands (\\For{a}{b}, \\eIf{a}{b}{c}, \\KwIn{a}, those that \\SetKw... makes) as one line for each printed line."""
+    words, both = {"KwIn": "Input:", "KwOut": "Output:", "KwData": "Data:", "KwResult": "Result:"}, _tex_as_read + body
+    for m in re.finditer(r"\\SetKw(?:InOut|Input)\s*\{(\w+)\}\s*(?=\{)", both):
+        words[m.group(1)] = cell_to_text(_group(both, m.end())[0], bold_markdown=False).strip().rstrip(":") + ":"
+    calls = {}
+    for m in re.finditer(r"\\SetKw(Function|Data|ArraySty|)\s*\{(\w+)\}\s*(?=\{)", both):
+        calls[m.group(2)] = (m.group(1), cell_to_text(_group(both, m.end())[0], bold_markdown=False).strip())
+    blocks = {"For": ("for", "do"), "ForEach": ("foreach", "do"), "ForAll": ("forall", "do"), "While": ("while", "do"), "If": ("if", "then"), "uIf": ("if", "then"), "lIf": ("if", "then"),
+              "ElseIf": ("else if", "then"), "uElseIf": ("else if", "then"), "lElseIf": ("else if", "then"), "lFor": ("for", "do"), "lForEach": ("foreach", "do"), "lWhile": ("while", "do"),
+              "lForAll": ("forall", "do")}
+    for m in re.finditer(r"\\SetKw(?:For|Prog)\s*\{(\w+)\}\s*\{([^{}]*)\}\s*\{([^{}]*)\}", both):
+        blocks[m.group(1)] = (m.group(2).strip(), m.group(3).strip())
+    semicolon = ";" if "\\DontPrintSemicolon" not in both else ""
+    no_end = sum(l.strip() in ("end", "end if", "end for") or bool(re.fullmatch(r"\d+\s+end", l.strip())) for l in _page_lines) == 0
+    body = re.sub(r"\\(?:SetKw\w*|SetAlgo\w*|SetAl\w*|SetNl\w*|SetVline|SetNoFillComment|SetInd|DontPrintSemicolon|LinesNumbered\w*|LinesNotNumbered|RestyleAlgo|IncMargin|DecMargin"
+                  r"|SetSideCommentLeft|SetStartEndCondition|SetCommentSty|SetFuncSty|nllabel|label|small|footnotesize|SetArgSty|PrintSemicolon|BlankLine|Indp|Indm|nl)(?![A-Za-z])\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}\s*)*", " ", body)
+    body = re.sub(r"\\KwTo(?![A-Za-z])", r" \\textbf{to} ", body)
+    numbered = bool(re.search(r"\\usepackage\s*\[[^\]]*\blinesnumbered(?!hidden)[^\]]*\]\s*\{algorithm2e\}|\\LinesNumbered(?!Hidden)", both))
+    lines, heads = [], []
+
+    def walk(t):
+        pos, text = 0, []
+
+        def flush(end=""):
+            said = " ".join("".join(text).split())
+            if said:
+                lines.append(said + end)
+            text.clear()
+
+        def args(i, n):
+            got = []
+            while len(got) < n and (g := re.compile(r"\s*(?:\([^()]*\)\s*)?(?=\{)").match(t, i)):
+                a, i = _group(t, g.end())
+                got.append(a)
+            return got + [""] * (n - len(got)), i
+
+        for m in re.compile(r"\\([A-Za-z]+)\*?|\\;|\\\\|\n\s*\n").finditer(t):
+            if m.start() < pos:
+                continue
+            name = m.group(1)
+            if name and name not in {*words, *calls, *blocks, "eIf", "Else", "uElse", "lElse", "leIf", "Repeat", "lRepeat", "Begin", "Return", "KwRet", "tcp", "tcc", "tcpf", "tccf",
+                                     "tcop", "tcoc", "Comment"}:
+                continue
+            text.append(t[pos:m.start()])
+            pos = m.end()
+            if not name:
+                flush(semicolon if m.group(0) == "\\;" else "")
+            elif name in words:
+                flush()
+                (a,), pos = args(pos, 1)
+                (lines if lines else heads).append(f"\\textbf{{{words[name]}}} " + " ".join(re.sub(r"\\;|\\\\", " ", a).split()))
+            elif name in ("Return", "KwRet"):
+                (a,), pos = args(pos, 1)
+                text.append(f"\\textbf{{return}} {a} ")
+            elif name in ("tcp", "tcc", "tcpf", "tccf", "tcop", "tcoc", "Comment"):
+                (a,), pos = args(pos, 1)
+                text.append(f" // {a} " if name in ("tcp", "tcpf", "tcop", "Comment") else f" /* {a} */ ")
+                flush()
+            elif name in calls:
+                kind, word = calls[name]
+                (a,), after = args(pos, 1)
+                text.append(f"{word}({a})" if kind == "Function" and after > pos else word)
+                pos = after if kind == "Function" else pos
+            elif name in ("Repeat", "lRepeat"):
+                flush()
+                (cond, inner), pos = args(pos, 2)
+                lines.append("\\textbf{repeat}")
+                walk(inner)
+                lines.append(f"\\textbf{{until}} {cond}{semicolon}")
+            elif name in ("eIf", "leIf"):
+                flush()
+                (cond, one, two), pos = args(pos, 3)
+                lines.append(f"\\textbf{{if}} {cond} \\textbf{{then}}")
+                walk(one)
+                lines.append("\\textbf{else}")
+                walk(two)
+                if not no_end:
+                    lines.append("\\textbf{end}")
+            elif name in ("Begin", "Else", "uElse", "lElse"):
+                flush()
+                (inner,), pos = args(pos, 1)
+                lines.append("\\textbf{" + ("begin" if name == "Begin" else "else") + "}")
+                walk(inner)
+                if name in ("Begin", "Else") and not no_end:
+                    lines.append("\\textbf{end}")
+            else:
+                flush()
+                (cond, inner), pos = args(pos, 2)
+                a, b = blocks[name]
+                lines.append(f"\\textbf{{{a}}} {cond} \\textbf{{{b}}}")
+                walk(inner)
+                if not no_end and not name.startswith(("u", "l")):
+                    lines.append("\\textbf{end}")
+        text.append(t[pos:])
+        flush()
+
+    walk(body)
+    return "\n\n".join(heads + [f"{k}: {l}" if numbered else l for k, l in enumerate(lines, 1)])
+
+
 def _render_algorithmic(body):
     """Convert algorithmic / algpseudocode markup into clean LaTeX lines so Pandoc preserves every step and math."""
     numbered = bool(re.match(r"\s*\[\s*1\s*\]", body))
@@ -2110,10 +2283,10 @@ def _render_algorithmic(body):
             indent = max(0, indent - 1)
         pad = ""
         if kw == "REQUIRE":
-            lines.append(f"\\textbf{{Require:}} {seg}")
+            lines.append(f"\\textbf{{{algorithm_word('require', 'Require:')}}} {seg}")
             continue
         if kw == "ENSURE":
-            lines.append(f"\\textbf{{Ensure:}} {seg}")
+            lines.append(f"\\textbf{{{algorithm_word('ensure', 'Ensure:')}}} {seg}")
             continue
         if NO_END_LINES and kw.startswith("END"):       # the paper prints no "end for" lines, and does not count them
             continue
@@ -2174,6 +2347,8 @@ def algorithm_handler(env, body):
     if am:
         ae = env_end(body, am.end(), "algorithmic")
         algo_body = _render_algorithmic(body[am.end():ae])
+    elif ALGORITHM2E:
+        algo_body = _render_algorithm2e(float_notes(env, body).strip())
     else:
         algo_body = float_notes(env, body).strip()
     return f"\n\n{head}\n\n{algo_body}\n\n"

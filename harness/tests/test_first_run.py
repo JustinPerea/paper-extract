@@ -163,7 +163,7 @@ def latex_paper(td, main, files=(), name="paper", published=None):
     if not can_run(shutil.which("pdflatex") and shutil.which("pandoc"), "papers of our own with LaTeX source", "needs LaTeX and pandoc"):
         raise Skip("LaTeX or pandoc is not installed")
     P, B = td / name, td / f"{name}_pdf"
-    (P / "raw/src").mkdir(parents=True), B.mkdir()
+    (P / "raw/src").mkdir(parents=True, exist_ok=True), B.mkdir(exist_ok=True)
     data = lambda t: t if isinstance(t, bytes) else t.encode()
     for rel, text in (("main.tex", main), *files):
         (P / "raw/src" / rel).write_bytes(data(text)), (B / rel).write_bytes(data(text))
@@ -536,6 +536,52 @@ FILLER\end{document}
         subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
         report = (P / "out/validation_report.md").read_text()
         assert "**Verdict: FAIL**" in report and said in report, (was, report[:1500])
+
+
+def test_references_of_physics_and_economics(td):
+    """REVTeX's reference list with accents deep in its labels and INSPIRE's comment lines, harvard's citations, and a file read by \\input without braces."""
+    bbl = r"""\begin{thebibliography}{3}\providecommand \bibitemStop [0]{}\providecommand \BibitemOpen [0]{}\providecommand \BibitemShut [1]{\csname bibitem#1\endcsname}%
+\providecommand \bibitemNoStop [0]{.}\providecommand \bibinfo [2]{#2}\providecommand \bibfield [2]{#2}\providecommand \bibnamefont [1]{#1}\providecommand \citenamefont [1]{#1}%
+\bibitem [{\citenamefont {Moor-L{\'{o}}pez}\ and\ \citenamefont {Quay}(1999)}]{one}%
+  \BibitemOpen
+  \bibfield  {author} {\bibinfo {author} {A. \bibnamefont {Moor-L{\'{o}}pez}}\ and\ \bibinfo {author} {B. \bibnamefont {Quay}},\ }\href {http://example.org/1} {\bibinfo {journal} {J. Boats}\ \textbf {8}} (\bibinfo {year} {1999})\BibitemShut
+  {NoStop}%
+%%CITATION = BOATS,8,14;%%
+\bibitem [{\citenamefont {Pier}(2003)}]{two}%
+  \BibitemOpen
+  \bibinfo {author} {C. \bibnamefont {Pier}}, \bibinfo {journal} {J. Harbours}\ \textbf {3} (\bibinfo {year} {2003})\BibitemShut {NoStop}%
+\end{thebibliography}
+"""
+    main = r"""\documentclass{article}\usepackage[numbers]{natbib}\usepackage{hyperref}\title{Lists of Others}\author{Ada Example}
+\begin{document}\maketitle\section{Counting}FILLER Others keep lists too \cite{one,two}. FILLER
+\input parts/more.tex
+\bibliography{nothing}\end{document}
+""".replace("FILLER", FILLER)
+    (td / "paper_pdf/parts").mkdir(parents=True), (td / "paper/raw/src/parts").mkdir(parents=True)
+    res, md, report = latex_paper(td, main, [("main.bbl", bbl), ("parts/more.tex", "Boats without sails are listed on a sheet of their own.\n")])
+    passes(res, md, report, "**[1]** A. Moor-López and B. Quay, J. Boats 8 (1999).", "**[2]** C. Pier, J. Harbours 3 (2003).", "lists too [1, 2]", "listed on a sheet of their own")
+
+
+def test_algorithms_with_words_of_their_own(td):
+    """algorithm2e's commands become the lines that it prints, with the words that the paper sets; so do the words of algorithmic."""
+    main = r"""\documentclass{article}\usepackage[ruled]{algorithm2e}\title{Counting Rules}\author{Ada Example}\begin{document}\maketitle\section{Counting}FILLER
+\begin{algorithm}[h]\SetKwInOut{Given}{given}\SetKwFunction{Ring}{RingBell}\LinesNumbered\DontPrintSemicolon\caption{Count the boats}
+\KwIn{a harbour with $n$ boats}\Given{a bell}
+$k \leftarrow 0$\;
+\For{$i\leftarrow 1$ \KwTo $n$}{look at boat $i$\; \eIf{it is at home}{add one to $k$\;}{\Ring{$i$}\;}}
+\While{the light is on}{wait\tcp*{until dawn}}
+\Return{$k$}\;
+\end{algorithm}
+FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "**Input:** a harbour with n boats", "**given:** a bell", "**for** i← 1 **to** n **do**", "**if** it is at home **then**", "RingBell(i)", "**return** k", "// until dawn")
+    main = r"""\documentclass{article}\usepackage{algorithm,algorithmic}\renewcommand{\algorithmicrequire}{\textbf{Input:}}\title{Counting Rules}\author{Ada Example}\begin{document}\maketitle
+\section{Counting}FILLER\begin{algorithm}[h]\caption{Count}\begin{algorithmic}[1]\REQUIRE all boats of the harbour\STATE count them\end{algorithmic}\end{algorithm}
+FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, name="second")
+    passes(res, md, report, "**Input:** all boats")
 
 
 def test_class_that_no_tex_has(td):

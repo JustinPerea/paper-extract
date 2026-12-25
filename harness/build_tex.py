@@ -539,7 +539,7 @@ def main(paper_dir, force=False):
 
         def _bbl_entries(f):
             t = f.read_text(errors="ignore")
-            return t.count("\\bibitem") + t.count("\\entry{")
+            return len(re.findall(r"\\(?:bibitem|harvarditem)(?![A-Za-z])|\\entry\{", t))
 
         shipped = sorted(BUILD.glob("*.bbl"), key=lambda f: -_bbl_entries(f))
         shipped_bbl = shipped[0].read_bytes() if shipped and _bbl_entries(shipped[0]) > 0 else b""      # biber deletes the file when it fails
