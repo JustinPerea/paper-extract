@@ -140,6 +140,17 @@ def test_a_macro_can_hide_what_paints(td):
     assert _ignored(td, "other", rf"\special{{{long} /x 5 def}}\special{{color push \ink}}", f"{long} /x 5 def") == (0, 0)
 
 
+def test_a_comment_keeps_no_aux_file(td):
+    r"""An .aux that comes with the paper stays for an \externaldocument that LaTeX reads, not for one in a comment, also behind a line break."""
+    for n, (line, stays) in enumerate(((r"\externaldocument{other}", True), (r"% \externaldocument{other}", False), (r"a \\% \externaldocument{other}", False), (r"5\% \externaldocument{other}", True))):
+        build = td / str(n)
+        build.mkdir()
+        (build / "main.tex").write_text(line + "\n")
+        (build / "other.aux").write_text(r"\newlabel{a}{{1}{1}}")
+        build_tex.drop_names_of_ours(build, "main")
+        assert (build / "other.aux").exists() == stays, line
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

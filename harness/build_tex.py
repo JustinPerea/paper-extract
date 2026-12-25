@@ -495,7 +495,7 @@ def drop_names_of_ours(build, stem):
     ours = {f"{stem}{x}".lower() for x in (".pdf", ".aux", ".out", ".log", ".bcf", ".run.xml", ".blg", ".xdv")}
     ours |= {"paper_extract.json", "error.txt", "l1.log", "l2.log", "l3.log", "b.log", "bv.log", "x.log"}
     read = {pathlib.PurePath(m.group(1).strip()).name.lower() + ".aux" for f in build.rglob("*.tex") if f.is_file()
-            for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", f.read_text(errors="ignore"))}
+            for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", uncommented(f.read_text(errors="ignore")))}
     sources = "\n".join(uncommented(f.read_text(errors="ignore")) for f in build.rglob("*.tex") if f.is_file())
     if only := re.findall(r"\\includeonly\s*\{([^{}]*)\}", sources):
         built = {x.strip() for part in only for x in part.split(",")}
