@@ -642,8 +642,9 @@ FILLER\end{document}
 def test_blocks_and_environments(td):
     """Braces around paragraphs (one pair never closed), Stata's \\sym, an environment with an argument for notes, \\subcaptionbox, \\texorpdfstring, a macro that uses one with a
     longer name, and operators that print their own name."""
-    main = r"""\documentclass{article}\usepackage{amsmath,subcaption,graphicx,xcolor}\usepackage{hyperref}
+    main = r"""\documentclass{article}\usepackage{amsmath,amsthm,subcaption,graphicx,xcolor}\usepackage{hyperref}
 \def\sym#1{\ifmmode^{#1}\else\(^{#1}\)\fi}\DeclareMathOperator{\fav}{fav}\newcommand\harbourname{North Harbour}\newcommand\home{\harbourname}
+\newenvironment{proofsketch}{\renewcommand{\proofname}{Proof Sketch}\proof}{\endproof}
 \newenvironment{figurenotes}[1][Note]{\begin{minipage}[t]{\linewidth}{\itshape#1: }}{\end{minipage}}
 \title{Boats of \texorpdfstring{$\beta$}{beta} Harbours}\author{Ada Example}\begin{document}\maketitle
 \section{Counting}FILLER
@@ -651,6 +652,7 @@ def test_blocks_and_environments(td):
 {\color{blue}The boats of \home{} are blue, and $\fav(x)$ is the one that each reader likes best.
 
 FILLER}
+\begin{proofsketch}The boats are counted twice.\end{proofsketch}
 \section{Sorting}\textcircled{r} FILLER {The second list is longer. FILLER
 
 \begin{figure}[h]\centering\caption{Order of the boats in two steps of sorting}
@@ -663,7 +665,7 @@ FILLER
 \end{document}
 """.replace("FILLER", FILLER)
     res, md, report = latex_paper(td, main)
-    passes(res, md, report, "# Boats of β Harbours", "boats of North Harbour are blue", "## 2 Sorting", "ⓡ The first reader", "(a) Step 1 (all boats)", "*Note:* Each column is one reader", "0.514^{***}")
+    passes(res, md, report, "# Boats of β Harbours", "boats of North Harbour are blue", "*Proof Sketch.* The boats are", "## 2 Sorting", "ⓡ The first reader", "(a) Step 1 (all boats)", "*Note:* Each column is one reader", "0.514^{***}")
     assert not re.search(r"ifmmode|figurenotes|color", md) and md.count("\n\nThe first reader") >= 2, md
 
 

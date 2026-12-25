@@ -1383,7 +1383,7 @@ def _amsthm(code):
 
 
 for _env, (_b, _e) in user_envs.items():
-    _b, _e = _amsthm(remove_definitions(_b)), _amsthm(remove_definitions(_e))          # a command that the environment defines is known already
+    _b, _e = remove_definitions(_amsthm(_b)), remove_definitions(_amsthm(_e))          # a command that the environment defines is known already
     if _env not in ("figure", "table", "abstract", "proof"):
         doc = doc.replace("\\begin{" + _env + "}", _b + " ").replace("\\end{" + _env + "}", " " + _e)
 doc = own_counters(doc)          # an environment can set its counter to 0 when it starts
