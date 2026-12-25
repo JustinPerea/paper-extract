@@ -735,6 +735,43 @@ def figure_block(cap, objs):
             f"\n\n{body}{legend_md}")
 
 
+ESTIMATE = re.compile(r"[\[({<]?\s*[-−–+±]?\s*(?:\d[\d.,]*|\.\d+)\s*%?\s*[\])}>]?\s*(?:\^?\{?[*∗†‡]+\}?)?")
+
+
+def printed_lines(ws, column, n_cols):
+    """The rows of one table row that the layout model took together: an estimate and the standard error below it. None unless a column
+    holds two or more lines and each line of every column is one number."""
+    lines = []
+    for w, c in sorted(zip(ws, column), key=lambda p: (p[0][1] + p[0][3]) / 2):
+        yc = (w[1] + w[3]) / 2
+        if lines and abs(lines[-1][0] - yc) < 0.45 * (w[3] - w[1]):
+            lines[-1][1].append((w, c))
+        else:
+            lines.append([yc, [(w, c)]])
+    rows = []
+    for _, items in lines:
+        row = [""] * n_cols
+        for w, c in sorted(items, key=lambda p: p[0][0]):
+            row[c] = f"{row[c]} {w[4]}".strip()
+        rows.append(row)
+    for k in range(len(rows) - 2, -1, -1):          # a narrow column breaks the line after the minus sign
+        signs = {c for c in range(1, n_cols) if rows[k][c] in ("-", "−", "–")}
+        if signs and {c for c in range(n_cols) if rows[k + 1][c]} == signs:
+            rows[k] = [r + (n if c in signs else "") for c, (r, n) in enumerate(zip(rows[k], rows.pop(k + 1)))]
+    filled = [sum(bool(r[c]) for r in rows) for c in range(1, n_cols)]
+    if len(rows) < 2 or max(filled, default=0) < 2 or sum(map(bool, filled)) < 2 or any(r[c] and not ESTIMATE.fullmatch(r[c]) for r in rows for c in range(1, n_cols)):
+        return None
+    out = []
+    for r in rows:
+        if any(r[1:]) or not out or r[0].startswith("Panel "):
+            out.append(r)
+        elif any(out[-1][1:]) and out[-1][0] and len(rows) > 2:         # the second line of a label
+            out[-1][0] += " " + r[0]
+        else:           # a label of two lines beside one line of numbers is one row
+            return None
+    return out if any(out[0][1:]) or out[0][0].startswith("Panel ") else None
+
+
 def regrid(t, page):
     """Cell text rebuilt from the PDF's own words on the layout model's cell geometry. A word that lies across a
     column boundary ("Pier A" centred over two columns, "Harbor measurements" across all of them) makes those cells
@@ -778,6 +815,9 @@ def regrid(t, page):
             for (a, ia), (b, ib) in zip(items, items[1:]):
                 if root(ia) != root(ib) and 0 <= b[0] - a[2] < 0.3 * min(a[3] - a[1], b[3] - b[1]):
                     group[root(ib)] = root(ia)
+        if len({root(i) for i in range(len(cols))}) == len(cols) and (lines := printed_lines(ws, home, len(cols))):
+            out += lines
+            continue
         texts = {}
         for w, i in sorted(zip(ws, home), key=lambda p: (p[0][5], p[0][6], p[0][7])):
             texts.setdefault(root(i), {}).setdefault((w[5], w[6]), []).append(w[4])
