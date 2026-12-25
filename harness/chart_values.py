@@ -50,7 +50,8 @@ def unit_of(label):
 
 def _what(items):
     """A list of what a stage saw in a plot and did not measure, as words: "3 filled shapes, 1 curve"."""
-    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area)\b", r"\1\2s", w, count=1)
+    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(error bar|mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area|bar|bracket|piece|dot|band)\b", r"\1\2s",
+                                                  re.sub(r"^box\b", "boxes", w), count=1)
     return ", ".join(f"{q['count']} {plural(q['what'], q['count'])}" for q in items)
 
 
@@ -80,7 +81,7 @@ def _clean(series):
 
 
 NO_X = "the scale of its x axis could not be read"
-PIXEL_NOTE = "measured in the pixels of an image, where about one value in four was wrong in tests: compare it with the figure before use"
+PIXEL_NOTE = "measured in the pixels of an image, where about two values in five were wrong in tests: compare it with the figure before use"
 MODEL_NOTE = "read by a model and not confirmed by a measurement: compare it with the figure before use"
 CUT = "the line is cut at the edge of the plot here: this is the limit of the axis, not a value"
 
@@ -201,7 +202,7 @@ def _from_drawing(P, rel, source):
 
 def _pixel_series(p):
     """(series, {what was seen and is left out: how many}). Left out is what is wrong more often than right in charts whose data is known
-    (harness/tests/random_charts.py --form png): the dots of dotted lines, the edges of bands, straight lines across the plot, short pieces of lines, and
+    (harness/tests/random_charts.py --form png): bars, the dots of dotted lines, the edges of bands, straight lines across the plot, short pieces of lines, and
     lines beside bars, which are mostly the outlines of the bars."""
     out, gone = [], {}
     drop = lambda what, n: gone.update({what: gone.get(what, 0) + n}) if n else None
@@ -209,13 +210,11 @@ def _pixel_series(p):
     # bars of one plot have one width, and none of them is a square; a lone rectangle on the axis can be anything
     wide = sorted(b["px"][2] - b["px"][0] for s in p.get("series") or [] for b in s.get("bars") or [] if b.get("px"))
     common = wide[len(wide) // 2] if wide else 0
-    is_bar = lambda b: not b.get("px") or abs(b["px"][2] - b["px"][0] - common) <= max(2, 0.12 * common)
     has_bars = not wide and any(s.get("bars") for s in p.get("series") or []) or len(wide) >= 2 and sum(abs(w - common) <= max(2, 0.12 * common) for w in wide) >= max(2, 0.6 * len(wide))
     for s in p.get("series") or []:
         c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
         said = lambda **at: next((u["note"] for u in s.get("unsure") or [] if all(u.get(k) == v for k, v in at.items())), None)
-        out.append(_series(None, c, "bar", [{"category": b.get("category"), "x": b.get("x"), "y": b["top"]} for b in s.get("bars") or [] if has_bars and is_bar(b)], **more))
-        drop("rectangle that may be no bar", sum(not (has_bars and is_bar(b)) for b in s.get("bars") or []))
+        drop("rectangle (a bar, or a part of something else)", len(s.get("bars") or []))
         out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or [] if not has_bars], **more))
         drop("mark beside bars", len(s.get("markers") or []) if has_bars else 0)
         drop("dot of a dotted line", len(s.get("dotted_line_dots") or []))
@@ -250,11 +249,12 @@ def _from_pixels(P, rel, source, labels):
         if not axes["x"]["calibrated"]:       # without a scale raster_chart.py gives a line's place as a column of the image, which is no value
             series, left = _needs_x(series)
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
-               "exactness": "in images of charts whose data is known (random_charts.py), three of four such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
-                            "one of four did not: it belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note",
+               "exactness": "in images of charts whose data is known (random_charts.py), three of five such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
+                            "two of five did not: they belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note",
                "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()),
                **({"why": trouble.get("y") or ("the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "it looks like a heat map or a photo" if p.get("heat_map")
-                                               else trouble.get("x") or NO_X if left else "no bars, markers or lines were found in its plot area")} if not series else {})}
+                                               else trouble.get("x") or NO_X if left else "nothing in its plot area is sure enough to publish: " + _what([{"what": w, "count": n} for w, n in sorted(gone.items())]) if gone
+                                               else "no markers or lines were found in its plot area")} if not series else {})}
 
 
 def _reading_labels(P, name, k):

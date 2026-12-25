@@ -1733,7 +1733,7 @@ class Contents:
                                 self.left["bar that is the shadow of another"] += len(one)
                 rects = [r for r in rects if r[:4] not in used]
         if rects:
-            self.left["rectangle that stands on no axis"] += len(rects)
+            self.left["rectangle standing on no axis"] += len(rects)
 
     def _whole_bars(self):
         """An outline that is drawn on its own around a filling makes one bar with it."""

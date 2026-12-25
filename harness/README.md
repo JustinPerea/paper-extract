@@ -674,8 +674,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
   `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. **Read the
-  `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one, because about one in four of them was
-  wrong in tests. What was drawn and not measured is listed under `drawn_but_not_measured`. A panel whose value axis
+  `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one, because about two in five of them were
+  wrong in tests; bars measured in pixels were wrong more often than right and are only counted. What was drawn and not measured is listed under `drawn_but_not_measured`. A panel whose value axis
   could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
   name both cases. The folder is
   made again on every run, and the run fails when it differs from what `work/charts/` holds

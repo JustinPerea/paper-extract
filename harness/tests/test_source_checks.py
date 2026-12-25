@@ -2215,7 +2215,6 @@ def test_chart_values_say_how_they_were_obtained(td):
     assert got == [
         ("1", "a", "", "", "1.25", "40.123456789", "from pixels", ""),
         ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
-        ("2", "b", "", "Stock", "", "0.75", "from pixels", ""), ("2", "b", "", "Bond", "", "0.5", "from pixels", ""),
         ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
     assert "runs differ" in rows[2]["note"], rows
     assert all(("measured in the pixels" in r["note"]) == (r["how_obtained"] == "from pixels") for r in rows), "every value from pixels says so"
@@ -2223,19 +2222,19 @@ def test_chart_values_say_how_they_were_obtained(td):
     pixels, model = data["panels"][0]["measurements"]
     assert (pixels["axes"]["x"]["label"], pixels["axes"]["x"]["unit"], pixels["axes"]["x"]["one_pixel"]) == ("Time (s)", "s", 0.25), pixels["axes"]
     assert pixels["axes"]["y"]["label"] is None, "the two runs read different labels"
-    assert model["axes"]["y"]["calibrated"] and not data["panels"][2]["measurements"][0]["axes"]["x"]["calibrated"]
+    assert model["axes"]["y"]["calibrated"] and not data["panels"][1]["measurements"][0]["axes"]["x"]["calibrated"]
     assert "777" not in json.dumps(data["panels"]), "a value from a panel whose y axis was not read"
     report, failures = chart_values.report(td, td / "out", man)
     said = "\n".join(report)
-    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 3 panels; 3 from pixels, 3 read by a model" in said, said
-    assert "- Figure 2, panel 2 (b): drawn but not measured: 1 line beside bars" in said and "panel 1 (a): drawn but not measured: 1 short piece of a line" in said, said
+    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 2 panels; 1 from pixels, 3 read by a model" in said, said
+    assert "- Figure 2, panel 2 (b): no values from pixels: nothing in its plot area is sure enough to publish: 1 line beside bars, 2 rectangles" in said and "panel 1 (a): drawn but not measured: 1 short piece of a line" in said, said
     assert "- Figure 2, panel 3: no values from pixels: the scale of its y axis could not be read" in said and "found in Figure 1:" in said, said
 
-    # someone compared the image with the bar and found the measurement wrong: the value stays, marked
+    # someone compared the image with the reading and found it wrong: the value stays, marked
     (td / "agent").mkdir()
-    (td / "agent/measure_disputes.json").write_text(json.dumps({"fig2": ["Stock"]}))
+    (td / "agent/measure_disputes.json").write_text(json.dumps({"fig2": ["Pike"]}))
     chart_values.main(td)
-    assert [r["category"] for r in _chart_rows(td, "fig2") if "disputed" in r["note"]] == ["Stock"]
+    assert [r["category"] for r in _chart_rows(td, "fig2") if "disputed" in r["note"]] == ["Pike"]
 
 
 def test_chart_values_of_files_with_one_name(td):
@@ -2484,13 +2483,13 @@ def test_read_prints_chart_values(td):
     (td / "out/parts/fig2.md").write_text("The note about fish.\n")
     read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True)
     out = read("2").stdout
-    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 506 values (503 from pixels, 3 read by a model) ---"), out[:600]
+    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 2 panels, 504 values (501 from pixels, 3 read by a model) ---"), out[:600]
     assert str(td / "out/charts/fig2.csv") in out and str(td / "out/charts/fig2.json") in out
     assert "How, read by a model: crop_read.py" in out and "How exact, from pixels" in out, out
-    assert "| Stock | 0.75 | measured in the pixels" in out and "(12 of 500 rows, evenly spaced)" in out and "18 of 506 rows are printed here" in out, out
+    assert "Stock" not in out and "(12 of 500 rows, evenly spaced)" in out and "16 of 504 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
-    assert "506 values" in read("unnumbered1").stdout and read("7").returncode != 0
+    assert "504 values" in read("unnumbered1").stdout and read("7").returncode != 0
 
 
 def test_scaled_pictures_give_their_memory_back(td):
