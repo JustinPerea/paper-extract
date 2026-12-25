@@ -1,0 +1,481 @@
+{
+ "list": "round6.json",
+ "not_at_arxiv": [
+  "1901.01144v2",
+  "1804.09840v2"
+ ],
+ "results": [
+  {
+   "id": "2008.00813v1",
+   "field": "computer science",
+   "era": "new",
+   "category": "cs.CV",
+   "year": 2020,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.98,
+   "pdf_words": 4587,
+   "seconds": 41,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1003.5303v2",
+   "field": "computer science",
+   "era": "middle",
+   "category": "cs.OS",
+   "year": 2010,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.98,
+   "pdf_words": 6092,
+   "seconds": 31,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "cmp-lg/9606009v1",
+   "field": "computer science",
+   "era": "old",
+   "category": "cs.CL",
+   "year": 1996,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "FAIL",
+   "words_found": 99.71,
+   "pdf_words": 4172,
+   "seconds": 10,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "LaTeX left in the text",
+    "latex commands"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2608.24945v2",
+   "field": "computer science",
+   "era": "new",
+   "category": "cs.LG",
+   "year": 2026,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "FAIL",
+   "words_found": 99.83,
+   "pdf_words": 15312,
+   "seconds": 33,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1205.2661v1",
+   "field": "computer science",
+   "era": "middle",
+   "category": "cs.LG",
+   "year": 2012,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 100.0,
+   "pdf_words": 5183,
+   "seconds": 18,
+   "route": "pdf",
+   "reasons": [
+    "inserted/ungrounded text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2106.02132v1",
+   "field": "mathematics",
+   "era": "new",
+   "category": "math.FA",
+   "year": 2021,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "FAIL",
+   "words_found": 99.46,
+   "pdf_words": 6340,
+   "seconds": 9,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "missing numbers"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1503.04886v1",
+   "field": "mathematics",
+   "era": "middle",
+   "category": "math.NA",
+   "year": 2015,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/3.0/",
+   "verdict": "FAIL",
+   "words_found": 99.91,
+   "pdf_words": 7743,
+   "seconds": 11,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "math/9908025v1",
+   "field": "mathematics",
+   "era": "old",
+   "category": "math.OA",
+   "year": 1999,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "FAIL",
+   "words_found": 99.97,
+   "pdf_words": 3651,
+   "seconds": 14,
+   "route": "pdf",
+   "latex_not_used": "compile failed (engine=pdflatex, exit codes [1, 1, 1]); see ./math_9908025v1/build/l1.log",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2610.21533v1",
+   "field": "mathematics",
+   "era": "new",
+   "category": "math.MG",
+   "year": 2026,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "FAIL",
+   "words_found": 99.96,
+   "pdf_words": 15082,
+   "seconds": 94,
+   "route": "pdf",
+   "latex_not_used": "the LaTeX gave only 92.64% of the words that the PDF prints",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "table rows differ from the page"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "math/0406338v3",
+   "field": "mathematics",
+   "era": "old",
+   "category": "math.CA",
+   "year": 2004,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 98.73,
+   "pdf_words": 15589,
+   "seconds": 89,
+   "route": "pdf",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "missing numbers"
+   ],
+   "unknown_symbols": 274
+  },
+  {
+   "id": "2408.07615v1",
+   "field": "biology",
+   "era": "new",
+   "category": "q-bio.NC",
+   "year": 2024,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 98.72,
+   "pdf_words": 11735,
+   "seconds": 549,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "missing numbers"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1201.0732v3",
+   "field": "biology",
+   "era": "middle",
+   "category": "q-bio.NC",
+   "year": 2012,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.87,
+   "pdf_words": 24149,
+   "seconds": 181,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "LaTeX left in the text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "q-bio/0407025v1",
+   "field": "biology",
+   "era": "old",
+   "category": "q-bio.PE",
+   "year": 2004,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "PASS",
+   "words_found": 100.0,
+   "pdf_words": 1064,
+   "seconds": 13,
+   "route": "tex",
+   "reasons": [],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2002.06616v2",
+   "field": "biology",
+   "era": "new",
+   "category": "q-bio.QM",
+   "year": 2020,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "PASS",
+   "words_found": 100.0,
+   "pdf_words": 8341,
+   "seconds": 14,
+   "route": "tex",
+   "reasons": [],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "q-bio/0612037v3",
+   "field": "biology",
+   "era": "old",
+   "category": "q-bio.TO",
+   "year": 2006,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "FAIL",
+   "words_found": 100.0,
+   "pdf_words": 8938,
+   "seconds": 43,
+   "route": "pdf",
+   "reasons": [
+    "inserted/ungrounded text",
+    "table rows differ from the page"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2305.09944v1",
+   "field": "biology",
+   "era": "new",
+   "category": "q-bio.BM",
+   "year": 2023,
+   "latex_source": false,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "FAIL",
+   "words_found": 99.75,
+   "pdf_words": 3617,
+   "seconds": 26,
+   "route": "pdf",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2005.07538v1",
+   "field": "economics",
+   "era": "new",
+   "category": "econ.GN",
+   "year": 2020,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.63,
+   "pdf_words": 4337,
+   "seconds": 10,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "LaTeX left in the text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1811.03710v2",
+   "field": "economics",
+   "era": "middle",
+   "category": "econ.TH",
+   "year": 2018,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.86,
+   "pdf_words": 6482,
+   "seconds": 16,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "latex commands"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1902.09204v2",
+   "field": "economics",
+   "era": "new",
+   "category": "econ.GN",
+   "year": 2019,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.83,
+   "pdf_words": 15063,
+   "seconds": 105,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1811.09622v1",
+   "field": "economics",
+   "era": "middle",
+   "category": "econ.GN",
+   "year": 2018,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.81,
+   "pdf_words": 7246,
+   "seconds": 44,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1812.09385v1",
+   "field": "economics",
+   "era": "middle",
+   "category": "econ.GN",
+   "year": 2018,
+   "latex_source": false,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "PASS",
+   "words_found": 100.0,
+   "pdf_words": 3501,
+   "seconds": 17,
+   "route": "pdf",
+   "reasons": [],
+   "unknown_symbols": 6
+  },
+  {
+   "id": "2409.12251v1",
+   "field": "economics",
+   "era": "new",
+   "category": "econ.GN",
+   "year": 2024,
+   "latex_source": false,
+   "licence": "http://creativecommons.org/publicdomain/zero/1.0/",
+   "verdict": "PASS",
+   "words_found": 100.0,
+   "pdf_words": 7393,
+   "seconds": 43,
+   "route": "pdf",
+   "reasons": [],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "2601.11296v2",
+   "field": "physics",
+   "era": "new",
+   "category": "hep-ex",
+   "year": 2026,
+   "latex_source": true,
+   "licence": "http://creativecommons.org/licenses/by/4.0/",
+   "verdict": "FAIL",
+   "words_found": 99.6,
+   "pdf_words": 8327,
+   "seconds": 38,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "LaTeX left in the text",
+    "missing numbers"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1711.11261v2",
+   "field": "physics",
+   "era": "middle",
+   "category": "gr-qc",
+   "year": 2017,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.45,
+   "pdf_words": 5950,
+   "seconds": 14,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "LaTeX left in the text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "gr-qc/9909089v1",
+   "field": "physics",
+   "era": "old",
+   "category": "gr-qc",
+   "year": 1999,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "FAIL",
+   "words_found": 99.99,
+   "pdf_words": 9792,
+   "seconds": 14,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "inserted/ungrounded text",
+    "LaTeX left in the text",
+    "html comments"
+   ],
+   "unknown_symbols": 0
+  }
+ ]
+}
