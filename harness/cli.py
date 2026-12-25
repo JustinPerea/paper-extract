@@ -154,22 +154,64 @@ def _find_missing_agent_files(P):
 
 
 def _run_stage(cmd, cwd, env, quiet=False):
-    cp = subprocess.run(cmd, cwd=cwd, env=env, capture_output=quiet, text=True)
-    if cp.returncode != 0:
-        if quiet:
-            if cp.stdout:
-                sys.stderr.write(cp.stdout)
-            if cp.stderr:
-                sys.stderr.write(cp.stderr)
-        return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
-    return 0, (cp.stdout or "")
+    """(exit code, what the stage printed). Its messages are shown as they come and kept, so that a crash can be reported."""
+    if quiet:
+        cp = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
+        if cp.returncode != 0:
+            sys.stderr.write((cp.stdout or "") + (cp.stderr or ""))
+            return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
+        return 0, (cp.stdout or "")
+    sys.stdout.flush()
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, stderr=subprocess.PIPE, text=True, errors="replace")
+    kept = []
+    for line in p.stderr:
+        sys.stderr.write(line)
+        kept = (kept + [line])[-400:]
+    return p.wait(), "".join(kept)
 
 
-def _validated(P, rc):
-    """The validator's exit code. It deletes the last report before it starts, so a crash leaves none."""
-    if not (P / "out/validation_report.md").exists():
-        raise SystemExit(f"stage '6 validate' crashed without writing validation_report.md (exit {rc})")
-    return rc
+# a stage that adds the values of the charts: without it the text is still complete, so the run goes on and fails at the end
+CHART_STAGES = ("4 chart points", "4b raster charts", "4c chart readings", "5b chart values")
+
+
+def _stage_error(rc, out):
+    """(last line a stopped stage printed, whether it is a fault in our code rather than a message to the user)."""
+    lines = [l.strip() for l in (out or "").strip().splitlines() if l.strip()]
+    crashed = any(l.startswith("Traceback (most recent call last)") for l in lines) or rc < 0
+    return (lines[-1][:300] if lines else f"no message, exit code {rc}"), crashed
+
+
+def _stopped_report(P, label, rc, out, route, had_paper):
+    """A stage without which there is no checked paper.md stopped: write the verdict and what to do into out/validation_report.md."""
+    error, crashed = _stage_error(rc, out)
+    log = P / "work/stage_error.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(out or f"exit code {rc}, no message\n")
+    text = P / "out/paper.md"
+    if label == "6 validate":
+        state = "`paper.md` was written, but nothing in it has been checked against the PDF. Do not rely on it."
+    elif had_paper and text.exists():
+        state = "The `paper.md` in this folder is from an earlier run and does not belong to this one."
+    else:
+        state = "There is no finished `paper.md`."
+    todo = []
+    if crashed:
+        todo.append("This is a fault in paper-extract, not in your PDF or your set-up. Please report it with the paper's id and the error line above; "
+                    "`work/stage_error.log` has the full message.")
+        if route == "tex":
+            todo.append("Until it is fixed, `paper-extract run <paper> --route pdf` reads the paper from its PDF instead of its LaTeX.")
+        elif label == "1c OCR check":
+            todo.append("Until it is fixed, `--ocr off` skips this stage. A page that is only an image then has no text.")
+    else:
+        todo.append("The line above says what is missing. After that, run the same command again: finished steps are kept.")
+        if route == "tex" and label in ("1b build TeX", "2 prepare TeX"):
+            todo.append("Or leave out `--route tex`: the paper is then read from its PDF when its LaTeX does not build.")
+    failure = f"stage {label} stopped"
+    (P / "out").mkdir(parents=True, exist_ok=True)
+    (P / "out/validation_report.md").write_text("\n".join([
+        "# Validation report", "", f"**Verdict: FAIL** (failures: {failure})", "", f"The run stopped in stage {label}. {state}", "",
+        f"- Error: `{error}`", *(f"- {t}" for t in todo), ""]))
+    print(f"\nThe run stopped in stage {label}: {error}\n{state}\n" + "\n".join(todo), file=sys.stderr)
 
 
 def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False):
@@ -186,6 +228,8 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         P = fetch_mod.resolve_paper_dir(info, root)
 
     env = dict(os.environ)
+    # Tesseract's threads get in each other's way on small images: one thread reads the same words up to ten times faster
+    env.setdefault("OMP_THREAD_LIMIT", "1")
     if route == "pdf":
         env["PAPER_ROUTE"] = "pdf"
     elif route == "tex":
@@ -198,7 +242,8 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
             print("== 1 fetch")
         rc, out = _run_stage([PY, str(HARNESS / "fetch.py"), src_arg, str(P)], HARNESS, env, quiet=quiet)
         if rc != 0:
-            raise SystemExit(f"fetch failed (exit {rc})")
+            raise SystemExit(f"Could not get the paper: {_stage_error(rc, out)[0]}\nCheck the id or address and your internet connection, or download the PDF "
+                             "in a browser and give its path instead.")
 
     ocr_cmd = [PY, str(HARNESS / "ocr_pdf.py"), str(P)] + (["--force"] if ocr == "force" else [])
     pdf_stages = ([] if ocr == "off" else [("1c OCR check", ocr_cmd)]) + [
@@ -222,40 +267,48 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
     ]
 
     use_pdf_route = (not (P / "raw/src").exists()) or (env.get("PAPER_ROUTE") == "pdf")
-    fb_file = P / "work/tex_fallback.json"
-    if not use_pdf_route and fb_file.exists():
-        fb_file.unlink()
-    fallback_from_tex = False
-    val_rc = 0
-    stages = pdf_stages if use_pdf_route else tex_stages
-    for label, cmd in stages:
+    fb_file, err_file = P / "work/tex_fallback.json", P / "work/stage_errors.json"
+    if not use_pdf_route:
+        fb_file.unlink(missing_ok=True)
+    err_file.unlink(missing_ok=True)
+    fallback_from_tex, val_rc, chart_errors, stopped = False, 0, [], None
+    had_paper = (P / "out/paper.md").exists()
+    old_charts = set((P / "work/charts").glob("*_raster.*"))
+    todo = list(pdf_stages if use_pdf_route else tex_stages)
+    while todo:
+        label, cmd = todo.pop(0)
         if not quiet:
             print(f"== {label}")
         rc, out_v = _run_stage(cmd, HARNESS, env, quiet=quiet)
-        if label == "6 validate":
-            val_rc = _validated(P, rc)
-        elif rc != 0:
-            if not use_pdf_route and route == "auto" and label in ("1b build TeX", "2 prepare TeX"):
-                fallback_from_tex = True
-                use_pdf_route = True
-                fb_file.parent.mkdir(parents=True, exist_ok=True)
-                log = {"log": "build/l1.log"} if label == "1b build TeX" else {}
-                error = (out_v.strip().splitlines() or [""])[-1][:300]
-                if label == "1b build TeX" and (P / "build/error.txt").exists():
-                    error = (P / "build/error.txt").read_text().strip()[:500]
-                fb_file.write_text(json.dumps({"stage": label, "exit_code": rc, **log, **({"error": error} if error else {})}, indent=1))
-                if not quiet:
-                    print(f"WARNING: TeX stage {label!r} failed (exit {rc}); falling back automatically to the PDF route")
-                for plabel, pcmd in pdf_stages:
-                    if not quiet:
-                        print(f"== {plabel}")
-                    prc, _ = _run_stage(pcmd, HARNESS, env, quiet=quiet)
-                    if plabel == "6 validate":
-                        val_rc = _validated(P, prc)
-                    elif prc != 0:
-                        raise SystemExit(f"fallback stage {plabel!r} failed (exit {prc})")
-                break
-            raise SystemExit(f"stage {label!r} failed (exit {rc})")
+        if rc == 0 or label == "6 validate" and (P / "out/validation_report.md").exists():
+            val_rc = rc
+            continue
+        if label in CHART_STAGES:
+            chart_errors.append({"stage": label, "error": _stage_error(rc, out_v)[0]})
+            err_file.parent.mkdir(parents=True, exist_ok=True)
+            err_file.write_text(json.dumps(chart_errors, indent=1, ensure_ascii=False))
+            print(f"WARNING: stage {label!r} stopped with an error; the run goes on without what it measures", file=sys.stderr)
+            continue
+        if not use_pdf_route and route == "auto" and label != "6 validate":
+            fallback_from_tex = use_pdf_route = True
+            fb_file.parent.mkdir(parents=True, exist_ok=True)
+            log = {"log": "build/l1.log"} if label == "1b build TeX" else {}
+            error = _stage_error(rc, out_v)[0] if out_v.strip() else ""
+            if label == "1b build TeX" and (P / "build/error.txt").exists():
+                error = (P / "build/error.txt").read_text().strip()[:500]
+            fb_file.write_text(json.dumps({"stage": label, "exit_code": rc, **log, **({"error": error} if error else {})}, indent=1))
+            if not quiet:
+                print(f"WARNING: TeX stage {label!r} failed (exit {rc}); falling back automatically to the PDF route")
+            # what this run measured in the LaTeX's own figures; the PDF route names its figures differently
+            for f in set((P / "work/charts").glob("*_raster.*")) - old_charts:
+                f.unlink()
+            chart_errors = []
+            err_file.unlink(missing_ok=True)
+            todo = list(pdf_stages)
+            continue
+        _stopped_report(P, label, rc, out_v, "pdf" if use_pdf_route else "tex", had_paper)
+        val_rc, stopped = rc, label
+        break
 
     rep = _parse_report(P)
     idx_path = P / "out/index.json"
@@ -268,6 +321,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         "route": "pdf" if use_pdf_route else "tex",
         "fallback_from_tex": fallback_from_tex,
         "exit_code": val_rc,
+        "stopped_in": stopped,
         **rep,
         "tokens": tokens,
         "bundle": {
@@ -1174,7 +1228,7 @@ def cmd_decompose(args):
     worker_error = None
     integrity_violations = []
     new_readings_pending = False
-    while rounds < args.max_rounds:
+    while rounds < args.max_rounds and not res.get("stopped_in"):     # an agent cannot repair a stage of ours that stopped
         wl = build_worklist(P)
         if wl["verdict"] in NO_FAILURE and wl["missing_count"] == 0 and not wl["failures"] and not new_readings_pending:
             break

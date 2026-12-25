@@ -1691,6 +1691,10 @@ _cv_rep, _cv_fail = chart_values.report(P, O, man)
 report += _cv_rep
 failures += _cv_fail
 warnings = list(meaning.WARNINGS) + _tbl_warn
+_stopped = json.loads((P / "work/stage_errors.json").read_text()) if (P / "work/stage_errors.json").exists() else []
+if _stopped:
+    report += ["", "## 5. Stages that stopped", ""] + [f"- stage {e['stage']}: `{e['error']}`" for e in _stopped]
+    failures.append("chart stage stopped")
 warnings += _num_warn
 _hidden = scan.hidden_text_pages(_doc)
 if _hidden and not OCR_SOURCE:
