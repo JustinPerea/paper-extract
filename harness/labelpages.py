@@ -8,10 +8,14 @@ number from our build holds for the published PDF only when the object is found 
    - the caption of its float, for every label in a float;
    - the first line of the paragraph after the label, for an item, a theorem, a heading or a label between paragraphs;
    - the row of the formula or table that the label stands in;
-   - the words on both sides of a label in running text.
+   - the line of a label in running text, and the words on both sides of it.
+   A label in a long table also needs the caption on its page. A label at the end of another object that goes on over a page break, such as a theorem of
+   two paragraphs or a breakable box, has the page of that end, the same one that \\pageref prints.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
-   a copy is missing or new, the label is not proven: nothing tells the copies apart.
+   a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
+   that our Theorem 3 is its Theorem 4. The same goes for the numbers of citations and lines. So all texts that differ from this one in their numbers
+   alone must be the same in both PDFs.
    What is printed right before the label has to pass the same way: LaTeX can break the page at the label and leave the label on either side.
 3. An object without text of its own, such as a figure without a caption, or with text that is printed on several pages, is proven only when
    the two PDFs look the same from their first page to the page after the label's. (That the page before and the page after are the same is not
@@ -86,7 +90,7 @@ class Printed:
         on = [k for k in range(first, last) if self.at[k][4] == (1, 0) and abs(self.at[k][2] - v) <= BASELINE]
         pieces = []
         for k in on:          # what stands between two letters of a line in print order is above or below them: an index, a fraction
-            if pieces and all(abs(self.at[m][2] - v) < 30 for m in range(pieces[-1][-1], k)) and k - pieces[-1][-1] < 60:
+            if pieces and all(abs(self.at[m][2] - v) < 30 for m in range(pieces[-1][-1], k)) and k - pieces[-1][-1] < 60 and self.at[k][1] > self.at[pieces[-1][-1]][1] - ASIDE:
                 pieces[-1].append(k)
             else:
                 pieces.append([k])
@@ -94,8 +98,11 @@ class Printed:
         for piece in pieces:
             left, right = min(self.at[k][1] for k in piece), max(self.at[k][6] for k in piece)
             if left - (40 if starts else ASIDE) <= u <= right + (-1 if starts else ASIDE):
+                if starts and left < u - 40:           # a paragraph starts at the point: this is a line of the other column that runs into this one
+                    return None
                 near.append((max(left - u, u - right, 0), piece[0], piece[-1] + 1, next((k for k in piece if self.at[k][1] >= u - 0.5), piece[-1] + 1)))
-        return min(near)[1:] if near else None
+        # two texts are printed over each other: a line or a table of the other column that is too wide. Nothing tells which one is the object's own
+        return min(near)[1:] if near and sum(piece[0] == 0 for piece in near) < 2 else None
 
     def step(self, k):
         """How far letter k stands from the letter printed before it: along the line, and across it."""
@@ -111,11 +118,59 @@ class Printed:
             k = self.text.find(text, k + 1)
         return out
 
+    def alike(self, text, size, own=(0, 0)):
+        """Every copy of `text` with any number in the place of each number in it, in the order of the document. A number is `own`, the object's own one as
+        (start, end), which can be a letter or a Roman numeral, and all digits, such as those of citations and line numbers, with a letter after the year
+        of a citation. Digits may also be missing: some papers number every fifth line. Nothing when there is no number."""
+        spans = sorted([own] * (own[1] > 0) + [m.span() for part in ((0, own[0]), (own[1], len(text))) for m in re.compile(r"\d+").finditer(text, *part)])
+        if not spans or sum(end - start for start, end in spans) == len(text):
+            return []
+        pattern, last = "", 0
+        for start, end in spans:
+            year = (start, end) != own and end - start == 4 and end < len(text)
+            pattern += f"{re.escape(text[last:start])}({r'[^\W_]{1,6}?' if (start, end) == own else r'\d{0,6}?[^\W_]?' if year else r'\d{0,6}?'})"
+            last = end + (year and text[end].isalpha())
+        out = []
+        for m in re.finditer(f"(?=({pattern}{re.escape(text[last:])}))", self.text):
+            first, last_one = m.start(1), m.end(1)
+            # the object's own number at the start or at the end is all that stands there on its line; of other numbers only the digits count, and the
+            # number of a line is printed after the line, but left of it
+            if not spans[0][0]:
+                if any(not self._one_line(k, k + 1) for k in range(first, m.end(2))):
+                    continue
+                while first and self._one_line(first - 1, first) and (spans[0] == own or self.text[first - 1].isdigit()):
+                    first -= 1
+            if spans[-1][1] == len(text):
+                while last_one < len(self.at) and (self._one_line(last_one - 1, last_one) if spans[-1] == own else
+                                                   self.text[last_one].isdigit() and (last_one == m.end(1) or self._one_line(last_one - 1, last_one))):
+                    last_one += 1
+            if abs(self.at[m.start()][3] - size) <= SIZE and first == m.start(1):
+                out.append(self.text[first:last_one])
+        return out
+
+    def _one_line(self, k, m):
+        """Whether two letters stand on one line of one page, the second one to the right."""
+        if m >= len(self.at):
+            return False
+        p, q = self.at[k], self.at[m]
+        return p[0] == q[0] and p[4] == q[4] and abs(p[2] - q[2]) <= BASELINE and p[1] <= q[1]
+
+    def captioned(self, number, words):
+        """The pages of all captions with this number and text. In a list of tables the number starts the line, without the name of the object."""
+        return [self.at[m.start()][0] for m in re.finditer(re.escape(number + words[:20]), self.text) if not self.at[m.start()][5]]
+
     def look(self, n):
         """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
         first, last = self.pages[n]
         return (self.text[first:last], [a[1:3] for a in self.at[first:last]],
                 sorted((kind, *box) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind))
+
+
+def _spots(text, number):
+    """Where the object's own number can be in its text: at the start, also after the name of the object, or at the end. A letter such as the H of
+    Theorem H can be in its name as well, so every place counts. (0, 0) stands for none."""
+    size = len(number)
+    return [(0, 0), *((k, k + size) for k in range(len(text) - size + 1) if size and size < len(text) and text.startswith(number, k) and (k <= 25 or k == len(text) - size))]
 
 
 def _near(p, q):
@@ -126,7 +181,7 @@ def places(aux):
     """{label: what build_tex.py recorded about it in the .aux files}: its page, its place, where the paragraph after it starts, and the
     captions of its float."""
     page, starts, captions, out = None, {}, {}, {}
-    lines, open_caption = aux.splitlines(), None
+    lines, open_caption, long_table = aux.splitlines(), None, None
     for k, line in enumerate(lines):
         if m := re.match(r"% paper-extract (?:page: (\d+)|part$)", line):
             page = int(m.group(1)) if m.group(1) else None
@@ -139,10 +194,15 @@ def places(aux):
         elif open_caption and not open_caption["number"] and (m := re.match(r"\\@writefile\{\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line)):
             # LaTeX's entry for the list of figures comes right after the caption, with its number and text
             open_caption["number"], open_caption["words"] = m.group(1), _plain(m.group(2))
+        elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
+            long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
             at = k and re.match(r"% paper-extract at: (-?\d+) (-?\d+) (\w+) (\d+) (\d+)$", lines[k - 1])
+            number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and (int(at.group(1)), int(at.group(2))), "mode": at and at.group(3), "next": at and at.group(4),
-                               "float": at and at.group(5) != "0" and at.group(5)}
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(5) != "0" and at.group(5)}
+            if long_table and not out[m.group(1)]["float"] and out[m.group(1)]["number"] == long_table[0]:
+                out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
                 open_caption["to"] = (*out[m.group(1)]["at"], out[m.group(1)]["mode"][0])
                 if not open_caption["number"]:        # some classes write no such entry; the first label after the caption has its number
@@ -193,7 +253,7 @@ def _caption(text, caption):
 
 
 def _own_text(text, lab):
-    """The stretches of our PDF that all have to be on the label's page, as [(start, end)]; [] when the object has no text of its own, and None
+    """The stretches of our PDF that all have to be on the label's page, as [(start, end)], the object's own line first; [] when the object has no text of its own, and None
     when it is not on the label's page in our own PDF."""
     page = lab["page"] - 1
     if lab["float"]:
@@ -203,11 +263,14 @@ def _own_text(text, lab):
         return []
     first, last = text.pages[page]
     line = lab["mode"] != "v" and text.row(page, *lab["at"])
+    # The line of the label has to pass by itself. More of the text around it has to pass as well, but that proves nothing alone: a page break or a
+    # running header changes it at one copy of the line, and then another copy looks like the only one
+    whole = []
     if line and lab["mode"] == "h":
-        here, own = line[2], (line[2], min(line[2] + LONG, last))
+        here, own, whole = line[2], (line[2], min(line[2] + LONG, last)), [line[:2]]
     elif line:
         # the row of a formula or table. The number of a high formula can be alone on its line: the formula is what is printed right before it
-        return [(max(min(line[0], line[1] - LONG), first), line[1])]
+        return [line[:2], (max(min(line[0], line[1] - LONG), first), line[1])]
     elif lab["mode"] == "h" or not lab["start"]:
         return []
     elif lab["start"][0] != lab["page"]:
@@ -220,7 +283,9 @@ def _own_text(text, lab):
         if here == first or text.at[here - 1][2] > v + 5:        # something else is printed between the label and its paragraph
             return []
     # LaTeX can break a line or a page at the label and leave the label on either side. So what is printed before the label has to be on the page too
-    return [part for part in ((max(here - 2 * LONG, first), here), own) if part[0] < part[1]]
+    if lab["mode"] != "h" and 0 < line[2] - line[0] <= 6:        # the marker of an item, which can be another one than the number LaTeX refers to: (f), not 6
+        lab["marker"] = text.text[line[0]:line[2]]
+    return whole + [part for part in (own, (max(here - 2 * LONG, first), here)) if part[0] < part[1]]
 
 
 def _same_look(ours, theirs, n):
@@ -239,20 +304,32 @@ def labels_not_there(ours, theirs, labels):
         same += 1
     missing = []
     for name, lab in labels.items():
-        n = lab["page"] - 1
-        own = _own_text(ours, lab)
+        n = lab["page"] and lab["page"] - 1
+        own = _own_text(ours, lab) if lab["page"] else None
         if own is None:
             missing.append(name)
             continue
         if same > n and _same_look(ours, theirs, n + 1):
             continue
+        # a caption has its own number, which a label before it does not know, and an item its marker
+        number = next((letters(c["number"] or "") for c in lab["captions"] if c["page"] == lab["page"]), lab.get("marker") or lab["number"])
+        # The numbers are compared in the object's own line only: in more text a page break stands at other places of the two PDFs. When its number is
+        # alone on its line, the formula before it counts
+        line = own and own[len(own) > 1 and ours.text[slice(*own[0])] == number]
         for start, end in own:
             # a formula and its number stand on one line. Without this, a text and the page number below it would pass for a formula without letters
             step = ours.step(end - 1) if lab["mode"] in ("m", "hi") and not lab["float"] and end - start > 1 else None
-            here, there = (pdf.copies(ours.text[start:end], ours.at[start][3], step) for pdf in (ours, theirs))
-            if len(here) != len(there) or any(pages != {n} for pages in there):
+            what = ours.text[start:end], ours.at[start][3]
+            here, there = (pdf.copies(*what, step) for pdf in (ours, theirs))
+            if len(here) != len(there) or any(pages != {n} for pages in there) or (
+                    (start, end) == line and any(ours.alike(*what, spot) != theirs.alike(*what, spot) for spot in _spots(what[0], number))):
                 own = []
                 break
+        # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
+        if own and (caption := lab.get("long_table")):
+            here, there = (pdf.captioned(*caption) for pdf in (ours, theirs))
+            if not caption[1] or not here or here != there or set(there) != {n}:
+                own = []
         if not own:
             missing.append(name)
     return missing

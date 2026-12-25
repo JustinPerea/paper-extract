@@ -141,8 +141,11 @@ The build can also fail the run or warn:
   `\special{ps: ...}`), when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
 - **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
 - **The page of a label is given only when it is proven** (`labelpages.py`). The build records where each label is, where the paragraph after it starts and which float it is
-  in. The object's own text (its caption, the first line of the item, theorem or paragraph, the row of the formula) and the text printed right before the
-  label must occur equally often in the whole of both PDFs, and in `raw/paper.pdf` only on the label's page. An object without text, such as a figure without a caption,
+  in. The object's own text (its caption, the first line of the item, theorem or paragraph, the row of the formula or table, the line with the label) and the text
+  printed right before the label must each occur equally often in the whole of both PDFs, and in `raw/paper.pdf` only on the label's page. So a formula or a table
+  row that is printed alike on two pages has no page, and neither has a formula whose number is alone on its line when that number is printed elsewhere. Texts that differ
+  in numbers alone (of objects, lines or citations) must be the same in both PDFs, because one theorem more in the published PDF makes our Theorem 3 its Theorem 4. The label of a
+  long table needs the caption on its page as well; a label at the end of another object that goes on over a page break has the page of that end. An object without text, such as a figure without a caption,
   needs two PDFs that look the same up to the page after it. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the
   manifest). How many there are depends on the computer's TeX, which can set lines a little differently.
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
