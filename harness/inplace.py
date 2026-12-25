@@ -137,8 +137,18 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
                 if not scripts and (cut := _cut_words(pw, mw, found, lo, hi, printed, in_text, hyphen)):
                     differ.append(cut)
                 continue
-            if a is None or b is None:          # with neighbours on one side only: the same words in another order, or nothing can be said
-                found = [(x, y) for x, y in found if Counter(pw[x:y]) == Counter(ours)]
+            if a is None or b is None:          # with neighbours on one side only: the same words in another order, one word more or one less, or nothing can be said
+                same = [(x, y) for x, y in found if Counter(pw[x:y]) == Counter(ours)]
+                if not same and not scripts and n > G:
+                    for x, y in found:
+                        less, more = ((x + 1, y), (x - 1, y)) if a is None else ((x, y - 1), (x, y + 1))
+                        if any(ours[:i] + ours[i + 1:] == pw[less[0]:less[1]] for i in range(1, n - 1) if len(ours[i]) > 1):
+                            same = [less]
+                        elif 0 <= more[0] and more[1] <= len(pw) and any(pw[more[0]:more[0] + i] + pw[more[0] + i + 1:more[1]] == ours for i in range(1, n) if len(pw[more[0] + i]) > 1):
+                            same = [more]
+                        if same:
+                            break
+                found = same
                 if not found:
                     alone += 1
                     continue
