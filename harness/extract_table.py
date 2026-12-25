@@ -198,8 +198,8 @@ def _normalize_with_map(text: str) -> tuple[str, list[int]]:
     n = len(t)
     while i < n:
         ch = t[i]
-        # Skip markdown bold/italic delimiters (** or __) and inline backticks
-        if ch in ("*", "`"):
+        # Skip markdown bold/italic delimiters (** or __), inline backticks, and the escape of a printed tag (\\<EOS>)
+        if ch in ("*", "`") or ch == "\\" and t[i + 1:i + 2] == "<":
             i += 1
             continue
         if ch.isspace():

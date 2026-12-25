@@ -5,6 +5,7 @@ header built from arXiv metadata. Both routes write the same formats, so validat
 """
 import json, re, shutil, subprocess, unicodedata
 
+from safetext import no_html
 from texmath import cell_to_text
 
 try:
@@ -77,12 +78,24 @@ class Views:
         """The text with every registered block written out in full."""
         return re.sub(r"ZZPART(\w+)ZZ", lambda m: self.parts[m.group(1)][0], doc)
 
+    def printed(self, text):
+        """The text with every tag that the paper prints escaped (<EOS>, <img ...>), in captions, tables and headings too, on both routes. An agent's files stay word for word: an agent
+        writes Markdown on purpose, and the validator looks for its text as it is."""
+        agent = self.O.parent / "agent"
+        kept = sorted({t for f in (agent.rglob("*.md") if agent.is_dir() else ()) if (t := f.read_text().strip()) and t in text}, key=len, reverse=True)
+        for n, t in enumerate(kept):
+            text = text.replace(t, f"\ue020{n}\ue021")
+        text = no_html(text)
+        return re.sub("\ue020(\\d+)\ue021", lambda m: kept[int(m.group(1))], text)
+
     def write(self, doc, keep=True):
         """paper.md (full), paper.slim.md (pointers) and index.json (line/byte ranges, token counts). What they are made from is kept in work/views.json,
         because the values measured in charts are linked after this (link_values)."""
         O, parts, man, meta = self.O, self.parts, self.man, self.meta
         if keep and (O.parent / "work").is_dir():
             (O.parent / "work/views.json").write_text(json.dumps({"doc": doc, "parts": parts}, ensure_ascii=False))
+        parts = {k: (self.printed(text), pointer) for k, (text, pointer) in parts.items()}
+        doc = self.printed(doc)
         doc = self.with_note(doc)
         rx = re.compile(r"ZZPART(\w+)ZZ")
         full, spans, pos = [], {}, 0

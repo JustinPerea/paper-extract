@@ -968,6 +968,33 @@ FILLER
     passes(res, md, report, "https://example.org/~ada/lists", "a = ~b", "bits of all boats", "last = seen & ~gone", "https://example.org/~pier/a.pdf")
 
 
+def test_printed_tags_from_a_pdf(td):
+    """What a PDF without LaTeX prints as "<img ...>" or "<EOS>" is text in paper.md, in a heading, a paragraph, a caption, a table and the words of a figure; "a < b" stays as it is, the
+    CSV file has the cell as printed, and the run still passes. The files of an agent are not touched."""
+    lines = _paragraph(150, FILLER.split(), 8)
+    end = lines[-1][1]
+    table = [("Mark", "First", "Second"), ("<EOS>", "1.5", "2.5"), ("<img src=x onerror=4>", "3.5", "4.5"), ("plain", "5.5", "6.5"), ("last", "7.5", "8.5")]
+    page = [(72, 80, "Boats in the Harbour", 18), (72, 120, "1 The <EOS> mark and <img src=x onerror=1>", 14), *lines, (72, end + 14, "The list ends with <img src=x onerror=2> or <EOS> when a < b and 3 < 4."),
+            (72, end + 60, "Table 1: The <EOS> mark and <img src=x onerror=3> in two lists.", 10)]
+    page += [(80 + 150 * c, end + 90 + 18 * r, t, 10) for r, row in enumerate(table) for c, t in enumerate(row)]
+    P, res, md, report = pdf_paper(td, [page, [*_paragraph(80, FILLER.split(), 8)]])
+    body = md[md.index("Boats in the Harbour"):]
+    assert res["verdict"] == "PASS", report[:1500]
+    assert body.count("onerror") >= 4 and not [t for t in _live(body, bare=False) if t.startswith(("<img", "<eos", "<EOS"))] and "<EOS>" not in body.replace("\\<EOS>", ""), body
+    assert "a < b and 3 < 4" in body
+    for f in (P / "out/parts").glob("*.md"):
+        assert not re.search(r"(?<!\\)<(?:img|EOS)", f.read_text()), f
+    csv_text = "".join(f.read_text() for f in (P / "out/tables").glob("*.csv"))
+    assert not csv_text or "<EOS>" in csv_text and "\\<" not in csv_text, csv_text
+    (P / "agent").mkdir()
+    (P / "agent/overview.md").write_text("## About this file\n\nThe mark <EOS> ends a list. See <b>below</b>.\n")
+    subprocess.run([PY, str(HARNESS / "assemble_pdf.py"), str(P)], capture_output=True)
+    md = (P / "out/paper.md").read_text()
+    assert "The mark <EOS> ends a list. See <b>below</b>." in md and "\\<EOS> mark and" in md
+    from tablecheck import split_row
+    assert split_row("| \\<EOS> | a \\| b | 3 < 4 |") == ["<EOS>", "a | b", "3 < 4"]
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf
