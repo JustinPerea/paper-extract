@@ -271,7 +271,7 @@ def text_runs(page, ss=()):
                 p["b"], p["at"] = (min(q[0], b[0]), min(q[1], b[1]), max(q[2], b[2]), max(q[3], b[3])), base
                 p["open"] = p["open"] or strange
                 continue
-            p = {"text": c, "marks": [(c, False)], "b": b, "last": b, "size": size, "up": up, "base": base, "at": base, "seq": seq, "open": strange}
+            p = {"text": c, "marks": [(c, False)], "b": b, "last": b, "size": size, "up": up, "base": base, "at": base, "seq": seq, "open": strange, "font": sp["font"]}
             out.append(p)
     # a character can be drawn as a shape, such as a bracket that its font lacks: it touches the text on the same line
     glyphs = [s.box for s in ss if s.kind == "f" and len(s.subs) == 1 and s.w < 10 and 4 < s.h < 30 and s.h > 1.5 * s.w]
@@ -299,7 +299,7 @@ def text_runs(page, ss=()):
         text = " ".join(p["text"].split())
         # a text that begins or ends with an operator, or with a bracket too few, has lost a part
         cut = bool(re.search(r"\^\{[^}]* [^}]*\}", " ".join((marked + "}" * raised).replace(" }", "} ").split()))) or bool(re.match(r"[/=·×^_,;)\]⟩]", text) or re.search(r"[/=·×^_,;(\[⟨]$", text)) or any(text.count(x) != text.count(y) for x, y in ("()", "[]", "⟨⟩"))
-        runs.append((*p["b"], text, k, p["up"], " ".join((marked + "}" * raised).replace(" }", "} ").split()), p["open"] or cut and len(text) > 1))
+        runs.append((*p["b"], text, k, p["up"], " ".join((marked + "}" * raised).replace(" }", "} ").split()), p["open"] or cut and len(text) > 1, p["font"]))
     return runs
 
 
@@ -966,11 +966,11 @@ class Entry:
     __slots__ = ("x0", "x1", "y", "line", "mark", "patch", "label", "words", "sure", "h", "side", "home", "n")
 
 
-def _beside(runs, x0, x1, y):
+def _beside(runs, x0, x1, y, far=2.2):
     """{"right": run, "left": run}: the piece of text on the line of a legend sample, at most two text heights away."""
     out = {}
     for side, reach in (("right", lambda w: w[0] - x1), ("left", lambda w: x0 - w[2])):
-        near = [w for w in runs if not w[6] and w[1] - 0.15 * (w[3] - w[1]) <= y <= w[3] + 0.15 * (w[3] - w[1]) and -0.5 <= reach(w) <= 2.2 * (w[3] - w[1])]
+        near = [w for w in runs if not w[6] and w[1] - 0.15 * (w[3] - w[1]) <= y <= w[3] + 0.15 * (w[3] - w[1]) and -0.5 <= reach(w) <= far * (w[3] - w[1])]
         if near:
             first = min(near, key=reach)
             # two texts printed over each other: which one belongs to the sample is open
@@ -987,9 +987,10 @@ def legend_entries(ss, marks, rest, words):
         if s.kind == "s" and s.w < 0.05 and s.h > 0.5:
             for y in (s.box[1], s.box[3]):
                 ends[round(s.x)].append((s.x, y))
+    solid = {(round(s.box[0]), round(s.box[2]), round(s.y)) for s in rest if s.fill is not None}          # the outline of a filled sample is no second one
     cap = lambda s: any(abs(x - s.x) < 0.3 and abs(y - s.y) < 0.3 for k in (-1, 0, 1) for x, y in ends[round(s.x) + k])
     for s in rest:
-        if s.ink is not None and len(s.subs) == 1 and not s.curved[0] and s.h < 0.05 and 2.5 <= s.w <= 65 and s.kind == "s" and len(s.subs[0]) <= 3 and not cap(s):
+        if s.ink is not None and len(s.subs) == 1 and not s.curved[0] and s.h < 0.05 and 2.5 <= s.w <= 65 and s.kind == "s" and len(s.subs[0]) <= 4 and not cap(s):
             e = Entry()
             e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, _line_look(s), None, None, s.home, s.n
             # the mark stands exactly in the middle; a point of the data can lie close to it
@@ -1003,7 +1004,7 @@ def legend_entries(ss, marks, rest, words):
             e = Entry()
             e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, None, None, ("patch", s.fill, s.alpha[1]), s.home, s.n
             samples.append(e)
-        elif s.fill is None and s.ink is not None and len(s.rects) == 1 and len(s.subs) == 1 and 8 <= s.w <= 65 and 2.5 <= s.h <= 25 and s.w >= 1.5 * s.h:
+        elif (round(s.box[0]), round(s.box[2]), round(s.y)) not in solid and s.fill is None and s.ink is not None and len(s.rects) == 1 and len(s.subs) == 1 and 8 <= s.w <= 65 and 2.5 <= s.h <= 25 and s.w >= 1.5 * s.h:
             e = Entry()                                 # the outline that stands for a histogram drawn as a step line
             e.x0, e.x1, e.y, e.line, e.mark, e.patch, e.home, e.n = s.box[0], s.box[2], s.y, _line_look(s), None, None, s.home, s.n
             samples.append(e)
@@ -1032,7 +1033,7 @@ def legend_entries(ss, marks, rest, words):
         near = [w for w in words if w[1] - 3 <= e.y <= w[3] + 3 and w[0] - e.x1 < 200 and e.x0 - w[2] < 200]
         if not near:
             continue
-        for side, (w, alone) in _beside(near, e.x0, e.x1, e.y).items():
+        for side, (w, alone) in _beside(near, e.x0, e.x1, e.y, 4 if e.line else 2.2).items():             # pgfplots centres the texts
             c = Entry()
             for k in ("x0", "x1", "y", "line", "mark", "patch", "home", "n"):
                 setattr(c, k, getattr(e, k))
@@ -1689,6 +1690,11 @@ class Contents:
             if any(g[2] and _same(g[2], s.box, 0.6) for g in groups):
                 continue                                                                        # its frame
             (strokes if s.fill is None else fills).append(s)
+        patches = sum(len(s.subs) == 1 and len(s.subs[0]) == 4 and not s.rects for s in fills)
+        if patches >= 20:                                # the surface of a 3D plot
+            self.left["patch of a surface"] += len(fills)
+            self.left["mark or line on a surface"] += len(self.marks) + len(strokes)
+            self.marks, fills, strokes = [], [], []
         self._rects(fills, strokes)
         self._bands(fills)
         self._strokes(strokes, maybe)
@@ -1753,6 +1759,7 @@ class Contents:
                 self.left["mark in the column of symbols in a legend"] += 1
                 self.symbols.append({"label": None, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
+            near = near or next((g for g in groups if not g[0] and len(g[1]) >= 2 and len({e.mark.look if e.mark else None for e in g[1]}) == len(g[1]) and self._beside_legend(m, g)), None)
             if near and not on_line(m):
                 m.note.append("this may be the symbol of a legend and not a point: it stands in one column with the symbols of a legend")
             if self.cut_marks and m.s.home is None and not on_line(m) and not clipped.get(m.look):
@@ -2319,6 +2326,15 @@ class Contents:
                 l["series"] = self.names[("bare", n)]
             elif n in self.names and not any(k[0] == "both" and k[1] == n for k in self.looks) and not on:
                 l["series"] = self.names[n]
+        # ggplot shows a band and its line as one filled sample
+        inks = collections.defaultdict(set)
+        for l in self.lines:
+            inks[l["s"].ink].add(plain(l["s"]))
+        for l in self.lines:
+            named = {v for k, v in self.names.items() if k[0] == "patch" and k[1] == l["s"].ink}
+            if not l["series"] and len(named) == 1 and len(inks[l["s"].ink]) == 1 and not any(k[0] == "line" and k[1] == l["s"].ink for k in self.looks) \
+                    and len({k for k in self.looks if k[0] == "patch" and k[1] == l["s"].ink}) == 1:
+                l["series"] = next(iter(named))
         # two lines of one look and one name are one series only when they do not run side by side
         for l in self.lines:
             twins = [o for o in self.lines if o is not l and o["series"] and o["series"] == l["series"] and plain(o["s"]) == plain(l["s"])]
@@ -2373,7 +2389,8 @@ class Contents:
             if e.mark is None or not re.search(r"[^\W\d_].|[%=]", e.words[0][4]):
                 continue
             for m in self.marks:
-                if m is e.mark and not m.turn and e.words and self.inside((e.words[0][0] + e.words[-1][2]) / 2, e.y):
+                wide = [l for l in self.lines if abs(l["pts"][-1][0] - l["pts"][0][0]) > 45 or len(l["pts"]) > 8]         # a mark on the sample of a legend is on a short line
+                if m is e.mark and not (m.turn and any(math.dist(q, (m.x, m.y)) < 0.5 for l in wide for q in l["pts"])) and e.words and self.inside((e.words[0][0] + e.words[-1][2]) / 2, e.y):
                     text = f"this may be the symbol of a legend and not a point: \"{e.words[0][4]}\" stands {'to its right' if e.side == 'right' else 'to its left'}"
                     if text not in m.note and not any("symbol of a legend" in n for n in m.note):
                         m.note.append(text)
@@ -2486,6 +2503,7 @@ def axis_words(area, runs, others, skip):
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     under = max([w[3] for _, w in area.labels["x"]], default=None)
     row = [w for w in runs if b[3] - 2 <= w[1] <= b[3] + 16 and b[0] - 8 <= (w[0] + w[2]) / 2 <= b[2] + 8] if under is None else []
+    row = [w for w in row if any(o is not w and abs(o[1] - w[1]) < 2 for o in row)]                  # a text on its own line is the label
     if len(row) >= 2:                                # categories, of one line or two
         under = max(w[3] for w in row)
     lefts = [w for w in runs if not w[6] and -1 <= b[0] - w[2] < 14 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3] if not area.labels["y"] else []
@@ -2520,7 +2538,7 @@ def axis_words(area, runs, others, skip):
         while True:
             step = lambda r: (last[1] - r[1] if away == "up" else r[1] - last[1]) if w[6] == 0 else last[0] - r[0]
             free_of = lambda r: w[6] == 1 or (below - r[3] if away == "down" else r[1] - above) > 1.3 * height(w)              # not nearer to the next plot
-            more = [r for r in ws if r is not last and free_of(r) and abs(((r[1] + r[3]) - (w[1] + w[3]) if w[6] == 1 else (r[0] + r[2]) - (w[0] + w[2])) / 2) < 3 and abs(height(r) - height(w)) < 0.12 * height(w) and 0.7 * height(w) < step(r) < 1.6 * height(w)]
+            more = [r for r in ws if r is not last and free_of(r) and abs(((r[1] + r[3]) - (w[1] + w[3]) if w[6] == 1 else (r[0] + r[2]) - (w[0] + w[2])) / 2) < 3 and abs(height(r) - height(w)) < 0.12 * height(w) and r[9] == w[9] and 0.7 * height(w) < step(r) < 1.6 * height(w)]
             if len(more) != 1:
                 break
             n = more[0]
@@ -2599,6 +2617,14 @@ def panels(page, words):
     groups = legends(ss, marks, rest, runs, [a.b for a in areas])
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
     outside = [g for g in groups if g[0] and not any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for a in areas for e in g[1])]
+    rows = []                                       # the entries of a row are one legend
+    for g in outside:
+        mate = next((r for r in rows if any(abs(e.y - o.y) < 1 and e.side == o.side and min(abs(e.x0 - o.words[0][2]), abs(o.x0 - e.words[0][2])) < 5 * e.h for e in g[1] for o in r[1])), None)
+        if mate and not g[2] and not mate[2]:
+            mate[1] = mate[1] + g[1]
+        else:
+            rows.append([True, list(g[1]), g[2]])
+    outside = rows
     home = {}                                       # a legend beside the plots belongs to the one it is much nearer to than to any other
     for g in outside:
         x0, x1 = min(min(e.x0, e.words[0][0]) for e in g[1]), max(max(e.x1, e.words[0][2]) for e in g[1])
@@ -2616,6 +2642,13 @@ def panels(page, words):
         want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
         has = {c for s in ss if a.b[0] <= s.x <= a.b[2] and a.b[1] <= s.y <= a.b[3] for c in (s.ink, s.fill)}
         return len(outside) == 1 and not inner and len(want & has) >= 2
+    def facet(g, a):
+        """Whether plot a stands in line with the one that the only legend of the figure stands beside, shares its axis, and has all of the legend's colours."""
+        o = home[id(g)]
+        want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
+        has = {c for s in ss if a.b[0] <= s.x <= a.b[2] and a.b[1] <= s.y <= a.b[3] for c in (s.ink, s.fill)}
+        return len(outside) == 1 and not inner and o is not None and len(want) >= 2 and want <= has and (getattr(a, "shared", None) or getattr(o, "shared", None)) \
+            and (abs(a.b[1] - o.b[1]) < 1 and abs(a.b[3] - o.b[3]) < 1 or abs(a.b[0] - o.b[0]) < 1 and abs(a.b[2] - o.b[2]) < 1)
     skip = [w for g in groups if g[0] for e in g[1] for w in e.words]
     heights = sorted(a.b[3] - a.b[1] for a in areas)
     row = heights[len(heights) // 2] / 2
@@ -2628,7 +2661,7 @@ def panels(page, words):
     for a in areas:
         a.all_runs = everything
         a.others, a.groups = [o.b for o in areas if o is not a], groups
-        c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a)], everything)
+        c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a) or facet(g, a)], everything)
         if not a.silent:
             out.append(_panel(a, c, areas, runs, skip))
     return [p for p in out if p]

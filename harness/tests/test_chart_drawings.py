@@ -972,6 +972,85 @@ def test_logarithmic_marks_say_where_the_numbers_stand(td):
     assert [round(r["y"], 2) for r in sure(rows)] == [3.5, 5, 7], rows
 
 
+def test_the_last_number_and_the_neighbours_numbers(td):
+    """1 ... 10000, 1e+05: the last one is a number of the axis and no factor. 1e+05 under the plot beside this one is no factor either."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [1, 100, 10000, 1e6], ylog=True, ynums=["1", "100", "10000", "1e+06"])
+        p.line([(1, 25), (3, 400), (6, 9000)])
+    rows, _ = read(td, draw)
+    assert all(close(r["y"], v) for r, v in zip(rows, (25, 400, 9000))) and len(rows) == 3, rows
+
+    def two(page):
+        a = Plot(page, (60, 30, 190, 240), [0, 1, 2], [0, 20, 40])
+        b = Plot(page, (235, 30, 420, 240), [0, 50000, 100000], [0, 20, 40], xnums=["1e+05", "50000", "0"], xlim=(100000, 0))
+        a.line([(0.5, 10), (1, 30), (1.5, 20)]), b.line([(20000, 10), (40000, 30), (60000, 20)], BLUE)
+    rows, _ = read(td, two)
+    assert [round(r["x"], 1) for r in rows if r["colour"] == "#ff0000"] in ([0.5, 1, 1.5], []), rows
+
+
+def test_entries_of_a_legend(td):
+    """An entry whose sample is not known does not lengthen the name above it. A sign of a symbol font is no text. Short names count too."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.dots([(1, 20), (3, 60), (5, 40)]), p.dots([(2, 50), (4, 30), (6, 70)], BLUE)
+        for k, (text, colour) in enumerate((("Q1", RED), ("Q2", None), ("Q3", BLUE))):
+            if colour:
+                page.draw_circle((430, 50 + 11 * k), 3, color=None, fill=colour)
+            else:
+                page.draw_bezier((427, 61), (429, 56), (431, 66), (433, 61), color=GREEN, width=1)
+            p.text(text, 440, 53 + 11 * k)
+    rows, _ = read(td, draw, (520, 300))
+    assert {(r["series"], r["colour"]) for r in rows} <= {("Q1", "#ff0000"), ("Q3", "#0000ff"), (None, "#ff0000"), (None, "#0000ff")}, rows
+
+    def signs(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP), p.line([(x, 80 - y) for x, y in UP], BLUE)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_line((80, 45 + 12 * k), (100, 45 + 12 * k), color=colour, width=1)
+            page.insert_text((104, 48 + 12 * k), "lq"[k], fontname="zadb", fontsize=7)
+    rows, _ = read(td, signs)
+    assert not any(r["series"] for r in rows), rows
+
+    def inside(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.dots([(1, 20), (3, 60), (5, 40), (6.5, 70)]), p.dots([(2, 50), (4, 30), (6, 10)], BLUE)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_circle((330, 50 + 40 * k), 3, color=None, fill=colour)
+            p.text(("k = 3", "Q1")[k], 340, 53 + 40 * k)
+    rows, _ = read(td, inside)
+    assert len(sure(rows)) <= 7 and not [r for r in sure(rows) if close(r["x"], 270 / 42.5, 0.001)], rows
+
+
+def test_marks_on_the_samples_of_a_framed_legend(td):
+    """A legend can show two marks on each line, and an empty rectangle for a histogram: none of them is data."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(MIDDLE), p.line([(x, 75 - y) for x, y in MIDDLE], BLUE), p.dots(MIDDLE, BLACK, 2)
+        page.draw_rect((290, 40, 390, 80), color=BLACK, fill=(1, 1, 1), width=0.5)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_line((297, 52 + 14 * k), (321, 52 + 14 * k), color=colour, width=1)
+            for x in (301, 317):
+                page.draw_circle((x, 52 + 14 * k), 2, color=None, fill=BLACK)
+            p.text(("Perch", "Trout")[k], 328, 55 + 14 * k)
+    rows, _ = read(td, draw)
+    assert sum(r["mark"].startswith("marker") for r in rows) == 3, rows
+
+
+def test_labels_beside_categories(td):
+    """The label under a row of categories is the x label; the heading of a row of plots is no part of the y label. The JSON says when no name could be read."""
+    def draw(page):
+        for k, name in enumerate(("English", "German")):
+            p = Plot(page, (90, 20 + 130 * k, 400, 110 + 130 * k), [], [0, 40, 80], xlim=(0, 4))
+            for j, text in enumerate(("Inn", "Main", "Elbe", "Oder")):
+                p.bar(j + 0.4, 20 + 9 * j, 0.4, RED), p.bar(j + 0.8, 60 - 9 * j, 0.4, BLUE)
+                p.text(text, p.X(j + 0.6), p.box[3] + 11, "middle")
+            p.text("River", 245, p.box[3] + 22, "middle")
+            page.insert_text((66, 85 + 130 * k), "Accuracy", fontsize=9, rotate=90)
+            page.insert_text((55, 80 + 130 * k), name, fontsize=9, fontname="hebo", rotate=90)
+    rows, fig = read(td, draw)
+    assert {(r["x_label"], r["y_label"]) for r in rows} == {("River", "Accuracy")} and "no series has a name" in json.dumps(fig), ({(r["x_label"], r["y_label"]) for r in rows})
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
