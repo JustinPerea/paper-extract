@@ -140,6 +140,44 @@ tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|auto
 
 tex = units.to_formula(tex)
 tex = acronyms.written_out(tex)
+tex = re.sub(r"(\\[A-Za-z]+)(#\d)", r"\1 \2", tex)          # {\\it#1}: the command ends before the argument, also when that starts with a letter
+tex = re.sub(r"\\bibAnnote(?:File\s*\{[^{}]*\}|\s*\{[^{}]*\}\s*\{[^{}]*\})", "", tex)          # a reader's own notes, in files that no paper brings
+tex = re.sub(r"\\kwd\s*(?:\[[^\[\]]*\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*(?=(\\kwd)?)", lambda m: m.group(1) + (", " if m.group(2) else " "), tex)          # imsart
+if re.search(r"\\def\\Bbb\s*#1", tex):          # blackboard letters that a paper of the 1990s loads itself
+    tex = re.sub(r"\\def\\Bbb\s*#1\s*\{(?:[^{}]|\{[^{}]*\})*\}", "", tex).replace("\\Bbb", "\\mathbb")
+if re.search(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^}]*\bgensymb\b[^}]*\}", tex):
+    tex = re.sub(r"\\celsius(?![A-Za-z])(?:\{\})?[ \t]*", r"\\ensuremath{{}^\\circ}C", re.sub(r"\\degree(?![A-Za-z])(?:\{\})?[ \t]*", r"\\ensuremath{{}^\\circ}", tex))
+
+
+def figures_by_another_name(t):
+    """A picture with \\captionof{figure} in an environment of the paper's own or in a minipage is a figure with a caption."""
+    pos = 0
+    while (m := re.compile(r"\\captionof\s*\{figure\}").search(t, pos)):
+        pos, open_ = m.end(), []
+        for b in re.finditer(r"\\(begin|end)\s*\{([^{}]+)\}", t[:m.start()]):
+            if b.group(1) == "begin":
+                open_.append(b)
+            elif open_ and open_[-1].group(2) == b.group(2):
+                open_.pop()
+        inside = [b for b in open_ if b.group(2) != "document"]
+        if any(b.group(2).rstrip("*") in ("figure", "table", "wrapfigure", "wraptable", "SCfigure", "figwindow") for b in inside):
+            continue
+        around = next((b for b in inside if b.group(2) in ("center", "minipage", "centering") or re.search(r"\\newenvironment\*?\s*\{" + re.escape(b.group(2)) + r"\}", t)
+                       or b.group(2) in ("Figure", "figurehere", "nofloat")), None)
+        if around is None:
+            continue
+        end = t.find(f"\\end{{{around.group(2)}}}", m.end())
+        inner = t[around.end():end]
+        if end < 0 or "\\includegraphics" not in inner or len(re.findall(r"\\captionof\s*\{", inner)) != 1 or "\\section" in inner:
+            continue
+        inner = re.sub(r"^\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}", "", inner) if around.group(2) == "minipage" else inner
+        new = "\\begin{figure}" + re.sub(r"\\captionof\s*\{figure\}", r"\\caption", inner) + "\\end{figure}"
+        t = t[:around.start()] + new + t[end + len(f"\\end{{{around.group(2)}}}"):]
+        pos = around.start() + len(new)
+    return t
+
+
+tex = figures_by_another_name(tex)
 
 
 def boxes_in_text(t):
@@ -743,7 +781,9 @@ for m in re.finditer(r"\\bibcite\{([^}]*)\}\{", aux):
     key = m.group(1).removesuffix(":anon")            # the rmaa class writes each key twice
     raw, _ = find_group(aux, m.end() - 1)
     # the styles of ACL conferences before 2020: \\bibcite{key}{\\protect \\citename {Coecke et al., }2010}
-    if acl := re.search(r"\\citename\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*(\d{4}[a-z]?)", raw):
+    # and those of IJCAI and AAAI: \\citeauthoryear {Boella \\bgroup \\em  et al.\\egroup }{2018}
+    raw = re.sub(r"\\bgroup\s*\\(?:em|it)(?![A-Za-z])\s*|\\egroup\s*", "", raw)
+    if acl := re.search(r"\\citename\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*(\d{4}[a-z]?)", raw) or re.search(r"\\citeauthoryear\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*\{(\d{4}[a-z]?)\}", raw):
         cites[key] = {"n": len(cites) + 1, "year": acl.group(2), "label": cell_to_text(acl.group(1).replace("~", " "), bold_markdown=False).strip(" ,"), "style": "author-year"}
         continue
     # natbib author-year format: {{num}{year}{{short_author}}{{long_author}}}

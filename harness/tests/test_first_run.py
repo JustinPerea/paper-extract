@@ -502,6 +502,25 @@ FILLER The $\spn A$ is small \cite{moor}.
     assert not re.search(r"Rope\S*/|noalign|setstretch|tnote|lyx", md), md[-900:]
 
 
+def test_small_macros_of_round_six(td):
+    """\\it#1 in a macro, IJCAI's \\citeauthoryear, a figure in an environment of the paper's own, \\Bbb of a paper that loads its letters itself, gensymb, \\bibAnnoteFile."""
+    main = r"""\documentclass{article}\usepackage{caption,graphicx,gensymb}\newcommand{\runin}[1]{{\it#1}---}\newenvironment{Picture}{\par\noindent\minipage{\linewidth}}{\endminipage\par}
+\makeatletter\font\twelvemsb=msbm10\newfam\msbfam\textfont\msbfam=\twelvemsb\def\Bbb#1{{\fam\msbfam\relax#1}}
+\def\citeauthoryear#1#2{#1, #2}\makeatother\providecommand{\bibAnnoteFile}[1]{\IfFileExists{#1}{Key: #1 \input{#1}}{}}
+\title{More Macros}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}\runin{Beginning}The first boat came at 2\celsius, when the river $\Bbb R$ was cold \cite{moor}. FILLER
+\begin{Picture}\begin{center}\includegraphics[width=2in]{boat.png}\captionof{figure}{A boat on the river}\label{boat}\end{center}\end{Picture}
+FILLER
+\begin{thebibliography}{1}\bibitem[\protect\citeauthoryear{Moor \bgroup \em et al.\egroup }{1999}]{moor} A. Moor, B. Quay, and C. Pier. Rain and wind over the boats of the north. 1999. \bibAnnoteFile{moor}\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 100))
+    pix.set_rect(pix.irect, (40, 90, 160))
+    res, md, report = latex_paper(td, main, [("boat.png", pix.tobytes("png"))])
+    passes(res, md, report, "*Beginning*", "at 2^∘C, when", "ℝ", "**Figure 1.** A boat on the river", "Moor et al., 1999")
+    assert not re.search(r"<img|IfFileExists|msbfam|bgroup|Key:", md), md[-900:]
+
+
 def test_lists_in_lists(td):
     """A numbered list inside a numbered list counts with (a), (b) and one inside that with i., ii., as LaTeX prints them. And a bullet of Word's Symbol font is a bullet."""
     main = r"""\documentclass{article}\title{Lists in Lists}\author{Ada Example}\date{}\begin{document}\maketitle
