@@ -1387,6 +1387,34 @@ def test_label_inside_a_float(td):
             assert not lost or name == "row of a turned table" and lost == ["x"], (name, top, lost)
 
 
+def test_label_beside_a_picture(td):
+    """The captions stay, and two pictures change places with their labels: a panel with the same words under it, above it, or without a caption of its own. A wide
+    panel puts its label far left of its caption."""
+    import labelpages
+    import random_labels
+    slope = lambda up: "\\tikz\\draw (0,%d) -- (3,%d);" % ((0, 1) if up else (1, 0))
+    rule = lambda up: "\\rule{%dcm}{1cm}" % (2 + up)
+    tall = lambda up: "\\rule{2cm}{%dmm}" % (10 + 5 * up)
+    panel = "\\begin{subfigure}{.8\\linewidth}\\centering %s\\end{subfigure}"
+    kinds = {"below": (panel % "%s\\caption{Loss}\\label{%s}", slope), "above": (panel % "\\caption{Loss}\\label{%.0s%s}%s", slope), "plain": ("%s\\par{\\small Loss}\\label{%s}", slope),
+             "wide": ("%s\\par{\\small Loss}\\label{%s}", rule), "tall": ("%s\\par{\\small Loss}\\label{%s}", tall)}
+
+    def source(frame, picture, swap, word=""):
+        def figure(up, caption):
+            drawn, name = picture(up), "ba"[up]
+            body = panel % f"\\caption{{Loss}}\\label{{{name}}}{drawn}" if frame.startswith("\\begin") and "%.0s" in frame else frame % (drawn, name)
+            return f"\\begin{{figure}}[h]\\centering {body}\\caption{{Results on the {caption} data.}}\\end{{figure}}"
+        return ("\\documentclass{article}\\usepackage{subcaption,tikz}\\begin{document}\n" + word + "The river.\n\n" + figure(not swap, "river") + "\n\n\\newpage The gauge.\n\n" + figure(swap, "coast") + "\n\\end{document}\n")
+    for name, (frame, picture) in kinds.items():
+        (ours, labels), (swapped, _), (same, _) = (random_labels.build(td / f"{name}{k}", source(frame, picture, *how), passes=1) for k, how in enumerate(((False,), (True,), (False, "A word. "))))
+        assert {"a", "b"} <= set(labelpages.labels_not_there(ours, swapped, labels)) and labelpages.labels_not_there(ours, same, labels) == [], name
+    # text of the other column at the height of the label is not the panel's
+    columns = lambda word: ("\\documentclass[twocolumn]{article}\\begin{document}\\begin{figure}[t]\\rule{2cm}{1cm}\\caption{Sand of the river.}\\vbox{\\label{a}}\\end{figure}Left\\newpage "
+                            + f"The {word} " * 40 + "\\end{document}")
+    (ours, labels), (theirs, _) = (random_labels.build(td / word, columns(word), passes=1) for word in ("gauge", "bank"))
+    assert labelpages.labels_not_there(ours, theirs, labels) == []
+
+
 def test_label_in_the_last_line_of_a_caption(td):
     """That line does not have to be the same one in the published PDF: its first letter can be an index, which is larger there."""
     import labelpages
@@ -1445,7 +1473,7 @@ def test_page_check_places(td):
     two.at[1][9] += 2
     assert not same(one, two), "a real capital is wider"
     twice = pdf("twice.pdf", (60, 100, "Sand"), (60, 130, "Sand"))
-    assert labelpages._on_page_too(twice, twice, {}, 0, 4, 0) and not labelpages._on_page_too(twice, one, {}, 0, 4, 0), "one of the two rows is gone, and nothing tells which"
+    assert labelpages._on_page_too(twice, twice, {}, 0, 4, 0, (60, 100)) and not labelpages._on_page_too(twice, one, {}, 0, 4, 0, (60, 100)), "one of the two rows is gone, and nothing tells which"
     # every text with other numbers in the same places, in order
     numbers = pdf("numbers.pdf", (60, 100, "Table V: Sand"), (60, 120, "Table IV: Sand"), (60, 140, "Reach [3] here"), (60, 160, "Reach here"), (60, 180, "Reach [12] here"),
                   (60, 200, "q 18"), (60, 220, "1"), (60, 240, "b Mud"), (60, 260, "c Mud"), (60, 280, "between a Mud"), (90, 300, "Basalt"), (60, 300, "15"), (60, 320, "Basalt"), (60, 340, "Silt"),

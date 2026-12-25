@@ -115,14 +115,15 @@ class Printed:
         a, b, c, d, u, v = found[0][1]
         return (u, v, a) if a > 0 > d and abs(b) + abs(c) < 0.001 * a else None
 
-    def rows(self, n, point):
-        """The line at a point, or the closest ones above and below it, for a label between two lines."""
+    def rows(self, n, point, width):
+        """The line at a point, or the closest ones above and below it, for a label between two lines, which stands at the left edge of its box: no further right than the
+        `width` of the float."""
         if on := self.row(n, point):
             return [on]
         u, v, scale = point
         out = []
         for low, high in ((v - 12 * scale, v), (v, v + 17 * scale)):          # the text before and after a float is further away
-            near = [k for k in range(*self.pages[n]) if self.at[k][4] == (1, 0) and low <= self.at[k][2] <= high and u - ASIDE <= self.at[k][1] <= u + 60 * scale]
+            near = [k for k in range(*self.pages[n]) if self.at[k][4] == (1, 0) and low <= self.at[k][2] <= high and u - ASIDE <= self.at[k][1] <= u + width]
             if near:
                 k = min(near, key=lambda k: abs(self.at[k][2] - v))
                 out.append(self.row(n, (self.at[k][1], self.at[k][2], scale)))
@@ -279,18 +280,33 @@ class Printed:
         if not (place := self.drawn(start, end)):
             return None, []
         n, _, line, _ = place
-        if n not in self.boxes:
-            self.boxes[n] = [(*box, 3) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind] + [(x0, v - .75 * size, x1, v + .2 * size, 1) for _, m, v, x0, x1, size in self.all if m == n]
         letters_at = self.at[start:end]
         area = min(a[1] for a in letters_at), line - .7 * letters_at[0][3], max(a[1] + a[9] for a in letters_at), line
         right = self.at[end][1] - 6 if end < len(self.at) and self._one_line(end - 1, end) else 1e9
-        left, more = [box for box in self.boxes[n] if box[2] - box[0] < 400 and box[2] < right], True
+        left, more, own = [box for box in self.drawings(n) if box[2] - box[0] < 400 and box[2] < right], True, set()
         while more:
             more = [box for box in left if box[0] < area[2] + 9 and box[2] > area[0] - 9 and box[1] < area[3] + box[4] and box[3] > area[1] - box[4]]
+            own.update(more)
             left = [box for box in left if box not in more]
             area = min([area[0], *(b[0] for b in more)]), min([area[1], *(b[1] for b in more)]), max([area[2], *(b[2] for b in more)]), max([area[3], *(b[3] for b in more)])
-        rest = set(left)
-        return place, [box for box in self.boxes[n] if box[4] == 3 and box not in rest]
+        return place, [box for box in self.boxes[n] if box[4] == 3 and box in own]
+
+    def drawings(self, n):
+        """The boxes of all that page n shows, each with the distance at which another one hangs together with it: 3 points for lines, drawings and pictures, 1 for letters."""
+        if n not in self.boxes:
+            self.boxes[n] = [(*box, 3) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind] + [(x0, v - .75 * size, x1, v + .2 * size, 1) for _, m, v, x0, x1, size in self.all if m == n]
+        return self.boxes[n]
+
+    def picture(self, n, left, right, v):
+        """The box of the pictures and drawings of page n within 100 points above or below the height v, between left and right, with all that touches them; None when there is none."""
+        rest, area = [box for box in self.drawings(n) if box[4] == 3 and box[2] - box[0] < 560 and box[3] - box[1] < 760], None
+        near = [box for box in rest if box[0] < right and box[2] > left and box[1] < v + 100 and box[3] > v - 100]
+        while near:
+            rest = [box for box in rest if box not in near]
+            near += [area] if area else []
+            area = min(b[0] for b in near), min(b[1] for b in near), max(b[2] for b in near), max(b[3] for b in near)
+            near = [box for box in rest if box[0] < area[2] + 6 and box[2] > area[0] - 6 and box[1] < area[3] + 6 and box[3] > area[1] - 6]
+        return area
 
     def signs_at(self, k):
         """The signs between letter k and the one before it, each with its height over the letter whose line is nearer: f* has its star above, f_* below."""
@@ -649,10 +665,21 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=()):
     return True
 
 
-def _on_page_too(ours, theirs, fonts, start, end, n):
-    """Whether page n of the published PDF prints these letters as often as ours, and somewhere just as here."""
+def _on_page_too(ours, theirs, fonts, start, end, n, point):
+    """Whether page n of the published PDF prints these letters as often as ours, and somewhere just as here, with the picture that is next to `point`, the label's."""
     here, there = ([k for pages, _, k in pdf.copies(ours.text[start:end], ours.at[start][3]) if pages == {n}] for pdf in (ours, theirs))
-    return len(here) == len(there) and any(_same_letters(ours, theirs, fonts, start, end, k, 0) for k in there)
+    return len(here) == len(there) and any(_same_letters(ours, theirs, fonts, start, end, k, 0) and _same_beside(ours, theirs, start, end, k, point) for k in there)
+
+
+def _same_beside(ours, theirs, start, end, k, point):
+    """Whether the picture next to `point` in our PDF is also at the same distance from letter k in the published one, where letter `start` is in ours."""
+    (n, x, y), (m, u, v) = ours.at[start][:3], theirs.at[k][:3]
+    left, right = min(point[0], x) - 10, max(point[0], ours.at[end - 1][6]) + 10
+    a, b = ours.picture(n, left, right, point[1]), theirs.picture(m, left + u - x, right + u - x, point[1] + v - y)
+    if not a or not b:
+        return a == b
+    size = -1, -1, round(a[2] - a[0]) + 1, round(a[3] - a[1]) + 1
+    return abs(a[2] - a[0] - b[2] + b[0]) < 2 and abs(a[3] - a[1] - b[3] + b[1]) < 2 and _same_pixels(ours.pixels(n, *a[:2], size), theirs.pixels(m, *b[:2], size))
 
 
 def _no_other(ours, theirs, text, size, spot, caption, item=False):
@@ -726,9 +753,10 @@ def labels_not_there(ours, theirs, labels):
         # In a float the caption is there. A label on a row, a line or a panel of it has a text of its own, which has to be there as well, as often as in ours
         if own and lab["float"]:
             at = ours.point(n, lab["at"])
-            rows = ours.rows(n, at) if at else ()
+            rows = ours.rows(n, at, max([60, *(c["width"] for c in lab["captions"])])) if at else ()
             # what both print letter by letter, above, is there also when its lines break elsewhere
-            if not all(own[0][0] <= row[0] < row[1] <= own[0][1] or _on_page_too(ours, theirs, fonts, *row[:2], n) for row in rows) or not at and not ours.right_after(own[0][1] + rest - 1, lab["at"]):
+            inside = [row for row in rows if own[0][0] <= row[0] < row[1] <= own[0][1]]
+            if not all(_on_page_too(ours, theirs, fonts, *row[:2], n, at) for row in rows if row not in inside) or not at and not ours.right_after(own[0][1] + rest - 1, lab["at"]):
                 own = []
         # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
         if own and (caption := lab.get("long_table")):
