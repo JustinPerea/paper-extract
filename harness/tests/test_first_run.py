@@ -428,6 +428,22 @@ FILLER\newpage FILLER
     passes(res, md, report, "k = m + n (1.3)")
 
 
+def test_lists_in_lists(td):
+    """A numbered list inside a numbered list counts with (a), (b) and one inside that with i., ii., as LaTeX prints them. And a bullet of Word's Symbol font is a bullet."""
+    main = r"""\documentclass{article}\title{Lists in Lists}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER
+\begin{enumerate}\item The harbour has boats:\begin{enumerate}\item large boats with sails\item small boats:\begin{enumerate}\item those with ropes\item those without\end{enumerate}
+\item no other boats\end{enumerate}\item The river has none.\end{enumerate}
+FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "(a) large boats", "(b) small boats", "i\\. those with", "ii\\. those without", "(c) no other", "2.  The river")
+    f = {"name": "ABCDEF+SymbolMT", "unmapped": [3, 4, 5], "extracted": {3: "\uf0b7", 4: "\uf0b1", 5: "\uf0ea"}}
+    assert {c: t for c, (t, _) in glyphs.code_labels(f).items()} == {3: "\u2022", 4: "\u00b1"}          # a piece of a tall bracket stays unknown
+    assert not glyphs.code_labels({**f, "name": "ABCDEF+Frutiger"})
+
+
 def test_reference_list_of_biblatex(td):
     """biblatex writes the list from data, and the style decides what is printed: the entries are those of the page, with its initials and its et al."""
     if subprocess.run(["biber", "--version"], capture_output=True).returncode if shutil.which("biber") else True:

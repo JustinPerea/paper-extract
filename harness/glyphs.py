@@ -513,10 +513,24 @@ def _base_chars(tt):
     return chars
 
 
+# Word's Symbol and Wingdings fonts put their characters at U+F000 + code. The codes of Symbol are published (Adobe's Symbol encoding); pieces of tall brackets are left out.
+_SYMBOL_CODES = dict(zip(range(0x21, 0x7F), "!∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼"))
+_SYMBOL_CODES |= dict(zip(range(0xA1, 0xE6), "ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…|—↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊⟨®©™∑")) | {0xF1: "⟩", 0xF2: "∫"}
+_WINGDINGS_CODES = {0x6C: "●", 0x6E: "■", 0x6F: "□", 0x71: "❑", 0x75: "◆", 0x76: "❖", 0x9F: "•", 0xA7: "▪", 0xA8: "◻", 0xD8: "➢", 0xE0: "→", 0xFC: "✓", 0xFB: "✗", 0xFE: "☑"}
+
+
+def code_labels(f):
+    """{code: (character, source)} for glyphs of the fonts Symbol and Wingdings that extract as U+F0xx."""
+    name = re.sub(r"^[A-Z]{6}\+", "", f["name"])
+    table = _SYMBOL_CODES if re.match(r"Symbol(?:MT|PS)?(?:$|[,-])", name) else _WINGDINGS_CODES if re.match(r"Wingdings(?:-Regular)?(?:$|,)", name) else {}
+    return {c: (table[ord(t) - 0xF000], f"exact code of the font {name}") for c in f["unmapped"]
+            if len(t := f["extracted"].get(c) or "") == 1 and 0xF020 <= ord(t) <= 0xF0FF and ord(t) - 0xF000 in table}
+
+
 def exact_labels(f):
     """{code: (character, source)} for unmapped glyphs whose outline matches a glyph of a full local copy, or one that known_glyphs.json lists."""
     known, gs = known_glyphs(f["name"]), f["font"].getGlyphSet()
-    out = {c: (known[h], f"exact outline match in {KNOWN.name}") for c in f["unmapped"] if known and (h := outline_hash(gs, f["glyph_of"][c])) in known}
+    out = code_labels(f) | {c: (known[h], f"exact outline match in {KNOWN.name}") for c in f["unmapped"] if known and (h := outline_hash(gs, f["glyph_of"][c])) in known}
     ref = reference_font(f["name"])
     if not ref:
         return out

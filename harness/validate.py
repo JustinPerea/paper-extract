@@ -173,6 +173,7 @@ for _k, _line in enumerate(md_lines):
     _t = norm(plain(_line) if _fenced or _line.startswith("    ") else strip_md(_line))
     mw += _t; ml += [_k] * len(_t)
 vocab = set(mw)
+mw_text = f" {' '.join(mw)} "
 word_count.update(mw)
 md_flat = " ".join(re.sub(r"[^\w\s-]", " ", plain(evidence)).lower().split())
 hyphen_count.update(f"{a}-{b}".lower() for a, b in re.findall(r"(\w+)-(\w+)", plain(evidence)))
@@ -1101,6 +1102,8 @@ for i, j in runs:
     a, b = win_at.get((i, j), (0, 0))
     for w in [w for w in left if len(w) >= 5 and not w.isdigit()]:
         pairs = sum(mw[k] + mw[k + 1] == w or mw[k] + mw[k + 1] + (mw[k + 2] if k + 2 < b else "") == w for k in range(a, max(a, b - 1)))
+        if not pairs:          # no window: the two printed words before it say where it stands
+            pairs = sum(any(w[:c] in vocab and w[c:] in vocab and f" {' '.join([*pw[k - 2:k], w[:c], w[c:]])} " in mw_text for c in range(2, len(w) - 1)) for k in range(max(2, i), j) if pw[k] == w)
         take = min(left[w], pairs)
         credit["reordered"] += take
         left[w] -= take

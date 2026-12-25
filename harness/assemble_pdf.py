@@ -449,6 +449,8 @@ for pg in layout.pages:
     pics = [rect(b) for b in pg.boxes if b.boxclass == "picture"]
     for b in pg.boxes:
         r, cls = rect(b), b.boxclass
+        if cls == "section-header" and re.match(r"\s*[•▪●➢❖]", " ".join(box_lines(b, pno))):          # a point of a list, not a heading
+            cls = b.boxclass = "list-item"
         if cls in ("page-header", "page-footer"):
             t = " ".join(" ".join(box_lines(b, pno)).split())
             if t:

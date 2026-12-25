@@ -1760,7 +1760,9 @@ def first_page_notes(body):
     for pno in range(max(1, len(pdf) - 2), len(pdf)):
         for bi, b in enumerate(text_dict(pdf[pno])["blocks"]):
             for l in b.get("lines", []):
-                t = compose_accents(" ".join("".join(s["text"] for s in l["spans"]).split()))
+                sp = l["spans"]
+                raised = len(sp) > 1 and re.fullmatch(r"\d{1,2}", sp[0]["text"].strip()) and sp[0]["size"] < 0.85 * sp[1]["size"]          # ¹Karlsruhe Institute
+                t = compose_accents(" ".join(((sp[0]["text"].strip().translate(SUPERSCRIPT) if raised else sp[0]["text"]) + "".join(s["text"] for s in sp[1:])).split())) if sp else ""
                 if len(_letters(t)) >= 8 and _letters(t) in in_bib:
                     seen, last = True, []
                 elif seen and len(_letters(t)) >= 4:
@@ -2797,6 +2799,36 @@ def relabel_enumerate(doc):
         pos = e + len("\\end{enumerate}")
 
 
+def lists_in_lists(doc):
+    """LaTeX counts a list inside a numbered list with letters, (a) and (b), and one inside that with i. and ii. The marks are written out as the page prints them."""
+    begins = re.compile(r"\\(begin|end)\{enumerate\}")
+    styles = {2: ("(a)", "a)", "a."), 3: ("i.", "(i)", "i)")}
+    seen = {d: next((s for s in all_ if any(l.startswith(s + " ") for l in _page_lines) and any(l.startswith(s.replace("a", "b").replace("i", "ii") + " ") for l in _page_lines)), None)
+            for d, all_ in styles.items()}
+    while True:                 # the innermost first: the depth of the others stays right
+        open_, inner = [], []
+        for m in begins.finditer(doc):
+            if m.group(1) == "begin":
+                open_.append(m)
+            elif open_:
+                b = open_.pop()
+                if len(open_) + 1 in styles and seen[len(open_) + 1] and not doc[b.end():].lstrip().startswith("["):
+                    inner.append((len(open_) + 1, b.start(), b.end(), m.start(), m.end()))
+        if not inner:
+            return doc
+        depth, b0, b1, e0, e1 = max(inner)
+        body, n, at, out, level = doc[b1:e0], 0, 0, [], 0
+        for m in re.finditer(r"\\(begin|end)\{(?:enumerate|itemize|description|compactitem|compactenum)\}|\\item(?![A-Za-z])[ \t]*(\[)?", body):
+            if m.group(1):
+                level += 1 if m.group(1) == "begin" else -1
+            elif level == 0 and not m.group(2):
+                n += 1
+                mark = seen[depth].replace("a", chr(96 + n)) if depth == 2 else seen[depth].replace("i", _roman(n))
+                out.append(body[at:m.start()] + f"\\item {mark} ")
+                at = m.end()
+        doc = doc[:b0] + "\\begin{itemize}" + "".join(out) + body[at:] + "\\end{itemize}" + doc[e1:]
+
+
 def enumerate_styles(doc):
     """The enumerate package's \\begin{enumerate}[(i)]: the option shows the label of the first item, with 1, i, I, a or A for the count."""
     count = {"1": str, "i": _roman, "I": lambda k: _roman(k).upper(), "a": lambda k: chr(96 + k), "A": lambda k: chr(64 + k)}
@@ -2819,7 +2851,6 @@ def enumerate_styles(doc):
     return doc
 
 
-doc = relabel_enumerate(doc)
 
 
 def _roman(n):
@@ -2890,7 +2921,7 @@ def explicit_items(doc):
     return "".join(out) + doc[pos:]
 
 
-doc = itemize_labels(explicit_items(enumerate_styles(doc)))
+doc = itemize_labels(explicit_items(enumerate_styles(relabel_enumerate(lists_in_lists(doc)))))
 doc = re.sub(r"\\begin\{(enumerate|itemize|description)\}\s*\[[^\]]*\]", r"\\begin{\1}", doc)
 doc = re.sub(r"\\renewcommand\s*\{?\\label(?:enum|item)i{1,4}\}?\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}", "", doc)
 
