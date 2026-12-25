@@ -3,7 +3,8 @@
 
 Each document is set twice: as our build and as "the published PDF", the same source with other page breaks. A label has moved when it is on
 another page there, by the published build's own .aux file, checked against the place of its object. Every moved label that labelpages.py
-accepts is a wrong page without a warning. The documents share sentences on purpose, so that captions, items and paragraphs repeat.
+accepts is a wrong page without a warning. The documents share sentences on purpose, so that captions, items and paragraphs repeat. Three in ten
+have small pages full of short objects that are all alike: there a page break or a header stands between many of them and the text before them.
 
     python harness/tests/random_labels.py <first seed> <number of documents> [folder to keep them in]
 
@@ -29,6 +30,7 @@ PACKAGES = ("\\usepackage{amsmath,amsthm,graphicx,rotating,pdflscape,wrapfig,lon
 class Document:
     def __init__(self, seed):
         self.r = r = random.Random(seed)
+        self.small = r.random() < .3
         self.cls = r.choices(["article", "revtex4-2", "IEEEtran"], [6, 2, 2])[0]
         self.two = self.cls == "IEEEtran" or r.random() < .45
         self.sub = self.cls == "article" and r.random() < .7                  # subcaption and \ContinuedFloat
@@ -146,6 +148,39 @@ class Document:
             return f"\\begin{{tabular}}{{ll}}{self.label('cell')}{self.words(1)} & 1\\\\ {self.words(1)}{self.label('cell')} & 2\\end{{tabular}}"
         return "\\clearpage"
 
+    def alike(self):
+        """A few lines with a short object, of which the document has several that are printed exactly alike."""
+        r, lead = self.r, self.r.choice(self.pool[:3])
+        lines = "\n\n".join(f"{r.choice(NOUNS).capitalize()} {self.n} {k}." for k in range(r.randint(0, 5)))
+        rest = r.choice(["", "\n\n" + r.choice(self.pool[:2])])
+        what = r.choice(["w h", "\\frac{a}{b}"])
+        self.n += 1
+        kinds = {"eq": f"\\begin{{equation}}q = {what}\\tag{{P}}\\label{{eq:%d}}\\end{{equation}}", "tag": f"\\[ q = {what} \\tag{{2}}\\label{{tag:%d}}\\]",
+                 "row": "\\begin{align}a &= b\\tag{A}\\label{row:%d}\\\\ c &= d\\tag{B}\\label{row:%db}\\end{align}",
+                 "high": "\\[\\left(\\begin{array}{c}a\\\\+\\\\b\\end{array}\\right)\\tag{H}\\label{high:%d}\\]",
+                 "cell": "\\begin{center}\\begin{tabular}{ll}\\label{cell:%d}sand & 2\\end{tabular}\\end{center}", "box": "\n\n\\noindent\\fbox{Sand and water\\label{box:%d}}\n\n",
+                 "item": "\\begin{itemize}\\item\\label{item:%d} Sand.\\item Water.\\end{itemize}", "item-end": "\\begin{itemize}\\item Sand.\\label{item-end:%d}\\end{itemize}",
+                 "text": "\n\nSand and\\label{text:%d} water.\n\n", "text-end": "\n\nSand.\\label{text-end:%d}\n\n", "text-start": "\n\n\\noindent\\label{text-start:%d}Sand.\n\n",
+                 "head": "\\subsection*{Sand}\\label{head:%d}Water.", "thm": "\\begin{proof}\\label{thm:%d}Sand.\\end{proof}"}
+        kind = r.choice(self.few_kinds)
+        return f"{lines}\n\n{lead}\n{kinds[kind]}{rest}".replace("%d", str(self.n))
+
+    def small_source(self, shift, edit):
+        """The source of a document with small pages: `shift` more lines on each page, and with `edit` one repeated sentence is changed at one place."""
+        r = self.r
+        if not hasattr(self, "parts"):
+            self.few_kinds = r.sample(["eq", "tag", "row", "high", "cell", "box", "item", "item-end", "text", "text-end", "text-start", "head", "thm"], 3)
+            header = r.choice(["", "\\pagestyle{empty}", "\\pagestyle{myheadings}\\markright{Sand}", "\\pagestyle{headings}"])
+            table = "\\begin{longtable}{ll}Reach & Load\\\\\\endhead\n" + "\\\\\n".join(
+                f"\\label{{lt:{k}}}sand & 2" if r.random() < .3 else f"{r.choice(NOUNS)} & {k}" for k in range(r.randint(10, 40))) + "\\end{longtable}"
+            blocks = [table if r.random() < .06 and not self.two else self.alike() for _ in range(r.randint(20, 50))]
+            self.lines = r.randint(8, 22)
+            self.parts = (f"\\documentclass{'[twocolumn]' if self.two else ''}{{article}}\n{PACKAGES}{header}\\raggedbottom{r.choice(['', chr(92) + 'predisplaypenalty=0 '])}\n", blocks)
+        blocks = list(self.parts[1])
+        if edit:
+            blocks[edit % len(blocks)] = blocks[edit % len(blocks)].replace(" the ", " a ", 1)
+        return f"{self.parts[0]}\\textheight={self.lines + shift}\\baselineskip\n\\begin{{document}}\n" + "\n\n".join(blocks) + "\n\\end{document}\n"
+
     def source(self, shift=0, wide=0, extra=""):
         """The LaTeX source with a text area that is `shift` points lower and `wide` points narrower, or with `extra` in the middle: then the pages
         before it stay as they are. The rest does not depend on them."""
@@ -192,12 +227,16 @@ def one(job):
     shift, wide = r.choice([4, 12, 14, 24, 26, 40, 60]), r.choice([0, 0, 0, 2, 12])
     change = {"shift": shift, "wide": wide} if r.random() < .6 else {"extra": r.choice([f"\\vspace{{{2 * shift}pt}}", doc.text(2, 6), "\\newpage"])}
     try:
-        ours, a = build(pathlib.Path(root) / f"{seed}a", doc.source())
-        theirs, b = build(pathlib.Path(root) / f"{seed}b", doc.source(**change))
+        if doc.small:
+            sources = doc.small_source(0, 0), doc.small_source(r.choice([-3, -1, 0, 1, 2, 4, 6]), r.choice([0, 0, r.randint(1, 50)]))
+        else:
+            sources = doc.source(), doc.source(**change)
+        ours, a = build(pathlib.Path(root) / f"{seed}a", sources[0])
+        theirs, b = build(pathlib.Path(root) / f"{seed}b", sources[1])
     except RuntimeError as ex:
         return seed, None, [str(ex)]
     lost, count, wrong = set(labelpages.labels_not_there(ours, theirs, a)), collections.Counter(), []
-    columns = "two columns" if doc.two else "one column"
+    columns = "small pages" if doc.small else "two columns" if doc.two else "one column"
     for name, lab in a.items():
         true = true_pages(b[name])
         moved = true != {lab["page"]}
@@ -233,6 +272,6 @@ if __name__ == "__main__":
         print(*line)
     kinds = sorted(k[8:] for k in total if k.startswith("stayed: "))
     print("right pages lost by kind:", ", ".join(f"{k} {total['lost: ' + k]}/{total['stayed: ' + k]}" for k in kinds))
-    for columns in ("one column", "two columns"):
+    for columns in ("one column", "two columns", "small pages"):
         print(f"{columns}: {total[columns + ', moved']} moved, {total[columns + ', stayed']} stayed, {total[columns + ', lost']} of those lost their page")
     print(f"{number - len(failed)} documents, {len(failed)} failed to build, {len(wrong)} WRONG PAGES ACCEPTED")

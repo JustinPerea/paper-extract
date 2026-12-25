@@ -8,7 +8,7 @@ number from our build holds for the published PDF only when the object is found 
    - the caption of its float, for every label in a float;
    - the first line of the paragraph after the label, for an item, a theorem, a heading or a label between paragraphs;
    - the row of the formula or table that the label stands in;
-   - the words on both sides of a label in running text.
+   - the line of a label in running text, and the words on both sides of it.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
    a copy is missing or new, the label is not proven: nothing tells the copies apart.
@@ -203,11 +203,14 @@ def _own_text(text, lab):
         return []
     first, last = text.pages[page]
     line = lab["mode"] != "v" and text.row(page, *lab["at"])
+    # The line of the label has to pass by itself. More of the text around it has to pass as well, but that proves nothing alone: a page break or a
+    # running header changes it at one copy of the line, and then another copy looks like the only one
+    whole = []
     if line and lab["mode"] == "h":
-        here, own = line[2], (line[2], min(line[2] + LONG, last))
+        here, own, whole = line[2], (line[2], min(line[2] + LONG, last)), [line[:2]]
     elif line:
         # the row of a formula or table. The number of a high formula can be alone on its line: the formula is what is printed right before it
-        return [(max(min(line[0], line[1] - LONG), first), line[1])]
+        return [line[:2], (max(min(line[0], line[1] - LONG), first), line[1])]
     elif lab["mode"] == "h" or not lab["start"]:
         return []
     elif lab["start"][0] != lab["page"]:
@@ -220,7 +223,7 @@ def _own_text(text, lab):
         if here == first or text.at[here - 1][2] > v + 5:        # something else is printed between the label and its paragraph
             return []
     # LaTeX can break a line or a page at the label and leave the label on either side. So what is printed before the label has to be on the page too
-    return [part for part in ((max(here - 2 * LONG, first), here), own) if part[0] < part[1]]
+    return whole + [part for part in ((max(here - 2 * LONG, first), here), own) if part[0] < part[1]]
 
 
 def _same_look(ours, theirs, n):
@@ -239,8 +242,8 @@ def labels_not_there(ours, theirs, labels):
         same += 1
     missing = []
     for name, lab in labels.items():
-        n = lab["page"] - 1
-        own = _own_text(ours, lab)
+        n = lab["page"] and lab["page"] - 1
+        own = _own_text(ours, lab) if lab["page"] else None
         if own is None:
             missing.append(name)
             continue

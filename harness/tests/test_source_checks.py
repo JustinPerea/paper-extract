@@ -946,6 +946,9 @@ def test_random_labels(td):
     moved = sum(v for k, v in total.items() if k.endswith("moved"))
     kept = sum(v for k, v in total.items() if k.endswith("stayed")) - sum(v for k, v in total.items() if k.endswith("lost"))
     assert not wrong and len(failed) < 3 and moved > 80 and kept > 200, (wrong, failed, total)
+    for seed in 5013, 5030:        # small pages full of rows that are printed alike: the first version of the check gave three of these labels a wrong page
+        total, wrong, failed = random_labels.run(seed, 1, td)
+        assert not wrong and not failed and total["small pages, moved"] > 5, (seed, wrong, failed, total)
 
 
 def test_label_number_elsewhere_on_the_page(td):
@@ -1035,6 +1038,22 @@ def test_page_check_rules(td):
     assert not kept(new + inside(gauge, hill) + "\n\n" + gauge + new + hill, gauge + "\\label{x}" + new + hill + "\n\n" + copy + new)
     assert not kept(new + "Sand" + "\\label{x} " + hill + " Sand.", "Sand\\label{x}" + new + hill + " Sand."), "one word before the label, on the page before"
 
+    # Two objects that are printed alike. In our build something stands between the second one and the text before it: a page break with the number
+    # of the page, a header, or the head of a table. In the published PDF that is so for the first one, which is on another page. Only the
+    # object's own line tells that there are two
+    alike = {"formula": "\\begin{equation}q = w h\\tag{P}%s\\end{equation}", "row": "\\begin{center}\\begin{tabular}{ll}%ssand & 2\\end{tabular}\\end{center}",
+             "box": "\n\n\\noindent\\fbox{Sand and water%s}"}
+    for name, thing in alike.items():
+        first, second = thing % "\\label{x}", thing % ""
+        assert not kept(river + new + river + new + gauge + first + new + gauge + new + second, gauge + new + first + new + gauge + second + new + river), name
+        assert kept(river + "\n\n" + gauge + first, other + "\n\n" + gauge + first) == {"x"}, name
+    # the same for a label at the end of a short line, when the text after it goes on on the next page as well
+    after = "\n\nSnow stays in the north.%s\n\nThe water is deep there."
+    first, second = "\n\nBasalt.\\label{x}", "\n\nBasalt."
+    assert kept(river + "\n\n" + gauge + first + after % "", other + "\n\n" + gauge + first + after % "") == {"x"}
+    assert not kept(river + new + river + new + gauge + first + after % "" + new + gauge + new + second + after % new,
+                    gauge + new + first + after % new + "\n\n" + gauge + second + after % "" + new + river)
+
     # two columns: the label is at the right edge of the first one, and the line beside it in the second one is not its own
     side = lambda left, right: f"\\noindent\\begin{{minipage}}[t]{{160pt}}{left}\\end{{minipage}}\\hspace{{12pt}}\\begin{{minipage}}[t]{{160pt}}{right}\\end{{minipage}}\n\n"
     mark = "\\noindent\\hbox to 160pt{Tag of the north\\hfil 7\\label{x}}"
@@ -1044,10 +1063,13 @@ def test_page_check_rules(td):
     paged = "\\pagestyle{plain}\\setcounter{equation}{0}\\textheight=300pt\\footskip=20pt"
     formula = "\\begin{equation}+ = -\\label{x}\\end{equation}"
     assert kept(other + "\n\n" + gauge + formula, river + "\n\n" + gauge + formula) == {"x"}
-    assert not kept(other + "\n\n" + gauge + formula + new, "\\thispagestyle{empty}\\vspace*{0pt}\\vfill " + gauge + "\n\n\\hfil 1\\hfil\\newpage\\setcounter{equation}{0}\\begin{equation}+ = -\\tag{B}\\end{equation}", paged)
+    assert not kept("\\thispagestyle{empty}" + other + "\n\n" + gauge + formula + new, "\\thispagestyle{empty}\\vspace*{0pt}\\vfill " + gauge + "\n\n\\hfil 1\\hfil\\newpage\\setcounter{equation}{0}\\begin{equation}+ = -\\tag{B}\\end{equation}", paged)
 
     high = "\\begin{equation}\\left(\\begin{array}{c}a\\\\+\\\\b\\end{array}\\right)\\label{x}\\end{equation}"
-    assert kept(river + high + new + "Gauge 1.", river + high + "Sand." + new + "Gauge 1.") == {"x"}, "its number alone is printed on two pages"
+    assert kept(river + high + new + "Gauge 1.", river + high + "Sand." + new + "Gauge 1.") == set(), "nothing but its number is on its line, and that is printed on two pages"
+    # the published PDF has one formula more, so the same number belongs to another formula
+    assert kept(river + high + new + other, hill + "\n\n" + river + high + new + other, "\\pagestyle{empty}") == {"x"}
+    assert not kept(river + high + new + other, river + "\\begin{equation}+\\end{equation}" + new + high + other, "\\pagestyle{empty}")
     # the label of a box is in the first line of the box, or above it
     for lift in "\\kern-14pt", "\\kern-6pt":
         box = f"\\hbox{{\\label{{x}}}}\\nobreak{lift}\\noindent {gauge}"
