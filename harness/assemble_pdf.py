@@ -335,13 +335,25 @@ _heads = {}
 for (_p, _, _), _t in running_heads(doc).items():
     _heads.setdefault(_p, set()).add(re.sub(r"\s", "", _t))
 moved_heads = []
+
+
+def _of_heads(said, known):
+    """Whether a line of the layout is a head of the page: one that the PDF has in one piece, or in several ("COASTS: M." "LAKE" "Harbor Bulletin") with a page number."""
+    if said in known:
+        return True
+    rest = said
+    for t in sorted(known, key=len, reverse=True):
+        rest = rest.replace(t, "", 1)
+    return rest != said and not re.search(r"[^\W\d_]", rest)
+
+
 for pg in layout.pages:
     _known, _H = _heads.get(pg.page_number - 1, set()), doc[pg.page_number - 1].rect.height
     for b in pg.boxes if _known else []:
         if b.boxclass in ("page-header", "page-footer") or not b.textlines:
             continue
         _said = lambda l: re.sub(r"\s", "", "".join(s["text"] for s in l["spans"]))
-        _in = [l for l in b.textlines if _said(l) in _known and (l["bbox"][3] < 0.2 * _H or l["bbox"][1] > 0.8 * _H)]
+        _in = [l for l in b.textlines if _of_heads(_said(l), _known) and (l["bbox"][3] < 0.2 * _H or l["bbox"][1] > 0.8 * _H)]
         if len(_in) == len(b.textlines):
             b.boxclass = "page-header" if _in[0]["bbox"][3] < 0.2 * _H else "page-footer"
         elif _in:

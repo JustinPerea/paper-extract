@@ -633,6 +633,21 @@ def test_picture_that_takes_too_long_to_read(td):
     assert time.time() - start < 20 and len(said) == 9 and "not read within 1 seconds" in said[0] and "take too long to read" in said[-1] and all("picture itself is kept" in t for t in said), res
 
 
+def test_heads_that_come_in_pieces(td):
+    """The head of a page as OCR reads it: in one piece or in two, with a point or a comma. All of the row is left out, and the first line of the text stays."""
+    import pdftext
+    doc = pymupdf.open()
+    heads = [["168", "BOATS: A, EXAMPLE", "Proc. of Rope"], ["Vol. 15, 1929", "BOATS: A.", "EXAMPLE", "169"], ["170", "BOATS: A.", "EXAMPLE", "Proc. of Rope:-"], ["Vou. 15, 1929", "BOATS: A. EXAMPLE", "171"]]
+    for n, row in enumerate(heads):
+        page = doc.new_page(width=400, height=600)
+        for k, t in enumerate(row):
+            page.insert_text((40 + 90 * k, 64), t, fontsize=8)
+        page.insert_text((40, 90), ["The harbour is", "wide and the", "river is", "narrow at its"][n] + " mouth in winter", fontsize=10)
+    said = pdftext.running_heads(doc)
+    for n, row in enumerate(heads):
+        assert sorted(t for (p, _, _), t in said.items() if p == n) == sorted(t for t in row if not t.isdigit()), (n, said)
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf

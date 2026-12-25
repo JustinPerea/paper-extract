@@ -286,6 +286,7 @@ def running_heads(doc):
     running heads and feet ("Field notes, page 5 of 19", "Harbor survey, draft B"). A margin line on
     page 1 next to a line that shares three words with one of them is the first-page banner of the same class."""
     words = lambda t: re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", t).lower())
+    edge = set()                    # (page, block, line) of the first and the last line of each page
     cand, counts = {}, {}           # counts: (page, block, line) -> how far a number alone in the margin beside the line is from the page's place in the file
     for pno, page in enumerate(doc):
         H = page.rect.height
@@ -293,6 +294,7 @@ def running_heads(doc):
         at = sorted((round(l["bbox"][1]), bi, li) for bi, b in enumerate(page.get_text("dict")["blocks"]) for li, l in enumerate(b.get("lines", []))
                     if abs(l.get("dir", (1, 0))[1]) < 0.1 and any(s["text"].strip() for s in l["spans"]))
         ends = {(pno, bi, li) for y, bi, li in at if y < 0.2 * H and y - at[0][0] < 3 or y > 0.8 * H and at[-1][0] - y < 3} if at else set()
+        edge |= ends
         alone = [((l["bbox"][1] + l["bbox"][3]) / 2, int(t)) for b in page.get_text("dict")["blocks"] for l in b.get("lines", [])
                  if re.fullmatch(r"\d{1,4}", t := "".join(s["text"] for s in l["spans"]).strip()) and (l["bbox"][3] < 0.1 * H or l["bbox"][1] > 0.9 * H)]
         for bi, b in enumerate(text_dict(page)["blocks"]):
@@ -305,15 +307,23 @@ def running_heads(doc):
                         counts[(pno, bi, li)] = {n - pno for y, n in alone if abs(y - (y0 + y1) / 2) < 4}
                         if y1 < 0.1 * H and (own := re.match(r"(\d{1,4})(?!\d)|.*?\D(\d{1,4})$", t)):          # ... or in one piece with it
                             counts[(pno, bi, li)].add(int(own.group(1) or own.group(2)) - pno)
-    key = lambda t: re.sub(r"\d+", "#", t.lower())
+    key = lambda t: re.sub(r"[^\w#]", "", re.sub(r"\d+", "#", t.lower())) or t          # without its points and commas, which OCR reads now so, now so
     pages_of = defaultdict(set)
     for (pno, _, _), (t, _) in cand.items():
         pages_of[key(t)].add(pno)
     need = max(3, len(doc) // 4)
     heads = {k for k, v in cand.items() if len(pages_of[key(v[0])]) >= need}
+    # a head that is one piece on this page and two on another: "TIDE LOG: J. LAKE", "TIDE LOG: J." "LAKE"
+    row = defaultdict(str)
+    for k in sorted(edge & set(cand)):
+        row[k[0]] += key(cand[k][0])
+    heads |= {k for k in edge & set(cand) if len(key(cand[k][0])) >= 6 and sum(key(cand[k][0]) in r for r in row.values()) >= need}
     # the title of a section beside the page number: it recurs only as long as the section is
     beside = Counter(shift for shifts in counts.values() for shift in shifts)
     heads |= {k for k, shifts in counts.items() if any(beside[s] >= max(3, len(doc) // 2) for s in shifts)}
+    # what stands beside a head on the first or last line of its page belongs to it: "Field notes:-" beside "TIDE LOG: J. LAKE", as OCR read it on one page
+    rows = {(p, round(cand[(p, bi, li)][1])) for p, bi, li in heads if (p, bi, li) in edge}
+    heads |= {k for k, (t, y) in cand.items() if k in edge and any((k[0], round(y) + d) in rows for d in (-2, -1, 0, 1, 2))}
     grams = {tuple(g) for k in heads for w in [words(cand[k][0])] for g in zip(w, w[1:], w[2:])}
     banner = [k for k, (t, y) in cand.items() if k[0] == 0 and k not in heads
               and any(g in grams for w in [words(t)] for g in zip(w, w[1:], w[2:]))]
