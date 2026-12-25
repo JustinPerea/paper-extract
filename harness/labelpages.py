@@ -118,10 +118,21 @@ class Printed:
         at = text.find(number) if 0 <= text.find(number) <= 25 else len(text) - len(number) if text.endswith(number) else -1
         if not number or at < 0 or text == number:
             return []
-        name, rest = text[:at], text[at + len(number):]
-        any_number = r"[^\W\d_]{0,3}\d+|[^\W_]" if not rest else r"\d+|[^\W_]" if not name else r"[^\W_]{1,6}?"
-        found = re.finditer(f"(?={re.escape(name)}({any_number}){re.escape(rest)})" if name else f"(?<!\\d)({any_number})(?={re.escape(rest)})", self.text)
-        return sorted(m.group(1) for m in found if abs(self.at[m.start()][3] - size) <= SIZE)
+        name, rest, found = text[:at], text[at + len(number):], []
+        for m in re.finditer(f"(?={re.escape(name)}([^\\W_]{{1,6}}?){re.escape(rest)})", self.text):
+            first, last = m.start(1), m.end(1)          # of the number: all letters of the line before `rest`, or after `name`
+            while name and not rest and last < len(self.at) and self._one_line(last - 1, last):
+                last += 1
+            while not name and first and self._one_line(first - 1, first):
+                first -= 1
+            if abs(self.at[m.start()][3] - size) <= SIZE and (name or first == m.start(1)):
+                found.append(self.text[first:last])
+        return sorted(found)
+
+    def _one_line(self, k, m):
+        """Whether two letters stand on one line of one page, the second one to the right."""
+        p, q = self.at[k], self.at[m]
+        return p[0] == q[0] and p[4] == q[4] and abs(p[2] - q[2]) <= BASELINE and p[1] <= q[1]
 
     def look(self, n):
         """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
