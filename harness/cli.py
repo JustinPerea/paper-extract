@@ -1033,7 +1033,7 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
                 paper_dir=P,
                 tmp_dir=pathlib.Path(td),
             )
-            env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
+            env = sb_mod.agent_env(cmd, **({"TMPDIR": td} if active_sb != "none" else {}))
             if not quiet:
                 print(f"== agent worker [sandbox={active_sb}]: {' '.join(cmd[:6])} ...")
             cp = sb_mod.run(wrapped, cwd=str(P), env=env, stdout=sys.stderr if quiet else None)
@@ -1083,7 +1083,7 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
                 tmp_dir=pathlib.Path(td),
                 cli_name=name,
             )
-            env = dict(os.environ, TMPDIR=td) if active_sb != "none" else None
+            env = sb_mod.agent_env(cmd, **({"TMPDIR": td} if active_sb != "none" else {}))
             if not quiet:
                 print(f"== agent worker ({name}, sandbox={active_sb}): {' '.join(cmd[:6])} ...")
             cp = sb_mod.run(
@@ -1249,6 +1249,9 @@ def _maybe_run_auto_readers(P, quiet=False, include_omitted=False):
     cmd = [PY, str(HARNESS / "crop_read.py"), "--paper", str(P), "--tiebreak"]
     if pending_omitted:
         cmd.append("--omitted")
+    import sandbox as sb_mod  # local import
+    readers = [shlex.split(env.get(name, "")) for name in ("PAPER_EXTRACT_READER", "PAPER_EXTRACT_READER_2", "PAPER_EXTRACT_READER_3")]
+    env = sb_mod.agent_env(*readers, base=env)
     rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
     after_readings = {f.name for f in charts_dir.glob("*_reading.json")} if charts_dir.is_dir() else set()
     if after_readings - before_readings:

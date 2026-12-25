@@ -51,6 +51,40 @@ _CLI_STATE_PATHS = {
 }
 
 
+# The environment of an agent or a chart reader. It reads a paper that anybody can have written, so it gets the names it needs and no others: not the key for
+# `extract`, and nothing else that happens to be set in the user's shell. harness/README.md explains the list.
+_BASE_NAMES = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+               "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
+_BASE_PREFIXES = ("LC_", "PAPER_EXTRACT_")
+_SIGN_IN_NAMES = {          # from each program's documentation, December 2026
+    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
+               "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE"),
+    "codex": ("CODEX_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_CA_CERTIFICATE"),
+    "droid": ("FACTORY_API_KEY",),
+}
+_DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")      # for the docker program; they do not enter the container
+
+
+def _agents_in(cmd) -> set[str]:
+    """Which of the agents we know a command starts: the program itself, or our reader for it (`python .../claude_reader.py`)."""
+    stems = {pathlib.PurePath(str(t)).stem for t in list(cmd or ())[:3] if len(str(t)) < 1000 and "\n" not in str(t)}
+    return {name for name in _SIGN_IN_NAMES if stems & {name, f"{name}_reader"}}
+
+
+def agent_env(*commands, base=None, **own) -> dict:
+    """The environment for these commands: what a program needs to start, our own settings, what the agents in them need to sign in, and the names in
+    PAPER_EXTRACT_AGENT_ENV. `own` is added as it is."""
+    base = os.environ if base is None else base
+    names = set(_BASE_NAMES) | {n for cmd in commands for agent in _agents_in(cmd) for n in _SIGN_IN_NAMES[agent]}
+    names |= {n for n in base.get("PAPER_EXTRACT_AGENT_ENV", "").replace(",", " ").split()}
+    try:
+        names |= set(_DOCKER_NAMES) if resolve_backend() == "docker" else set()
+    except (RuntimeError, ValueError):
+        pass                    # wrap_command() says what is wrong with the sandbox
+    return {k: v for k, v in base.items() if k in names or k.startswith(_BASE_PREFIXES)} | own
+
+
 def _sbpl_quote(path_str: str) -> str:
     return path_str.replace("\\", "\\\\").replace('"', '\\"')
 

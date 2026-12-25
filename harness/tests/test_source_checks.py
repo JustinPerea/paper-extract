@@ -1853,6 +1853,43 @@ def test_command_names_from_a_linked_bbl_file(td):
     assert not named()
 
 
+def test_agents_see_only_the_names_they_need(td):
+    """A stand-in agent writes down the names in its environment, as `decompose`, `--audit`, a chart reader and the two readers of ours start it: no secret of
+    the shell and no other agent's key is among them, and what it needs and what the user lists is."""
+    secrets = {"OPENROUTER_API_KEY": "made-up", "MADE_UP_SECRET": "made-up", "GH_TOKEN": "made-up", "AWS_SECRET_ACCESS_KEY": "made-up"}
+    keys = {"ANTHROPIC_API_KEY": "made-up", "CODEX_API_KEY": "made-up", "FACTORY_API_KEY": "made-up"}
+    (td / "bin").mkdir()
+    for name in ("claude", "codex", "droid", "own-agent"):
+        (td / f"bin/{name}").write_text(f"#!{PY}\nimport os, pathlib, sys\n"
+                                        f"with open({str(td)!r} + '/seen_{name}', 'a') as f: f.write(' '.join(sorted(os.environ)) + '\\n')\n"
+                                        "if 'agent' in os.listdir('.') and not sys.stdin.isatty(): pathlib.Path('agent/note').write_text('x')\n"
+                                        "print('{\"series\": []}')\n")
+        (td / f"bin/{name}").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not re.match(r"PAPER_EXTRACT_(?:AGENT|READER|DOCKER)", k)}
+    env |= {**secrets, **keys, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}", "LC_TIME": "C", "HTTPS_PROXY": "http://127.0.0.1:9", "SSL_CERT_FILE": "/x.pem",
+            "LISTED_BY_USER": "yes", "PAPER_EXTRACT_AGENT_ENV": "LISTED_BY_USER, NOT_SET", "PAPER_EXTRACT_SANDBOX": "none"}
+    P = td / "paper"
+    (P / "agent").mkdir(parents=True), (P / "work").mkdir()
+    (P / "work/prompt.md").write_text("Write the notes.")
+    script = "import sys, pathlib; sys.path.insert(0, sys.argv[1]); import cli\nP = pathlib.Path(sys.argv[2])\n"
+    for start in ("agent='claude'", "agent='codex'", "agent='droid'", "agent_cmd='own-agent {prompt_file}'"):          # what both decompose and --audit call
+        cp = subprocess.run([PY, "-c", script + f"cli._run_agent_worker(P, P / 'work/prompt.md', {start}, quiet=True)", str(HARNESS), str(P)], capture_output=True, text=True, env=env)
+        assert cp.returncode == 0, cp.stderr
+    D = P / "work/reading/fig1"
+    D.mkdir(parents=True)
+    reader = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import crop_read as c\nD = pathlib.Path(sys.argv[2])\n"
+              "for n, cmd in enumerate((['own-agent'], [sys.executable, sys.argv[1] + '/claude_reader.py'], [sys.executable, sys.argv[1] + '/codex_reader.py']), 1): c.run_reader(D, 1, n, 'Read it.', cmd, True)")
+    cp = subprocess.run([PY, "-c", reader, str(HARNESS), str(D)], capture_output=True, text=True, env=env)
+    assert cp.returncode == 0, cp.stderr
+    wanted = {"claude": "ANTHROPIC_API_KEY", "codex": "CODEX_API_KEY", "droid": "FACTORY_API_KEY", "own-agent": None}
+    for name, times in (("claude", 2), ("codex", 2), ("droid", 1), ("own-agent", 2)):
+        runs = (td / f"seen_{name}").read_text().splitlines()
+        assert len(runs) == times, (name, runs)
+        for seen in map(set, map(str.split, runs)):
+            assert not seen & set(secrets) and seen & set(keys) == {wanted[name]} - {None}, (name, sorted(seen))
+            assert {"PATH", "LC_TIME", "HTTPS_PROXY", "SSL_CERT_FILE", "LISTED_BY_USER", "PAPER_EXTRACT_SANDBOX"} <= seen, (name, sorted(seen))
+
+
 def test_requests_name_the_project(td):
     """Check for the project URL and the absence of an email address in the User-Agent."""
     import fetch

@@ -34,6 +34,7 @@ import pymupdf
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import raster_chart  # noqa: E402
+import sandbox  # noqa: E402
 
 AGREE = 0.005    # runs, and runs against pixels, agree within this share of the y-axis span (at least 2 pixels)
 LONG_SIDE = 2000
@@ -276,7 +277,7 @@ def run_reader(D, k, n, prompt, cmd, force):
     key = _run_key(prompt, cmd, n)
     if raw.exists() and meta.exists() and not force and _key_matches(json.loads(meta.read_text()).get("key"), prompt, cmd, n):
         return "cached"
-    r = subprocess.run(cmd + [prompt], cwd=D, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900)
+    r = subprocess.run(cmd + [prompt], cwd=D, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900, env=sandbox.agent_env(cmd))
     raw.write_text(r.stdout)
     meta.write_text(json.dumps({"key": key, "command": cmd, "exit": r.returncode, "stderr": r.stderr[-6000:]}))
     return "ok" if r.returncode == 0 and parse_answer(r.stdout) else f"failed (exit {r.returncode})"

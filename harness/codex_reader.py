@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as d:
         tmp_dir=pathlib.Path(d),
         cli_name="codex",
     )
-    r = sb_mod.run(wrapped, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+    r = sb_mod.run(wrapped, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, env=sb_mod.agent_env(["codex"]))
     if r.returncode != 0 or not os.path.exists(last):
         sys.stderr.write(r.stderr[-2000:] or r.stdout[-2000:])
         sys.exit(r.returncode or 1)

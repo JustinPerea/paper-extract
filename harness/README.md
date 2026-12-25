@@ -124,6 +124,22 @@ agent workers run inside an OS sandbox (`harness/sandbox.py`): macOS Seatbelt by
 the image of the repo-root `Dockerfile`, `PAPER_EXTRACT_SANDBOX=docker PAPER_EXTRACT_DOCKER_IMAGE=<image>` runs the TeX tools and Ghostscript in a
 container without network that sees only the build folder and a temporary one. This was tried with all three engines and two papers. A tool that reaches its time limit takes its container with it. The image has no
 `claude` or `codex`, so chart readers and agent workers cannot run in it. `pandoc` runs with `--sandbox`.
+
+**The environment of an agent.** `decompose`, `--audit` and the chart readers do not pass on the shell's environment, because an agent reads a paper that anybody can
+have written. An agent gets only (`agent_env()` in `sandbox.py`):
+- what a program needs to start and to reach the network: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, `LC_*`, `TERM`, `TMPDIR`, `TZ`, the proxy variables
+  (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, also in small letters) and those for certificates (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
+  `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`);
+- our own settings, `PAPER_EXTRACT_*`: put no secret into one;
+- what the program that is started needs to sign in, and never another agent's: for `claude` `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_PROFILE`, `ANTHROPIC_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CONFIG_DIR` and the switches `CLAUDE_CODE_USE_BEDROCK`, `_VERTEX`, `_FOUNDRY` and `_MANTLE`; for
+  `codex` `CODEX_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN` and `CODEX_CA_CERTIFICATE`; for `droid` `FACTORY_API_KEY`;
+- with the Docker sandbox, `DOCKER_*` for the `docker` program itself. They do not enter the container.
+
+`OPENROUTER_API_KEY` is not among them. **To pass on more names, list them in `PAPER_EXTRACT_AGENT_ENV`:** `PAPER_EXTRACT_AGENT_ENV="AWS_PROFILE,AWS_REGION"` for Claude on Bedrock, or
+the key of an agent of your own. An agent that says it is not signed in, and was before, needs its variable here. The files in your home folder that an agent may read are the sandbox's
+matter; without one it can read what you can.
+
 A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
 - runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures and a `PATH` on which it finds no program. XeLaTeX
