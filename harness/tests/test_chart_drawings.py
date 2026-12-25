@@ -1051,6 +1051,28 @@ def test_labels_beside_categories(td):
     assert {(r["x_label"], r["y_label"]) for r in rows} == {("River", "Accuracy")} and "no series has a name" in json.dumps(fig), ({(r["x_label"], r["y_label"]) for r in rows})
 
 
+def test_years_in_a_legend_and_bars_beside_text(td):
+    """A legend can name its series 2022 and 2023: marks under each other beside such numbers get a note. A bar in another colour before a number is no minus."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.dots([(1, 20), (3, 60), (5, 40)]), p.dots([(2, 50), (4, 30), (6, 10)], BLUE)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_circle((330, 45 + 11 * k), 3, color=None, fill=colour)
+            p.text(str(2022 + k), 320, 48 + 11 * k, "end")
+    rows, _ = read(td, draw)
+    assert len(sure(rows)) == 6, rows
+
+    def names(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP), p.line([(x, 80 - y) for x, y in UP], BLUE)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_line((80, 45 + 14 * k), (100, 45 + 14 * k), color=colour, width=1)
+            p.text(f"{k + 2} layers", 106, 48 + 14 * k)
+            page.draw_rect((101, 44.8 + 14 * k, 105.5, 45.2 + 14 * k), color=None, fill=GREEN)
+    rows, _ = read(td, names)
+    assert {r["series"] for r in rows} <= {"2 layers", "3 layers", None}, rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

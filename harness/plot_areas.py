@@ -174,11 +174,11 @@ LIGATURES = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\
 
 
 def drawn_dashes(ss):
-    """{rounded middle: [(x0, x1, y)]} of the short thin level bars on a page: older versions of matplotlib draw the minus of 10^−3 as one."""
+    """{rounded middle: [(x0, x1, y, colour)]} of the short thin level bars on a page: older versions of matplotlib draw the minus of 10^−3 as one."""
     out = collections.defaultdict(list)
     for s in ss:
         if 1.5 <= s.w <= 14 and s.h < 1.6 and (s.fill or s.ink) and s.w > 3 * s.h:
-            out[round(s.y)].append((s.box[0], s.box[2], s.y))
+            out[round(s.y)].append((s.box[0], s.box[2], s.y, s.fill or s.ink))
     return out
 
 
@@ -190,15 +190,17 @@ def text_runs(page, ss=()):
     out, dashes = [], drawn_dashes(ss)
 
     def minus(b, size):
-        """A drawn bar that ends just before a digit, at the height of a minus."""
+        """A drawn bar in the colour of the text that ends just before a digit, at the height of a minus."""
         lo, hi = b[1] + 0.35 * (b[3] - b[1]), b[1] + 0.8 * (b[3] - b[1])
         return next((d for y in range(math.floor(lo), math.ceil(hi) + 1) for d in dashes.get(y, ()) if lo <= d[2] <= hi and -0.05 * size <= b[0] - d[1] <= 0.22 * size
-                     and 0.3 * size <= d[1] - d[0] <= 1.0 * size), None)
+                     and 0.3 * size <= d[1] - d[0] <= 1.0 * size and (ink is None or max(abs(q - r) for q, r in zip(ink, d[3])) < 0.02)), None)
     p = None
     for sp in page.get_texttrace():
         if sp.get("type") == 3:
             continue
         dx, dy = sp["dir"]
+        ink = tuple(sp["color"] or ())
+        ink = ink * 3 if len(ink) == 1 else ink if len(ink) == 3 else None
         old = re.match(r"(?:[A-Z]{6}\+)?Cm(mi|sy|ex|r|bx|b|ti|ss|tt|mib)", sp["font"])             # in this spelling, as matplotlib writes them
         up, size, seq = 0 if abs(dx) > 0.99 else 1 if abs(dy) > 0.99 else 2, sp["size"], sp["seqno"]
         for ch in sp["chars"]:
@@ -2386,7 +2388,10 @@ class Contents:
 
     def _doubt_marks(self, maybe):
         for e in maybe:
-            if e.mark is None or not re.search(r"[^\W\d_].|[%=]", e.words[0][4]):
+            if e.mark is None:
+                continue
+            column = any(o is not e and o.mark is not None and o.side == e.side and abs(o.mark.x - e.mark.x) < 0.5 and o.mark.look != e.mark.look and 0.6 * e.h < abs(o.y - e.y) < 2.5 * e.h for o in maybe)
+            if not column and not re.search(r"[^\W\d_].|[%=]", e.words[0][4]):          # a number beside a point can be its value
                 continue
             for m in self.marks:
                 wide = [l for l in self.lines if abs(l["pts"][-1][0] - l["pts"][0][0]) > 45 or len(l["pts"]) > 8]         # a mark on the sample of a legend is on a short line
