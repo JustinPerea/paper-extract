@@ -28,7 +28,7 @@ import scan
 import tablecheck
 from labelpages import labels_said
 from pdftext import MATHFONT, footnote_marks, running_heads, text_dict
-from texmath import tex_to_text
+from texmath import FUNC_NAMES, tex_to_text
 from views import VALUES_LINK, without_explanations
 from collections import Counter, defaultdict
 
@@ -42,7 +42,7 @@ published = (O / "paper.md").read_text()
 _ocr_md = P / "work/paper_ocr.md"
 md = _ocr_md.read_text() if man.get("scan") and _ocr_md.exists() else published
 PDF = P / man.get("text_pdf", "raw/paper.pdf")   # PDF route on a scan: the OCRed copy
-EXCLUDE = [("arXiv identifier stamp in the page margin", r"arXiv:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")]
+EXCLUDE = [("arXiv identifier stamp in the page margin", r"arXiv:(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")]
 # a glyph the PDF maps to no character prints as ⍰ (glyphs.py); the word it touches cannot be checked, so word pieces
 # joined to one are taken out on both sides and counted
 UNKNOWN_WORD = re.compile(r"[\w⍰]*⍰[\w⍰]*")
@@ -241,7 +241,9 @@ for pno, page in enumerate(_doc):
             continue
         lines_out = []
         for li, l in enumerate(b["lines"]):
-            if (pno, bi, li) in RUNNING or (pno, bi, li) in PAGE_NUMBERS:
+            if (pno, bi, li) in RUNNING and man.get("route") != "pdf" or (pno, bi, li) in PAGE_NUMBERS:
+                if (pno, bi, li) in PAGE_NUMBERS:
+                    mlines.append("".join(s["text"] for s in l["spans"]))
                 continue
             txt = join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ())])
             if _in_margin(page, l["bbox"], frac=0.14):
@@ -305,13 +307,17 @@ for pno, blocks in enumerate(page_blocks, 1):
         # a repeated margin line is already gone from the page's text, as one of the running heads
         gone = Counter(w for (p, _, _), x in RUNNING.items() if p + 1 == pno for w in re.findall(r"[a-z0-9]+", plain(x).lower()))
         furniture_seen.append((pno, fu["kind"], fu["text"], bool(hit) or bool(fu_toks) and not Counter(w for w in fu_toks if not re.fullmatch(r"\d{1,3}", w)) - gone))
+    # what the layout model did not name: a repeated line of the margin that still stands on a line of its own
+    for x in (x for (p, _, _), x in RUNNING.items() if p + 1 == pno and man.get("route") == "pdf"):
+        if m := re.search(r"(?m)^[ \t]*" + r"\s*".join(re.escape(w) for w in x.split()) + r"[ \t]*$", t):
+            t = t[:m.start()] + " " + t[m.end():]
     # URLs and DOIs broken over several lines, including right after "https:" (each pass joins one more line)
     while (t2 := re.sub(r"(https?:(?://)?\S*|\b10\.\d{4,9}/\S*)\n(\S+)", _url_join, t)) != t:
         t = t2
     for m in UNKNOWN_WORD.finditer(t):
         excluded[UNKNOWN_RULE] += len(norm(m.group(0)))
     t = UNKNOWN_WORD.sub(" ", t)
-    for name, rx in EXCLUDE:
+    for name, rx in EXCLUDE if pno == 1 else []:        # a reference can quote a stamp
         for m in re.finditer(rx, t):
             excluded[name] += len(re.findall(r"[a-z0-9]+", m.group(0).lower()))
         t = re.sub(rx, " ", t)
@@ -553,6 +559,7 @@ def math_glued(a, b):
 CAPTION_LINE = re.compile(r"\*\*(?:Figure|Table) [^*\n]*?\.\*\*")
 
 
+win_at = {}                  # (i, j) -> the run's in-place window, as paper.md tokens
 win_glued = {}               # (i, j) -> math_glued() of the run's in-place window
 _taken = set()               # paper.md windows matched to a run whose bracketing 8-grams occur more than once
 
@@ -589,6 +596,7 @@ def local_window(i, j):
         _taken.add(best)
     # glued math is read from the window widened by one word: a glyph that norm() drops (√, ∫) leaves an empty
     # window (math_variants takes the spans that touch the window)
+    win_at[(i, j)] = (best[1], best[2])
     lo, hi = max(0, best[1] - 1), min(len(mw), best[2] + 1)
     win = free_bag(best[1], best[2], i, j) | math_variants(best[1], best[2])
     win_glued[(i, j)] = math_glued(lo, hi)
@@ -819,12 +827,13 @@ header = md[:md.find("\n## ")]
 if man.get("route") == "pdf":
     front_bag = Counter(norm(man["title_block"].get("source_text", "")))
 else:
-    tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text()
+    tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text(errors="replace")
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
     front_bag |= Counter(norm(" ".join([man["title_block"].get("title") or "", *(man["title_block"].get("author") or [])])))    # the paper's own macros written out
+    front_bag += Counter(norm(" ".join(man["title_block"].get("page_notes") or [])))
     front_bag |= Counter(norm(man["title_block"].get("source_text", "")))      # taken from the PDF, where the LaTeX block has other words
     if man["title_block"].get("keywords"):      # the class prints the label ("Key words." or "Keywords:")
-        front_bag += Counter(norm("key words keywords"))
+        front_bag += Counter(norm("key words keywords and phrases index terms"))
     if man["title_block"].get("correspondingauthor") or any(
             "corresponding" in t.lower() for t in (man["title_block"].get("thanks") or ())):
         front_bag += Counter(norm("corresponding author s"))
@@ -848,6 +857,17 @@ if man.get("references_source"):
     ref_out = Counter(mw[k] for k in range(len(mw)) if ml[k] in _rlines and not md_cov[k])
     for rpg, rtext in man["references_source"].items():
         objects[int(rpg)].append(("references", "reference list", Counter(norm(rtext)), ref_out))
+# TeX's symbol fonts extract some symbols as letters or digits: \mapsto is "7" and an arrow, two integral signs are "ZZ", a tall bracket is "h". No letter
+# and no digit of CMEX is one, and in CMSY only the capitals are (the script letters).
+operator_words = defaultdict(set)
+operator_glyphs = defaultdict(Counter)      # page -> words made only of such glyphs
+for _pno, _page in enumerate(_doc, 1):
+    for _b in _page.get_text("dict")["blocks"]:
+        for _s in [s for l in _b.get("lines", []) for s in l["spans"]]:
+            _fnt = re.sub(r"^[A-Z]{6}\+", "", _s["font"])
+            if re.match(r"(?i)CMEX|LMMathExtension|txex", _fnt) or re.match(r"(?i)CMSY|CMBSY|LMMathSymbols|txsy", _fnt) and not re.search(r"[A-Z]", _s["text"]):
+                operator_glyphs[_pno].update(re.findall(r"[a-z0-9]+", _s["text"].lower()))
+operator_words.update({p: set(c) for p, c in operator_glyphs.items()})
 # \underbrace/\overbrace draw their brace with cmex pieces, and the middle piece extracts as the letter "z"
 brace_glyphs = Counter()   # page -> stray "z" tokens its displays print
 BRACE = re.compile(r"\\(?:under|over)brace\b")
@@ -949,7 +969,22 @@ for i, j in runs:
         take = min(left["z"], brace_glyphs[p])
         if take > 0:
             credit["brace glyph"] += take; left["z"] -= take; brace_glyphs[p] -= take
+    for p in dict.fromkeys((pg[i], pg[j - 1])):
+        take = +(left & operator_glyphs[p])
+        credit["operator glyph"] += sum(take.values())
+        left -= take
+        operator_glyphs[p] -= take
     left = +left
+    # Formulas in the text print without word breaks, and the PDF and paper.md cut them into words in other places (a^2 K: "a2k", "a 2k"). When every letter
+    # and digit of the run is in paper.md between the same two passages, as often as the PDF prints it, only the breaks differ. A digit that changed or a
+    # letter that is gone is missing in that count. It speaks for pieces of formulas only: no words of four letters or more, and no "not".
+    a, b = win_at.get((i, j), (0, 0))
+    if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or w in "".join(mw[a:b]) for w in left):
+        letters = Counter("".join(mw[k] for k in range(a, b) if not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k])))
+        signs = Counter("".join(w for p in dict.fromkeys((pg[i], pg[j - 1])) for w in pw[i:j] if w in operator_words[p]))
+        if not Counter("".join(pw[i:j])) - signs - letters:
+            credit["reordered"] += sum(left.values())
+            left = Counter()
     for kind, bag in (("reordered", win), ("break", brk)):
         if bag is not None:
             take = left & bag
@@ -1023,6 +1058,7 @@ cnt = Counter(s or "unaccounted" for s in status)
 labels_ = [("exact", "exact 8-gram match"), ("reordered", "same words, reordered in place"),
            ("break", "same words, split at a page, column or footnote break"),
            ("brace glyph", "\\underbrace/\\overbrace pieces, which extract as \"z\""),
+           ("operator glyph", "symbols that TeX's fonts extract as letters (∫ as \"Z\", ↦ as \"7\")"),
            ("figure", "figure text → transcription / figure JSON"), ("table", "table text → Markdown table"),
            ("equation", "equation glyphs → equation block"), ("front matter", "title block → header"),
            ("unaccounted", "unaccounted")]
@@ -1216,7 +1252,9 @@ while _k < len(mw):
     _said = _run
     if (_m := _LABELLED_RE.match(md_lines[ml[_k]].strip())) and (_lab := re.match(r"\*\*[^*]+\*\*", md_lines[ml[_k]].strip())):
         _lab = norm(strip_md(_lab.group(0)))            # "Table 8, part b." is the harness's own title for a part
-        _said = _run[len(_lab):] if _run[:len(_lab)] == _lab and ("part" in _lab or "unnumbered" in _lab) else _run
+        _said = _run[len(_lab):] if _run[:len(_lab)] == _lab else _run
+        if _said != _run and len(_said) < 3 and _said and not any(f" {' '.join([*x, *_said])} " in _pw_text for x in (_lab, ["fig", *_lab[1:]], ["tab", *_lab[1:]])):
+            _said = _run            # two words prove nothing unless they stand right after the figure's number
     if "[footnote:" in md_lines[ml[_k]] and "footnote" in _said:       # our word for a note's place; the note itself is printed at the foot of the page
         _said = [w for w in _said if w != "footnote"]
         _m = True
@@ -1272,7 +1310,7 @@ if (P / "raw/src").is_dir():
     _tex_names = {n for ext in ("*.tex", "*.sty", "*.bbl")
                   for f in [*(P / "raw/src").rglob(ext), *(f for f in (P / "build").glob(ext) if f.is_file() and f.stat().st_nlink == 1)]
                   if f.is_file() and f.resolve().is_relative_to(P.resolve())
-                  for n in re.findall(r"\\([A-Za-z]{3,})", f.read_text(errors="ignore"))} - {"caption", "footnote"}
+                  for n in re.findall(r"\\([A-Za-z]{3,})", f.read_text(errors="ignore"))} - {"caption", "footnote"} - FUNC_NAMES       # \\lim prints "lim"
     _pdf_flat = unicodedata.normalize("NFKC", pdf)
     _pdf_letters = {w.lower() for w in re.findall(r"[A-Za-z]+", _pdf_flat)}
     _leaks, _code = [], False
@@ -1297,6 +1335,8 @@ pdf_nums = Counter(re.findall(r"\d+(?:\.\d+)?", pdf_n))
 out_n = unicodedata.normalize("NFKC", md + sidecars)     # both sides: superscript digits (10⁻¹³⁵) are digits
 _joined = re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_n)        # 10^{18} prints as 1018
 md_nums = set(re.findall(r"\d+(?:\.\d+)?", out_n)) | set(re.findall(r"\d+", out_n)) | set(re.findall(r"\d+", _joined))
+# a range whose dash the PDF does not store: 17–39 extracts as 1739
+md_nums |= {a + b for a, b in re.findall(r"(\d+)[–—](\d+)", out_n)}
 miss = sorted((n for n in pdf_nums if n not in md_nums), key=lambda s: (len(s), s))
 # Signed negative numbers: flipping -12.5 to +12.5 must be caught even though "12.5" is in md_nums
 _neg_rx = re.compile(r"(?:^|[\s(\[=<>≤≥≈~±,;:])([-−]\d+(?:\.\d+)?)")
@@ -1410,7 +1450,7 @@ checks = {
     "tables": (len(re.findall(r"^\*\*Table (?:[\w.]+?(?:, part \w+)?|\(unnumbered\))\.\*\*", md, re.M)), len(man["tables"])),
     "numbered equations": (sum(1 for n in eq_numbers if re.search(r" \(" + re.escape(n) + r"\)\s*$", eq_code, re.M)),
                            len(eq_numbers)),
-    "unnumbered equations": (len(set(re.findall(r"(?m)^\*\*Unnumbered equation \((eq\d+)\)", md))
+    "unnumbered equations": (len(set(re.findall(r"(?m)^\s*\*\*Unnumbered equation \((eq\d+)\)", md))
                                  & {e["id"] for e in man["equations"] if not e["number"]}),
                              sum(1 for e in man["equations"] if not e["number"])),
     "prompts": (md.count("(verbatim from the paper)"), len(man["prompts"])),
@@ -1796,6 +1836,8 @@ if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
                        f"({_fbd.get('error') or 'see ' + _fbd.get('log', 'the output of that stage')})")
 if man.get("missing_from_tex"):
     warnings.insert(0, man["missing_from_tex"])
+if man.get("latex_error"):
+    warnings.append(f"the paper's LaTeX has an error, and the build went on after it, as arXiv's does: {man['latex_error']}")
 if man.get("pstricks"):
     warnings.append(man["pstricks"])
 if man.get("labels_without_page"):
