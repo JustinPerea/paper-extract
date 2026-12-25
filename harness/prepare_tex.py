@@ -140,6 +140,26 @@ tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|auto
 
 tex = units.to_formula(tex)
 tex = acronyms.written_out(tex)
+
+
+def boxes_in_text(t):
+    """\\mbox{$\\gamma$-rays} in the text keeps its words on one line; pandoc drops a box that has a formula in it. In a formula the box stays."""
+    pos = 0
+    while (m := re.compile(r"\\mbox\s*\{").search(t, pos)):
+        pos = m.end()
+        try:
+            inner, end = find_group(t, m.end() - 1)
+        except ValueError:
+            continue
+        start = max(t.rfind("\n\n", 0, m.start()), t.rfind("\\begin{", 0, m.start()), 0)
+        before = t[start:m.start()]
+        if "$" in inner and len(re.findall(r"(?<!\\)\$", before)) % 2 == 0 and before.count("\\[") == before.count("\\]") and before.count("\\(") == before.count("\\)") \
+                and not re.match(r"\\begin\{(?:equation|align|alignat|gather|multline|eqnarray|flalign|math|displaymath|array|cases|aligned|split|[a-z]*matrix)\*?\}", before):
+            t, pos = t[:m.start()] + inner + t[end:], m.start()
+    return t
+
+
+tex = boxes_in_text(tex)
 if re.search(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^}]*\bdoi\b[^}]*\}", tex):          # the package prints its word before the number
     tex = re.sub(r"\\doi\s*\{([^{}]*)\}", r"doi:\1", tex)
 while (_m := re.search(r"(?<![\\$])\$\s*(?=\\footnote\s*\{)", tex)):          # baseline$\\footnote{...}$

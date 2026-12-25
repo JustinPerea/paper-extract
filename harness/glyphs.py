@@ -524,7 +524,7 @@ def code_labels(f):
     name = re.sub(r"^[A-Z]{6}\+", "", f["name"])
     table = _SYMBOL_CODES if re.match(r"Symbol(?:MT|PS)?(?:$|[,-])", name) else _WINGDINGS_CODES if re.match(r"Wingdings(?:-Regular)?(?:$|,)", name) else {}
     return {c: (table[ord(t) - 0xF000], f"exact code of the font {name}") for c in f["unmapped"]
-            if len(t := f["extracted"].get(c) or "") == 1 and 0xF020 <= ord(t) <= 0xF0FF and ord(t) - 0xF000 in table}
+            if len(t := (f.get("extracted") or {}).get(c) or "") == 1 and 0xF020 <= ord(t) <= 0xF0FF and ord(t) - 0xF000 in table}
 
 
 def exact_labels(f):

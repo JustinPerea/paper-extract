@@ -452,14 +452,14 @@ def test_small_macros_of_round_five(td):
 \newcommand{\lyxmathsym}[1]{\ifmmode\begingroup\def\b@ld{bold}\text{\ifx\math@version\b@ld\bfseries\fi#1}\endgroup\else#1\fi}\def \spn{\operatorname{span}}
 \renewcommand{\refname}{Bibliography}
 \title{Small Macros}\author{Ada Example}\date{}\begin{document}\maketitle
-\section{Counting}\setstretch{1.1}FILLER A \ac{GPU} counts boats, and two \acp{GPU} count more. The \acs{BOT} is new. It took \si{\num{360}~\second} in all$\footnote{The harbour was closed for a week.}$.
+\section{Counting}\setstretch{1.1}FILLER A \ac{GPU} counts boats, and two \acp{GPU} count more. The \acs{BOT} is new. It took \si{\num{360}~\second} in all$\footnote{The harbour was closed for a week.}$. The \mbox{$\gamma$-boats} are fast.
 FILLER The $\spn A$ is small \cite{moor}.
 \begin{table}[h]\caption{Boats}\begin{threeparttable}\begin{tabular}{lr}\hline\noalign{\smallskip} North & 17\tnote{*}\\ South & 5\\ \noalign{\smallskip}\hline\end{tabular}\end{threeparttable}\end{table}
 \begin{thebibliography}{1}\bibitem{moor} A. Moor. Rain and wind over the boats of the north. {\em Annals of Rope\/} 7, 1999.\end{thebibliography}
 \end{document}
 """.replace("FILLER", FILLER)
     res, md, report = latex_paper(td, main)
-    passes(res, md, report, "A graphics processing unit (GPU) counts", "two GPUs count", "The BoT is new", "360 s in all", "## Bibliography", "Annals of Rope", "| North | 17")
+    passes(res, md, report, "A graphics processing unit (GPU) counts", "two GPUs count", "The BoT is new", "360 s in all", "The γ-boats are", "## Bibliography", "Annals of Rope", "| North | 17")
     assert not re.search(r"Rope\S*/|noalign|setstretch|tnote|lyx", md), md[-900:]
 
 
