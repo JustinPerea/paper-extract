@@ -21,12 +21,14 @@ number from our build holds for the published PDF only when the object is found 
    What is printed right before the label has to pass the same way: LaTeX can break the page at the label and leave the label on either side.
 3. An object without text of its own, such as a figure without a caption, or with text that is printed on several pages, is proven only when
    the two PDFs look the same from their first page to the page after the label's. (That the page before and the page after are the same is not
-   enough: of several figures that look alike, each can stand one page later.)
+   enough: of several figures that look alike, each can stand one page later.) The pages are drawn and compared, because letters and outlines do not tell a sign, a
+   colour or a picture from another one.
 
 A right page can be lost this way, and the report names each such label. A wrong one should not get through."""
 import re
 import unicodedata
 
+import numpy as np
 import pymupdf
 
 SP = 65781.76         # TeX's unit of length in one point of a PDF
@@ -34,6 +36,9 @@ BASELINE = 1.0        # points: letters of one line stand on one line, and the m
 ASIDE = 3.0           # points between a mark and the text it belongs to; the columns of a page are further apart
 SIZE = 0.6            # points: the same text in letters of another size, such as a heading in the table of contents, is something else
 LOOK = 3.0            # points between the places of the same thing in two PDFs that look the same
+PIXEL = 130           # of 255: so much a pixel can differ from all pixels around the same place. In pages of the test papers that are the same it is up to 114, because a letter
+                      # is drawn at quarters of a pixel; between two signs such as + and - it is 153 and more
+BLOCK = 10            # of 255: and so much the mean of 16 x 16 pixels (up to 7 there), for pale colours
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
 
 
@@ -50,9 +55,11 @@ class Printed:
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
         # points and brackets after it]
         self.text, self.at, self.pages, self.marks = "", [], [], None
+        self.signs = []            # of each page: every character with its colour, not only letters
         out = []
         for n, page in enumerate(self.pdf):
             first = len(out)
+            self.signs.append([])
             for block in page.get_text("rawdict")["blocks"]:
                 for line in block.get("lines", ()):
                     c, s = line["dir"]
@@ -62,6 +69,8 @@ class Printed:
                     fresh = True
                     for span in line["spans"]:
                         for char in span["chars"]:
+                            if not char["c"].isspace():
+                                self.signs[-1].append((char["c"], span["color"]))
                             x, y = char["origin"]
                             edge = max(char["bbox"][0] * c + char["bbox"][1] * s, char["bbox"][2] * c + char["bbox"][3] * s)
                             for letter in letters(char["c"]):
@@ -216,6 +225,33 @@ def _spots(text, number):
     return [(0, 0), *((k, k + size) for k in range(len(text) - size + 1) if size and size < len(text) and text.startswith(number, k) and (k <= 25 or k == len(text) - size))]
 
 
+def _same_picture(ours, theirs, n):
+    """Whether page n is drawn the same in both PDFs. Letters and the boxes of pictures do not show a sign, a font, a line style or what a picture shows, and a
+    page with A ∪ B can change places with one with A ∩ B."""
+    drawn = []
+    for text in (ours, theirs):
+        p = text.pdf[n].get_pixmap(dpi=150, colorspace=pymupdf.csRGB, annots=False)
+        a = np.frombuffer(p.samples, np.uint8).reshape(p.h, p.w, 3)[:p.h // 16 * 16, :p.w // 16 * 16].astype(np.int16)
+        if n == 0:
+            a[:, :104] = 0                 # 50 points: arXiv's stamp up the margin of the first page
+        drawn.append(a)
+    a, b = drawn
+    if a.shape != b.shape:
+        return False
+    h, w, _ = a.shape
+    if abs((a - b).reshape(h // 16, 16, w // 16, 16, 3).mean(axis=(1, 3))).max(initial=0) > BLOCK:
+        return False
+    if abs(a - b).max(initial=0) <= PIXEL:
+        return True
+
+    def around(x, most):                   # the darkest or brightest of a pixel and its eight neighbours
+        x = np.pad(x, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        x = most(most(x[:-2], x[1:-1]), x[2:])
+        return most(most(x[:, :-2], x[:, 1:-1]), x[:, 2:])
+
+    return all((x - around(y, np.maximum)).max() <= PIXEL and (around(y, np.minimum) - x).max() <= PIXEL for x, y in ((a, b), (b, a)))
+
+
 def _near(p, q):
     return all(abs(x - y) <= LOOK for x, y in zip(p, q))
 
@@ -341,7 +377,8 @@ def _same_look(ours, theirs, n):
     if n >= len(ours.pages) or n >= len(theirs.pages):
         return n >= len(ours.pages) and n >= len(theirs.pages)
     (a, at_a, boxes_a), (b, at_b, boxes_b) = ours.look(n), theirs.look(n)
-    return a == b and all(map(_near, at_a, at_b)) and len(boxes_a) == len(boxes_b) and all(p[0] == q[0] and _near(p[1:], q[1:]) for p, q in zip(boxes_a, boxes_b))
+    return a == b and ours.signs[n] == theirs.signs[n] and all(map(_near, at_a, at_b)) and len(boxes_a) == len(boxes_b) and all(p[0] == q[0] and _near(p[1:], q[1:]) for p, q in zip(boxes_a, boxes_b)) \
+        and _same_picture(ours, theirs, n)
 
 
 def labels_not_there(ours, theirs, labels):

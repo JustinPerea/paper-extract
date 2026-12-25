@@ -1200,6 +1200,36 @@ def test_page_check_rules(td):
     assert not kept("\\pagestyle{empty}\\rule{2cm}{1cm}\\label{x}", "\\pagestyle{empty}\\rule{2cm}{2cm}\\label{x}")
 
 
+def test_pages_that_only_seem_to_look_the_same(td):
+    """Two objects change places that differ in a sign, a colour, a font, a line style or the pixels of a picture. Letters and outlines of the two pages are the same."""
+    import labelpages
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    for name, colour in ("red", (200, 30, 30)), ("blue", (30, 30, 200)), ("pale", (225, 225, 225)), ("paler", (250, 250, 250)):
+        picture = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 40, 20), False)
+        picture.set_rect(picture.irect, colour)
+        picture.save(str(td / f"{name}.png"))
+    formula = lambda x: f"\\begin{{equation}}\\label{{%s}}{x}\\tag{{$*$}}\\end{{equation}}"
+    figure = lambda x: f"\\begin{{center}}\\label{{%s}}{x}\\end{{center}}"
+    photo = lambda name: figure(f"\\includegraphics[width=3cm]{{{td}/{name}.png}}")
+    drawing = lambda how: figure(f"\\tikz\\draw[{how}] (0,0) rectangle (3,1);")
+    pairs = {"sign": (formula("A\\cup B"), formula("A\\cap B")), "order": (formula("a \\le b"), formula("a \\ge b")), "plus": (formula("a+b"), formula("a-b")), "prime": (formula("x'"), formula("x")),
+             "font": (formula("\\mathbf{A}"), formula("\\mathsf{A}")), "ink": (formula("\\color{black}A"), formula("\\color[rgb]{0,0,.3}A")), "photo": (photo("red"), photo("blue")),
+             "pale photo": (photo("pale"), photo("paler")), "fill": (drawing("fill=red"), drawing("fill=blue")), "line": (drawing(""), drawing("dashed"))}
+    source = lambda first, second: ("\\documentclass{article}\\usepackage{amsmath,tikz}\\begin{document}\nThe river carries sand from the hills to the sea.\n\n" + first % "a" + "\n\nSnow melts late in the north."
+                                    "\\newpage\nThe gauge stands on the left bank.\n\n" + second % "b" + "\n\nGrain settles where the slope is low.\n\\end{document}\n")
+
+    def pair(name):
+        first, second = pairs[name]
+        ours, labels = random_labels.build(td / name / "ours", source(first, second), passes=1)
+        theirs, _ = random_labels.build(td / name / "theirs", source(second, first), passes=1)
+        return name, labelpages.labels_not_there(ours, ours, labels), labelpages.labels_not_there(ours, theirs, labels)
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, same, swapped in pool.map(pair, pairs):
+            assert (same, swapped) == ([], ["a", "b"]), (name, same, swapped)
+
+
 def test_page_check_places(td):
     """labelpages.py takes the line that a mark belongs to, and the caption between two marks."""
     import labelpages
