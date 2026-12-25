@@ -1263,7 +1263,7 @@ def test_marks(td):
              "mirror": "\\reflectbox{%s}", "turn": "\\rotatebox{90}{%s}", "raise": "\\raisebox{9pt}{%s}", "node": "\\tikz[scale=2]\\node[scale=.5,transform shape]{%s};",
              "tilt": "\\tikz\\node[rotate=30]{%s};", "group": "\\begin{tikzpicture}\\begin{scope}[transparency group,opacity=.5,scale=.7,transform shape]\\node{%s};\\end{scope}\\end{tikzpicture}", "nested": "\\scalebox{.7}{\\tikz\\node[scale=1.5]{\\scalebox{.8}{%s}};}",
              "saved": "\\savebox\\keep{%s}\\scalebox{.6}{\\usebox\\keep}", "margin": "\\marginpar{%s}", "top": "\\parbox[t][3cm][b]{4cm}{%s}", "cell": "\\begin{tabular}{l}%s\\end{tabular}",
-             "shrink": "\\adjustbox{max width=1cm}{%s and more}", "wide": "\\begin{landscape}%s\\end{landscape}", "form": "\\ifdefined\\pdfxform\\setbox0\\hbox{Text before %s}\\pdfxform attr{/Matrix [.5 0 0 .5 0 0]}0\\pdfrefxform\\pdflastxform\\else%s\\fi", "string": "a (b \\textbackslash{}) ( q Q c %s"}
+             "shrink": "\\adjustbox{max width=1cm}{%s and more}", "wide": "\\begin{landscape}%s\\end{landscape}", "form": "\\ifdefined\\pdfxform\\setbox0\\hbox{Text before %s}\\pdfxform0\\pdfrefxform\\pdflastxform\\else%s\\fi", "string": "a (b \\textbackslash{}) ( q Q c %s"}
     source = ("\\documentclass{article}\\usepackage{graphicx,tikz,adjustbox,pdflscape}\\newsavebox\\keep\\begin{document}\n"
               + "\n\n".join(text.replace("%s", f"\\mbox{{\\label{{{name}}}W{name}}}") for name, text in words.items())
               + "\n\n\\savebox\\keep{\\label{both}Both}\\usebox\\keep\\usebox\\keep\n\\end{document}\n")
@@ -1289,6 +1289,15 @@ def test_marks(td):
             assert n == labels[name]["page"] - 1 and abs(along[0] - text.at[k][1]) < .1 and abs(along[1] - text.at[k][2]) < .1, (engine, name, matrix, text.at[k])
             assert bool(text.point(n, labels[name]["at"])) == (name not in ("mirror", "turn", "tilt", "wide")), (engine, name)
         assert len(found[labels["both"]["at"]]) == 2 and text.point(labels["both"]["page"] - 1, labels["both"]["at"]) is None, engine
+        if engine == "pdflatex":            # a form can have a matrix of its own, which pdfTeX never writes
+            for x in range(1, text.pdf.xref_length()):
+                if text.pdf.xref_get_key(x, "Subtype")[1] == "/Form":
+                    text.pdf.xref_set_key(x, "Matrix", "[.5 0 0 .5 0 0]")
+            text.pdf.save(str(folder / "matrix.pdf"))
+            text = labelpages.Printed(folder / "matrix.pdf")
+            (_, matrix), = labelpages.marks(text.pdf)[labels["form"]["at"]]
+            k = text.text.index("wform")
+            assert matrix[0] == .5 and abs(matrix[4] - text.at[k][1]) < .1 and abs(matrix[5] - text.at[k][2]) < .1, (matrix, text.at[k])
 
 
 def test_recording_moves_nothing(td):
