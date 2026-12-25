@@ -228,6 +228,27 @@ def _chart_files(P):
     return [f.relative_to(P) for pat in ("work/charts/*_raster.*", "work/charts/*_reading.*", "work/reading/**/*") for f in P.glob(pat) if f.is_file()]
 
 
+def _put_back(P):
+    """The LaTeX result that a run laid aside while it read the PDF, when that run was killed: back to its place, or later runs would skip the comparison and work without its chart
+    readings. Not while the other run is still going."""
+    aside = P / ".latex_route"
+    if not aside.is_dir() or aside.is_symlink():
+        return
+    try:
+        os.kill(int((aside / "run").read_text()), 0)
+        return
+    except PermissionError:          # it runs, for somebody else
+        return
+    except (OSError, ValueError):          # no such process, or no number: an older version wrote none
+        pass
+    for d in ("out", "work"):
+        if (aside / d).is_dir():
+            shutil.rmtree(P / d, ignore_errors=True)
+            (aside / d).rename(P / d)
+    (aside / "run").unlink(missing_ok=True)
+    aside.rmdir()
+
+
 def _pdf_is_better(P, stages, env, before, quiet, kept=()):
     """Convert the PDF's own text too, and keep that result when it passes or loses less than half as many words; else put the first one back. `kept`: the
     chart files that were there before this run; they stay in either case."""
@@ -235,6 +256,7 @@ def _pdf_is_better(P, stages, env, before, quiet, kept=()):
     if aside.exists():
         return False
     aside.mkdir()
+    (aside / "run").write_text(str(os.getpid()))
     for d in parts:
         (P / d).rename(aside / d)
     (P / "work").mkdir()
@@ -260,6 +282,7 @@ def _pdf_is_better(P, stages, env, before, quiet, kept=()):
             else:
                 shutil.rmtree(P / d, ignore_errors=True)
                 (aside / d).rename(P / d)
+        (aside / "run").unlink(missing_ok=True)
         aside.rmdir()
     return better
 
@@ -295,6 +318,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
             raise SystemExit(f"Could not get the paper: {_stage_error(rc, out)[0]}\nCheck the id or address and your internet connection, or download the PDF "
                              "in a browser and give its path instead.")
 
+    _put_back(P)
     ocr_cmd = [PY, str(HARNESS / "ocr_pdf.py"), str(P)] + (["--force"] if ocr == "force" else [])
     pdf_stages = ([] if ocr == "off" else [("1c OCR check", ocr_cmd)]) + [
         ("2 PDF route", [PY, str(HARNESS / "assemble_pdf.py"), str(P)]),

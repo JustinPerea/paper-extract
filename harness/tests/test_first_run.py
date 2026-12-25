@@ -4,15 +4,19 @@ Run by run_all.py; on its own: .venv/bin/python harness/tests/test_first_run.py 
 """
 import concurrent.futures
 import contextlib
+import inspect
 import io
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from unittest import mock
 
 import pymupdf
 
@@ -782,6 +786,45 @@ def _functions(script, *names, **space):
         if isinstance(f, ast.FunctionDef) and f.name in names:
             exec(ast.get_source_segment(text, f), space)
     return [space[n] for n in names]
+
+
+def test_run_that_was_killed_while_it_compared(td):
+    """While the PDF is read to compare it with the LaTeX result, that result lies aside. A run that is killed then leaves it there: the next run puts it back, and compares again.
+    It is left alone while the run that put it there is still going."""
+    P = td / "paper"
+    for d in ("out", "work/charts"):
+        (P / ".latex_route" / d).mkdir(parents=True)
+    (P / ".latex_route/out/paper.md").write_text("from the LaTeX")
+    (P / ".latex_route/work/charts/fig1.json").write_text("{}")
+    (P / "out").mkdir()
+    (P / "out/paper.md").write_text("half a PDF")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (P / ".latex_route/run").write_text(str(os.getpid()))
+    cli_mod._put_back(P)
+    assert (P / "out/paper.md").read_text() == "half a PDF" and (P / ".latex_route").exists()
+    (P / ".latex_route/run").write_text(str(gone.pid))
+    cli_mod._put_back(P)
+    assert (P / "out/paper.md").read_text() == "from the LaTeX" and (P / "work/charts/fig1.json").exists() and not (P / ".latex_route").exists()
+    # a real kill in the middle of the comparison, and what the run after it does
+    stage = f"import pathlib, time; pathlib.Path({str(td / 'started')!r}).touch(); time.sleep(60)"
+    code = (f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import cli, pathlib, os\n"
+            f"cli._pdf_is_better(pathlib.Path({str(P)!r}), [('2 PDF route', [sys.executable, '-c', {stage!r}])], dict(os.environ), {{'accounted': 50.0}}, True)")
+    run = subprocess.Popen([PY, "-c", code], start_new_session=True)
+    for _ in range(300):
+        if (td / "started").exists():
+            break
+        time.sleep(0.1)
+    os.killpg(run.pid, signal.SIGKILL)
+    run.wait()
+    assert (P / ".latex_route/out/paper.md").exists() and not (P / "out/paper.md").exists()
+    tried = []
+    with mock.patch.object(cli_mod, "_run_stage", lambda cmd, *a, **k: tried.append(cmd) or (1, "")):
+        cli_mod._put_back(P)
+        assert (P / "out/paper.md").read_text() == "from the LaTeX"
+        cli_mod._pdf_is_better(P, [("2 PDF route", ["x"])], {}, {"accounted": 50.0}, True)
+    assert tried == [["x"]] and (P / "out/paper.md").read_text() == "from the LaTeX" and not (P / ".latex_route").exists()
+    assert "_put_back(P)" in inspect.getsource(cli_mod.run_pipeline)
 
 
 def test_with_care(td):
