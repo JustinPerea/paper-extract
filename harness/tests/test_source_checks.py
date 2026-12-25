@@ -1235,6 +1235,52 @@ def test_pages_that_only_seem_to_look_the_same(td):
     assert labelpages.labels_not_there(ours, ours, labels) == ["x"]
 
 
+def test_objects_that_differ_a_little(td):
+    """The whole of an object's own text counts, with its signs: two objects that change places differ in one sign, one word at the end of a long caption, the first
+    letter of a long formula, or only in the figure above equal captions. And one long formula less in the published PDF moves the others up."""
+    import labelpages
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    around = ("The river carries sand from the hills to the sea.", "Snow melts late in the north and feeds the lake.")
+    document = lambda preamble, *pages: ("\\documentclass{article}\\usepackage{amsmath,breqn,tikz}\\pagestyle{empty}" + preamble + "\\begin{document}\n" + "\n\\newpage\n".join(f"{around[0]}\n\n{page}\n\n{around[1]}" for page in pages)
+                                         + "\n\\end{document}\n")
+    formula = lambda text, name: f"\\begin{{equation}}\\label{{{name}}}{text}\\end{{equation}}"
+    figure = lambda box, caption, name: f"\\begin{{figure}}[h]\\centering\\fbox{{{box}}}\\caption{{{caption}}}\\label{{{name}}}\\end{{figure}}"
+    long = lambda first: first + "".join(f"+a_{{{k}}}" for k in range(10, 34))
+    split = lambda first: f"\\begin{{split}}{first}&=" + "\\\\ &".join("".join(f"+a_{{{k}}}" for k in range(10 * i, 10 * i + 9)) for i in range(1, 4)) + "\\end{split}"
+    wide = "Learning curves of all methods over the whole year, with the mean of five seeds, on "
+    pairs = {"sign": [formula(f"a+b+c+d {sign} 0", "%s") for sign in "<>"], "prime": [formula("x'+y+z", "%s"), formula("x+y'+z", "%s")], "case": [formula("a+b+c=X", "%s"), formula("a+b+c=x", "%s")],
+             "long formula": [formula(split(first), "%s") for first in "XY"], "equal captions": [figure(box, "Results.", "%s") for box in ("Sand", "Clay")],
+             "end of a caption": [figure("Net", wide + name, "%s") for name in ("Iris.", "Wine.")], "formula in a caption": [figure("Net", f"{wide}data with $x {sign} 0$.", "%s") for sign in "<>"],
+             "label in front": [figure("Net", "\\label{%s}" + wide + name, "none") for name in ("Iris.", "Wine.")]}
+
+    def pair(name):
+        first, second = pairs[name]
+        sources = document("", first % "a", second % "b"), document("", second % "b", first % "a")
+        (ours, labels), (theirs, _) = (random_labels.build(td / name.replace(" ", "_") / str(k), source, passes=1) for k, source in enumerate(sources))
+        other, _ = random_labels.build(td / name.replace(" ", "_") / "other", sources[0].replace("The end", "").replace("\\end{document}", "\n\nOne line more.\\end{document}").replace("\\begin{document}", "\\begin{document}First of all, "), passes=1)
+        wrong = {"a", "b"} - set(labelpages.labels_not_there(ours, theirs, labels))
+        return name, wrong, {"a", "b"} & set(labelpages.labels_not_there(ours, other, labels))
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, wrong, lost in pool.map(pair, pairs):
+            assert not wrong, (name, wrong)
+            assert not lost or name in ("equal captions", "formula in a caption"), (name, "a label that did not move lost its page", lost)       # their letters are equal
+    # one formula less: the same number and the same end of a formula, but another formula
+    for kind in ("equation", "dmath"):
+        set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\n{around[1]}\n\n{around[0]}\n\n"
+        size = "\\textheight=300pt"
+        (ours, a), (theirs, b) = (random_labels.build(td / f"{kind}{len(letters)}", document(size, "".join(map(set_as, letters))), passes=1) for letters in ("XYZUVWRSTB", "XZUVWRSTB"))
+        moved = {k for k in b if a[k]["page"] != b[k]["page"]}
+        assert moved and moved <= set(labelpages.labels_not_there(ours, theirs, a)), (kind, moved)
+    # a caption without any text is proven when no other figure has one
+    bare = lambda second, start: document("", start + figure("Net", "", "x"), figure("Net", second, "y"))
+    (ours, a), (theirs, _) = (random_labels.build(td / f"bare{k}", bare("Loads of the river.", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
+    assert labelpages.labels_not_there(ours, theirs, a) == []
+    (ours, a), (theirs, _) = (random_labels.build(td / f"bares{k}", bare("", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
+    assert set(labelpages.labels_not_there(ours, theirs, a)) == {"x", "y"}
+
+
 def test_page_check_places(td):
     """labelpages.py takes the line that a mark belongs to, and the caption between two marks."""
     import labelpages

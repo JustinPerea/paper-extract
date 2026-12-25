@@ -18,6 +18,8 @@ number from our build holds for the published PDF only when the object is found 
    a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
    that our Theorem 3 is its Theorem 4. The same goes for the numbers of citations and lines. So all texts that differ from this one in their numbers
    alone must be the same in both PDFs.
+   The signs in the object's text have to be the same too (x' is not x, a - b is not a + b), a formula counts from its first letter, and a caption to its end.
+   Of captions that are equal but for their number none is proven.
    What is printed right before the label has to pass the same way: LaTeX can break the page at the label and leave the label on either side.
 3. An object without text of its own, such as a figure without a caption, or with text that is printed on several pages, is proven only when
    the two PDFs look the same from their first page to the page after the label's. (That the page before and the page after are the same is not
@@ -25,6 +27,7 @@ number from our build holds for the published PDF only when the object is found 
    colour or a picture from another one.
 
 A right page can be lost this way, and the report names each such label. A wrong one should not get through."""
+import collections
 import re
 import unicodedata
 
@@ -53,9 +56,10 @@ class Printed:
     def __init__(self, path):
         self.pdf = pymupdf.open(path)
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
-        # points and brackets after it]
+        # points and brackets after it, its place in self.all, its font]
         self.text, self.at, self.pages, self.marks = "", [], [], None
         self.signs = []            # of each page: every character with its colour, not only letters
+        self.all = []              # every character that is no space, as (character, page, where its line is); a hyphen at the end of a line is left out
         out = []
         for n, page in enumerate(self.pdf):
             first = len(out)
@@ -67,20 +71,25 @@ class Printed:
                     if n == 0 and abs(s) > 0.9 and re.match(r"arXiv:\S+v\d", "".join(char["c"] for span in line["spans"] for char in span["chars"])):
                         continue
                     fresh = True
+                    if self.all and self.all[-1][0] in "-\u00ad\u2010":
+                        self.all.pop()
                     for span in line["spans"]:
+                        font = span["font"].split("+")[-1]
                         for char in span["chars"]:
                             if not char["c"].isspace():
                                 self.signs[-1].append((char["c"], span["color"]))
+                                self.all.append((char["c"], n, char["origin"][1] * c - char["origin"][0] * s))
                             x, y = char["origin"]
                             edge = max(char["bbox"][0] * c + char["bbox"][1] * s, char["bbox"][2] * c + char["bbox"][3] * s)
                             for letter in letters(char["c"]):
                                 out.append(letter)
-                                self.at.append([n, x * c + y * s, y * c - x * s, span["size"], (round(c, 2), round(s, 2)), fresh, edge])
+                                self.at.append([n, x * c + y * s, y * c - x * s, span["size"], (round(c, 2), round(s, 2)), fresh, edge, len(self.all) - 1, font])
                                 fresh = False
                             if not letters(char["c"]) and not fresh and not char["c"].isspace():
                                 self.at[-1][6] = edge
             self.pages.append((first, len(out)))
         self.text = "".join(out)
+        self.body = collections.Counter(a[8] for a in self.at).most_common(1)[0][0] if self.at else ""         # the font of the running text
 
     def printed(self, mark):
         """[(page, matrix)] of each time our build printed a mark on paper, not beside it."""
@@ -128,45 +137,77 @@ class Printed:
         """How far letter k stands from the letter printed before it: along the line, and across it."""
         return self.at[k][1] - self.at[k - 1][1], self.at[k][2] - self.at[k - 1][2]
 
+    def whole(self, start, end):
+        """The letters start to end - 1 with all signs between them, before the first and after the last one: x' is not x, and a - b is not a + b."""
+        def beside(i, k):
+            return 0 <= i < len(self.all) and not letters(self.all[i][0]) and self.all[i][1] == self.at[k][0] and abs(self.all[i][2] - self.at[k][2]) < 8
+
+        first, last = self.at[start][7], self.at[end - 1][7]
+        while beside(first - 1, start):
+            first -= 1
+        while beside(last + 1, end - 1):
+            last += 1
+        return unicodedata.normalize("NFKD", "".join(sign[0] for sign in self.all[first:last + 1]))          # a ligature is its letters
+
+    def formula(self, start, first):
+        """Where the formula begins that ends at letter `start`: after the last words of running text before it, not before letter `first`."""
+        words = 0
+        for k in range(start - 1, first - 1, -1):
+            words = words + 1 if self.at[k][8] == self.body and self.text[k].isalpha() else 0
+            if words == 12:
+                return k + 12
+        return first
+
     def copies(self, text, size, step=None):
-        """The pages of every copy of `text` whose first letter has this size; a copy that goes on over a page break counts for both pages. With
-        `step`, its last letter has to stand so far from the one before."""
+        """[(its pages, all its signs)] of every copy of `text` whose first letter has this size; a copy that goes on over a page break counts for both pages.
+        With `step`, its last letter has to stand so far from the one before."""
         out, k = [], self.text.find(text)
         while k >= 0:
             if abs(self.at[k][3] - size) <= SIZE and (step is None or _near(step, self.step(k + len(text) - 1))):
-                out.append({self.at[k][0], self.at[k + len(text) - 1][0]})
+                out.append(({self.at[k][0], self.at[k + len(text) - 1][0]}, self.whole(k, k + len(text))))
             k = self.text.find(text, k + 1)
         return out
 
-    def alike(self, text, size, own=(0, 0)):
+    def alike(self, text, size, own=(0, 0), caption=False):
         """Every copy of `text` with any number in the place of each number in it, in the order of the document. A number is `own`, the object's own one as
         (start, end), which can be a letter or a Roman numeral, and all digits, such as those of citations and line numbers, with a letter after the year
-        of a citation. Digits may also be missing: some papers number every fifth line. Nothing when there is no number."""
+        of a citation. Digits may also be missing: some papers number every fifth line. Nothing when there is no number. A `caption` starts its line, and
+        "Figure 4" in a sentence is none."""
         spans = sorted([own] * (own[1] > 0) + [m.span() for part in ((0, own[0]), (own[1], len(text))) for m in re.compile(r"\d+").finditer(text, *part)])
         if not spans or sum(end - start for start, end in spans) == len(text):
             return []
+        tail, has_own = len(text), False          # where the numbers at the end begin: an index and the number of the formula can follow each other
+        while spans and spans[-1][1] == tail:
+            has_own, tail = has_own or spans[-1] == own, spans.pop()[0]
         pattern, last = "", 0
         for start, end in spans:
-            year = (start, end) != own and end - start == 4 and end < len(text)
-            pattern += f"{re.escape(text[last:start])}({r'[^\W_]{1,6}?' if (start, end) == own else r'\d{0,6}?[^\W_]?' if year else r'\d{0,6}?'})"
+            year = (start, end) != own and end - start == 4 and end < tail
+            most = max(6, end - start + 2)
+            pattern += f"{re.escape(text[last:start])}({r'[^\W_]{1,6}?' if (start, end) == own else rf'\d{{0,{most}}}?[^\W_]?' if year else rf'\d{{0,{most}}}?'})"
             last = end + (year and text[end].isalpha())
-        out = []
-        for m in re.finditer(f"(?=({pattern}{re.escape(text[last:])}))", self.text):
+        pattern, out = pattern + re.escape(text[last:tail]), []
+        at_start = spans and not spans[0][0]
+        for m in re.finditer(f"(?=({pattern}))", self.text):
             first, last_one = m.start(1), m.end(1)
             # the object's own number at the start or at the end is all that stands there on its line; of other numbers only the digits count, and the
             # number of a line is printed after the line, but left of it
-            if not spans[0][0]:
-                if any(not self._one_line(k, k + 1) for k in range(first, m.end(2))):
+            if at_start:
+                if any(not self._one_line(k, k + 1) for k in range(first, m.end(2) - (spans[0] != own))):         # digits can be an index, below what follows
                     continue
                 while first and self._one_line(first - 1, first) and (spans[0] == own or self.text[first - 1].isdigit()):
                     first -= 1
-            if spans[-1][1] == len(text):
-                while last_one < len(self.at) and (self._one_line(last_one - 1, last_one) if spans[-1] == own else
-                                                   self.text[last_one].isdigit() and (last_one == m.end(1) or self._one_line(last_one - 1, last_one))):
-                    last_one += 1
-            if abs(self.at[m.start()][3] - size) <= SIZE and first == m.start(1):
+            while tail < len(text) and last_one < len(self.at) and (has_own or self.text[last_one].isdigit()) and (
+                    last_one == m.end(1) and not has_own or self._one_line(last_one - 1, last_one)
+                    or last_one - m.end(1) < len(text) - tail and self._right_of(last_one - 1, last_one)):
+                last_one += 1
+            if abs(self.at[m.start()][3] - size) <= SIZE and first == m.start(1) and (self.at[first][5] or not caption):
                 out.append(self.text[first:last_one])
         return out
+
+    def _right_of(self, k, m):
+        """Whether letter m stands on the same page as k and not further left, on whatever line: the number of a formula after an index, or an index below
+        another one."""
+        return self.at[k][0] == self.at[m][0] and self.at[k][4] == self.at[m][4] and self.at[k][1] - 10 < self.at[m][1]
 
     def _one_line(self, k, m):
         """Whether two letters stand on one line of one page, the second one to the right."""
@@ -186,18 +227,31 @@ class Printed:
                 sorted((kind, *box) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind))
 
 
-_NUMBER = rb"[-+]?(?:\d+\.?\d*|\.\d+)"
+_NUMBER = rb"[-+]?(?:\d++\.?+\d*+|\.\d++)"
 # What matters in the drawing commands of a page. Texts and pictures inside them are matched first, so that nothing in them passes for a command
 _COMMANDS = re.compile(rb"\((?:[^()\\]|\\.|\((?:[^()\\]|\\.|\([^()]*\))*\))*\)|<[0-9A-Fa-f\s]*>|%[^\r\n]*|(?<!\S)BI\s.*?\sID\s.*?\sEI(?!\S)"
-                       rb"|(?P<cm>(?:" + _NUMBER + rb"\s+){6})cm(?!\S)|(?<!\S)(?P<q>[qQ])(?!\S)|/(?P<form>[^\s/()<>\[\]{}%]+)\s+Do(?!\S)|/PE(?P<mark>\d+)\s+MP(?!\S)", re.S)
+                       rb"|(?<!\S)(?P<cm>(?:" + _NUMBER + rb"\s++){6})cm(?!\S)|(?<!\S)(?P<q>[qQ])(?!\S)|/(?P<form>[^\s/()<>\[\]{}%]+)\s+Do(?!\S)|/PE(?P<mark>\d+)\s+MP(?!\S)", re.S)
 
 
 def marks(pdf):
     """{number: [(page, matrix)]} of the marks that build_tex.py had LaTeX put into our PDF. The matrix is the one that is in force there, after everything that
     scales, turns or mirrors the text around the mark; its last two numbers are the place on the page."""
-    found = {}
+    found, holds = {}, {}
+
+    def forms(owner):
+        kind, value = pdf.xref_get_key(owner, "Resources/XObject")
+        return [int(x) for x in re.findall(r"(\d+) \d+ R", pdf.xref_object(int(value.split()[0])) if kind == "xref" else value)]
+
+    def marked(owner, content):
+        """Whether a page or drawing holds a mark, itself or in a drawing inside it. An included figure holds none, and can be long."""
+        if owner not in holds:
+            holds[owner] = b"/PE" in content
+            holds[owner] = holds[owner] or any(marked(x, pdf.xref_stream(x) or b"") for x in forms(owner) if pdf.xref_get_key(x, "Subtype")[1] == "/Form")
+        return holds[owner]
 
     def read(content, matrix, owner, n, depth):
+        if not marked(owner, content):
+            return
         saved = []
         for m in _COMMANDS.finditer(content):
             if m["cm"]:
@@ -330,10 +384,18 @@ def _caption(text, caption):
             after = k + len(title + number)
             if text.text.startswith(title + number, k):
                 end = next((m for m in range(k, last) if abs(text.at[m][2] - text.at[k][2]) > BASELINE), last)
-                found.append((k, end, bool(caption["words"]) and text.text.startswith(caption["words"][:12], after)))
+                found.append((k, end, bool(caption["words"]) and text.text.startswith(caption["words"][:12], after), after))
                 break
     found = [line for line in found if line[2]] or [line for line in found if between(line[0])]
-    return found[0][:2] if len(found) == 1 else None
+    if len(found) != 1:
+        return None
+    start, end = found[0][:2]
+    # to its end, which is where a label right after it is; otherwise as far as its lines follow each other closely
+    if len(ends) > 1 and ends[1][3] == "h" and ends[1][0] is not None and (line := text.row(page, ends[1][:3])) and found[0][3] < line[2] <= last:
+        return start, line[2]
+    while end < last and text.at[end][4] == text.at[start][4] and abs(text.at[end][2] - text.at[end - 1][2]) < 1.6 * text.at[start][3] and text.at[end][3] <= text.at[start][3] + SIZE:
+        end += 1
+    return start, end
 
 
 def _own_text(text, lab):
@@ -342,7 +404,7 @@ def _own_text(text, lab):
     page = lab["page"] - 1
     if lab["float"]:
         spots = [spot for caption in lab["captions"] if caption["page"] == lab["page"] and (spot := _caption(text, caption))]
-        return [_first(text, *spots[0])] if spots else []       # a float is never broken, so one of its captions is enough
+        return spots[:1]                                         # a float is never broken, so one of its captions is enough
     if not lab["mode"] or lab["mode"] == "x":                    # x: in a wrapped figure, whose caption LaTeX does not tell us
         return []
     if lab["mode"] == "v" and lab["start"] and lab["start"][0] != lab["page"]:
@@ -358,7 +420,7 @@ def _own_text(text, lab):
         here, own, whole = line[2], (line[2], min(line[2] + LONG, last)), [line[:2]]
     elif line:
         # the row of a formula or table. The number of a high formula can be alone on its line: the formula is what is printed right before it
-        return [line[:2], (max(min(line[0], line[1] - LONG), first), line[1])]
+        return [line[:2], (max(min(line[0], line[1] - LONG, text.formula(line[0], first)), first), line[1])]
     elif lab["mode"] == "h" or not lab["start"]:
         return []
     else:                                                        # between two paragraphs, or in a box such as a tcolorbox
@@ -371,7 +433,7 @@ def _own_text(text, lab):
     # LaTeX can break a line or a page at the label and leave the label on either side. So what is printed before the label has to be on the page too
     if lab["mode"] != "h" and 0 < line[2] - line[0] <= 6:        # the marker of an item, which can be another one than the number LaTeX refers to: (f), not 6
         lab["marker"] = text.text[line[0]:line[2]]
-    return whole + [part for part in (own, (max(here - 2 * LONG, first), here)) if part[0] < part[1]]
+    return whole + [part for part in (own, (max(min(here - 2 * LONG, text.formula(here, first)), first), here)) if part[0] < part[1]]
 
 
 def _same_look(ours, theirs, n):
@@ -381,6 +443,22 @@ def _same_look(ours, theirs, n):
     (a, at_a, boxes_a), (b, at_b, boxes_b) = ours.look(n), theirs.look(n)
     return a == b and ours.signs[n] == theirs.signs[n] and all(map(_near, at_a, at_b)) and len(boxes_a) == len(boxes_b) and all(p[0] == q[0] and _near(p[1:], q[1:]) for p, q in zip(boxes_a, boxes_b)) \
         and _same_picture(ours, theirs, n)
+
+
+def _no_other(ours, theirs, text, size, spot, caption):
+    """Whether the texts that differ from this one in numbers alone are the same in both PDFs, in the same order, with this one among them. Of captions there must
+    be no other: figures with equal captions differ in what they show, and only their numbers tell them apart. A caption of a number alone is like the start of
+    every other one, so there no other line may hold only that."""
+    here, there = (pdf.alike(text, size, spot, bool(caption)) for pdf in (ours, theirs))
+    if here != there:
+        return False
+    if not spot[1] and (text.isdigit() or not re.search(r"\d", text)):          # no number in it
+        return True
+    name, rest = re.escape(text[:spot[0]]), re.escape(text[spot[1]:])
+    others = [x for x in here if re.match(name + r"[^\W_]{1,6}?" + rest, x)]          # equal but for their own number
+    if caption and not rest:
+        others = [x for x in here if re.fullmatch(name + (r"\d+" if text[spot[0]:].isdigit() else r"[^\W_]{1,4}"), x)]
+    return any(x.startswith(text) for x in here) and not (caption and spot[1] and len(others) > 1)
 
 
 def labels_not_there(ours, theirs, labels):
@@ -410,8 +488,9 @@ def labels_not_there(ours, theirs, labels):
             step = ours.step(end - 1) if lab["mode"] in ("m", "hi") and not lab["float"] and end - start > 1 else None
             what = ours.text[start:end], ours.at[start][3]
             here, there = (pdf.copies(*what, step) for pdf in (ours, theirs))
-            if len(here) != len(there) or any(pages != {n} for pages in there) or (
-                    (start, end) == line and any(ours.alike(*what, spot) != theirs.alike(*what, spot) for spot in _spots(what[0], number))):
+            case = str if lab["mode"] in ("m", "hi") and not lab["float"] else str.casefold           # small capitals are capitals in one PDF and small letters in another
+            if sorted(case(signs) for _, signs in here) != sorted(case(signs) for _, signs in there) or any(pages != {n} for pages, _ in there) or (
+                    (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"]) for spot in _spots(what[0], number))):
                 own = []
                 break
         # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
