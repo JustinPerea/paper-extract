@@ -111,6 +111,25 @@ def _respace(chars, size):
     return " ".join(out)
 
 
+# The fonts of the mathabx package keep their symbols at the places of letters, and the PDF calls them by those letters: f(x) = 0 extracts as "fpxq “ 0" and
+# [0, 1) as "r0, 1q". What each place draws is fixed by the package.
+MATHABX = re.compile(r"(?:TeX-)?math(?P<kind>[abcxu])\d+$")
+_MATHA = dict(zip("pqrstu{|}“P´ˆ`ăďěąĎXÑÞ¨Ý‰˚z˘8HYQñ@Rxy˝ĂD^_»„”–«1BKJ‚‹Œÿ", "()[]{}/|‖=∈−×+<≤≥>⊆∩→ · ≠∗∖±∞∅∪∋⇒∀∉⟨⟩∘⊂∃∧∨≃∼≡≅≈′∂⊥⊤•⋆⊂↛"))
+_MATHX = {"ř": "∑", "ş": "∫", "ś": "∏", "Ť": "⋃", "Ş": "⋂", "À": "⨁", "Â": "⨂", "ť": "∏", "Ů": "⊔", "ť": "⋃"}
+
+
+def _mathabx(kind, text):
+    if kind == "x":         # tall brackets and accents in pieces, and the large operators
+        return "".join(_MATHX.get(c, " ") for c in text)
+    if kind == "a":
+        return "".join(_MATHA.get(c, c) for c in text)
+    return text.replace("t", "{").replace("u", "}") if kind == "b" else text
+
+
+# Greek letters that TeX's math italic extracts as other characters: \\epsilon as an o with a hook, \\varrho and \\varpi as accents
+_MATH_ITALIC = str.maketrans({"\u01eb": "\u03f5", "\u033a": "\u03f1", "\u031f": "\u03d6"})
+
+
 def text_dict(page, **kw):
     """page.get_text("dict", ...) with word spaces restored where the PDF stores none (see _respace); the block,
     line and span numbering is unchanged."""
@@ -119,6 +138,10 @@ def text_dict(page, **kw):
         for l in b.get("lines", []):
             for s in l["spans"]:
                 s["text"] = _respace(s.pop("chars", []), s["size"])
+                if m := MATHABX.search(s["font"]):
+                    s["text"] = _mathabx(m["kind"], s["text"])
+                elif MATHFONT.match(re.sub(r"^[A-Z]{6}\+", "", s["font"])):
+                    s["text"] = s["text"].translate(_MATH_ITALIC)
     return d
 
 
@@ -242,10 +265,14 @@ def running_heads(doc):
     cand = {}
     for pno, page in enumerate(doc):
         H = page.rect.height
+        # the first and the last line of a page, also when they stand nearer to the text: small pages printed on a large sheet
+        at = sorted((round(l["bbox"][1]), bi, li) for bi, b in enumerate(page.get_text("dict")["blocks"]) for li, l in enumerate(b.get("lines", []))
+                    if abs(l.get("dir", (1, 0))[1]) < 0.1 and any(s["text"].strip() for s in l["spans"]))
+        ends = {(pno, bi, li) for y, bi, li in at if y < 0.2 * H and y - at[0][0] < 3 or y > 0.8 * H and at[-1][0] - y < 3} if at else set()
         for bi, b in enumerate(text_dict(page)["blocks"]):
             for li, l in enumerate(b.get("lines", [])):
                 y0, y1 = l["bbox"][1], l["bbox"][3]
-                if y1 < 0.1 * H or y0 > 0.9 * H:
+                if y1 < 0.1 * H or y0 > 0.9 * H or (pno, bi, li) in ends:
                     t = " ".join("".join(s["text"] for s in l["spans"]).split())
                     if re.search(r"[A-Za-z]{2}", t):
                         cand[(pno, bi, li)] = (t, y0)

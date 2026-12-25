@@ -23,10 +23,14 @@ def inspect_pdf(pdf_path):
     total_words = 0
     scan_pages = 0
     image_pages = 0
-    page_stats = []
+    page_stats, unreadable = [], []
     for pg in doc:
-        words = len(re.findall(r"[A-Za-z0-9]{2,}", pg.get_text("text")))
+        text = pg.get_text("text")
+        words = len(re.findall(r"[A-Za-z0-9]{2,}", text))
         total_words += words
+        # a font without a character map gives control codes and private characters where the page prints letters
+        if len(seen := re.sub(r"\s", "", text)) >= 100 and len(re.findall(r"[\x00-\x1f\x7f\ufffd\ue000-\uf8ff]", seen)) >= 0.3 * len(seen):
+            unreadable.append(pg.number + 1)
         area = max(1.0, pg.rect.width * pg.rect.height)
         img_area = 0.0
         for img in pg.get_images(full=True):
@@ -52,6 +56,7 @@ def inspect_pdf(pdf_path):
         "needs_ocr": needs_ocr,
         "scanned_with_embedded_text": scanned_with_text,
         "hidden_pages": hidden,
+        "unreadable_pages": unreadable,
     }
 
 
@@ -80,6 +85,12 @@ def ocr_paper(paper_dir, force=False, dpi=300, lang="eng", keep_text=False):
             again = set(diag["hidden_pages"])
         else:
             print("ocr_pdf: this is a scan with an older OCR text, and `tesseract` is not installed: the old text is used. Install tesseract for a better reading.")
+    if not force and not keep_text and len(diag["unreadable_pages"]) >= 0.5 * max(1, diag["pages"]):
+        if find_tesseract():
+            print(f"ocr_pdf: the text of {len(diag['unreadable_pages'])} of {diag['pages']} pages has no readable characters; these pages are read from their images")
+            again |= set(diag["unreadable_pages"])
+        else:
+            print("ocr_pdf: the fonts of this PDF do not say which characters they draw. Install tesseract, and the pages are read from their images.")
     if not diag["needs_ocr"] and not force and not again:
         if diag.get("scanned_with_embedded_text"):
             print(

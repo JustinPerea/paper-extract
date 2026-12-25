@@ -3,7 +3,7 @@
 paper.md (full), paper.slim.md (pointers to parts/*.md), index.json (line/byte ranges, token counts), and the
 header built from arXiv metadata. Both routes write the same formats, so validate.py and agents read them the same way.
 """
-import json, re, shutil, subprocess
+import json, re, shutil, subprocess, unicodedata
 
 from texmath import cell_to_text
 
@@ -273,10 +273,14 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     lines.append(f"{src_hdr} {' · '.join(facts)}")
     if title != arxiv_title and key(title) != key(arxiv_title):
         lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {arxiv_title}"]
+    said = " ".join(tb.get("title_lines") or [])
+    words = lambda t: set(re.findall(r"[a-z]{3,}", unicodedata.normalize("NFKC", t).lower()))
+    if words(said) - words(title):          # a subtitle that arXiv does not have
+        lines += ["", f"**Title as printed:** {said}"]
     if tb.get("author"):
         lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {l}  " for l in tb["author"]]
         lines[-1] = lines[-1].rstrip()
-    for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("keywords", "Keywords")):
+    for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("keywords", tb.get("keywords_label") or "Keywords")):
         if tb.get(key):
             lines += ["", f"**{label} (as printed):** {tb[key]}"]
     v = venue_lines(P / "raw/paper.pdf") if venue else []
@@ -284,4 +288,6 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
         lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + " ".join(v)]
     if tb.get("thanks"):
         lines += ["", "**Title-block footnotes:**", ""] + [f"- {t}" for t in tb["thanks"]]
+    if tb.get("page_notes"):
+        lines += ["", "**Also printed on page 1 (taken from the PDF):**", ""] + [f"- {t}" for t in tb["page_notes"]]
     return "\n".join(lines)

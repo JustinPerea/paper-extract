@@ -626,7 +626,7 @@ _ids = {id(it): k for k, it in enumerate(items)}
 man = {"route": "pdf", "text_pdf": text_pdf, "ocr": ocr, "scan": SCAN, "glyph_repair": glyph_fix, "broken_math_glyphs": len(broken_math), "src_root": "work/figsrc", "labels": {}, "bibliography": [],
        "prompts": [], "source_comments": [], "abstract": None, "figures": [], "tables": [], "equations": [],
        "furniture": furniture, "equation_engine": engine,
-       "title_block": {"author": front, "source_text": "\n".join(title_lines + front)}}
+       "title_block": {"author": front, "title_lines": title_lines, "source_text": "\n".join(title_lines + front)}}
 V = Views(O, meta, man)
 missing = []
 ocr_of = {}      # published block -> (kind, id, page, the OCR text's own version of it), on a scan
@@ -1202,7 +1202,7 @@ def equation_block(it):
             return custom
     head = (f"**Eq. ({tags[0]}).**" if len(tags) == 1 else f"**Eq. ({tags[0]}) to ({tags[-1]}).**" if tags
             else f"**Unnumbered equation ({eid}).**")
-    tagtxt = "".join(f" ({t})" for t in tags)
+    tagtxt = f" ({tags[0]})" if len(tags) == 1 else "\n@@TAGS@@" if tags else ""
     if check and check["ok"]:
         rendering = " ".join(tex_to_text(prop).split())
         n_extra = sum(check["extra"].values())
@@ -1229,6 +1229,9 @@ def equation_block(it):
         note = f"*Automatic rendering: {placed}. Not engine LaTeX: {why}. Crop: `{man['equations'][-1]['crop']}`.*"
     man["equations"][-1]["rendering"] = ("proposal" if check and check["ok"] else
                                          "layout" if rendering != glyphs else "glyph order")
+    if len(tags) > 1:           # one number to each line when there are as many lines, else each on a line of its own after the formulas
+        rows = rendering.split("\n")
+        rendering = "\n".join(f"{r} ({t})" for r, t in zip(rows, tags)) if len(rows) == len(tags) else "\n".join([*rows, *(f" ({t})" for t in tags)])
     block = f"{head}\n\n```text\n{rendering}{tagtxt}\n```\n\n{note}"
     if custom:
         ocr_of[custom] = ("equation", eid, pno + 1, block)
