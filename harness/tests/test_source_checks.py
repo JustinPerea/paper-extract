@@ -1305,15 +1305,14 @@ def test_objects_that_differ_a_little(td):
     (ours, a), (theirs, _), (swapped, _) = (random_labels.build(td / f"wider{k}", document("", x, y + "\n\n" + text[2]).replace("\\begin{document}", "\\begin{document}" + spaces), passes=1)
                                            for k, (x, y, spaces) in enumerate(((text[0], text[1], ""), (text[0], text[1], wider), (text[1], text[0], wider))))
     assert labelpages.labels_not_there(ours, theirs, a) == [] and labelpages.labels_not_there(ours, swapped, a) == ["a", "b"]
-    # with another font for formulas nothing can be compared as a picture, and no formula is proven
-    (times, _) = random_labels.build(td / "times", document("\\usepackage{mathptmx}", text[1], text[0] + "\n\n" + text[2]), passes=1)
-    assert {"a", "b"} <= set(labelpages.labels_not_there(ours, times, a))
     here, there = labelpages.Printed(ours), labelpages.Printed(swapped)
     k, m = here.text.index("abcdxyz"), there.text.index("abcdxyz")
     assert not labelpages._same_drawing(here, there, k, k + 7, m, False)
     for letter in there.at[m:m + 7]:
         letter[9] += 3
     assert labelpages._same_drawing(here, there, k, k + 7, m, False), "a letter that is a part of a ligature in one of them has another width there and cannot be compared"
+    there.at[m][8] = "Times"
+    assert not labelpages._same_drawing(here, there, k, k + 7, m, False), "in another font nothing can be compared, and no formula is proven"
     # lines that end elsewhere: hyphens there are no signs of the text, and a bracket belongs to the letter after it
     broken = "\\label{a}Every gauge of the valley was read. " + "Measurements (every morning) and interpretations (every evening) of extraordinary sedimentation, transportation and cut-off, run-off, spin-off, drop-off, take-off follow. " * 5
     (ours, a), (theirs, _) = (random_labels.build(td / f"broken{k}", document(f"\\addtolength{{\\textwidth}}{{-{k * 9}pt}}", broken), passes=1) for k in (0, 1))
