@@ -1835,16 +1835,18 @@ def test_chart_values_need_a_scale(td):
     files = {"lines": {"panels": [{"x_axis": None, "y_axis": fit(), "lines": [line], "bars": [], "markers": []}]},
              "both": {"panels": [{"x_axis": None, "y_axis": fit(), "lines": [line], "bars": [bar], "markers": []}]},
              "whole": {"panels": [], "x_axis": fit("log10"), "y_axis": fit(), "markers": [], "paths": [{"kind": "dashed_polyline", "stroke": [1, 0, 0], "points_data": [[0.01, 5.0], [0.1, 6.0]]}]},
+             "diagram": {"panels": [], "x_axis": None, "y_axis": fit(), "markers": [{"x": None, "y": 7.0, "shape": "circle"}], "paths": []},
              "photo": {"panels": [], "x_axis": None, "y_axis": None, "markers": [], "paths": []}}
     (td / "work/charts").mkdir(parents=True)
     for name, chart in files.items():
         (td / f"work/charts/{name}.json").write_text(json.dumps({"file": f"/x/{name}.pdf", **chart}))
-    man = {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": [f"{n}.pdf" for n in files]}, {"id": "fig2", "number": "2", "sources": ["photo.pdf"]}]}
+    man = {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": [f"{n}.pdf" for n in files]}, {"id": "fig2", "number": "2", "sources": ["photo.pdf"]},
+                      {"id": "fig3", "number": "3", "sources": ["diagram.pdf"]}]}
     (td / "work/manifest.json").write_text(json.dumps(man))
     chart_values.main(td)
     assert [(r["panel_name"], r["category"], r["x"], r["y"]) for r in _chart_rows(td, "fig1")] == [("both", "Elbe", "", "4.0"), ("whole", "", "0.01", "5.0"), ("whole", "", "0.1", "6.0")]
     said = "\n".join(chart_values.report(td, td / "out", man)[0])
-    assert "panel 1 (lines): no values from the drawing: the scale of its x axis could not be read" in said and "found in Figure 2:" in said, said
+    assert "panel 1 (lines): no values from the drawing: the scale of its x axis could not be read" in said and "found in Figure 2, Figure 3:" in said, said
     assert "panel 2 (both): 2 values of lines or dots left out" in said and "- Figure 1, `photo.pdf`: no values; no scale was found in it" in said, said
 
 

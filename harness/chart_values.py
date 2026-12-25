@@ -125,7 +125,7 @@ def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
     outlined, panels = ch.get("axis_calibration") == "ocr_vector", ch.get("panels") or []
-    if not panels and (ch.get("x_axis") or ch.get("y_axis")):      # scales, but no plot area: the marks of the whole file
+    if not panels and ch.get("x_axis") and ch.get("y_axis"):      # both scales, but no plot area: the marks of the whole file
         lines = [{"stroke": q.get("stroke"), "dashes": q.get("dashes"), "points": q["points_data"]} for q in ch.get("paths") or [] if q.get("points_data")]
         panels = [{"x_axis": ch.get("x_axis"), "y_axis": ch.get("y_axis"), "lines": lines, "markers": ch.get("markers"), "whole_file": True}]
     for k, p in enumerate(panels):
