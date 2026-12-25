@@ -391,12 +391,12 @@ def _row(nums, b, boxes, side):
     near = []
     for v, w in nums:
         cx, gap = (w[0] + w[2]) / 2, (w[1] - b[3] if side == "below" else b[1] - w[3])
-        if -6 <= gap <= 25 and b[0] - 4 <= cx <= b[2] + 4:
+        if -6 <= gap <= 25 and (b[0] - 4 <= cx <= b[2] + 4 or w[6] == 2 and b[0] - 4 <= w[2] and w[0] <= b[2] + 4):
             near.append((gap, v, w))
     rows = []
     for g, v, w in sorted(near, key=lambda t: t[0]):
         for q in rows:
-            if abs(q[0][1][3] - w[3]) <= 1.6:
+            if abs(q[0][1][3] - w[3]) <= 1.6 or w[6] == q[0][1][6] == 2 and abs(q[0][1][1] - w[1]) <= 1.6:           # slanted ones hang from one line
                 q.append((v, w))
                 break
         else:
@@ -456,14 +456,22 @@ def _one_to_one(centres, ticks):
     return got if sum(lo <= t <= hi for t in ticks) == len(centres) else None
 
 
-def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=()):
+def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
     """(fit, doubts) from tick labels [(value, centre, printed as a power)] and the places of tick marks; fit is None when they do not agree with each other.
-    reach: how far the middle of a label can be from its mark. 0: the labels are slanted, and their middle says little."""
+    reach: how far the middle of a label can be from its mark. 0: the labels are slanted: one end of each stands at its mark, ends = [(left, right)]."""
+    order = sorted(range(len(labels)), key=lambda k: labels[k][1])
     labels = sorted(labels, key=lambda l: l[1])
     if len(labels) < 2 or len({l[0] for l in labels}) < len(labels):
         return None, ["its tick labels repeat"] if len(labels) >= 2 else []
     doubts, got = [], None
-    for some in ticks.major() if isinstance(ticks, Ticks) else [sorted(ticks)]:
+    levels = ticks.major() if isinstance(ticks, Ticks) else [sorted(ticks)]
+    if not reach:                                    # as many marks as labels: then no shift is possible
+        spots = [[l[1] for l in labels], *([ends[k][j] for k in order] for j in (0, 1) if ends)]
+        got = next((o for some in levels if len(some) == len(labels) for c in spots if (o := _one_to_one(c, some))), None)
+        if not got:
+            return None, [f"the numbers of its {along} axis are slanted, and which tick mark belongs to which is not certain"]
+        levels = []
+    for some in levels:
         now = _match_ticks([l[1] for l in labels], some, reach) if reach else None
         if (now is None or None in now[0]) and len(some) < len(ticks) and (one := _one_to_one([l[1] for l in labels], some)):
             now = one                                # the long marks fit one to one: the short ones between them would fit after any shift
@@ -473,8 +481,6 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=()):
             break
     if got is None or None in got[0]:
         got = _one_to_one([l[1] for l in labels], sorted(ticks)) or next((o for some in (ticks.major() if isinstance(ticks, Ticks) else []) if (o := _one_to_one([l[1] for l in labels], some))), None) or got
-    if not got and not reach:
-        return None, [f"the numbers of its {along} axis are slanted, and which tick mark belongs to which is not certain"]
     if got and sum(p is not None for p in got[0]) == len(labels):
         pos, snapped = got[0], len(labels)
     elif got and sum(p is not None for p in got[0]) >= max(3, len(labels) - 1):         # one label without a mark
@@ -483,6 +489,8 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=()):
     else:
         pos, snapped = [l[1] for l in labels], 0
         doubts.append(f"no tick marks were found at the labels of the {along} axis, so its scale is fitted to the middle of the labels and can be off by a point or two")
+    if snapped and all(min((abs(t - p) for t in {round(t, 2) for t in ticks} if abs(t - p) > 0.05), default=9) < 1.2 for p in pos):
+        doubts.append(f"the tick marks of the {along} axis stand closer together than its numbers can tell, so the scale can be off by a point or two")
     v, p = np.array([l[0] for l in labels], float), np.array(pos, float)
     if not (np.all(np.diff(v) > 0) or np.all(np.diff(v) < 0)) or np.ptp(p) < 8:
         return None, ["its tick labels do not rise or fall evenly"]
@@ -911,6 +919,22 @@ def legends(ss, marks, rest, words, boxes):
             sides[(round(e.x0, 1), round(e.y, 1))].append((g, e))
     # one text beside two samples names the one in the larger legend; and a legend has all its texts on one side of the samples
     users = collections.defaultdict(list)
+    rows = collections.defaultdict(dict)                       # a legend in one row: every sample has a text on the one side, all but the outer one on the other too
+    for g in out:
+        for e in g[1] if g[0] else ():
+            rows[round(e.y)].setdefault(round(e.x0, 1), {})[e.side] = e
+    lost = set()
+    for row in rows.values():
+        full = [q for q in ("right", "left") if len(row) >= 2 and all(q in s for s in row.values())]
+        if len(full) == 1:
+            lost |= {id(e) for s in row.values() for q, e in s.items() if q != full[0]}
+    for g in out:
+        for e in g[1]:
+            if id(e) in lost:
+                e.label = None
+        g[1] = [e for e in g[1] if id(e) not in lost]
+    out = [g for g in out if g[1]]
+    sides = {k: v for k, v in ((k, [(g, e) for g, e in v if id(e) not in lost]) for k, v in sides.items()) if v}
     for g in out:
         for e in g[1] if g[0] else ():
             users[id(e.words[0])].append((len(g[1]) + 9 * bool(g[2]), e))
@@ -944,8 +968,8 @@ def names(groups):
                 got[("mark", e.mark.look)].add(label)
             if e.line:
                 got[e.line].add(label)
-            if e.patch:
-                got[e.patch].add(label)
+            if e.patch:                      # a small square names marks, or bars when there are no such marks
+                got[("square", *e.patch[1:]) if e.mark else e.patch].add(label)
             if e.line and e.mark:
                 got[("both", e.line, e.mark.look)].add(label)
             if e.line and not e.mark:
@@ -1185,11 +1209,11 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                     continue
                 high = max(w[3] - w[1] for _, w in labels) if not labels[0][1][6] else max(w[2] - w[0] for _, w in labels)
                 reach = 0 if any(w[6] == 2 for _, w in labels) else 1.5 if along == "x" else 0.6 + 0.22 * high
-                fit, doubts = scale(ls, short, along, reach=reach, texts=[w[4] for _, w in labels])
+                fit, doubts = scale(ls, short, along, reach=reach, texts=[w[4] for _, w in labels], ends=[(w[0], w[2]) for _, w in labels])
                 # numbers can stand at grid lines whose tick marks are not drawn, between the marks of a finer step
                 far = lambda f: np.median([abs(c - min((t["pos"] for t in f["ticks"]), key=lambda p: abs(p - c))) for _, c, _ in ls]) if f and f["snapped_to_lines"] else 99
                 if fit is None or fit["snapped_to_lines"] == 0 or far(fit) > 1 and reach:
-                    fit2, doubts2 = scale(ls, grid, along, short, reach=reach, texts=[w[4] for _, w in labels])
+                    fit2, doubts2 = scale(ls, grid, along, short, reach=reach, texts=[w[4] for _, w in labels], ends=[(w[0], w[2]) for _, w in labels])
                     if fit2 and (fit is None or fit["snapped_to_lines"] == 0 and fit2["snapped_to_lines"] or far(fit2) < far(fit) - 0.5):
                         fit, doubts = fit2, doubts2
                 # ... or over their grid lines, and by chance at the marks of a finer step
@@ -1268,6 +1292,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
         a.silent = not (a.labels["x"] or a.labels["y"]) and (min(a.b[2] - a.b[0], a.b[3] - a.b[1]) < 30 or any(o is not a and _inside(a.b, o.b) and (o.fit["x"] or o.fit["y"]) for o in keep))
     for a in keep:
         a.holes = [o.b for o in keep if o is not a and _inside(o.b, a.b) and not _same(o.b, a.b)]
+        a.inset = any(o is not a and _inside(a.b, o.b) and not _same(o.b, a.b) for o in keep)
     return keep
 
 
@@ -1349,6 +1374,9 @@ class Contents:
         self.cut = any(s.home for s in own if s.kind == "s")                                    # the lines of this plot are cut at its edge
         self.cut_marks = any(m.s.home or m.s.away for m in marks)
         here = [g for g in groups if any(inside((e.x0 + e.x1) / 2, e.y) for e in g[1])]
+        if getattr(area, "inset", False):               # the legend of the plot around it can lie over an inset
+            whole = lambda g: g[2] or (min(min(e.x0, e.words[0][0]) for e in g[1]), min(e.y for e in g[1]), max(max(e.x1, e.words[0][2]) for e in g[1]), max(e.y for e in g[1]))
+            here = [g for g in here if _inside(whole(g), b, 3)]
         # a legend with more colours of an inset than of the plot around it is that of the inset
         def inner(g):
             want, inks = {(e.line or e.patch or e.mark.look)[1] for e in g[1]}, ({c for s in ss_ for c in (s.ink, s.fill)} for ss_ in (
@@ -1865,7 +1893,10 @@ class Contents:
             for m in by[look]:
                 m.series = name if not sizes or any(0.45 * m.size <= v <= 2.2 * m.size for v in sizes) else None
         for q in self.bars:
-            q["series"] = self.names.get(("patch", q["s"].fill, q["s"].alpha[1])) if q["s"].fill else None
+            look = (q["s"].fill, q["s"].alpha[1])
+            q["series"] = self.names.get(("patch", *look)) if q["s"].fill else None
+            if q["series"] is None and ("patch", *look) not in self.looks and not any(k[0] == "square" and k[1] == look[0] for k in by):
+                q["series"] = self.names.get(("square", *look))
         for q in self.bands:
             s = q["s"]
             q["series"] = self.names.get(("patch", s.fill, s.alpha[1]))
@@ -1964,6 +1995,8 @@ def axis_words(area, runs, others, skip):
         ws = sorted(ws, key=gap)
         if len(ws) > 1 and gap(ws[1]) - gap(ws[0]) <= 2:
             return None
+        if any(w is not ws[0] and min(w[2], ws[0][2]) - max(w[0], ws[0][0]) > 1 and min(w[3], ws[0][3]) - max(w[1], ws[0][1]) > 1 for w in runs) if ws else False:
+            return None                              # two texts printed over each other
         # between two plots stand the label of one and the title of the next: a single text can be either
         return ws[0][7] if ws and not ws[0][8] and gap(ws[0]) < (0.6 if other(ws[0]) > 40 or len(ws) == 2 else 0.3) * other(ws[0]) else None
     xl = None

@@ -185,6 +185,18 @@ def test_a_name_needs_the_whole_look(td):
     assert got == {("Trout", "#ff0000", "solid", 1), (None, "#ff0000", "dashed [4 2]", 1), ("Pike", "#0000ff", "solid", 1)}, got
 
 
+def test_a_legend_in_one_row(td):
+    """In a row of samples and texts each text stands between two samples: it names the one before it, as the outer ones show."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for k, (text, colour) in enumerate((("Best of 1", RED), ("Best of 4", BLUE), ("Best of 16", GREEN))):
+            p.line([(x, y / 2 + 12 * k) for x, y in UP], colour)
+            page.draw_line((90 + 90 * k, 280), (108 + 90 * k, 280), color=colour, width=1)
+            p.text(text, 114 + 90 * k, 283, size=12)
+    rows, _ = read(td, draw)
+    assert {(r["series"], r["colour"]) for r in rows} == {("Best of 1", "#ff0000"), ("Best of 4", "#0000ff"), ("Best of 16", "#009900")}, rows
+
+
 def test_names_of_overlapping_texts(td):
     """A label that another text runs over keeps its own words or gives no name, and "3" in the title "Run 3 of 5" is no tick label."""
     def draw(page):
