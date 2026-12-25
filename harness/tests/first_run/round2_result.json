@@ -504,6 +504,61 @@
     "unaccounted text"
    ],
    "unknown_symbols": 0
+  },
+  {
+   "id": "2308.12355v2",
+   "field": "physics",
+   "era": "new",
+   "category": "hep-th",
+   "year": 2023,
+   "latex_source": true,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": 99.91,
+   "pdf_words": 35986,
+   "seconds": 242,
+   "route": "tex",
+   "reasons": [
+    "unaccounted text",
+    "LaTeX left in the text"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "1711.01830v2",
+   "field": "physics",
+   "era": "middle",
+   "category": "hep-ph",
+   "year": 2017,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+   "verdict": "FAIL",
+   "words_found": null,
+   "pdf_words": null,
+   "seconds": 2,
+   "route": "pdf",
+   "reasons": [
+    "stage 2 PDF route stopped"
+   ],
+   "unknown_symbols": 0
+  },
+  {
+   "id": "cond-mat/0503489v1",
+   "field": "physics",
+   "era": "old",
+   "category": "cond-mat.soft",
+   "year": 2005,
+   "latex_source": false,
+   "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
+   "verdict": "FAIL",
+   "words_found": 100.0,
+   "pdf_words": 2918,
+   "seconds": 15,
+   "route": "pdf",
+   "reasons": [
+    "missing numbers"
+   ],
+   "unknown_symbols": 16
   }
  ]
 }
