@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Random LaTeX documents that try to make labelpages.py accept a wrong page.
+
+Each document is set twice: as our build and as "the published PDF", the same source with other page breaks. A label has moved when it is on
+another page there, by the published build's own .aux file, checked against the place of its object. Every moved label that labelpages.py
+accepts is a wrong page without a warning. The documents share sentences on purpose, so that captions, items and paragraphs repeat.
+
+    python harness/tests/random_labels.py <first seed> <number of documents> [folder to keep them in]
+
+`run_all.py` runs a few fixed seeds of it (test_random_labels in test_source_checks.py). The result files are not kept: the seeds are enough."""
+import collections
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import build_tex  # noqa: E402
+import labelpages  # noqa: E402
+
+NOUNS = "river sand gravel bank bed channel gauge slope depth load flow water grain stage delta storm".split()
+VERBS = "carries moves covers feeds cuts fills lowers raises".split()
+PACKAGES = ("\\usepackage{amsmath,amsthm,graphicx,rotating,pdflscape,wrapfig,longtable,enumitem}\n\\newtheorem{thm}{Theorem}\\newtheorem{lem}[thm]{Lemma}\n"
+            "\\setcounter{topnumber}{3}\\setcounter{totalnumber}{5}\\renewcommand{\\topfraction}{.9}\\renewcommand{\\textfraction}{.05}\n")
+
+
+class Document:
+    def __init__(self, seed):
+        self.r = r = random.Random(seed)
+        self.cls = r.choices(["article", "revtex4-2", "IEEEtran"], [6, 2, 2])[0]
+        self.two = self.cls == "IEEEtran" or r.random() < .45
+        self.sub = self.cls == "article" and r.random() < .7                  # subcaption and \ContinuedFloat
+        self.hyper = r.random() < .6
+        self.n, self.last = 0, ("", "")
+        few = r.choice([4, 15, 60, 400])                                              # how many different sentences there are: few means many repeats
+        self.pool = [f"The {r.choice(NOUNS)} {r.choice(VERBS)} the {r.choice(NOUNS)} {' '.join(r.choice(NOUNS) for _ in range(r.randint(0, 7)))}".strip() + "." for _ in range(few)]
+
+    def label(self, kind):
+        self.n += 1
+        return f"\\label{{{kind}:{self.n}}}"
+
+    def text(self, low=1, high=4):
+        return " ".join(self.r.choice(self.pool) for _ in range(self.r.randint(low, high)))
+
+    def words(self, k):
+        return " ".join(self.r.choice(NOUNS) for _ in range(k))
+
+    def rule(self):
+        return f"\\rule{{{self.r.choice([20, 30, 45])}mm}}{{{self.r.choice([5, 10, 20, 35])}mm}}"
+
+    def items(self, deep=True):
+        env = self.r.choice(["enumerate", "enumerate", "itemize", "description"])
+        out = [f"\\begin{{{env}}}"]
+        for _ in range(self.r.randint(2, 4)):
+            head = f"\\item[{self.words(1)}]" if env == "description" else "\\item"
+            where = self.r.random()
+            body = self.text(1, 2)
+            if where < .6:
+                body = self.label("item") + self.r.choice(["", " "]) + body
+            elif where < .8:
+                body += self.label("item-end")
+            else:
+                body = body.replace(" ", self.label("item-mid") + " ", 1)
+            out.append(head + " " + body)
+            if deep and self.r.random() < .15:
+                out.append(self.items(False))
+        return "\n".join([*out, f"\\end{{{env}}}"])
+
+    def equation(self):
+        lhs, rhs = self.r.choice("abqwh"), self.r.choice(["b + c", "w h", "\\frac{a}{b}", "\\sum_{i=1}^{n} x_i^2", "\\int_0^1 f(x)\\,dx", "+", "\\left(\\begin{array}{c} + \\\\ - \\\\ + \\end{array}\\right)"])
+        kind = self.r.random()
+        if kind < .55:
+            return f"\\begin{{equation}}{self.label('eq')} {lhs} = {rhs}\\end{{equation}}" if self.r.random() < .5 else f"\\begin{{equation}}{lhs} = {rhs}{self.label('eq')}\\end{{equation}}"
+        if kind < .7:
+            return f"\\[ {lhs} = {rhs} \\tag{{{self.r.randint(1, 9)}}}{self.label('tag')}\\]"
+        env = self.r.choice(["align", "gather"])
+        amp = "&" if env == "align" else ""
+        return f"\\begin{{{env}}}\n" + "\\\\\n".join(f"{self.r.choice('abqwh')} {amp}= {self.r.choice(['b + c', 'w h', '2'])}{self.label('row')}" for _ in range(self.r.randint(2, 4))) + f"\n\\end{{{env}}}"
+
+    def floating(self):
+        kind = self.r.choice(["figure", "figure", "table"])
+        self.last = self.last if self.last[0] == kind else ("", "")
+        star = "*" if self.two and self.r.random() < .25 else ""
+        place = self.r.choice(["t", "t", "tp", "p"] if star else ["t", "b", "h", "p", "htbp", "tb"])
+        body = self.rule() if kind == "figure" else "\\begin{tabular}{cc}" + f"{self.r.randint(1, 9)} & {self.r.randint(1, 9)}\\\\ {self.words(1)} & 3\\end{{tabular}}"
+        caption = self.r.choice([self.words(2), self.text(1, 1), self.text(2, 3)])
+        parts, way = [], self.r.random()
+        if self.sub and kind == "figure" and self.r.random() < .3:
+            body = "".join(f"\\begin{{subfigure}}{{.4\\linewidth}}\\centering{self.rule()}\\caption{{{self.words(1)}}}{self.label('sub')}\\end{{subfigure}}" for _ in range(2))
+        if self.sub and self.r.random() < .25 and self.last[0] == kind:
+            parts.append("\\ContinuedFloat")
+            caption = self.last[1]
+        if way >= .15 or parts:
+            self.last = (kind, caption)
+        if way < .15 and not parts:
+            parts += [body, self.label("nocaption")]
+        elif way < .3:
+            parts += [self.label("before"), body, f"\\caption{{{caption}}}"]
+        elif way < .45:
+            parts += [f"\\caption{{{caption}}}", self.label("float"), body]
+        elif way < .55:
+            parts += [body, f"\\caption{{{caption}{self.label('in-caption')}}}"]
+        else:
+            parts += [body, f"\\caption{{{caption}}}", self.label("float")]
+        return f"\\begin{{{kind}{star}}}[{place}]\\centering\n" + "\n".join(parts) + f"\n\\end{{{kind}{star}}}"
+
+    def block(self):
+        r, x = self.r, self.r.random()
+        if x < .20:
+            return self.text(2, 7)
+        if x < .27:
+            return self.text(1, 3) + self.label("text") + " " + self.text(1, 2)
+        if x < .39:
+            level = r.choice(["section", "subsection", "subsubsection", "section*", "subsection*", "paragraph"])
+            after = "" if r.random() < .1 else "\n" + self.text(1, 3)
+            return f"\\{level}{{{self.words(r.randint(1, 4))}}}{self.label('head')}{after}"
+        if x < .54:
+            return (self.text(1, 1) + "\n" if r.random() < .8 else "") + self.items()
+        if x < .62:
+            env = r.choice(["thm", "lem", "proof"])
+            name = f"[{self.words(1)}]" if r.random() < .3 else ""
+            inside = f"\\begin{{{env}}}{name}{self.label('thm')} {self.text(1, 2)}\\end{{{env}}}"
+            return inside if r.random() < .7 else f"{self.label('before-thm')}\\begin{{{env}}}{name} {self.text(1, 2)}\\end{{{env}}}"
+        if x < .74:
+            return self.text(1, 1) + "\n" + self.equation() + "\n" + self.text(1, 1)
+        if x < .90:
+            return self.floating()
+        if x < .93:
+            return self.text(1, 2) + f"\\footnote{{{self.label('foot')}{self.text(1, 1)}}} " + self.text(1, 1)
+        if x < .945:
+            return self.label("par") + "\n" + self.text(1, 3)
+        if x < .965 and not self.two:
+            self.last = ("", "")
+        if x < .955 and not self.two:
+            return f"\\begin{{wrapfigure}}{{r}}{{35mm}}\\rule{{30mm}}{{15mm}}\\caption{{{self.words(3)}}}{self.label('wrap')}\\end{{wrapfigure}}\n" + self.text(5, 8)
+        if x < .965 and not self.two:
+            return f"\\begin{{longtable}}{{cc}}\\caption{{{self.words(3)}}}{self.label('long')}\\\\ " + "\\\\ ".join(f"{self.words(1)} & {k}" for k in range(r.randint(3, 15))) + "\\end{longtable}"
+        if x < .975:
+            env, self.last = r.choice(["sidewaysfigure", "sidewaystable"]), ("", "")
+            return f"\\begin{{{env}}}\\centering {self.rule()}\\caption{{{self.text(1, 1)}}}{self.label('side')}\\end{{{env}}}"
+        if x < .985 and not self.two:
+            return f"\\begin{{landscape}}{self.text(2, 4)}\n\n{self.items(False)}\n\n{self.equation()}\\end{{landscape}}"
+        if x < .992:
+            return f"\\begin{{tabular}}{{ll}}{self.label('cell')}{self.words(1)} & 1\\\\ {self.words(1)}{self.label('cell')} & 2\\end{{tabular}}"
+        return "\\clearpage"
+
+    def source(self, shift=0, wide=0, extra=""):
+        """The LaTeX source with a text area that is `shift` points lower and `wide` points narrower, or with `extra` in the middle: then the pages
+        before it stay as they are. The rest does not depend on them."""
+        r = self.r
+        if not hasattr(self, "parts"):
+            header = r.choice(["", "\\pagestyle{headings}", "\\pagestyle{empty}",
+                               "\\usepackage{fancyhdr}\\pagestyle{fancy}\\fancyhead{}\\fancyfoot{}\\lhead{\\thepage}\\chead{%s}\\cfoot{%s}" % (r.choice(self.pool), r.choice(["\\thepage", "", "Figure 2"]))])
+            if self.cls != "article" and "fancy" in header:
+                header = ""
+            options = ",".join(["twocolumn"] * (self.two and self.cls != "IEEEtran") + ["conference"] * (self.cls == "IEEEtran") + [r.choice(["10pt", "11pt"])] * (self.cls == "article"))
+            packages = PACKAGES + ("\\usepackage{subcaption}\n" if self.sub else "") + ("\\usepackage{hyperref}\n" if self.hyper else "")
+            top = "\\tableofcontents\n" if self.cls == "article" and r.random() < .3 else ""
+            blocks = [self.block() for _ in range(r.randint(50, 130))]
+            if r.random() < .5:
+                again = r.choice(["\\appendix\n", "\\clearpage\\setcounter{figure}{0}\\setcounter{table}{0}\\setcounter{equation}{0}\\setcounter{section}{0}\n",
+                                  "\\clearpage\\setcounter{page}{1}\\setcounter{figure}{0}\\renewcommand{\\thefigure}{S\\arabic{figure}}\\setcounter{equation}{0}\n"])
+                blocks.insert(len(blocks) * 2 // 3, again)
+            spot = r.randint(len(blocks) // 4, len(blocks) * 3 // 4)
+            self.parts = f"\\documentclass[{options}]{{{self.cls}}}\n{packages}{header}\n", top + "\n\n".join(blocks[:spot]), "\n\n".join(blocks[spot:])
+        size = f"\\addtolength{{\\textheight}}{{-{shift}pt}}" + (f"\\addtolength{{\\textwidth}}{{-{wide}pt}}" if wide else "")
+        return f"{self.parts[0]}{size}\n\\begin{{document}}\n{self.parts[1]}\n\n{extra}\n\n{self.parts[2]}\n\nThe end.\n\\end{{document}}\n"
+
+
+def build(folder, source, passes=2):
+    """(the finished PDF, what the build recorded about each label)"""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "main.tex").write_text(source)
+    for _ in range(passes):
+        cp = subprocess.run(build_tex.tex_command("pdflatex", "main.tex"), cwd=folder, capture_output=True, text=True, errors="replace")
+        if cp.returncode:
+            raise RuntimeError(next((line for line in cp.stdout.splitlines() if line.startswith("!")), cp.stdout[-200:]))
+    return folder / "main.pdf", labelpages.places((folder / "main.aux").read_text(errors="replace"))
+
+
+def true_pages(lab):
+    """Every page that can be called the page of a label: LaTeX's own, and the page of the object, when the build knows where that starts."""
+    start = {lab["start"][0]} if lab["start"] and (lab["mode"] or "")[:1] == "v" else set()
+    return {lab["page"], *start, *(caption["page"] for caption in lab["captions"])}
+
+
+def one(job):
+    seed, root = job
+    doc, r = Document(seed), random.Random(seed + 7_000_000)
+    shift, wide = r.choice([4, 12, 14, 24, 26, 40, 60]), r.choice([0, 0, 0, 2, 12])
+    change = {"shift": shift, "wide": wide} if r.random() < .6 else {"extra": r.choice([f"\\vspace{{{2 * shift}pt}}", doc.text(2, 6), "\\newpage"])}
+    try:
+        ours, a = build(pathlib.Path(root) / f"{seed}a", doc.source())
+        theirs, b = build(pathlib.Path(root) / f"{seed}b", doc.source(**change))
+    except RuntimeError as ex:
+        return seed, None, [str(ex)]
+    lost, count, wrong = set(labelpages.labels_not_there(ours, theirs, a)), collections.Counter(), []
+    columns = "two columns" if doc.two else "one column"
+    for name, lab in a.items():
+        true = true_pages(b[name])
+        moved = true != {lab["page"]}
+        count[f"{columns}, {'moved' if moved else 'stayed'}"] += 1
+        if moved and name not in lost:
+            wrong.append(f"{name}: page {lab['page']}, published {sorted(true, key=str)}")
+        if not moved and name in lost:
+            count[f"{columns}, lost"] += 1
+            count["lost: " + name.split(":")[0]] += 1
+        if not moved:
+            count["stayed: " + name.split(":")[0]] += 1
+    return seed, count, wrong
+
+
+def run(first, number, root, workers=4):
+    """(the counts, [(seed, wrong page)], [(seed, why LaTeX failed)]) for so many documents from this seed on."""
+    total, wrong, failed = collections.Counter(), [], []
+    with ProcessPoolExecutor(workers) as pool:
+        for seed, count, notes in pool.map(one, [(seed, root) for seed in range(first, first + number)]):
+            if count is None:
+                failed.append((seed, *notes))
+                continue
+            total += count
+            wrong += [(seed, note) for note in notes]
+    return total, wrong, failed
+
+
+if __name__ == "__main__":
+    first, number = int(sys.argv[1]), int(sys.argv[2])
+    with tempfile.TemporaryDirectory(prefix="pe_random_") as scratch:
+        total, wrong, failed = run(first, number, sys.argv[3] if len(sys.argv) > 3 else scratch)
+    for line in wrong + failed:
+        print(*line)
+    kinds = sorted(k[8:] for k in total if k.startswith("stayed: "))
+    print("right pages lost by kind:", ", ".join(f"{k} {total['lost: ' + k]}/{total['stayed: ' + k]}" for k in kinds))
+    for columns in ("one column", "two columns"):
+        print(f"{columns}: {total[columns + ', moved']} moved, {total[columns + ', stayed']} stayed, {total[columns + ', lost']} of those lost their page")
+    print(f"{number - len(failed)} documents, {len(failed)} failed to build, {len(wrong)} WRONG PAGES ACCEPTED")

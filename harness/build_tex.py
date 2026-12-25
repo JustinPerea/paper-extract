@@ -35,7 +35,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 
-BUILD_VERSION = 5       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 6       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -66,7 +66,22 @@ TEX_SETUP = (r"\makeatletter"
              r"paper-extract page: \the\numexpr\ReadonlyShipoutCounter+1\relax\space printed \thepage}\endgroup\fi}"
              r"\ifdefined\pdfsavepos\let\pe@savepos\pdfsavepos\let\pe@x\pdflastxpos\let\pe@y\pdflastypos"
              r"\else\let\pe@savepos\savepos\let\pe@x\lastxpos\let\pe@y\lastypos\fi"
-             r"\AddToHook{label}{\if@filesw\pe@savepos\write\@auxout{\@percentchar\space paper-extract at: \the\pe@x\space\the\pe@y}\fi}"
+             r"\newcount\pe@n\newcount\pe@f\def\pe@float{0}\let\pe@wait=0"
+             r"\def\pe@rec#1{\if@filesw\pe@savepos\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
+             r"\def\pe@pos{\noexpand\the\noexpand\pe@x\space\noexpand\the\noexpand\pe@y}"
+             r"\AddToHook{label}{\pe@rec{at: \pe@pos\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
+             r"\space\the\pe@n\space\pe@float}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\fi\fi}"
+             r"\def\pe@wants{\@ifundefined{@captype}{\global\let\pe@wait=1}{}}"
+             r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\if1\pe@wait\pe@rec{text: \pe@pos\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi\fi}"
+             r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}}"
+             # headers and footers are paragraphs of their own, which LaTeX can set between a label and its text
+             r"\let\pe@output\@outputpage\def\@outputpage{\let\pe@saved\pe@float\def\pe@float{-1}\pe@output\let\pe@float\pe@saved}"
+             r"\let\pe@caption\caption\protected\def\caption{\pe@mark\pe@caption}}"
+             r"\def\pe@mark{\ifnum\pe@float>\z@\ifx\@captype\@undefined\else\begingroup\let\protect\noexpand"
+             r"\protected@edef\pe@name{\csname\@captype name\endcsname}"
+             # a space before \caption stays the last thing of its line, where LaTeX drops it
+             r"\ifhmode\skip@\lastskip\unskip\fi\pe@rec{caption: \pe@pos\space\ifhmode h\else v\fi\space\number\hsize\space\pe@float\space\@captype\space\expandafter\strip@prefix\meaning\pe@name}"
+             r"\ifhmode\hskip\skip@\fi\endgroup\fi\fi}"
              r"\AddToHook{package/graphics/after}{\let\pe@orgsetfile\Gin@setfile\let\Gin@setfile\pe@setfile}"
              r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"
              r"\IfFileExists{\pe@pdf}{\pe@includeeps{\pe@pdf}}{\pe@includeeps{#1}}}"
