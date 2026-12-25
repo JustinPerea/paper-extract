@@ -39,8 +39,8 @@ sys.path.insert(0, str(HARNESS))
 import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
+import guard  # noqa: E402
 import plain_words  # noqa: E402
-import safetext  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -181,44 +181,7 @@ def _run_stage(cmd, cwd, env, quiet=False):
 CHART_STAGES = ("4 chart points", "4b raster charts", "4c chart readings", "5b chart values")
 
 
-def _stage_error(rc, out):
-    """(last line a stopped stage printed, whether it is a fault in our code rather than a message to the user)."""
-    lines = [l.strip() for l in (out or "").strip().splitlines() if l.strip()]
-    crashed = any(l.startswith("Traceback (most recent call last)") for l in lines) or rc < 0
-    return (lines[-1][:300] if lines else f"no message, exit code {rc}"), crashed
-
-
-def _stopped_report(P, label, rc, out, route, had_paper):
-    """A stage without which there is no checked paper.md stopped: write the verdict and what to do into out/validation_report.md."""
-    error, crashed = _stage_error(rc, out)
-    log = P / "work/stage_error.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(out or f"exit code {rc}, no message\n")
-    text = P / "out/paper.md"
-    if label == "6 validate":
-        state = "`paper.md` was written, but nothing in it has been checked against the PDF. Do not rely on it."
-    elif had_paper and text.exists():
-        state = "The `paper.md` in this folder is from an earlier run and does not belong to this one."
-    else:
-        state = "There is no finished `paper.md`."
-    todo = []
-    if crashed:
-        todo.append("This is a fault in paper-extract, not in your PDF or your set-up. Please report it with the paper's id and the error line above; "
-                    "`work/stage_error.log` has the full message.")
-        if route == "tex":
-            todo.append("Until it is fixed, `paper-extract run <paper> --route pdf` reads the paper from its PDF instead of its LaTeX.")
-        elif label == "1c OCR check":
-            todo.append("Until it is fixed, `--ocr off` skips this stage. A page that is only an image then has no text.")
-    else:
-        todo.append("The line above says what is missing. After that, run the same command again: finished steps are kept.")
-        if route == "tex" and label in ("1b build TeX", "2 prepare TeX"):
-            todo.append("Or leave out `--route tex`: the paper is then read from its PDF when its LaTeX does not build.")
-    failure = f"stage {label} stopped"
-    (P / "out").mkdir(parents=True, exist_ok=True)
-    (P / "out/validation_report.md").write_text(safetext.harmless("\n".join([
-        "# Validation report", "", f"**Verdict: FAIL** (failures: {failure})", "", f"The run stopped in stage {label}. {state}", "",
-        f"- Error: {safetext.code(error)}", *(f"- {t}" for t in todo), ""])))
-    print(f"\nThe run stopped in stage {label}: {error}\n{state}\n" + "\n".join(todo), file=sys.stderr)
+_stage_error, _stopped_report = guard.stage_error, guard.stopped_report
 
 
 ENOUGH_TEXT = 98.0          # below this share of the printed words, a conversion from the LaTeX is compared with one from the PDF
@@ -361,7 +324,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
             print(f"== {label}")
         rc, out_v = _run_stage(cmd, HARNESS, env, quiet=quiet)
         if rc == 0 or label == "6 validate" and (P / "out/validation_report.md").exists():
-            val_rc = rc
+            val_rc, stopped = rc, label if rc == guard.STOPPED else None
             continue
         if label in CHART_STAGES:
             chart_errors.append({"stage": label, "error": _stage_error(rc, out_v)[0]})

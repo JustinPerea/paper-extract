@@ -96,7 +96,8 @@ missing package (two papers fell back this way from 2026-12-06 to 2026-12-22).
 
 **A run always ends with a verdict and a report.** When a stage crashes, the report says which one (`stage 2 PDF route stopped`), keeps the
 last lines of the error in `work/stage_error.log`, and says what the user can do. A crash in a chart stage does not cost the text: the run
-goes on, and the check that needs the stage fails. When the LaTeX route ends with FAIL and finds less than 98% of the printed words, and the
+goes on, and the check that needs the stage fails. `validate.py` leaves a report too when it is started alone and breaks, or takes too long (`guard.py`): it may use 180 seconds
+of computing time, 10 more for each page, and 1800 at most, or `PAPER_EXTRACT_CHECK_SECONDS`. When the LaTeX route ends with FAIL and finds less than 98% of the printed words, and the
 paper has no agent files, the PDF's own text is converted too, and the better of the two results stays (`_pdf_is_better` in `cli.py`).
 
 Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs

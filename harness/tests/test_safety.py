@@ -3,21 +3,31 @@ Every document here is our own; none holds text of a paper.
 
 Run by run_all.py; on its own: .venv/bin/python harness/tests/test_safety.py [part of a test's name ...]
 """
+import functools
 import json
 import os
 import pathlib
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from unittest import mock
+
+import pymupdf
 
 HARNESS = pathlib.Path(__file__).resolve().parent.parent
 REPO = HARNESS.parent
 sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
 import build_tex  # noqa: E402
 import cli as cli_mod  # noqa: E402
+import guard  # noqa: E402
+import inplace  # noqa: E402
+import pdftext  # noqa: E402
 import sandbox  # noqa: E402
+import signs  # noqa: E402
 from needs import FAILED, SKIPPED, Skip, attempt, can_run, summary  # noqa: E402, F401
 
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
@@ -149,6 +159,145 @@ def test_a_comment_keeps_no_aux_file(td):
         (build / "other.aux").write_text(r"\newlabel{a}{{1}{1}}")
         build_tex.drop_names_of_ours(build, "main")
         assert (build / "other.aux").exists() == stays, line
+
+
+class _Copied(str):
+    """A text that counts how many characters are copied out of it. Copying is so fast that a clock sees it only in long papers."""
+    copied = 0
+
+    def __getitem__(self, k):
+        got = str.__getitem__(self, k)
+        _Copied.copied += len(got)
+        return got
+
+
+def _words(t):
+    return re.findall("[a-z0-9]+", t.lower())
+
+
+def _in_place(unit, change, line):
+    """The comparison of a repeated text with the same text in which some words are others, in lines of so many words."""
+    def make(size):
+        printed = _words((unit * (size // len(unit) + 1))[:size])
+        ours = [change.get(w, w) for w in printed]
+        spans = [(k, min(k + line, len(ours))) for k in range(0, len(ours), line)]
+        return lambda: inplace.compare(printed, ours, spans, lambda a, b: False, f" {' '.join(printed)} ")
+    return make
+
+
+def _of_text(unit, check):
+    return lambda size: functools.partial(check, (unit * (size // len(unit) + 1))[:size])
+
+
+def _head_lines(size):
+    doc = pymupdf.open()
+    for k in range(15):
+        page = doc.new_page(width=9000)
+        page.insert_text((10, 20), "".join("abcdefghijklmnop"[(k * n + n // 7) % 16] for n in range(size // 15)), fontsize=1.5)
+        page.insert_text((10, 400), "The boats leave the harbour.")
+    return lambda: pdftext.running_heads(doc)
+
+
+BOATS = "the boat has seen the old harbour in the late year "
+REPEATED = {          # a check, and a text of so many characters that says the same again and again
+    "label": lambda size: lambda: pdftext.LABEL_LINE.fullmatch("Table 1" + " (continued)" * (size // 12) + "x"),
+    "digits": lambda size: lambda: (pdftext._numbers("9" * size), pdftext._numbers_count_with_pages([(1, "a " + "9" * size), (2, "a 2")])),
+    "head lines": _head_lines,
+    "one long line": _in_place(BOATS, {"seen": "been"}, 10 ** 6),
+    "short phrase": _in_place("a boat in the sea ", {"sea": "see"}, 10 ** 6),
+    "long lines": _in_place(BOATS, {"seen": "been"}, 50),
+    "ends of lines": _in_place(BOATS, {"late": "last"}, 10),
+    "words in another order": _in_place(BOATS, {"late": "year", "year": "late"}, 10),
+    "no words in a row": _in_place("one two three four five six seven eight ", {"two": "three", "three": "two", "five": "six", "six": "five"}, 10 ** 6),
+    "copied passages": _of_text("the seven boats have never left this old harbour ", lambda t: inplace.copied(t.split(), t.split() * 2, [(0, 2 * len(t.split()))], f" {t} ")),
+    "words before a place": _of_text("the boats of the harbour ", lambda t: inplace.pieces(t, _words)),
+    "words after an open bracket": _of_text("{the boats_ of the harbour ", lambda t: inplace.pieces(t, _words)),
+    "numbers": _of_text("7 a ", lambda t: signs._numbers(_Copied(t), lambda at: 1)),
+    "numbers in a sentence": _of_text("In the year 1999 the boats were 4 ", lambda t: signs.compare_numbers([t], [(1, t.replace("1999", "1998"))])),
+    "signs": _of_text("the share of 5 % in the year = 4 of all. ", lambda t: (signs._places(_Copied(t), lambda at: 1), signs.compare([t], [(1, t.replace("%", "").replace("= 4", "4"))]))),
+    "one sign that is gone": _of_text("the share of √ 5 in the year ", lambda t: signs.compare([t], [(1, t.replace("√", ""))])),
+}
+
+
+def _grows(make):
+    """How a check behaves at 20, 40 and 80 KB: (seconds of computing, characters copied for each one of the text). It is stopped after 10 seconds."""
+    took = []
+
+    def stop(*_):
+        raise TimeoutError
+    was = signal.signal(signal.SIGALRM, stop)
+    try:
+        for size in (20_000, 40_000, 80_000):
+            check, best = make(size), 99.0
+            for _ in range(3):
+                _Copied.copied, start = 0, time.process_time()
+                signal.alarm(10)
+                try:
+                    check()
+                except TimeoutError:
+                    return [*took, (99.0, 0)]
+                finally:
+                    signal.alarm(0)
+                best = min(best, time.process_time() - start)
+            took.append((best, _Copied.copied / size))
+    finally:
+        signal.signal(signal.SIGALRM, was)
+    return took
+
+
+def small_paper(folder, body, pdf_lines=(), notes=""):
+    """A paper as a conversion leaves it, with this text in paper.md and these lines in its PDF."""
+    P = folder / "paper"
+    for d in ("raw", "work", "out/tables", "out/figures", "out/parts"):
+        (P / d).mkdir(parents=True)
+    doc = pymupdf.open()
+    lines = list(pdf_lines) or [l for l in body.splitlines() if l]
+    for k in range(0, max(1, len(lines)), 50):
+        page = doc.new_page(width=6000)
+        for n, l in enumerate(lines[k:k + 50]):
+            page.insert_text((60, 100 + 12 * n), l, fontsize=8)
+    doc.save(P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "2401.00001", "title": "Boats", "authors": ["Ada Brook"], "source_type": "arxiv"}))
+    (P / "raw/no_tex_source").write_text("made for a test\n")
+    (P / "work/manifest.json").write_text(json.dumps({"route": "pdf", "title_block": {}, "figures": [], "tables": [], "equations": [], "prompts": [], "bibliography": [], "source_comments": []}))
+    (P / "out/paper.md").write_text(f"# Boats\n\n## Boats\n\n{body}\n{notes}")
+    return P
+
+
+def checked(P, **env):
+    """(exit code, report, what the check printed, seconds) of validate.py started alone."""
+    start = time.monotonic()
+    cp = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True, env={**os.environ, **env})
+    return cp.returncode, (P / "out/validation_report.md").read_text(), cp.stdout + cp.stderr, time.monotonic() - start
+
+
+def test_a_check_that_stops_leaves_a_report(td):
+    """validate.py started alone: an error in the check, a check that takes too long and one that the system kills each end with a report that says FAIL and why, and no old report stays."""
+    P = small_paper(td, "The boats leave the harbour in the morning.")
+    (P / "out/validation_report.md").write_text("**Verdict: PASS**")
+    code, report, said, _ = checked(P)
+    assert code == 1 and "## 1. Text accounting" in report and "The run stopped" not in report, (code, report)
+    man = (P / "work/manifest.json").read_text()
+    (P / "work/manifest.json").write_text(man.replace('"tables": [], ', ""))
+    code, report, said, _ = checked(P)
+    assert code == guard.STOPPED and "**Verdict: FAIL** (failures: stage 6 validate stopped)" in report and "KeyError: 'tables'" in report and "nothing in it has been checked" in report, report
+    assert "**Verdict: FAIL**" in said and "failures: ['stage 6 validate stopped']" in said and "KeyError" in (P / "work/stage_error.log").read_text(), said
+    (P / "work/manifest.json").write_text(man)
+    # a copy of the checks in which one of them never ends, waits for ever, or is killed
+    copy = td / "harness"
+    shutil.copytree(HARNESS, copy, ignore=shutil.ignore_patterns("tests", "qa", "__pycache__"))
+    source = (copy / "signs.py").read_text()
+    for what, limit, error in (("while True:\n    pass", "2", "TookTooLong: the check took more than 2 seconds"), ("while True:\n    try:\n        re.match('(a|a)*b', 'a' * 40)\n    except BaseException:\n        pass", "2", "took too long"),
+                               ("import os\nos.kill(os.getpid(), 9)", "", "the system stopped the check")):
+        (copy / "signs.py").write_text(source.replace("import re\n", "import re\n" + what + "\n", 1))
+        cp = subprocess.run([PY, "-B", str(copy / "validate.py"), str(P)], capture_output=True, text=True, timeout=60, env={**os.environ, "PAPER_EXTRACT_CHECK_SECONDS": limit})
+        report = (P / "out/validation_report.md").read_text()
+        assert cp.returncode == guard.STOPPED and "**Verdict: FAIL**" in report and error in report and "PAPER_EXTRACT_CHECK_SECONDS" in report, (what, report, cp.stderr[-600:])
+    # and `run` says the same
+    (P / "work/manifest.json").write_text(man.replace('"tables": [], ', ""))
+    with mock.patch.object(cli_mod, "_run_stage", lambda cmd, *a, **k: (subprocess.run(cmd, capture_output=True).returncode, "") if "validate.py" in cmd[1] else (0, "")):
+        res = cli_mod.run_pipeline(str(P), paper_dir=str(P), quiet=True)
+    assert res["verdict"] == "FAIL" and res["stopped_in"] == "6 validate" and res["failures"] == ["stage 6 validate stopped"], res
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

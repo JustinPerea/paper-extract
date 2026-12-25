@@ -17,7 +17,16 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re, sys, unicodedata
+import sys
+import guard
+
+if __name__ == "__main__" and guard.INSIDE not in sys.argv:
+    sys.exit(guard.run(__file__, sys.argv[1]))          # the check runs in a program of its own, so that there is a report when it breaks or takes too long
+
+if guard.INSIDE in sys.argv:
+    guard.limit()
+
+import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re, unicodedata
 import pymupdf
 import agentnums
 import chart_values
@@ -57,6 +66,8 @@ UNKNOWN_RULE = "word pieces joined to a glyph the PDF maps to no character (⍰)
 # like free-form into "freeform") and merges side-by-side captions; PyMuPDF keeps both as printed.
 
 _doc = pymupdf.open(PDF)
+if guard.INSIDE in sys.argv:
+    guard.limit(len(_doc))
 _marks = footnote_marks(_doc)
 n_marks = sum(len(v) for v in _marks.values())
 sidecars = " ".join(p.read_text() for p in (O / "tables").glob("*.csv"))
