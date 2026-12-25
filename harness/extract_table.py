@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HARNESS = pathlib.Path(__file__).resolve().parent
@@ -522,7 +523,7 @@ def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    last_err = None
+    last_err, lost = None, 0
     for attempt in range(retries):
         req = urllib.request.Request(OPENROUTER_URL, data=body, headers=headers, method="POST")
         try:
@@ -536,6 +537,8 @@ def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
                     time.sleep(min(2.0 * (attempt + 1), 30.0))
                     continue
                 raise last_err
+            if lost and isinstance(data, dict):
+                data["lost_calls"] = lost
             return data
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:500]
@@ -551,8 +554,68 @@ def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
             raise last_err
         except Exception as e:
             last_err = e
+            lost += 1           # sent, but no answer came: it may still be charged
             time.sleep(2.0 * (attempt + 1))
+    last_err.lost_calls = lost
     raise last_err
+
+
+# ---------------- the budget ----------------
+
+class OverBudget(RuntimeError):
+    """The next model call could cost more than what is left of the limit."""
+
+
+class Budget:
+    """Money for all workers together. Before a call the most it can cost is set aside, and only when that fits under the limit; afterwards the real cost
+    takes its place. A worker whose call does not fit waits while others hold money, because their calls mostly cost less than was set aside."""
+
+    def __init__(self, limit: float | None, prices: list[dict] | None = None):
+        self.limit, self.prices = limit, prices or []
+        self.spent = self.held = 0.0
+        self.running = 0                    # calls that hold money
+        self.hit = False
+        self._free = threading.Condition()
+
+    def most(self, payload: dict) -> float:
+        """The most a call can cost: every byte of the request read as a token, every token of the longest allowed answer, at the highest price."""
+        tokens_in, tokens_out = len(json.dumps(payload).encode("utf-8")) + 2000, int(payload.get("max_tokens") or 0)
+        return max((tokens_in * p["in"] + tokens_out * p["out"] + p.get("call", 0.0) for p in self.prices if tokens_in >= p.get("from", 0)), default=0.0)
+
+    def take(self, most: float) -> None:
+        if self.limit is None:
+            return
+        with self._free:
+            while self.spent + self.held + most > self.limit or self.spent >= self.limit:
+                if not self.running or self.spent >= self.limit:
+                    self.hit = True
+                    raise OverBudget(f"the limit of ${self.limit:.2f} leaves ${max(0.0, self.limit - self.spent):.4f}, and the next call can cost up to ${most:.4f}")
+                self._free.wait()
+            self.held += most
+            self.running += 1
+
+    def settle(self, most: float, cost: float) -> None:
+        with self._free:
+            if self.limit is not None:
+                self.running -= 1
+                self.held = self.held - most if self.running else 0.0       # no rounding error may keep a call waiting
+            self.spent += cost
+            self._free.notify_all()
+
+
+def model_prices(model: str) -> list[dict]:
+    """OpenRouter's prices for a model, per token: [{in, out, call, from}], the highest of all providers. This is a free request without a key."""
+    req = urllib.request.Request(f"https://openrouter.ai/api/v1/models/{urllib.parse.quote(model.split(':')[0], safe='/')}/endpoints")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        endpoints = json.loads(resp.read().decode("utf-8"))["data"]["endpoints"]
+    out = []
+    for price in [x for e in endpoints for x in [e["pricing"], *(e["pricing"].get("overrides") or [])]]:
+        high = lambda *keys: max(float(price.get(k) or 0) for k in keys)
+        out.append({"in": high("prompt", "input_cache_write", "input_cache_write_1h"), "out": high("completion", "internal_reasoning"), "call": high("request"),
+                    "from": int(price.get("min_prompt_tokens") or 0)})
+    if not any(p["in"] and p["out"] for p in out):
+        raise ValueError(f"OpenRouter lists no price for {model}")
+    return out
 
 
 def _extraction_tools(columns: list[dict]) -> list[dict]:
@@ -702,6 +765,7 @@ def extract_paper(
     max_turns: int = 14,
     reasoning_effort: str = "none",
     or_call_fn=None,
+    budget: Budget | None = None,
 ) -> dict:
     """Extract all schema columns for a single verified paper bundle and deterministically verify quotes."""
     P = pathlib.Path(paper_dir).resolve()
@@ -821,19 +885,41 @@ def extract_paper(
         }
         if reasoning_effort and reasoning_effort != "none":
             payload["reasoning"] = {"effort": reasoning_effort}
+        # a longest answer, so that a call has a highest price
+        payload["max_tokens"] = max(8000, 4000 + 400 * len(columns)) + {"low": 8000, "medium": 16000, "high": 32000}.get(reasoning_effort, 0)
 
-        resp = call_fn(payload, api_key)
-        usage = resp.get("usage") or {}
+        most = budget.most(payload) if budget else 0.0
+        try:
+            if budget:
+                budget.take(most)
+        except OverBudget as e:
+            e.cost = total_cost
+            if accepted_cells is None:
+                raise
+            break               # the answers of the last submission are paid for, and their quotes are checked
+        cost = most
+        try:
+            resp = call_fn(payload, api_key)
+            usage = resp.get("usage") or {}
+            cost = (float(usage["cost"]) if usage.get("cost") is not None else most) + most * int(resp.get("lost_calls") or 0)
+        except Exception as e:
+            cost = most * int(getattr(e, "lost_calls", 0))
+            e.cost = total_cost + cost
+            raise
+        finally:
+            if budget:
+                budget.settle(most, cost)
         total_in += int(usage.get("prompt_tokens") or 0)
         total_out += int(usage.get("completion_tokens") or 0)
         pdet = usage.get("prompt_tokens_details") or {}
         total_cached += int(pdet.get("cached_tokens") or 0)
-        if usage.get("cost") is not None:
-            total_cost += float(usage["cost"])
+        total_cost += cost
 
         choices = resp.get("choices") or []
         if not choices:
-            raise RuntimeError(f"{meta['paper_id']}: empty choices from OpenRouter: {str(resp)[:240]}")
+            err = RuntimeError(f"empty answer from OpenRouter: {str(resp)[:240]}")
+            err.cost = total_cost
+            raise err
         msg = choices[0].get("message") or {}
         messages.append(msg)
         tool_calls = msg.get("tool_calls") or []
@@ -936,32 +1022,46 @@ def extract_matrix(
     reasoning_effort: str = "none",
     or_call_fn=None,
     quiet: bool = False,
+    prices: list[dict] | None = None,
+    earlier: list[dict] = (),
+    keep=None,
 ) -> dict:
-    """Run structured extraction across multiple verified paper bundles and aggregate verification metrics."""
+    """Run structured extraction across multiple verified paper bundles and aggregate verification metrics.
+
+    A paper that stops, at the limit or with an error, does not stop the others and costs no finished row: it is listed in `unfinished` with the reason and
+    what it has cost. `earlier` are rows of an earlier run, which are kept and not asked for again. `keep` is called with the matrix after every paper."""
     t0 = time.monotonic()
     rows_by_idx: dict[int, dict] = {}
-    spent_lock = threading.Lock()
-    spent_usd = 0.0
-    budget_exceeded = False
+    unfinished: dict[int, dict] = {}
+    done_before = {r["paper_dir"]: r for r in earlier}
+    budget = Budget(budget_usd, prices)
+    lock = threading.Lock()
 
-    def _run_one(idx: int, pdir: pathlib.Path) -> tuple[int, dict]:
-        nonlocal spent_usd, budget_exceeded
-        with spent_lock:
-            if budget_usd is not None and spent_usd >= budget_usd:
-                budget_exceeded = True
-                raise RuntimeError(f"Budget limit ${budget_usd:.2f} reached before {pdir.name}")
-        row = extract_paper(
-            pdir,
-            schema=schema,
-            model=model,
-            bundle=bundle,
-            api_key=api_key,
-            max_turns=max_turns,
-            reasoning_effort=reasoning_effort,
-            or_call_fn=or_call_fn,
-        )
-        with spent_lock:
-            spent_usd += row["telemetry"]["cost_usd"]
+    def _run_one(idx: int, pdir: pathlib.Path) -> None:
+        try:
+            row = extract_paper(
+                pdir,
+                schema=schema,
+                model=model,
+                bundle=bundle,
+                api_key=api_key,
+                max_turns=max_turns,
+                reasoning_effort=reasoning_effort,
+                or_call_fn=or_call_fn,
+                budget=budget,
+            )
+        except Exception as e:
+            why = f"stopped: {e}" if isinstance(e, OverBudget) else f"error: {type(e).__name__}: {e}"
+            with lock:
+                unfinished[idx] = {"paper_id": pdir.name, "paper_dir": str(pdir), "reason": why[:600], "over_budget": isinstance(e, OverBudget),
+                                   "cost_usd": round(float(getattr(e, "cost", 0.0)), 6)}
+            if not quiet:
+                print(f"  [{idx + 1}/{len(paper_dirs)}] {pdir.name}: NOT FINISHED, {why[:300]}", flush=True)
+            return
+        with lock:
+            rows_by_idx[idx] = row
+            if keep:
+                keep(_matrix())
         if not quiet:
             st_counts = {}
             for c in row["cells"].values():
@@ -973,20 +1073,24 @@ def extract_matrix(
                 f"${row['telemetry']['cost_usd']:.4f} | {row['telemetry']['wall_s']}s",
                 flush=True,
             )
-        return idx, row
 
-    w = max(1, min(int(workers or 1), len(paper_dirs)))
-    if w == 1:
-        for i, pdir in enumerate(paper_dirs):
-            idx, row = _run_one(i, pdir)
-            rows_by_idx[idx] = row
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=w) as pool:
-            futs = [pool.submit(_run_one, i, pdir) for i, pdir in enumerate(paper_dirs)]
-            for fut in concurrent.futures.as_completed(futs):
-                idx, row = fut.result()
-                rows_by_idx[idx] = row
+    def _matrix() -> dict:
+        out = _aggregate(paper_dirs, rows_by_idx, unfinished, schema, model, bundle, t0)
+        out["summary"].update({"budget_exceeded": budget.hit, "spent_usd": round(budget.spent, 6), "rows_from_earlier_run": len(kept)})
+        return out
 
+    kept = [i for i, p in enumerate(paper_dirs) if str(p) in done_before]
+    for i in kept:
+        rows_by_idx[i] = done_before[str(paper_dirs[i])]
+    todo = [(i, p) for i, p in enumerate(paper_dirs) if i not in kept]
+    if todo:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(int(workers or 1), len(todo)))) as pool:
+            for fut in concurrent.futures.as_completed([pool.submit(_run_one, i, p) for i, p in todo]):
+                fut.result()
+    return _matrix()
+
+
+def _aggregate(paper_dirs, rows_by_idx, unfinished, schema, model, bundle, t0) -> dict:
     rows = [rows_by_idx[i] for i in range(len(paper_dirs)) if i in rows_by_idx]
 
     counts = {"exact": 0, "normalized": 0, "not_found": 0, "unverified": 0, "missing_quote": 0, "value_mismatch": 0,
@@ -1028,9 +1132,10 @@ def extract_matrix(
             "total_completion_tokens": total_out,
             "total_cost_usd": round(total_cost, 6),
             "wall_s": round(time.monotonic() - t0, 2),
-            "budget_exceeded": budget_exceeded,
+            "unfinished_count": len(unfinished),
         },
         "rows": rows,
+        "unfinished": [unfinished[i] for i in sorted(unfinished)],
     }
 
 
@@ -1058,6 +1163,8 @@ def write_csv(matrix: dict, path: pathlib.Path) -> None:
                     v.get("status", "unverified"),
                 ]
             w.writerow(row_out)
+        for u in matrix.get("unfinished") or []:        # a paper without an answer has a line too, so that nobody reads its absence as "not found"
+            w.writerow([u["paper_id"], "", "NOT EXTRACTED", *[x for _ in cols for x in ("", "", "", "not_extracted")]])
 
 
 def render_html(matrix: dict) -> str:
@@ -1095,6 +1202,10 @@ def render_html(matrix: dict) -> str:
     rate = "no quotes to verify" if s["quote_verification_rate"] is None else f"{s['quote_verification_rate']}%"
     verified_label = f"{s['verified_quotes']}/{non_empty} quotes verified ({rate})"
 
+    gone = matrix.get("unfinished") or []
+    missing_html = "" if not gone else (
+        f'<div class="meta-line"><span class="meta-warn">{len(gone)} paper{"s" * (len(gone) != 1)} not extracted: '
+        + "; ".join(f"{html_lib.escape(u['paper_id'])} ({html_lib.escape(u['reason'][:160])})" for u in gone) + "</span></div>")
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1473,6 +1584,7 @@ def render_html(matrix: dict) -> str:
     <span>Model: {html_lib.escape(matrix['model'])} ({html_lib.escape(matrix['bundle'])})</span>
     <span>Cost: {cost_str}</span>
   </div>
+  {missing_html}
 </header>
 
 <div class="toolbar">
@@ -1786,7 +1898,7 @@ def add_extract_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--cols", action="append", default=[],
                     help="Inline column spec 'Label:Description' (repeatable)")
     ap.add_argument("--title", help="Optional title for the extraction matrix")
-    ap.add_argument("--out-dir", help="Write matrix.json, matrix.csv, and matrix.html to this directory")
+    ap.add_argument("--out-dir", help="Write matrix.json, matrix.csv, and matrix.html to this directory (without any output option: extract_<time> in the current folder)")
     ap.add_argument("--json-out", help="Explicit output path for matrix JSON")
     ap.add_argument("--csv-out", help="Explicit output path for matrix CSV")
     ap.add_argument("--html-out", help="Explicit output path for interactive HTML evidence matrix")
@@ -1795,7 +1907,12 @@ def add_extract_args(ap: argparse.ArgumentParser) -> None:
                     help="Bundle mode exposed to extractor (default: slim)")
     ap.add_argument("--workers", type=int, default=4, help="Parallel paper workers (default: 4)")
     ap.add_argument("--max-turns", type=int, default=14, help="Max tool turns per paper (default: 14)")
-    ap.add_argument("--budget-usd", type=float, default=2.0, help="Hard USD budget cap across papers (default: 2.0)")
+    ap.add_argument("--budget-usd", type=float, default=2.0, help="Most money to spend in this run, in US dollars, over all papers and workers (default: 2.0). Before each "
+                         "call the most it can cost is set aside, so the counted cost never goes over. One rest cannot be excluded: a call that OpenRouter answers with an error "
+                         "may be charged without our seeing the amount, and prices can change during a run")
+    ap.add_argument("--price", metavar="IN,OUT", help="The model's highest prices in dollars per million tokens, for a model whose price OpenRouter does not list")
+    ap.add_argument("--resume", action="store_true",
+                    help="Keep the rows that matrix.json in --out-dir already has, and ask only for the papers that are missing there")
     ap.add_argument("--reasoning", choices=("none", "low", "medium", "high"), default="none",
                     help="Optional OpenRouter reasoning effort (default: none)")
     ap.add_argument("--api-key-env", default="OPENROUTER_API_KEY",
@@ -1826,6 +1943,21 @@ def run_cli(args: argparse.Namespace) -> int:
             flush=True,
         )
 
+    out_dir = pathlib.Path(args.out_dir) if args.out_dir else None
+    if not (out_dir or args.json_out or args.csv_out or args.html_out or args.json):
+        out_dir = pathlib.Path(f"extract_{datetime.datetime.now():%Y%m%d-%H%M%S}")       # paid answers are never only printed
+    earlier = _earlier_rows(out_dir, schema, args) if args.resume else []
+    prices = None
+    if args.budget_usd is not None and len(earlier) < len(paper_dirs):
+        prices = _prices(args)
+    save = lambda m: write_outputs(
+        m,
+        out_dir=out_dir,
+        json_out=pathlib.Path(args.json_out) if args.json_out else None,
+        csv_out=pathlib.Path(args.csv_out) if args.csv_out else None,
+        html_out=pathlib.Path(args.html_out) if args.html_out else None,
+    )
+
     matrix = extract_matrix(
         paper_dirs=paper_dirs,
         schema=schema,
@@ -1837,21 +1969,18 @@ def run_cli(args: argparse.Namespace) -> int:
         budget_usd=args.budget_usd,
         reasoning_effort=args.reasoning,
         quiet=args.json,
+        prices=prices,
+        earlier=earlier,
+        keep=save,
     )
 
-    written = write_outputs(
-        matrix,
-        out_dir=pathlib.Path(args.out_dir) if args.out_dir else None,
-        json_out=pathlib.Path(args.json_out) if args.json_out else None,
-        csv_out=pathlib.Path(args.csv_out) if args.csv_out else None,
-        html_out=pathlib.Path(args.html_out) if args.html_out else None,
-    )
+    written = save(matrix)
     if written:
         matrix["outputs"] = written
 
     s = matrix["summary"]
     if args.json:
-        print(json.dumps({"summary": s, "outputs": written, "rows": matrix["rows"]}, indent=2, ensure_ascii=False))
+        print(json.dumps({"summary": s, "outputs": written, "rows": matrix["rows"], "unfinished": matrix["unfinished"]}, indent=2, ensure_ascii=False))
     else:
         rate = "no quotes to verify" if s["quote_verification_rate"] is None else f"{s['quote_verification_rate']}% quote verification"
         print(
@@ -1864,9 +1993,47 @@ def run_cli(args: argparse.Namespace) -> int:
         for kind, path_s in written.items():
             print(f"  wrote {kind}: {path_s}")
 
+    gone = matrix["unfinished"]
+    if gone:
+        say = lambda t: print(t, file=sys.stderr)
+        say(f"\nNOT COMPLETE: {len(gone)} of {len(paper_dirs)} papers have no row: {', '.join(u['paper_id'] for u in gone)}")
+        for u in gone:
+            say(f"  - {u['paper_id']}: {u['reason']}" + (f" (it had cost ${u['cost_usd']:.4f})" if u["cost_usd"] else ""))
+        say(f"The {len(matrix['rows'])} finished rows are written; ${s['spent_usd']:.4f} was spent in this run." if written else
+            f"The {len(matrix['rows'])} finished rows are above; ${s['spent_usd']:.4f} was spent in this run.")
+        say("To go on, run the same command again with " + (f"--resume --out-dir {out_dir}" if out_dir else "only the missing papers")
+            + (" and a higher --budget-usd" if any(u["over_budget"] for u in gone) else "") + (": only the missing papers are asked for again." if out_dir else "."))
+        return 1
     if args.strict and s["unverified"] > 0:
         return 1
     return 0
+
+
+def _prices(args: argparse.Namespace) -> list[dict]:
+    if args.price:
+        try:
+            a, b = (float(x) / 1e6 for x in args.price.split(","))
+            return [{"in": a, "out": b}]
+        except ValueError:
+            raise SystemExit("extract: --price takes two numbers, for example --price 1.25,5") from None
+    try:
+        return model_prices(args.model)
+    except Exception as e:
+        raise SystemExit(f"extract: the price of {args.model} is not known ({type(e).__name__}: {e}), so --budget-usd cannot be kept. Nothing was spent. "
+                         "Give the prices yourself, for example --price 1.25,5 for $1.25 and $5 per million tokens.") from None
+
+
+def _earlier_rows(out_dir: pathlib.Path | None, schema: dict, args: argparse.Namespace) -> list[dict]:
+    """The rows of matrix.json in the output folder, when they answer the same questions."""
+    path = pathlib.Path(out_dir).expanduser() / "matrix.json" if out_dir else None
+    if path is None or not path.exists():
+        raise SystemExit("extract: --resume needs --out-dir with the matrix.json of the earlier run")
+    old = json.loads(path.read_text(encoding="utf-8"))
+    if [(c["id"], c["description"]) for c in old["schema"]["columns"]] != [(c["id"], c["description"]) for c in schema["columns"]]:
+        raise SystemExit(f"extract: {path} answers other columns than the ones given now; use another --out-dir")
+    if (old["model"], old["bundle"]) != (args.model, args.bundle):
+        raise SystemExit(f"extract: {path} was made with {old['model']} and the {old['bundle']} bundle; give the same ones, or use another --out-dir")
+    return old["rows"]
 
 
 def main(argv=None):

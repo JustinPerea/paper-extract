@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Offline unit tests for harness/extract_table.py (multi-paper schema extraction & verbatim quote verification)."""
 import csv
+import argparse
+import contextlib
+import io
 import json
+import os
+import re
+import threading
+import time
+from unittest import mock
 import pathlib
 import sys
 import tempfile
@@ -194,6 +202,90 @@ class TestExtractTable(unittest.TestCase):
             for fn, want_bad, want_rate in ((silent, 2, 0.0), (partial, 1, 50.0)):
                 s = et.extract_matrix([P], schema=schema, api_key="x", workers=1, max_turns=3, or_call_fn=fn, quiet=True)["summary"]
                 self.assertEqual((s["unverified"], s["no_answer"], s["quote_verification_rate"]), (want_bad, want_bad, want_rate))
+
+    def _submit(self, value="0.31"):
+        cells = [{"column_id": "loss", "value": value, "quote": "Loss falls to 0.31.", "source_file": "paper.slim.md", "where": "Results", "confidence": "high"}]
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "t", "type": "function", "function": {"name": "submit_extraction", "arguments": json.dumps({"cells": cells})}}]}
+
+    def _read(self):
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "r", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "paper.slim.md"})}}]}
+
+    def test_budget_holds_between_calls_and_across_workers(self):
+        """Every call of the stand-in costs the most it can. With four workers the money spent never goes over the limit, and finished rows stay."""
+        prices = [{"in": 1e-6, "out": 5e-6}]
+        with tempfile.TemporaryDirectory() as td:
+            papers = [_make_fake_paper(pathlib.Path(td), f"p{n}", "Demo", "# Demo\n\n## Results\nLoss falls to 0.31.\n") for n in range(8)]
+            schema = et.load_schema(cols=["loss:Final loss"])
+            lock, spent, running, peak = threading.Lock(), [0.0], [0], [0]
+
+            def dear(payload, api_key):
+                cost = et.Budget(None, prices).most(payload)
+                with lock:
+                    spent[0] += cost
+                    running[0] += 1
+                    peak[0] = max(peak[0], running[0])
+                time.sleep(0.01)
+                with lock:
+                    running[0] -= 1
+                read = len(payload["messages"]) < 5
+                return {"usage": {"cost": cost}, "choices": [{"message": self._read() if read else self._submit()}]}
+
+            one = et.Budget(None, prices).most({"max_tokens": 8000})
+            for limit in (one * 0.5, one * 7, one * 100):
+                spent[0] = 0.0
+                m = et.extract_matrix(papers, schema=schema, api_key="x", workers=4, budget_usd=limit, or_call_fn=dear, quiet=True, prices=prices)
+                self.assertLessEqual(spent[0], limit)
+                self.assertAlmostEqual(m["summary"]["spent_usd"], spent[0], places=5)
+                self.assertEqual(len(m["rows"]) + len(m["unfinished"]), 8)
+                self.assertEqual(m["summary"]["budget_exceeded"], bool(m["unfinished"]))
+            self.assertEqual(len(m["rows"]), 8)
+            self.assertGreater(peak[0], 1)
+            # an answer without a price, and a call that got no answer, count with the most they can have cost
+            m = et.extract_matrix(papers[:1], schema=schema, api_key="x", or_call_fn=lambda p, k: {"usage": {}, "lost_calls": 1, "choices": [{"message": self._submit()}]},
+                                  quiet=True, prices=prices)
+            self.assertGreater(m["summary"]["spent_usd"], 2 * one)
+
+    def test_an_error_keeps_the_paid_rows_and_resume_asks_only_for_the_rest(self):
+        with tempfile.TemporaryDirectory() as td:
+            papers = [_make_fake_paper(pathlib.Path(td), f"p{n}", "Demo", "# Demo\n\n## Results\nLoss falls to 0.31.\n") for n in range(3)]
+            out, asked, broken = pathlib.Path(td) / "table", [], ["p1"]
+
+            def stand_in(payload, api_key, retries=6):
+                pid = re.search(r"\((p\d)\)", payload["messages"][1]["content"]).group(1)
+                asked.append(pid)
+                if pid in broken:
+                    raise RuntimeError("HTTP 500: own test")
+                return {"usage": {"cost": 0.01}, "choices": [{"message": self._submit()}]}
+
+            def run(*more):
+                err = io.StringIO()
+                with mock.patch.object(et, "_or_call", stand_in), mock.patch.object(et, "model_prices", lambda m: [{"in": 1e-7, "out": 1e-7}]), \
+                        mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "no-real-key"}), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    ap = argparse.ArgumentParser()
+                    et.add_extract_args(ap)
+                    rc = et.run_cli(ap.parse_args([*map(str, papers), "--cols", "loss:Final loss", "--out-dir", str(out), *more]))
+                return rc, err.getvalue(), json.loads((out / "matrix.json").read_text()), (out / "matrix.csv").read_text(), (out / "matrix.html").read_text()
+
+            rc, err, m, table, page = run()
+            self.assertEqual((rc, [r["paper_id"] for r in m["rows"]], [u["paper_id"] for u in m["unfinished"]]), (1, ["p0", "p2"], ["p1"]))
+            self.assertIn("--resume", err)
+            self.assertIn("p1,,NOT EXTRACTED", table)
+            self.assertIn("1 paper not extracted: p1", page)
+            asked.clear(), broken.clear()
+            rc, err, m, table, page = run("--resume")
+            self.assertEqual((rc, asked, [r["paper_id"] for r in m["rows"]], m["unfinished"]), (0, ["p1"], ["p0", "p1", "p2"], []))
+            with self.assertRaises(SystemExit):          # other questions: the old rows are no answers to them
+                run("--resume", "--cols", "n:Sample size")
+
+    def test_unknown_price_spends_nothing(self):
+        def no_price(model):
+            raise ValueError("no price")
+        with mock.patch.object(et, "model_prices", no_price), self.assertRaises(SystemExit) as e:
+            et._prices(argparse.Namespace(price=None, model="own/model"))
+        self.assertIn("Nothing was spent", str(e.exception))
+        self.assertEqual(et._prices(argparse.Namespace(price="1.25,5", model="own/model")), [{"in": 1.25e-6, "out": 5e-6}])
 
     def test_extract_paper_self_correction_and_matrix_outputs(self):
         with tempfile.TemporaryDirectory() as td:

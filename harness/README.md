@@ -83,6 +83,10 @@ An extracted number counts as supported only when its quote (or the lines around
 same sign, unit scale and at least its precision (`numtrace.py`). Each quote is marked `paper_verbatim` (the paper's text
 and tables, appendices included), `chart_measurement` (values measured in a figure; a row of `charts/*.csv` says how) or `agent_note` (written during
 extraction, by comparing its lines with the files in `agent/`).
+`--budget-usd` (default 2.0) holds for all workers together: before each call the most it can cost, at the highest price OpenRouter lists for the model, is set
+aside, and a call that does not fit is not made. What cannot be excluded: a call that OpenRouter answers with an error may be charged without our seeing the amount.
+A paper that stops, at the limit or with an error, stops no other. The finished rows are written after every paper, the missing ones are named in all three
+files, the exit code is 1, and the same command with `--resume` asks only for them.
 When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API
 for an open-access or arXiv mirror (with DNS-pinned public-IP connections to block DNS-rebinding SSRF).
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
