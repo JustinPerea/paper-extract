@@ -197,7 +197,9 @@ def join_split_words(page_blocks):
                 break
             first = page_blocks[p2][b2][0].lstrip() if page_blocks[p2][b2] else ""
             y = re.match(r"[a-z]+", first)
-            if y and k == 0 and f"{m.group(1)}-{y.group(0)}".lower() in compounds:       # difference-in-|difference goes on right there, and is no word cut in two
+            whole = re.match(r"[a-z]+", plain(first))          # differences, also where its ff is one glyph
+            if whole and k == 0 and (f"{m.group(1)}-{whole.group(0)}".lower() in compounds          # difference-in-|difference goes on right there, and is no word cut in two
+                                     or f" {m.group(1).lower()}- {whole.group(0)} " in f" {md_flat} "):          # in- and out-degrees
                 break
             if y and should_join(plain(m.group(1)), y.group(0)):
                 if k > 0:  # the next block itself is handled by the line-end rule in norm()
@@ -235,7 +237,7 @@ def page_numbers(doc):
         lines = [(l["bbox"][1], bi, li, "".join(s["text"] for s in l["spans"]).strip()) for bi, b in enumerate(text_dict(page)["blocks"]) for li, l in enumerate(b.get("lines", []))
                  if abs(l.get("dir", (1, 0))[1]) < 0.1]
         lines = sorted(x for x in lines if x[3])
-        for y, bi, li, t in lines[:1] + lines[-1:] if len(lines) > 1 else []:
+        for y, bi, li, t in [x for x in lines if x[0] < lines[0][0] + 3 or x[0] > lines[-1][0] - 3] if len(lines) > 1 else []:          # also beside a running head
             if re.fullmatch(r"[-–—]?\s*\d{1,4}\s*[-–—]?|(?:[Pp]age\s+)?\d{1,4}\s*(?:/|of)\s*\d{1,4}|[A-Z][-.]?\d{1,3}", t):          # 7, – 7 –, 7/40, page 7 of 40, S7 of a supplement
                 found[(pno, bi, li)] = (t[:1] if t[:1].isupper() and t[1:2] != "a" else "", int(re.search(r"\d+", t).group()) - pno)
     often = Counter(found.values())
@@ -1036,7 +1038,7 @@ noted_words = {a + str(k) for a, b in re.findall(r"(\d+)\[\^(\d+)\]", md) for k 
 shed = {}
 for _w in {x for x in re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", md.replace("ı\u0301", "\u00ed").replace("ı", "i"))) if not x.isascii()}:
     _bare, _whole = "".join(c for c in _w if c.isascii()).lower(), "".join(norm(_w))
-    if len(_bare) >= 4 and _bare != _whole and _bare not in mw:
+    if len(_bare) >= 3 and _bare != _whole and _bare not in mw:
         shed[_bare] = _whole
 shed_whole = {v: k for k, v in shed.items()}
 figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
@@ -1100,10 +1102,10 @@ for i, j in runs:
     left = +left
     # two words that the text layer glues ("payoffmatrix", after a ligature; "Hausdorffpairs"): paper.md has them one after the other in the same place
     a, b = win_at.get((i, j), (0, 0))
-    for w in [w for w in left if len(w) >= 5 and not w.isdigit()]:
+    for w in [w for w in left if len(w) >= 4 and not w.isdigit()]:
         pairs = sum(mw[k] + mw[k + 1] == w or mw[k] + mw[k + 1] + (mw[k + 2] if k + 2 < b else "") == w for k in range(a, max(a, b - 1)))
         if not pairs:          # no window: the two printed words before it say where it stands
-            pairs = sum(any(w[:c] in vocab and w[c:] in vocab and f" {' '.join([*pw[k - 2:k], w[:c], w[c:]])} " in mw_text for c in range(2, len(w) - 1)) for k in range(max(2, i), j) if pw[k] == w)
+            pairs = sum(any(w[:c] in vocab and w[c:] in vocab and f" {' '.join([*pw[k - 2:k], w[:c], w[c:]])} " in mw_text for c in range(2, len(w)) if len(w) - c > 1 or c > 2) for k in range(max(2, i), j) if pw[k] == w)
         take = min(left[w], pairs)
         credit["reordered"] += take
         left[w] -= take
@@ -1300,7 +1302,7 @@ for _ln in md_lines:
         _in_code = not _in_code
     elif _heading:
         _past_hdr = True
-        _in_refs = bool(re.match(r"^##\s+(?:References|Bibliography)\b", _s, re.I))
+        _in_refs = bool(re.match(r"^##\s+(?:(?:\d+|[IVX]+)\s+)?(?:References|Bibliography|Literature cited|Works cited|Références|Literatur)\b", _s, re.I))
     _paper_line.append(
         _past_hdr and not _in_code and not _figure_text and bool(_s)
         and not _s.startswith(("```", "#", "|", ">", "![", "---"))

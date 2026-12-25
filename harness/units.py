@@ -116,7 +116,8 @@ def to_formula(t):
         elif name == "unit" and option and "=" not in option:
             said = with_unit(option[1:-1], args[0])
         elif name in ("si", "unit"):
-            said = u(args[0])
+            inner = re.match(r"\s*\\num\s*\{([^{}]*)\}\s*(?:~|\\,|\\ )*\s*(.*)", args[0], re.S)          # \\si{\\num{360}~\\second}
+            said = with_unit(inner.group(1), inner.group(2)) if inner else u(args[0])
         elif name == "num":
             said = _number(args[0])
         elif name == "ang":

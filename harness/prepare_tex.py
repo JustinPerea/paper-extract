@@ -7,7 +7,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
                                         bibliography, abstract, source comments
 """
 import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
-import units
+import acronyms, units
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places
@@ -139,6 +139,33 @@ tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|auto
 
 
 tex = units.to_formula(tex)
+tex = acronyms.written_out(tex)
+if re.search(r"\\usepackage\s*(?:\[[^\]]*\])?\s*\{[^}]*\bdoi\b[^}]*\}", tex):          # the package prints its word before the number
+    tex = re.sub(r"\\doi\s*\{([^{}]*)\}", r"doi:\1", tex)
+while (_m := re.search(r"(?<![\\$])\$\s*(?=\\footnote\s*\{)", tex)):          # baseline$\\footnote{...}$
+    _e = find_group(tex, tex.index("{", _m.end()))[1]
+    if not (_d := re.compile(r"\s*\$").match(tex, _e)):
+        break
+    tex = tex[:_m.start()] + tex[_m.end():_e] + tex[_d.end():]
+tex = re.sub(r"\\tnote\s*\{([^{}]*)\}", r"\\textsuperscript{\1}", tex)          # threeparttable
+_LGR = dict(zip("abgdezhjiklmnxoprstufqywABGDEZHJIKLMNXOPRSTUFQYW", "αβγδεζηθικλμνξοπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"))
+tex = re.sub(r"\\textgreek\s*\{([A-Za-z ]{1,60})\}", lambda m: "".join(_LGR.get(c, c) for c in m.group(1)), tex)          # letters of babel's Greek encoding
+tex = re.sub(r"\\def\s+(?=\\)", r"\\def", tex)
+if (_m := re.search(r"\\newcommand\*?\s*\{\\lyxmathsym\}\s*\[1\]\s*(?=\{)", tex)):          # LyX: the sign, in a formula and outside
+    tex = re.sub(r"\\lyxmathsym(?![A-Za-z])", "", tex[:_m.start()] + tex[find_group(tex, _m.end())[1]:])
+# a command of the paper that only starts a supplement: \\newcommand{\\beginsupplement}{\\setcounter{figure}{0}\\renewcommand{\\thefigure}{S\\arabic{figure}}}
+for _m in reversed(list(re.finditer(r"\\(?:newcommand|providecommand)\*?\s*\{?\\([A-Za-z]+)\}?\s*(?=\{)", tex))):
+    try:
+        _body, _e = find_group(tex, _m.end())
+    except ValueError:
+        continue
+    if re.search(r"\\renewcommand\*?\s*\{?\\the[a-z]+", _body) and re.fullmatch(r"(?:\s|%[^\n]*\n|\\(?:setcounter|renewcommand|clearpage|newpage|appendix|makeatletter|makeatother|thispagestyle|pagestyle|pagenumbering|\w+)\*?|[{}\[\]0-9A-Za-z.\-@])*", _body):
+        _rest = re.sub(r"\\" + _m.group(1) + r"(?![A-Za-z])(?:\{\})?", lambda m: _body, tex[_e:])
+        tex = tex[:_m.start()] + _rest
+tex = re.sub(r"\\/", "", tex)                               # italic correction prints nothing: {\\em Econometrica\\/}
+tex = re.sub(r"\\includegraphics\*", r"\\includegraphics", tex)
+tex = re.sub(r"\\noalign\s*\{[^{}]*\}|\\setstretch\s*\{[^{}]*\}|\\setstretch\s*[\d.]+", "", tex)            # space between lines
+tex = re.sub(r"\\(?:global|long|outer)\s*(?=\\(?:global|long|outer|def|let|gdef|edef)(?![A-Za-z]))", "", tex)
 tex = re.sub(r"\\textsuperscript\s*\{\s*\\(texttrademark|textregistered|textcopyright)\s*(?:\{\})?\s*\}", r"\\\1{}", tex)          # it is raised already
 # the appendix package's environment, and IEEE's \\appendices, start the appendix as \\appendix does
 tex = re.sub(r"\\begin\s*\{(?:appendices|appendix)\}(?:\s*\[[^\]]*\])?|\\appendices(?![A-Za-z])", r"\\appendix ", tex)
@@ -517,6 +544,31 @@ for m in re.finditer(r"\\newtheorem(\*?)\s*\{([\w*-]+)\}\s*(?:\[([\w*-]+)\])?\s*
 for _env in set(re.findall(r"\\begin\s*\{(\w+)\}", tex)) & set(CLASS_THEOREMS):
     if _env not in theorems and not re.search(r"\\(?:re)?newenvironment\*?\s*\{" + _env + r"\}", tex) and re.search(CLASS_THEOREMS[_env] + r"\s+[A-Z]?\.?\d", printed_text(), re.I):
         theorems[_env], theorem_count[_env] = CLASS_THEOREMS[_env], ("thm" if "thm" in tex and re.search(r"\\begin\s*\{thm\}", tex) else _env, None)
+
+
+def float_schemes(t):
+    """\\renewcommand{\\thefigure}{S\\arabic{figure}} and \\setcounter{figure}{0} in the text become marks that float_number() reads: a figure without a label
+    after them is Figure S1."""
+    head = max(t.find("\\begin{document}"), 0)
+    out, pos = [t[:head]], head
+    for m in re.compile(r"\\(?:renewcommand\*?\s*\{?\\the(figure|table)\}?|def\\the(figure|table))\s*(?=\{)|\\setcounter\s*\{(figure|table)\}\s*\{(-?\d+)\}").finditer(t, head):
+        if m.start() < pos:
+            continue
+        kind, end = m.group(1) or m.group(2) or m.group(3), m.end()
+        if m.group(3):
+            said = f"count={m.group(4)}"
+        else:
+            body, end = find_group(t, m.end())
+            body = re.sub(r"\\(?:arabic|@arabic|number)\s*(?:\{\s*" + kind + r"\s*\}|\\c@" + kind + ")", "#", re.sub(r"\\(?:text(?:normal|rm)?|mbox)\s*\{([^{}]*)\}", r"\1", body)).strip()
+            if not re.fullmatch(r"[A-Za-z0-9 .\-]*#", body):
+                continue
+            said = f"form={body}"
+        out += [t[pos:m.start()], f"\\zzfloats{{{'fig' if kind == 'figure' else 'table'}:{said}}}"]
+        pos = end
+    return "".join(out) + t[pos:]
+
+
+tex = float_schemes(tex)
 tex = remove_definitions(tex)
 
 
@@ -814,7 +866,7 @@ def cite_text(keys, cmd, notes):
         return "[" + (f"{pre} " if pre else "") + ", ".join(map(str, nums)) + (f", {post}" if post else "") + "]"
     if sort_cites and len(ks) > 1 and all(k in cites and isinstance(cites[k].get("n"), int) for k in ks):
         ks = sorted(ks, key=lambda k: cites[k]["n"])
-    if cmd not in ("author", "year") and len(ks) > 1 and all(k in cites for k in ks) and len({cites[k]["label"] for k in ks}) < len(ks):
+    if cmd not in ("author", "year") and len(ks) > 1 and all(k in cites for k in ks) and len({cites[k]["label"] for k in ks}) < len(ks) and not each_with_its_name([cites[k] for k in ks]):
         # natbib prints an author once for several years in a row: Smith et al., 2023a,b
         grouped = []
         for k in ks:
@@ -899,6 +951,15 @@ if not cites and "\\entry{" in _bbl_pre:
             "printed": printed,
         })
     style = "numeric" if cites and all(c["style"] == "numeric" for c in cites.values()) else "author-year"
+
+
+def each_with_its_name(cs):
+    """Whether the page repeats an author at every year of one citation: (Lee et al., 1991; Lee et al., 1999)."""
+    for a, b in zip(cs, cs[1:]):
+        if a["label"] == b["label"]:
+            name = _letters(tex_label(a))
+            return f"{name}{a['year']}{name}{b['year']}" in printed_letters() and f"{name}{a['year']}{b['year']}" not in printed_letters()
+    return False
 
 
 def cite_sub(m):
@@ -1290,6 +1351,10 @@ def as_the_page_prints(entries):
 
 if not bib and _biblatex_entries:
     bib = as_the_page_prints(_biblatex_entries)
+
+# what the page calls the list, with its number: "5. References", "Bibliography"
+_called = [m for l in _page_lines if (m := re.fullmatch(r"(?i)(?:(\d+|[IVX]+)\.?\s+)?(references(?: and notes)?|bibliography|literature cited|works cited|r\u00e9f\u00e9rences|literatur)", l))]
+references_heading = " ".join(x for x in (_called[-1].group(1), _called[-1].group(2).capitalize()) if x) if _called else "References"
 
 # ---------- document body ----------
 def conditions(d):
@@ -1789,7 +1854,7 @@ def first_page_notes(body):
     return notes
 
 
-manifest = {"main_tex": main_name, "citation_style": style, "natbib_options": natbib_opts, "title_block": front, "labels": labels, "citations": cites,
+manifest = {"references_heading": references_heading, "main_tex": main_name, "citation_style": style, "natbib_options": natbib_opts, "title_block": front, "labels": labels, "citations": cites,
             "bibliography": bib, "abstract": abstract, "source_comments": comments,
             "figures": [], "tables": [], "equations": [], "prompts": []}
 
@@ -1909,20 +1974,29 @@ def pgfplots(body):
 
 unnumbered = {"fig": 0, "table": 0}
 float_counter = {"fig": 0, "table": 0}
+counts_set = set()          # the \\setcounter commands that float_number() has followed
 
 
 def float_number(kind, cap, lab):
     """LaTeX numbers every \\caption in source order; the .aux confirms the labelled ones."""
     if cap is None:
         return None
+    form = "#"
+    for m in re.finditer(r"\\zzfloats\{" + kind + r":(count|form)=([^{}]*)\}", ENV_AT[0][:ENV_AT[1]]) if ENV_AT else []:
+        form = m.group(2) if m.group(1) == "form" else form
+        if m.group(1) == "count" and (id(ENV_AT[0]), m.start()) not in counts_set:
+            counts_set.add((id(ENV_AT[0]), m.start()))
+            float_counter[kind] = int(m.group(2))
     num = labels.get(lab, {}).get("number") if lab and not labels.get(lab, {}).get("duplicate") else None
     if num and num.isdigit():
         float_counter[kind] = int(num)
         return num
     if num:
+        if form != "#" and num.startswith(form[:-1]) and num[len(form) - 1:].isdigit():
+            float_counter[kind] = int(num[len(form) - 1:])
         return num
     float_counter[kind] += 1
-    return str(float_counter[kind])
+    return form.replace("#", str(float_counter[kind]))
 
 
 def float_id(kind, num):
@@ -2263,6 +2337,15 @@ def eq_prefix(doc, pos):
     return "", None
 
 
+eq_sub = [None, 0]          # the subequations that the last equation stood in, and its letters so far
+
+
+def subequations_at(doc, pos):
+    """Where the subequations around `pos` begin, or None."""
+    b = doc.rfind("\\begin{subequations}", 0, pos)
+    return b if b >= 0 and doc.find("\\end{subequations}", b, pos) < 0 else None
+
+
 def eq_handler(env, body):
     lab = re.search(r"\\label\{([^}]*)\}", body)
     base = env.rstrip("*")
@@ -2278,12 +2361,21 @@ def eq_handler(env, body):
     prefix, scope = eq_prefix(*ENV_AT) if ENV_AT else ("", None)
     if scope != eq_scope[0]:
         eq_scope[0], eq_counter[0] = scope, 0
+    # equations in subequations count with letters after one number: (1a), (1b), (1c)
+    sub = subequations_at(*ENV_AT) if ENV_AT else None
+    if sub is not None and sub != eq_sub[0]:
+        eq_counter[0] += 1
+        eq_sub[1] = 0
+    eq_sub[0] = sub
     tags = re.findall(r"\\tag\*?\{([^}]*)\}", body)
     if tags:  # a \tag replaces the number and does not step the counter
         nums = tags
     else:
         for r in rows_numbered:
-            if r:
+            if r and sub is not None:
+                eq_sub[1] += 1
+                nums.append(f"{prefix}{eq_counter[0]}{chr(96 + eq_sub[1]) if eq_sub[1] <= 26 else '?'}")
+            elif r:
                 eq_counter[0] += 1
                 nums.append(prefix + str(eq_counter[0]))
         aux_n = labels.get(lab.group(1), {}) if lab else {}
@@ -2291,7 +2383,7 @@ def eq_handler(env, body):
             # the .aux number is what LaTeX printed (a counter the scheme above does not model); follow it
             print(f"NOTE equation {lab.group(1)}: computed {nums[0]}, using aux {aux_n['number']}")
             nums = [aux_n["number"]]
-            tail = re.search(r"(\d+)$", aux_n["number"])
+            tail = re.search(r"(\d+)[a-z]?$", aux_n["number"])
             if tail and aux_n["number"].startswith(prefix):
                 eq_counter[0] = int(tail.group(1))
     num = ", ".join(nums) if nums else None
@@ -2703,6 +2795,7 @@ def longtable_handler(env, body):
 
 doc = replace_env(doc, ["table*", "table", "wraptable", "sidewaystable*", "sidewaystable"], table_handler)
 doc = replace_env(doc, ["longtable"], longtable_handler)
+doc = re.sub(r"\\zzfloats\{[^{}]*\}", "", doc)
 doc = extract_captionof_tables(doc)
 doc = replace_env(doc, [e for e in ("algorithm*", "algorithm") if e not in theorems], algorithm_handler)          # \\newtheorem{algorithm}{Algorithm} is a theorem
 
@@ -2756,6 +2849,24 @@ def display_brackets(d):
 
 
 doc = display_brackets(doc)
+
+
+def words_between_rows(d):
+    """\\intertext{and} between two rows of align: the rows before it, the words, and the rows after it."""
+    while (m := re.search(r"\\(?:short)?intertext\s*\{", d)):
+        words, end = find_group(d, m.end() - 1)
+        env = next((b for b in reversed(list(re.finditer(r"\\begin\{((?:align|alignat|gather|flalign|equation|eqnarray)\*?)\}(?:\{\d+\})?", d[:m.start()])))
+                    if d.find(f"\\end{{{b.group(1)}}}", b.end(), m.start()) < 0), None)
+        if env is None:
+            d = d[:m.start()] + words + d[end:]
+            continue
+        before = re.sub(r"(?:\\\\(?:\[[^\]]*\])?|\s)+$", "", d[:m.start()])
+        after = d[end:]
+        d = before + f"\\end{{{env.group(1)}}}\n\n{words}\n\n{env.group(0)}" + after
+    return d
+
+
+doc = words_between_rows(doc)
 doc = replace_env(doc, DISPLAY_ENVS, eq_handler)
 doc = replace_env(doc, ["promptbox"], prompt_handler)
 

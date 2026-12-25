@@ -343,10 +343,11 @@ def refs_block(_):
         title = f" *{pr[1]}*" if len(pr) > 1 else ""
         rest = (" " + link(" ".join(pr[2:]))) if len(pr) > 2 else ""
         lines.append(f"- **[{b['label']}]** {link(pr[0])}{title}{rest}")
-    return "## References\n\n" + part("references", "\n".join(lines), f"reference list ({len(lines)} entries)",
+    return f"## {man.get('references_heading') or 'References'}\n\n" + part("references", "\n".join(lines), f"reference list ({len(lines)} entries)",
                                         " · data: `references.json`")
 
 
+md = re.sub(r"(?m)(?<=\S)[ \t]*(ZZEQUATION\d+ZZ)", r"\n\n\1", re.sub(r"(ZZEQUATION\d+ZZ)[ \t]*(?=\S)", r"\1\n\n", md))          # a displayed formula is a paragraph
 # a block inside a list stands at the margin: only its first line would be indented, and tools look for it at the start of a line
 md = re.sub(r"(?m)^[ \t]+(?=ZZ(?:FIGURE|TABLE|EQUATION|PROMPT)\w+ZZ)", "", md)
 md = re.sub(r"ZZFIGURE(\w+)ZZ", fig_block, md)

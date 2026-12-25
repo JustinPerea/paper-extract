@@ -428,6 +428,41 @@ FILLER\newpage FILLER
     passes(res, md, report, "k = m + n (1.3)")
 
 
+def test_numbers_of_equations_and_figures(td):
+    """subequations count (1a), (1b); words between the rows of align; a figure without a label after \\thefigure became S1; a command that starts the supplement."""
+    main = r"""\documentclass{article}\usepackage{amsmath,graphicx}\newcommand{\startsupplement}{\setcounter{figure}{0}\renewcommand{\thefigure}{S\arabic{figure}}}
+\title{Numbers of Boats}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER
+\begin{subequations}\begin{align}a &= b + c,\\ d &= e + f.\end{align}\end{subequations}
+FILLER
+\begin{align}g &= h + k \intertext{where the harbour master counts} m &= n + p\end{align}
+FILLER
+\begin{figure}[h]\centering\fbox{Boat}\caption{A boat in the harbour.}\end{figure}
+\startsupplement\section{More}FILLER
+\begin{figure}[h]\centering\fbox{Rope}\caption{A rope on the quay.}\end{figure}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "a = b + c, (1a)", "d = e + f. (1b)", "g = h + k (2)", "where the harbour master counts", "m = n + p (3)", "**Figure 1.** A boat", "**Figure S1.** A rope")
+
+
+def test_small_macros_of_round_five(td):
+    """The package acronym, \\si{\\num{360}~\\second}, \\noalign, \\setstretch, \\/, \\includegraphics*, LyX's \\lyxmathsym, \\tnote, a footnote in dollars, and a list called Bibliography."""
+    main = r"""\documentclass{article}\usepackage{amsmath,siunitx,acronym,setspace,threeparttable}\acrodef{GPU}{graphics processing unit}\acrodef{BOT}[BoT]{boat of tides}
+\newcommand{\lyxmathsym}[1]{\ifmmode\begingroup\def\b@ld{bold}\text{\ifx\math@version\b@ld\bfseries\fi#1}\endgroup\else#1\fi}\def \spn{\operatorname{span}}
+\renewcommand{\refname}{Bibliography}
+\title{Small Macros}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}\setstretch{1.1}FILLER A \ac{GPU} counts boats, and two \acp{GPU} count more. The \acs{BOT} is new. It took \si{\num{360}~\second} in all$\footnote{The harbour was closed for a week.}$.
+FILLER The $\spn A$ is small \cite{moor}.
+\begin{table}[h]\caption{Boats}\begin{threeparttable}\begin{tabular}{lr}\hline\noalign{\smallskip} North & 17\tnote{*}\\ South & 5\\ \noalign{\smallskip}\hline\end{tabular}\end{threeparttable}\end{table}
+\begin{thebibliography}{1}\bibitem{moor} A. Moor. Rain and wind over the boats of the north. {\em Annals of Rope\/} 7, 1999.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "A graphics processing unit (GPU) counts", "two GPUs count", "The BoT is new", "360 s in all", "## Bibliography", "Annals of Rope", "| North | 17")
+    assert not re.search(r"Rope\S*/|noalign|setstretch|tnote|lyx", md), md[-900:]
+
+
 def test_lists_in_lists(td):
     """A numbered list inside a numbered list counts with (a), (b) and one inside that with i., ii., as LaTeX prints them. And a bullet of Word's Symbol font is a bullet."""
     main = r"""\documentclass{article}\title{Lists in Lists}\author{Ada Example}\date{}\begin{document}\maketitle
