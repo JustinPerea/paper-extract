@@ -309,7 +309,7 @@ def test_first_run(td):
         report = (P / "out/validation_report.md").read_text()
         assert res["verdict"] == "PASS" and "111/111" in report, (what, res["failures"], report[:7000])
         md = (P / "out/paper.md").read_text()
-        for printed in ("**Keywords (as printed):** rivers", "- around the panels (typed in the LaTeX): muddy channel rocky channel", "c^{S}"):
+        for printed in ("**Key words (as printed):** rivers", "- around the panels (typed in the LaTeX): muddy channel rocky channel", "c^{S}"):
             assert printed in md, (printed, md[:5000])
         at = md.rindex("∫_0^T outweighs ∫_0^S ")
         assert at != md.index("∫_0^T outweighs ∫_0^S "), md[:5000]
@@ -324,18 +324,16 @@ def test_first_run(td):
 
 
 def test_crash_leaves_no_report(td):
-    """After a validator crash there is no report, rather than the last run's PASS."""
+    """After a validator crash there is no report of the last run with its PASS, and the run writes one that says what stopped."""
     P = clone("2611.34624", td)
     (P / "work/manifest.json").write_text("{")
     cp = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True)
     assert cp.returncode and not (P / "out/validation_report.md").exists(), cp.stdout
     assert cli_mod._parse_report(P)["verdict"] == "MISSING"
-    try:
-        cli_mod._validated(P, cp.returncode)
-    except SystemExit as ex:
-        assert "crashed" in str(ex)
-    else:
-        raise AssertionError("a crash of the validator was taken for a result")
+    with contextlib.redirect_stderr(io.StringIO()):
+        cli_mod._stopped_report(P, "6 validate", cp.returncode, cp.stdout + cp.stderr, "tex", True)
+    report = (P / "out/validation_report.md").read_text()
+    assert cli_mod._parse_report(P)["verdict"] == "FAIL" and "stopped in stage 6 validate" in report and "nothing in it has been checked" in report, report
 
 
 def test_missing_chart_reading(td):
@@ -1477,7 +1475,9 @@ def test_what_is_missing_from_tex_is_named(td):
 def test_figure_placed_with_epsfbox(td):
     """A figure that LaTeX leaves out because it is placed with a PostScript command is named, and the run fails."""
     long = "a_long_folder_name_for_the_figures_of_this_paper/the_tree_of_the_river_and_its_channels.eps"
-    main = ("\\documentclass{article}\n%s\\begin{document}\nA river.\n\\begin{figure}[h]%s\\caption{A tree.}\\end{figure}\n\\end{document}\n")
+    text = " ".join(f"The {n} river runs from the {h} hills to the sea, and nobody has measured its depth in the cold months of the year." for n, h in (
+        ("first", "northern"), ("second", "southern"), ("third", "eastern"), ("fourth", "western")))
+    main = ("\\documentclass{article}\n%s\\begin{document}\nA river. " + text + "\n\\begin{figure}[h]%s\\caption{A tree.}\\end{figure}\n\\end{document}\n")
     for name, before, figure, files in (("epsfbox", "\\input epsf\n", "\\epsfbox{tree.eps}", ["tree.eps"]),
                                         ("special", "", f'\\special{{psfile="{long}" hscale=50}}\\special{{PSfile=two.ps}}\\special{{color push gray 0}}', [long, "two.ps"])):
         P = td / name
@@ -1571,11 +1571,11 @@ def test_paper_starts_no_program(td):
     cp, text = _build(td / "pdf", {"main.tex": doc(tries), "pdflatex.fmt": "not a format"}, env=env)
     assert text and "A river" in text and not started(), (started(), cp)
     cp, _ = _build(td / "font", {"main.tex": doc(font)}, env=env)
-    assert cp.returncode and not started(), (started(), cp)
+    assert "not loadable" in cp.stdout + cp.stderr and not started(), (started(), cp)          # the build may go on without the font, as arXiv's does
 
     if can_run(shutil.which("xelatex") and shutil.which("gs"), "XeLaTeX starts no program", "xelatex or ghostscript is not installed"):
         cp, _ = _build(td / "xe_font", {"main.tex": doc(font, fontspec)}, env=env)
-        assert cp.returncode and not started(), (started(), cp)
+        assert "not loadable" in cp.stdout + cp.stderr and not started(), (started(), cp)
         cp, text = _build(td / "xe", {"main.tex": doc(tries + "\\includegraphics[width=5cm]{figs/tree.eps}", fontspec), "figs/tree.eps": EPS + "showpage\n"}, env=env)
         assert text and "A river" in text and "shallow channel" in text and not started(), (started(), cp)       # our PDF of the figure
         # figures that nobody converted: the driver would hand them to Ghostscript, with the paper's name in its command line
@@ -2081,7 +2081,7 @@ def test_chart_file_without_figure(td):
     report = (P / "out/validation_report.md").read_text()
     assert res["fallback_from_tex"] and res["verdict"] == "FAIL" and "chart files without a figure" in res["failures"], (res, report[:3000])
     line = next(l for l in report.splitlines() if "figB3_raster.json" in l)
-    assert "figB3" in line and "1b build TeX" in report, line
+    assert "figB3" in line and "fell back automatically" in report, line
     cp = subprocess.run([PY, "-B", str(HARNESS / "crop_read.py"), "--paper", str(P)], capture_output=True, text=True)
     assert cp.returncode == 0 and "figB3" in cp.stdout and "StopIteration" not in cp.stderr, cp
     assert not (P / "work/charts/figB3_reading.json").exists(), "a reading was written for a figure that is not there"

@@ -1759,7 +1759,7 @@ def front_lines(pdf, openings, known):
 def front_as_printed(front, openings, pdf):
     """The title block, from the PDF when the LaTeX one is not what the PDF prints. Every class has its own commands for authors and addresses, and a
     command without a rule here loses an address or leaves its name in the text. The PDF's own lines hold exactly what is printed."""
-    texts = lambda f: [f.get("title") or "", *(f.get("author") or []), *(f.get(k) or "" for k in ("institute", "date", "pacs", "keywords", "correspondingauthor")), *(f.get("thanks") or [])]
+    texts = lambda f: [f.get("title") or "", *(f.get("author") or []), *(f.get(k) or "" for k in ("institute", "date", "pacs", "keywords", "keywords_label", "correspondingauthor")), *(f.get("thanks") or [])]
     ours = Counter(w for t in texts(front) for w in _plain_letters(t))
     lines = front_lines(pdf, openings, set(ours)) if pathlib.Path(pdf).is_file() else None
     if not lines or len(lines) > 400:
@@ -1781,10 +1781,15 @@ def front_as_printed(front, openings, pdf):
     elif not out.get("title"):
         out["title"] = meta.get("title") or ""
     out["author"] = [t for n, t in enumerate(lines) if n not in of_title]
+    # the last lines before the abstract can be the keywords, which are no author's
+    at = next((n for n, t in enumerate(out["author"]) if n and re.match(r"(?i)(?:key\s?words(?:\s+and\s+phrases)?|index\s+terms)\s*[.:\u2013\u2014-]\s*\S", t)), None)
+    if at is not None and not any(re.match(r"(?i)\W*(?:PACS|MSC|JEL|received|dated|submitted|\d{4} mathematics)", t) for t in out["author"][at + 1:]):
+        said = re.match(r"(?i)(key\s?words(?:\s+and\s+phrases)?|index\s+terms)\s*[.:\u2013\u2014-]\s*(.*)", " ".join(out["author"][at:]))
+        out["keywords_label"], out["keywords"], out["author"] = said.group(1), said.group(2), out["author"][:at]
     # what the block above does not hold is printed elsewhere, as a note at the foot of the page: it stays
     out["thanks"] = [t for t in front.get("thanks") or [] if Counter(_plain_letters(t)) - printed]
     for k in ("institute", "date", "pacs", "keywords", "correspondingauthor"):
-        if front.get(k) and Counter(_plain_letters(front[k])) - printed:
+        if front.get(k) and not out.get(k) and Counter(_plain_letters(front[k])) - printed:
             out[k] = front[k]
     return {**out, "source": "pdf", "source_text": "\n".join(lines + out["thanks"] + [out[k] for k in ("institute", "date", "pacs", "keywords", "correspondingauthor") if out.get(k)])}
 

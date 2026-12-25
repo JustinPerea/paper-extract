@@ -1063,7 +1063,8 @@ def test_track_a_hardening():
     assert tm_mod.tex_to_text(r"\sqrt[n]{x}") == "^n√(x)"
     assert tm_mod.cell_to_text(r"$f''(x)$") == "f''(x)"
     assert tm_mod.cell_to_text(r"$$a+b$$") == "a+b"
-    assert tm_mod.cell_to_text(r"A\hspace*{1em}B") == "AB"
+    assert tm_mod.cell_to_text(r"A\hspace*{1em}B") == "A B"          # a gap as wide as a letter parts two words on the page
+    assert tm_mod.cell_to_text(r"A\hspace*{-1em}B") == "AB"
     assert tm_mod.cell_to_text(r"\textcolor{red}{hello}") == "hello"
 
     rows, _ = lt_mod.parse_tabular(r"A & \begin{tabular}{cc} x & y \\ z & w \end{tabular} \\ B & C")
@@ -1722,7 +1723,10 @@ def test_converter_sandbox():
             # control: the construct reaches the converter and would be followed without the sandbox
             plain = subprocess.run(["pandoc", str(P / "work/body.tex"), "-f", "latex", "-t", "gfm"],
                                    capture_output=True, text=True, check=True).stdout
-            assert marker in plain, f"{name}: control did not follow the include; the test proves nothing"
+            if name == "input behind a macro":          # prepare_tex.py writes the macro out, sees the \\input and refuses its file: the converter never gets it
+                assert marker not in plain and fixture.name not in (P / "work/body.tex").read_text(), f"{name}: the path reached the converter"
+            else:
+                assert marker in plain, f"{name}: control did not follow the include; the test proves nothing"
             stage("assemble.py")
             assert "Visible sentence." in (P / "out/paper.md").read_text(), name
             leaked = [str(f.relative_to(P)) for d in ("out", "work") for f in (P / d).rglob("*")
