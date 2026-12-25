@@ -1256,6 +1256,9 @@ def test_page_check_places(td):
     wide = "A line of the left column runs over into the column on its right"
     text = pdf("wide.pdf", (60, 100, wide), (250, 100, "Stone"), (60, 130, wide))
     assert read(250, 100, starts=True) is None and read(252, 100) is None, "nothing tells which of the two lines is the label's"
+    text = pdf("over.pdf", (60, 100, wide), (150, 100, "Stone"), (60, 130, wide))
+    assert read(150.3 + pymupdf.get_text_length("Stone", fontsize=10), 100) is None, "the label is at the end of a formula that is printed over a line of text"
+    text = pdf("wide.pdf", (60, 100, wide), (250, 100, "Stone"), (60, 130, wide))
     assert read(250, 130, starts=True) is None and read(252, 130) == labelpages.letters(wide), "a paragraph does not start inside a line"
     text = pdf("columns.pdf", (60, 100, left), (60, 130, "Water"), (end + 4, 100, right))
     # every text with other numbers in the same places, in order

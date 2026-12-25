@@ -338,7 +338,7 @@ def one(job):
     printed = labelpages.marks(labelpages.pymupdf.open(theirs))
     columns = "boxes" if doc.short else "small pages" if doc.small else "two columns" if doc.two else "one column"
     for name, lab in a.items():
-        true = true_pages(b[name], printed)
+        true = true_pages(b[name], printed) if not doc.sheet else {n + 1 for n, _ in printed.get(b[name]["at"], ())} or {b[name]["page"]}      # the sheet, not LaTeX's page
         moved = true != {lab["page"]}
         count[f"{columns}, {'moved' if moved else 'stayed'}"] += 1
         if moved and name not in lost:

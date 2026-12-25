@@ -113,15 +113,16 @@ class Printed:
                 pieces[-1].append(k)
             else:
                 pieces.append([k])
-        near = []
+        near, spans = [], []
         for piece in pieces:
             left, right = min(self.at[k][1] for k in piece), max(self.at[k][6] for k in piece)
             if left - (indent if starts else aside) <= u <= right + (-1 if starts else aside):
                 if starts and left < u - indent:           # a paragraph starts at the point: this is a line of the other column that runs into this one
                     return None
+                spans.append((left, right))
                 near.append((max(left - u, u - right, 0), piece[0], piece[-1] + 1, next((k for k in piece if self.at[k][1] >= u - 0.5), piece[-1] + 1)))
         # two texts are printed over each other: a line or a table of the other column that is too wide. Nothing tells which one is the object's own
-        return min(near)[1:] if near and sum(piece[0] == 0 for piece in near) < 2 else None
+        return min(near)[1:] if near and not any(p[0] < q[1] and q[0] < p[1] for k, p in enumerate(spans) for q in spans[:k]) else None
 
     def step(self, k):
         """How far letter k stands from the letter printed before it: along the line, and across it."""
