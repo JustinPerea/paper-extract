@@ -1707,7 +1707,8 @@ def drawn_region(page, number):
 def _drawn_beside(page, lines_, cap, block, x0, x1, body, above):
     """The drawings and small lines that follow each other from the caption upwards (or downwards)."""
     inside = lambda r: x0 <= (r.x0 + r.x1) / 2 <= x1 and (r.y1 <= cap.y0 + 1 if above else r.y0 >= block.y1 - 1)
-    items = [(r, False) for r in [d["rect"] for d in page.get_drawings()] + [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()] if inside(r) and r.height < 0.8 * page.rect.height]
+    thick = lambda r: r + (-0.5, -0.5, 0.5, 0.5) if r.is_empty else r          # a straight line has no area, and a union would leave it out
+    items = [(r, False) for r in [thick(pymupdf.Rect(d["rect"])) for d in page.get_drawings()] + [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()] if inside(r) and r.height < 0.8 * page.rect.height]
     rows = []               # wide word spaces cut a printed line into pieces
     for l, _ in sorted(lines_, key=lambda x: (round(x[0]["bbox"][3]), x[0]["bbox"][0])):
         r = pymupdf.Rect(l["bbox"])

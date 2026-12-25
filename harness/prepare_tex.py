@@ -138,6 +138,17 @@ tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|auto
 
 
 tex = infix_fractions(tex)
+
+
+def roman(n):
+    out = ""
+    for v, r in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+        while n >= v:
+            out, n = out + r, n - v
+    return out
+
+
+tex = re.sub(r"\\romannumeral\s*(\d{1,4})\s?", lambda m: roman(int(m.group(1))), tex)
 # \\def\\sym#1{\\ifmmode^{#1}\\else\\(^{#1}\\)\\fi}, which Stata writes above its tables: the same in a formula and in text
 tex = re.sub(r"\\ifmmode(?![A-Za-z])\s*((?:(?!\\if[a-z]|\\fi(?![A-Za-z])).)*?)\\else(?![A-Za-z])(?:(?!\\if[a-z]).)*?\\fi(?![A-Za-z])", r"\\ensuremath{\1}", tex, flags=re.S)
 
@@ -154,6 +165,11 @@ while (m := re.search(r"\\texorpdfstring\s*(?=\{)", tex)):          # {what the 
     _said, _k = _group(tex, m.end())
     _k += len(tex[_k:]) - len(tex[_k:].lstrip())
     tex = tex[:m.start()] + "{" + _said + "}" + tex[_group(tex, _k)[1] if tex[_k:_k + 1] == "{" else _k:]
+# keywords inside the abstract belong to the title block
+for m in reversed(list(re.finditer(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", tex, re.S))):
+    if k := re.search(r"\\keywords\s*(?=\{)", m.group(1)):
+        _, _k = _group(m.group(1), k.end())
+        tex = tex[:m.start()] + m.group(1)[k.start():_k] + "\n\\begin{abstract}" + m.group(1)[:k.start()] + m.group(1)[_k:] + "\\end{abstract}" + tex[m.end():]
 # how titlesec sets headings; it can stand between two sections
 while (m := re.search(r"\\(titleformat\*?|titlespacing\*?)(?![A-Za-z])", tex)):
     tex = tex[:m.start()] + tex[skip_args(tex, m.end(), {"titleformat": "{}[]{}{}{}{}[]", "titleformat*": "{}{}"}.get(m.group(1), "{}{}{}{}[]")):]
@@ -1438,7 +1454,7 @@ def front_as_printed(front, openings, pdf):
     for k in ("institute", "date", "keywords", "correspondingauthor"):
         if front.get(k) and Counter(_plain_letters(front[k])) - printed:
             out[k] = front[k]
-    return {**out, "source": "pdf", "source_text": "\n".join(lines + out["thanks"])}
+    return {**out, "source": "pdf", "source_text": "\n".join(lines + out["thanks"] + [out[k] for k in ("institute", "date", "keywords", "correspondingauthor") if out.get(k)])}
 
 
 _opening = lambda t: " ".join(re.sub(r"\\[A-Za-z@]+\*?(?:\[[^\]]*\])?|[{}$~]", " ", t).split()[:40])

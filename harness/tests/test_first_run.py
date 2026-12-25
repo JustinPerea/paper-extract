@@ -722,13 +722,25 @@ def test_area_of_a_drawn_figure(td):
     """A figure drawn in LaTeX is found below its caption too; the short last line of the paragraph above, the note below and the text after it stay out."""
     from chart_points import drawn_region
     page = pymupdf.open().new_page()
-    for x, y, text in [*_paragraph(100, FILLER.split()), (72, 152, "Boats are last."), (220, 180, "Figure 3: Order of the boats"), (240, 230, "north"), (330, 230, "south"),
+    for x, y, text in [*_paragraph(100, FILLER.split()), (72, 152, "Boats are last."), (220, 180, "Figure 3: Order of the boats"), (240, 216, "north"), (330, 216, "south"), (240, 232, "17"), (330, 232, "19"),
                        (72, 262, "Note that each of the columns in this figure is for one reader."), *_paragraph(290, FILLER.split())]:
         page.insert_text((x, y), text, fontsize=10)
-    page.draw_line((230, 210), (380, 210))
+    page.draw_line((230, 200), (380, 200))
     page.draw_line((230, 240), (380, 240))
     r = drawn_region(page, "3")
-    assert 200 < r.y0 <= 210 and 240 <= r.y1 < 252 and r.x0 >= 200, r
+    assert 185 < r.y0 <= 200 and 240 <= r.y1 < 252 and r.x0 >= 200, r
+
+
+def test_keywords_in_the_abstract(td):
+    """Keywords that a journal's class takes inside the abstract, and small Roman numbers made by TeX."""
+    cls = r"\ProvidesClass{owncls}\LoadClass{article}\newcommand{\keywords}[1]{\par\textbf{Keywords:} #1}"
+    main = r"""\documentclass{owncls}\title{Boats in the Harbour}\author{Ada Example}\begin{document}\maketitle
+\begin{abstract}FILLER\keywords{boats; bells; harbours}\end{abstract}
+\section{Counting}FILLER We show \romannumeral1) that they are few, and \romannumeral 4) that they are small. FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("owncls.cls", cls)])
+    passes(res, md, report, "i) that they are few, and iv) that", "boats; bells; harbours")
+    assert "keywordsboats" not in md, md[:2500]
 
 
 def test_class_that_no_tex_has(td):
