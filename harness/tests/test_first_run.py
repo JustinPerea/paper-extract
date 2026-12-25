@@ -740,6 +740,14 @@ def test_area_of_a_drawn_figure(td):
     page.draw_line((230, 240), (380, 240))
     r = drawn_region(page, "3")
     assert 185 < r.y0 <= 200 and 240 <= r.y1 < 252 and r.x0 >= 200, r
+    # titles of panels side by side are no line of text, and neither is small print inside the drawing
+    page = pymupdf.open().new_page()
+    for x, y, text, size in [(72, 100, " ".join(FILLER.split()[:14]), 11), (72, 113, " ".join(FILLER.split()[14:28]), 11), (80, 150, "Boats of the north", 10), (230, 150, "Boats of the south", 10),
+                             (380, 150, "Boats of the west", 10), (80, 172, "Each of these panels is for one of the three harbours", 6), (72, 200, "Figure 4: Boats of three harbours", 11)]:
+        page.insert_text((x, y), text, fontsize=size)
+    page.draw_line((80, 160), (460, 160))
+    r = drawn_region(page, "4")
+    assert 130 < r.y0 < 145 and r.x1 > 440, r
 
 
 def test_keywords_in_the_abstract(td):

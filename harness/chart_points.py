@@ -1719,12 +1719,12 @@ def _drawn_beside(page, lines_, cap, block, x0, x1, body, above):
         r = pymupdf.Rect(l["bbox"])
         if inside(r) and r != cap:
             text, size = "".join(s["text"] for s in l["spans"]), max(s["size"] for s in l["spans"])
-            if rows and abs(rows[-1][0].y1 - r.y1) < 2:
+            if rows and abs(rows[-1][0].y1 - r.y1) < 2 and 0 <= r.x0 - rows[-1][0].x1 < 1.5 * size:          # labels of two panels stand further apart
                 rows[-1] = (rows[-1][0] | r, f"{rows[-1][1]} {text}", max(rows[-1][2], size))
             else:
                 rows.append((r, text, size))
     for r, text, size in rows:
-        prose = len(re.findall(r"[A-Za-z]{2,}", text)) >= 8 or size >= body - 0.3 and r.width > 0.5 * min(block.width, x1 - x0) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4
+        prose = len(re.findall(r"[A-Za-z]{2,}", text)) >= 8 and size >= 0.75 * body or size >= body - 0.3 and r.width > 0.5 * min(block.width, x1 - x0) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4
         items.append((r, prose and not text.lstrip().startswith("(")))
     region, edge = None, cap.y0 if above else block.y1
     for r, body_line in sorted(items, key=lambda it: -it[0].y1 if above else it[0].y0):
