@@ -23,7 +23,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import unicodedata
 
 HARNESS = pathlib.Path(__file__).resolve().parent
 REPO = HARNESS.parent
@@ -695,24 +697,38 @@ def _report_diagnostics(P):
     return out[:40]
 
 
-def _in_folder(P, text):
+def _in_folder(P, text, keep=""):
     """A prompt with every path relative to the paper's folder, where the agent starts. A full path often has the user's name in it, and a prompt goes to the
-    agent's maker."""
-    for folder in dict.fromkeys((str(P), str(P.resolve()))):
-        text = re.sub(re.escape(folder) + r"/(?=[\w.])", "", text)
-        text = re.sub(re.escape(folder) + r"/?(?![\w-]|\.\w)", ".", text)
+    agent's maker. The error of a stage can also name our own folder, the folder for temporary files and the home folder: they get a short name. keep: a line of ours that
+    stays as it is."""
+    if keep and keep in text:
+        return keep.join(_in_folder(P, part) for part in text.split(keep))
+    forms = lambda *paths: {unicodedata.normalize(form, str(p)) for q in paths for p in (q, q.absolute(), q.resolve()) for form in ("NFC", "NFD")}
+    named = {p: "" for p in forms(P)}
+    for name, *paths in (("harness", HARNESS), ("paper-extract", REPO), ("TMPDIR", pathlib.Path(tempfile.gettempdir())), ("~", pathlib.Path.home())):
+        named |= {p: name for p in forms(*paths) if p not in named}
+    # the longest first: on a Mac /var/x is also /private/var/x, and the paper's folder is often in the home folder
+    for folder, name in sorted(named.items(), key=lambda x: -len(x[0])):
+        full, rx = folder.startswith("/"), re.escape(folder)
+        if folder in ("/", "."):
+            continue
+        before = r"(?<![\w.~-])" if full else r"(?<![\w./~-])"
+        text = re.sub(before + rx + r"/(?=[\w.])", lambda m: name + "/" if name else "", text)
+        if full or "/" in folder:          # a folder that is only called "paper" is also a word
+            text = re.sub(before + rx + r"/?(?![\w-]|\.\w)", lambda m: name or ".", text)
     return text
 
 
 def _write_decompose_prompt(P, wl, round_num):
-    readme = HARNESS / "README.md"          # the one full path in the prompt: this file is not in the paper's folder, so the agent could not find it otherwise
+    # the one full path in the prompt: this file is not in the paper's folder, so the agent could not find it otherwise
+    readme = f"- Read `{HARNESS / 'README.md'}` only if you need format reminders; every required evidence file is listed below."
     lines = [
         f"You are completing the agent-authored extraction files for the paper bundle in the folder where you start (round {round_num}). Paths are relative to it.",
         "",
         "## Hard rules",
         "- Write ONLY inside `agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
-        f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
+        readme,
         "- Do NOT use `#` or `##` headings inside `agent/figures/*.md` or `agent/equations/*.md` (Markdown headings are reserved for paper sections and `agent/header.md`).",
         "- For `agent/equations/eqN.md`: line 1 MUST be `**Eq. (N): <short title>**` (numbered), `**Eq. (A) to (B): <short title>**` (multi-numbered), or `**Unnumbered equation (eqN): <short title>**` (unnumbered), followed by a ```` ```text ```` fenced code block holding the Unicode display equation (every printed symbol from `out/equations.json`; for numbered equations end the display line with `  (N)`, and for unnumbered equations omit `(N)`), then `*Explanation added during extraction (not paper text):*` defining each symbol.",
         "- For `agent/claims.json` (when required): write a JSON array of objects with exact keys `{\"claim\": str, \"where\": str, \"stated\": number|list, \"expr\": str|list, \"op\": \"==\", \"tol\": 0.01}` using 1-based `cell('table01', row, col)` / `col('table01', col)` helpers (`col()` returns numeric values in that column).",
@@ -752,7 +768,7 @@ def _write_decompose_prompt(P, wl, round_num):
     ]
     pf = P / "work/decompose_prompt.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
-    pf.write_text(_in_folder(P, "\n".join(lines) + "\n"))
+    pf.write_text(_in_folder(P, "\n".join(lines) + "\n", keep=readme))
     return pf
 
 

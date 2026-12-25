@@ -1924,6 +1924,7 @@ def test_command_names_from_a_linked_bbl_file(td):
 def test_agents_see_only_the_names_they_need(td):
     """A stand-in agent writes down the names in its environment, as `decompose`, `--audit`, a chart reader and the two readers of ours start it: no secret of
     the shell and no other agent's key is among them, and what it needs and what the user lists is."""
+    import sandbox
     secrets = {"OPENROUTER_API_KEY": "made-up", "MADE_UP_SECRET": "made-up", "GH_TOKEN": "made-up", "AWS_SECRET_ACCESS_KEY": "made-up"}
     keys = {"ANTHROPIC_API_KEY": "made-up", "CODEX_API_KEY": "made-up", "FACTORY_API_KEY": "made-up"}
     (td / "bin").mkdir()
@@ -1954,6 +1955,9 @@ def test_agents_see_only_the_names_they_need(td):
         runs = (td / f"seen_{name}").read_text().splitlines()
         assert len(runs) == times, (name, runs)
         for seen in map(set, map(str.split, runs)):
+            more = {n for n in seen if n not in (*sandbox._BASE_NAMES, *sandbox._SIGN_IN_NAMES.get(name, ()), "LISTED_BY_USER") and not n.startswith(sandbox._BASE_PREFIXES)}
+            # macOS adds this one to every program that starts: a number for the user and one for the language
+            assert more <= ({"__CF_USER_TEXT_ENCODING"} if sys.platform == "darwin" else set()), (name, sorted(more))
             assert not seen & set(secrets) and seen & set(keys) == {wanted[name]} - {None}, (name, sorted(seen))
             assert {"PATH", "LC_TIME", "HTTPS_PROXY", "SSL_CERT_FILE", "LISTED_BY_USER", "PAPER_EXTRACT_SANDBOX"} <= seen, (name, sorted(seen))
 
