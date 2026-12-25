@@ -1194,7 +1194,8 @@ def test_page_check_rules(td):
     # two pages printed on one sheet: LaTeX counts its own pages, and the PDF has fewer
     sheets = "\\usepackage{pgfpages}\\pgfpagesuselayout{2 on 1}[a4paper,landscape]"
     assert not kept(river + new + hill + new + item + new + other, river + new + hill + new + item + new + other, sheets)
-    assert not kept(river + new + figure(gauge) + new + hill + new + other, river + new + figure(gauge) + new + hill + new + other, sheets), "page 2 of LaTeX is on sheet 1"
+    paged = river + new + figure(gauge) + (new + hill) * 4
+    assert kept(paged, paged) == {"x"} and not kept(paged, paged, sheets), "page 2 of LaTeX is on sheet 1, also when both PDFs look the same"
     # a page without text proves nothing
     assert not kept("\\pagestyle{empty}\\rule{2cm}{1cm}\\label{x}", "\\pagestyle{empty}\\rule{2cm}{2cm}\\label{x}")
 
@@ -1260,11 +1261,11 @@ def test_marks(td):
     import labelpages
     words = {"plain": "%s", "resize": "\\resizebox{7cm}{!}{\\begin{minipage}{14cm}\\noindent %s and more words\\end{minipage}}", "scale": "\\scalebox{.5}{%s}", "flat": "\\scalebox{2}[.5]{%s}",
              "mirror": "\\reflectbox{%s}", "turn": "\\rotatebox{90}{%s}", "raise": "\\raisebox{9pt}{%s}", "node": "\\tikz[scale=2]\\node[scale=.5,transform shape]{%s};",
-             "tilt": "\\tikz\\node[rotate=30]{%s};", "group": "\\tikz\\node[transparency group,opacity=.5,scale=.7]{%s};", "nested": "\\scalebox{.7}{\\tikz\\node[scale=1.5]{\\scalebox{.8}{%s}};}",
+             "tilt": "\\tikz\\node[rotate=30]{%s};", "group": "\\begin{tikzpicture}\\begin{scope}[transparency group,opacity=.5,scale=.7,transform shape]\\node{%s};\\end{scope}\\end{tikzpicture}", "nested": "\\scalebox{.7}{\\tikz\\node[scale=1.5]{\\scalebox{.8}{%s}};}",
              "saved": "\\savebox\\keep{%s}\\scalebox{.6}{\\usebox\\keep}", "margin": "\\marginpar{%s}", "top": "\\parbox[t][3cm][b]{4cm}{%s}", "cell": "\\begin{tabular}{l}%s\\end{tabular}",
-             "shrink": "\\adjustbox{max width=1cm}{%s and more}", "wide": "\\begin{landscape}%s\\end{landscape}", "string": "a (b \\textbackslash{}) ( q Q c %s"}
+             "shrink": "\\adjustbox{max width=1cm}{%s and more}", "wide": "\\begin{landscape}%s\\end{landscape}", "form": "\\ifdefined\\pdfxform\\setbox0\\hbox{Text before %s}\\pdfxform attr{/Matrix [.5 0 0 .5 0 0]}0\\pdfrefxform\\pdflastxform\\else%s\\fi", "string": "a (b \\textbackslash{}) ( q Q c %s"}
     source = ("\\documentclass{article}\\usepackage{graphicx,tikz,adjustbox,pdflscape}\\newsavebox\\keep\\begin{document}\n"
-              + "\n\n".join(text % f"\\mbox{{\\label{{{name}}}W{name}}}" for name, text in words.items())
+              + "\n\n".join(text.replace("%s", f"\\mbox{{\\label{{{name}}}W{name}}}") for name, text in words.items())
               + "\n\n\\savebox\\keep{\\label{both}Both}\\usebox\\keep\\usebox\\keep\n\\end{document}\n")
     for engine in ("pdflatex", "lualatex", "xelatex"):
         if not shutil.which(engine):
