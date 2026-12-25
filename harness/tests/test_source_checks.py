@@ -1290,7 +1290,7 @@ def test_objects_that_differ_a_little(td):
     pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "end of a long theorem": [theorem(shared * 10 + x) for x in ("the flow is stable.", "no lake has this property.")],
               "comma": [item(shared + x) for x in ("sand, and gravel is known.", "sand; and gravel is known.")], "end of an item": [item(shared + x) for x in ("the flow is stable.", "no lake has this property.")],
               "colour in a theorem": [theorem(x) for x in ("The load of the river is known.", "The \\colorbox{yellow}{load} of the river is known.")],
-              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "tall bar": [formula(f"f=a\\left{x}\\begin{{array}}{{c}}a\\\\b\\end{{array}}\\right.", "%s") for x in ".|"], "colour in another row": [formula(f"\\begin{{split}}a &= b+c \\\\ &= {x}d+e \\\\ &= f+g+h\\end{{split}}", "%s") for x in ("", "\\color{red}")], "rule in a matrix": [formula(f"x=\\begin{{array}}{{{x}}}a & b\\\\ c & d\\end{{array}}", "%s") for x in ("cc", "c|c")],
+              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "tall bar": [formula(f"f=a\\left{x}\\begin{{array}}{{c}}a\\\\b\\end{{array}}\\right.", "%s") for x in ".|"], "colour in another row": [formula(f"\\begin{{split}}{x}a &= {x}b+c \\\\ &= d+e \\\\ &= f+g+h\\end{{split}}", "%s") for x in ("", "\\color{red}")], "rule in a matrix": [formula(f"x=\\begin{{array}}{{{x}}}a & b\\\\ c & d\\end{{array}}", "%s") for x in ("cc", "c|c")],
               "rule elsewhere": [formula(f"x=\\begin{{array}}{{{x}}}a & b & c\\\\ d & e & f\\end{{array}}", "%s") for x in ("c|cc", "cc|c")],
               "sketch in a formula": [formula(f"Mxyz=\\vcenter{{\\hbox{{\\tikz\\draw (0,{x}) -- (1,{y});}}}}", "%s") for x, y in ((0, 1), (1, 0))],
               "one of two figures": ["\\begin{figure}[h]\\begin{minipage}{4cm}\\rule{%s}{1cm}\\caption{River.}\\label{%%s}\\end{minipage}\\hfill\\begin{minipage}{4cm}\\rule{2cm}{%s}\\caption{Sand.}\\end{minipage}\\end{figure}" % x
@@ -1506,7 +1506,8 @@ def test_page_check_places(td):
     # the pieces of a tall | have the code of a form feed, and are no space
     import random_labels
     bar, _ = random_labels.build(td / "bar", "\\documentclass{article}\\begin{document}$$\\left|\\begin{array}{c}a\\\\b\\end{array}\\right.$$\\end{document}\n", passes=1)
-    assert [sign for sign, *_ in labelpages.Printed(bar).all].count("\x0c") > 1
+    pieces = [char["c"] for block in pymupdf.open(bar)[0].get_text("rawdict")["blocks"] for line in block["lines"] for span in line["spans"] for char in span["chars"]].count("\x0c")
+    assert [sign for sign, *_ in labelpages.Printed(bar).all].count("\x0c") == pieces > 0
     # the lines that belong to a formula: not a frame as wide as the page, and not what is at its number
     page = pymupdf.open().new_page(width=600, height=800)
     for x, word in (60, "abc"), (86, "7"):
