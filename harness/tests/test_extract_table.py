@@ -14,6 +14,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import urllib.error
 
 HARNESS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HARNESS))
@@ -247,12 +248,46 @@ class TestExtractTable(unittest.TestCase):
                                   quiet=True, prices=prices)
             self.assertGreater(m["summary"]["spent_usd"], 2 * one)
 
+    def test_every_try_of_a_call_is_under_the_limit(self):
+        """A call that gets no answer is sent again, and each time it may be charged: no try is sent whose highest cost does not fit under the limit any more."""
+        prices = [{"in": 1e-6, "out": 2e-6, "call": 0.0, "from": 0}]
+
+        class Answer(io.BytesIO):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            paper = _make_fake_paper(pathlib.Path(td), "p1", "Demo", "# Demo\n\n## Results\nLoss falls to 0.31.\n")
+            schema = et.load_schema(cols=["loss:Final loss"])
+            sent = []
+
+            def server(faults):
+                def urlopen(req, timeout=0):
+                    sent.append(et.Budget(None, prices).most(json.loads(req.data)))
+                    fault = faults[len(sent) - 1] if len(sent) <= len(faults) else None
+                    if fault == "timeout":
+                        raise TimeoutError("own test")
+                    if fault:
+                        raise urllib.error.HTTPError("https://example.org", fault, "own test", {}, io.BytesIO(b"busy"))
+                    return Answer(json.dumps({"usage": {"cost": 0.0001}, "choices": [{"message": self._submit()}]}).encode())
+                return urlopen
+
+            for faults, times, rows, tries in ((["timeout"] * 9, 2.5, 0, 2), ([504] * 9, 2.5, 0, 2), (["timeout"] * 9, 100, 0, 6), (["timeout"], 2.5, 1, 2), ([429] * 3, 1.5, 1, 4), ([400] * 9, 100, 0, 1)):
+                sent.clear()
+                one = et.Budget(None, prices).most({"max_tokens": 8000}) * 1.2
+                with mock.patch.object(et.urllib.request, "urlopen", server(faults)), mock.patch.object(et.time, "sleep", lambda s: None):
+                    m = et.extract_matrix([paper], schema=schema, api_key="x", budget_usd=one * times, quiet=True, prices=prices)
+                charged = sum(c for c, f in zip(sent, faults + [None] * 9) if f in ("timeout", 504))
+                self.assertEqual((len(m["rows"]), len(sent)), (rows, tries), (faults[0], times, m["unfinished"]))
+                self.assertLessEqual(charged, one * times)
+                self.assertGreaterEqual(m["summary"]["spent_usd"] + 1e-6, charged)
+                self.assertLessEqual(m["summary"]["spent_usd"], one * times)
+
     def test_an_error_keeps_the_paid_rows_and_resume_asks_only_for_the_rest(self):
         with tempfile.TemporaryDirectory() as td:
             papers = [_make_fake_paper(pathlib.Path(td), f"p{n}", "Demo", "# Demo\n\n## Results\nLoss falls to 0.31.\n") for n in range(3)]
             out, asked, broken = pathlib.Path(td) / "table", [], ["p1"]
 
-            def stand_in(payload, api_key, retries=6):
+            def stand_in(payload, api_key, retries=6, before_retry=None):
                 pid = re.search(r"\((p\d)\)", payload["messages"][1]["content"]).group(1)
                 asked.append(pid)
                 if pid in broken:
