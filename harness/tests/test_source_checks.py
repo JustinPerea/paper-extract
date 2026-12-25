@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 
 import numpy as np
 import pymupdf
@@ -1569,6 +1570,30 @@ def test_results_that_the_paper_ships(td):
     (P / "build/paper_extract.json").write_text("[broken")
     cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True, env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
     assert cp.returncode == 0 and json.loads((P / "build/paper_extract.json").read_text())["version"] == build_tex.BUILD_VERSION, cp.stderr[-300:]
+
+
+def test_names_for_kpsewhich(td):
+    """The name of a paper's class goes to kpsewhich as a name only: nothing that starts like an option or leads elsewhere, with a time limit, and without the program there is no crash."""
+    import ast
+    code = (HARNESS / "prepare_tex.py").read_text()
+    space = {n: __import__(n) for n in ("re", "shutil", "subprocess", "pathlib")}
+    exec(ast.get_source_segment(code, next(n for n in ast.parse(code).body if isinstance(n, ast.FunctionDef) and n.name == "tex_file")), space)
+    assert code.count('"kpsewhich"') == code.count('"kpsewhich"', code.index("def tex_file"), code.index("# the journal names of the class")), "kpsewhich is called elsewhere too"
+    tools, asked = td / "tools", td / "asked"
+    tools.mkdir()
+    (tools / "kpsewhich").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{asked}'\necho '{td}/boats.cls'\n")
+    (tools / "kpsewhich").chmod(0o755)
+    (td / "boats.cls").write_text("a class")
+    with mock.patch.dict(os.environ, {"PATH": f"{tools}:/usr/bin:/bin"}):
+        for bad in ("-var-value=HOME", "--format=tfm", ".hidden", "../boats.cls", "a b.cls", "$(id).cls", "_x.cls", "a..b", ""):
+            assert space["tex_file"](bad) == "" and not asked.exists(), bad
+        assert space["tex_file"]("boats.cls") == "a class"
+        said = asked.read_text().split("\n")
+        assert "--no-mktex=tex" in said and said.index("--") == said.index("boats.cls") - 1
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("kpsewhich", 1)) as run:
+            assert space["tex_file"]("boats.cls") == "" and run.call_args.kwargs["timeout"] <= 60
+    with mock.patch.dict(os.environ, {"PATH": str(td / "nothing")}):
+        assert space["tex_file"]("boats.cls") == ""
 
 
 def test_eps_time_limit(td):

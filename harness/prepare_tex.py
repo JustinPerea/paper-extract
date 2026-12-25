@@ -529,15 +529,26 @@ if _cls and re.match(r"revtex|aastex|mnras|mn2e|aa$|emulateapj|elsart", _cls.gro
                        "apj": "ApJ", "apjl": "ApJ", "apjs": "ApJS", "aj": "AJ", "aap": "A&A", "aaps": "A&AS", "mnras": "MNRAS", "araa": "ARA&A", "nat": "Nature", "pasp": "PASP",
                        "pasj": "PASJ", "jcap": "J. Cosmology Astropart. Phys.", "physrep": "Phys. Rep.", "ssr": "Space Sci. Rev.", "icarus": "Icarus", "aplett": "Astrophys. Lett."})}.items():
         macros.setdefault(_n, (0, _j.replace("&", r"\&"), None))
+def tex_file(name):
+    """The text of a file of the TeX distribution, or "". The name comes from the paper: it has to look like the name of a file, never like an option, and kpsewhich makes no files."""
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]*", name) or ".." in name or not shutil.which("kpsewhich"):
+        return ""
+    try:
+        found = subprocess.run(["kpsewhich", "--no-mktex=tex", "--format=tex", "--", name], cwd="/", capture_output=True, text=True, timeout=30).stdout.strip()
+        return pathlib.Path(found).read_text(errors="replace") if found else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
 # the journal names of the class that the paper was built with, whichever version that is: \\newcommand\\apjl{\\ref@jnl{ApJL}}
 JOURNALS = {}
-if _cls and (_own_class := _safe_under(SRC_ROOT, SRC / f"{_cls.group(1).strip()}.cls")) and _own_class.is_file() or _cls and shutil.which("kpsewhich"):
-    _file = str(_own_class) if _own_class and _own_class.is_file() else subprocess.run(["kpsewhich", "--format=tex", f"{_cls.group(1).strip()}.cls"], cwd="/", capture_output=True, text=True).stdout.strip() if re.fullmatch(r"[\w.-]+", _cls.group(1).strip()) else ""
-    _text = pathlib.Path(_file).read_text(errors="replace") if _file else ""
-    if _cls.group(1).startswith("revtex4"):           # REVTeX keeps them in a file for each society
+if _cls:
+    _name = _cls.group(1).strip()
+    _own_class = _safe_under(SRC_ROOT, SRC / f"{_name}.cls")
+    _text = _own_class.read_text(errors="replace") if _own_class and _own_class.is_file() else tex_file(f"{_name}.cls")
+    if _name.startswith("revtex4"):           # REVTeX keeps them in a file for each society
         _society = "aip" if re.search(r"\\documentclass\s*\[[^\]]*\baip\b", tex) else "aps"
-        _more = subprocess.run(["kpsewhich", "--format=tex", f"{_society}{_cls.group(1)[6:].strip() if '-' in _cls.group(1) else '4-1'}.rtx"], cwd="/", capture_output=True, text=True).stdout.strip()
-        _text += "\n" + pathlib.Path(_more).read_text(errors="replace") if _more else ""
+        _text += "\n" + tex_file(f"{_society}{_name[6:] if '-' in _name else '4-1'}.rtx")
     for m in re.finditer(r"\\(?:(?:renew|provide|new)command\*?|def)\s*\{?\\([a-z]+)\}?\s*\{\s*(?:\\(?:ref@jnl|jnl@style)\s*)?\{?([A-Z][^{}@]*)\}", _text):
         if (_t := m.group(2).strip()) and re.fullmatch(r"(?:[A-Za-z.,&/() ~]|\\&|\\ )+", _t) and (m.group(1) in KNOWN_JOURNALS or "ref@jnl" in m.group(0) or "jnl@style" in m.group(0)):
             JOURNALS[m.group(1)] = (0, _t.replace("~", " ").replace("\\ ", " "), None)
