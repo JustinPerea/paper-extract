@@ -718,6 +718,19 @@ def test_list_with_something_unreadable(td):
     assert space["by_items"]("No list.") is None
 
 
+def test_area_of_a_drawn_figure(td):
+    """A figure drawn in LaTeX is found below its caption too; the short last line of the paragraph above, the note below and the text after it stay out."""
+    from chart_points import drawn_region
+    page = pymupdf.open().new_page()
+    for x, y, text in [*_paragraph(100, FILLER.split()), (72, 152, "Boats are last."), (220, 180, "Figure 3: Order of the boats"), (240, 230, "north"), (330, 230, "south"),
+                       (72, 262, "Note that each of the columns in this figure is for one reader."), *_paragraph(290, FILLER.split())]:
+        page.insert_text((x, y), text, fontsize=10)
+    page.draw_line((230, 210), (380, 210))
+    page.draw_line((230, 240), (380, 240))
+    r = drawn_region(page, "3")
+    assert 200 < r.y0 <= 210 and 240 <= r.y1 < 252 and r.x0 >= 200, r
+
+
 def test_class_that_no_tex_has(td):
     """A journal class that this computer lacks gets a stand-in: the paper keeps the LaTeX route, and the report names the class."""
     body = r"""\usepackage{amsmath}\title{Boats in Print}\author{Ada Example}

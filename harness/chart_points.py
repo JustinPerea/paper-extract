@@ -1698,17 +1698,28 @@ def drawn_region(page, number):
     column = sorted((r.width, r.x0, r.x1) for l, _ in lines_ if (r := pymupdf.Rect(l["bbox"])).x0 <= mid <= r.x1 and r.width > 0.3 * W and max(s["size"] for s in l["spans"]) >= body - 0.3)
     if column and x1 - x0 < W:
         x0, x1 = min(x0, column[len(column) // 2][1] - 5), max(x1, column[len(column) // 2][2] + 5)
-    return _drawn_beside(page, lines_, cap, block, x0, x1, body, True) or _drawn_beside(page, lines_, cap, block, x0, x1, body, False)
+    # above the caption, or below it: where something is drawn, and not the last short line of a paragraph
+    drawn = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()] + [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+    sides = [r for above in (True, False) if (r := _drawn_beside(page, lines_, cap, block, x0, x1, body, above))]
+    return max(sides, key=lambda r: (any(r.contains(pymupdf.Point((d.x0 + d.x1) / 2, (d.y0 + d.y1) / 2)) for d in drawn), r.get_area()), default=None)
 
 
 def _drawn_beside(page, lines_, cap, block, x0, x1, body, above):
     """The drawings and small lines that follow each other from the caption upwards (or downwards)."""
     inside = lambda r: x0 <= (r.x0 + r.x1) / 2 <= x1 and (r.y1 <= cap.y0 + 1 if above else r.y0 >= block.y1 - 1)
-    items = [(d["rect"], False) for d in page.get_drawings() if inside(d["rect"]) and d["rect"].height < 0.8 * page.rect.height]
-    for l, _ in lines_:
+    items = [(r, False) for r in [d["rect"] for d in page.get_drawings()] + [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()] if inside(r) and r.height < 0.8 * page.rect.height]
+    rows = []               # wide word spaces cut a printed line into pieces
+    for l, _ in sorted(lines_, key=lambda x: (round(x[0]["bbox"][3]), x[0]["bbox"][0])):
         r = pymupdf.Rect(l["bbox"])
         if inside(r) and r != cap:
-            items.append((r, max(s["size"] for s in l["spans"]) >= body - 0.3 and r.width > 0.5 * block.width))
+            text, size = "".join(s["text"] for s in l["spans"]), max(s["size"] for s in l["spans"])
+            if rows and abs(rows[-1][0].y1 - r.y1) < 2:
+                rows[-1] = (rows[-1][0] | r, f"{rows[-1][1]} {text}", max(rows[-1][2], size))
+            else:
+                rows.append((r, text, size))
+    for r, text, size in rows:
+        prose = len(re.findall(r"[A-Za-z]{2,}", text)) >= 8 or size >= body - 0.3 and r.width > 0.5 * min(block.width, x1 - x0) and len(re.findall(r"[A-Za-z]{2,}", text)) >= 4
+        items.append((r, prose and not text.lstrip().startswith("(")))
     region, edge = None, cap.y0 if above else block.y1
     for r, body_line in sorted(items, key=lambda it: -it[0].y1 if above else it[0].y0):
         gap = edge - r.y1 if above else r.y0 - edge
