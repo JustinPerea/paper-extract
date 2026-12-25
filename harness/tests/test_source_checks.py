@@ -1439,9 +1439,48 @@ def test_label_right_after_a_figure(td):
               "\\end{figure}%s\\label{f}\n\nSnow lies on the northern hills until the first warm week of May. " + frost * 12 + "\n\\end{document}\n")
     for name, between in ("blank", "\n"), ("same line", ""), ("a paragraph", "\n\nThe gauge stands on the left bank.\n\n"):
         (ours, labels), (moved, there), (same, _) = (random_labels.build(td / f"{name}{height}", source % (height, between), passes=1) for height in (500, 330, 498))
-        assert labels["f"]["page"] == there["f"]["page"] == 1 and ["figure" in lab for lab in (labels["f"], there["f"])] == [name != "a paragraph"] * 2, name
+        assert labels["f"]["page"] == there["f"]["page"] == 1 and [bool(lab.get("figure")) for lab in (labels["f"], there["f"])] == [name != "a paragraph"] * 2, name
         assert "f" in labelpages.labels_not_there(ours, moved, labels) or name == "a paragraph", name
         assert labelpages.labels_not_there(ours, same, labels) == [], name
+
+
+def test_label_outside_its_object(td):
+    """A label before a figure, at the end of the paragraph before it, before a heading, or after the end of a formula stands in text that stays where it is, while the object
+    goes to the next page. What the label borders on, the counter of its number and its name say which object is meant."""
+    import labelpages
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
+    first, after = "Nobody knows how deep the old channel under the village once was.", "\n\nSnow lies on the northern hills until the first warm week of May. " + river * 12
+    figure = "\\begin{figure}[%s]\\centering\\rule{6cm}{6cm}\\caption{Samples of the river.%s}\\end{figure}"
+    formula = "\\begin{align}a+b+c &= d+e+f \\\\ g+h &= k%s\\end{align}"
+    float_ = figure % ("t", "")
+    #        name: (what stands after the first paragraph, the class, has the label a page when nothing moves)
+    kinds = {"before the figure": ("\n\n\\label{f}\n" + float_ + after, "article", True), "end of the paragraph": ("\\label{f}\n\n" + float_ + after, "article", True),
+             "after it in IEEEtran": ("\n\n" + float_ + "\\label{f}" + after, "[journal,onecolumn]{IEEEtran}", True), "in it in IEEEtran": ("\n\n" + figure % ("t", "\\label{f}") + after, "[journal,onecolumn]{IEEEtran}", True),
+             "a paragraph between": ("\n\n" + float_ + "\n\nThe gauge stands on the left bank.\\label{fig:f}" + after, "article", False),
+             "before a heading": ("\\label{f}\n\n\\section{Loads}" + after, "article", False), "after a formula": ("\n\n" + formula % "" + "\\label{eq:f}" + after, "article", False),
+             "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
+             "caption without a float": ("\n\n\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Samples.}\\label{fig:f}\\end{center}" + after, "article", False)}
+
+    def pair(name):
+        body, cls, stays = kinds[name]
+        cls = cls if cls.startswith("[") else "{%s}" % cls
+        source = "\\documentclass%s\\usepackage{amsmath,caption}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + first + body + "\n\\end{document}\n"
+        (ours, labels), (moved, _), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1) for height in (500, 300, 498))
+        printed = labelpages.Printed(moved)
+        there = {printed.at[k][0] for k in [printed.text.find("samplesoftheriver")] if k >= 0}
+        label = next(iter(labels))
+        return name, stays, there, labels[label]["page"], label in labelpages.labels_not_there(ours, moved, labels), labelpages.labels_not_there(ours, same, labels)
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, stays, there, page, lost, lost_too in pool.map(pair, kinds):
+            assert page == 1 and (not there or there == {1}), (name, page, there, "the figure has to move")
+            assert lost or name in ("after a heading", "in a formula"), name
+            assert bool(lost_too) == (not stays), (name, lost_too)
+    # a table over pages has a number 1, and so has the section of the next label
+    text = "% paper-extract page: 1\n\\@writefile{lot}{\\contentsline {table}{\\numberline {1}{Loads}}{1}{}}\n% paper-extract at: 5 v 1 0 of %s\n\\newlabel{a}{{1}{1}{}{}{}}\n"
+    assert "long_table" in labelpages.places(text.replace("%s", "table"))["a"] and "long_table" not in labelpages.places(text.replace("%s", "section"))["a"]
 
 
 def test_label_beside_a_picture(td):

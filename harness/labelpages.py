@@ -46,6 +46,9 @@ PIXEL = 130           # of 255: so much a pixel can differ from all pixels aroun
                       # is drawn at quarters of a pixel; between two signs such as + and - it is 153 and more
 BLOCK = 10            # of 255: and so much the mean of 16 x 16 pixels (up to 7 there), for pale colours
 ON = 800              # letters: so far the text from a label on is compared, sign by sign
+SECTIONS = r"part|chapter|(?:sub)*(?:section|paragraph|appendix)|app|note|(?:mp)?footnote"          # the counters whose number a label outside its object gets; REVTeX leaves that of a note behind
+# how authors name labels: fig:map, eq-loss, tab_1
+KINDS = {"float": "fig|figure|tab|table|tbl|alg|algo|algorithm|lst|listing|scheme|plate", "formula": "eq|eqn|equation"}
 SHIFT = 3             # points: so much further a line or drawing of a formula can stand, with other spaces or a larger index
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
 
@@ -441,13 +444,15 @@ def _near(p, q):
 def places(aux):
     """{label: what build_tex.py recorded about it in the .aux files}: its page, its place, where the paragraph after it starts, and the
     captions of its float."""
-    page, starts, captions, out = None, {}, {}, {}
+    page, starts, captions, before, out = None, {}, {}, {}, {}
     lines, open_caption, long_table = aux.splitlines(), None, None
     for k, line in enumerate(lines):
         if m := re.match(r"% paper-extract (?:page: (\d+)|part$)", line):
             page = int(m.group(1)) if m.group(1) else None
         elif m := re.match(r"% paper-extract text: (\d+) (\d+)$", line):
             starts[m.group(2)] = (page, int(m.group(1)))
+        elif m := re.match(r"% paper-extract before: (\d+) (\w+)$", line):
+            before[int(m.group(1))] = m.group(2)
         elif m := re.match(r"% paper-extract caption: (\d+) ([hv]) (\d+) (\d+) (\w+) ?(.*)$", line):
             open_caption = {"page": page, "from": (int(m.group(1)), m.group(2)), "to": None, "width": int(m.group(3)) / SP,
                             "float": m.group(4), "names": (m.group(6), m.group(5)), "number": None, "words": ""}
@@ -458,23 +463,32 @@ def places(aux):
         elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
             long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
-            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?$", lines[k - 1])
+            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?(?: of (\S*))?$", lines[k - 1])
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and int(at.group(1)), "mode": at and at.group(2), "next": at and at.group(3),
-                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5)}
-            if long_table and not out[m.group(1)]["float"] and out[m.group(1)]["number"] == long_table[0]:
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5), "of": at and at.group(6)}
+            if long_table and not out[m.group(1)]["float"] and not re.fullmatch(SECTIONS, out[m.group(1)]["of"] or "") and out[m.group(1)]["number"] == long_table[0]:
                 out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
                 open_caption["to"] = (out[m.group(1)]["at"], out[m.group(1)]["mode"][0])
                 if not open_caption["number"]:        # some classes write no such entry; the first label after the caption has its number
                     open_caption["number"] = number.group(1) if (number := re.match(r"\\newlabel\{[^}]*\}\{\{([^{}]*)\}", line)) else ""
                 open_caption = None
-    for lab in out.values():
+    for name, lab in out.items():
         lab["start"] = starts.get(lab.pop("next"))
         lab["captions"] = captions.get(lab["float"], [])
-        if after := lab.pop("after"):               # the figure that ends right before the label, checked like a label in its caption
-            lab["figure"] = [{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": after, "start": None, "captions": [c]}
-                             for c in captions.get(after, [])]
+        # A label outside its object. Its number is then that of a section, and the object is what it is next to: the figure that ends right before it or that follows
+        # with no paragraph between, or the heading that follows. The author's name for it can say what it is
+        after, follows, of = lab.pop("after"), before.get(lab["at"]), lab.pop("of")
+        kind = next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
+        outside = not of or bool(re.fullmatch(SECTIONS, of))
+        if lab["at"] and not lab["float"] and lab["mode"] != "m" and not lab.get("long_table") and (outside or after):
+            figures = [after] * bool(after) + [follows] * (outside and follows not in (None, "heading") and kind in ("", "float"))
+            if outside and (follows == "heading" or kind == "formula" or kind == "float" and not figures):
+                lab["apart"] = True
+            elif figures:                                     # each one is checked like a label in its caption
+                lab["figure"] = [[{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": f, "start": None, "captions": [c]}
+                                  for c in captions.get(f, [])] for f in figures]
     return out
 
 
@@ -792,9 +806,9 @@ def labels_not_there(ours, theirs, labels):
                 own = []
         return bool(own)
 
-    # a label right after a figure can be meant for it: the figure has to be on that page as well, in both PDFs
-    return [name for name, lab in labels.items() if not proven(lab) or "figure" in lab and not (
-        lab["figure"] and all(figure["captions"][0]["page"] == lab["page"] and proven(figure) for figure in lab["figure"]))]
+    # a label next to a figure can be meant for it: one of its captions has to be on that page as well, in both PDFs
+    return [name for name, lab in labels.items() if "apart" in lab or not proven(lab) or not all(
+        any(caption["captions"][0]["page"] == lab["page"] and proven(caption) for caption in figure) for figure in lab.get("figure", ()))]
 
 
 def labels_said(record):
