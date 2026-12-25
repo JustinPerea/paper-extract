@@ -2075,7 +2075,7 @@ def test_docker_command(td):
     assert given["openin_any"] == given["openout_any"] == "p" and given["shell_escape"] == "f" and given["MKTEXPK"] == "0" and "SYSVAR" in given["TEXFORMATS"]
     assert options[options.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     for made in (tex, reader):
-        assert made[made.index("--entrypoint") + 1] == "" and made.index("--entrypoint") < made.index(image) and not [part for part in made if "BOX.TEST" in part], made
+        assert made[made.index("--entrypoint") + 1] == "" and made.index("--entrypoint") < made.index(image) and not [part for part in made if "[BOX.TEST]" in part], made          # Use the full marker to avoid matches in temporary paths.
 
 
 def test_link_in_a_closed_folder(td):

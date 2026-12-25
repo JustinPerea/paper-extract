@@ -788,6 +788,25 @@ def _functions(script, *names, **space):
     return [space[n] for n in names]
 
 
+def test_boxes_in_text_whatever_pandoc_does(td):
+    """The words of \\mbox{$\\gamma$-rays} stay in the text because the box is taken away before pandoc reads it: some versions of pandoc keep such a box, others drop it."""
+    from texmath import find_group
+    boxes, = _functions("prepare_tex.py", "boxes_in_text", re=re, find_group=find_group)
+    assert boxes(r"The \mbox{$\gamma$-rays} and \mbox {two $x$ boats} left.") == r"The $\gamma$-rays and two $x$ boats left."
+    for kept in (r"In $a \mbox{ if $b$} c$ here", r"\begin{equation} a \mbox{ when $b$ } \end{equation}", r"\[ a \mbox{ when $b$ } \]", r"A \mbox{plain box}"):
+        assert boxes(kept) == kept, kept
+
+
+def test_heads_in_pieces_in_the_pdf_route(td):
+    """A line of the page that the PDF stores as several pieces, all of them heads, is a head for the PDF route too, also with a page number; a line with one word more is text."""
+    of_heads, = _functions("assemble_pdf.py", "_of_heads", re=re)
+    known = {"BOATS:A.", "EXAMPLE", "Proc.ofRope"}
+    for said in ("BOATS:A.EXAMPLEProc.ofRope", "168BOATS:A.EXAMPLE", "EXAMPLE", "BOATS:A.EXAMPLE171"):
+        assert of_heads(said, known), said
+    for said in ("BOATS:A.EXAMPLEandthetext", "171", "Therope", "", "EXAMPLES"):
+        assert not of_heads(said, known), said
+
+
 def test_run_that_was_killed_while_it_compared(td):
     """While the PDF is read to compare it with the LaTeX result, that result lies aside. A run that is killed then leaves it there: the next run puts it back, and compares again.
     It is left alone while the run that put it there is still going."""
