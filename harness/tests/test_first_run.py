@@ -430,17 +430,22 @@ FILLER\newpage FILLER
 
 def test_word_that_is_gone(td):
     """A word that is gone from a sentence is found although a heading of one word says the same, and although its letters stand in the words around a formula."""
-    main = r"""\documentclass{article}\usepackage{amsmath}\title{Words That Are Gone}\author{Ada Example}\date{}\begin{document}\maketitle
+    main = r"""\documentclass{article}\usepackage{amsmath,graphicx}\title{Words That Are Gone}\author{Ada Example}\date{}\begin{document}\maketitle
 \section{Counting}FILLER The harbour has two parts, and we add a rope to the sum of the boats in both the lighthouse and warehouse piles. The rate for small boats is $r=1$.
 \subsubsection*{Lighthouse}FILLER
 \section{Candidates}The master and the ferryman jointly choose the list $\Pi$ in Eq.~\eqref{one}, and the clerk computes $E$ in Eq.~\eqref{two} for each candidate $c_i$ admitted to the final count.
 \begin{equation}\Pi = \{c_1, \dots, c_n\}\label{one}\end{equation}\begin{equation}E(c_i) = c_i^2\label{two}\end{equation}FILLER All candidates are named.
+\begin{figure}[h]\includegraphics{boat.png}\caption{A blue boat.}\end{figure}FILLER The stern of the boat appears in Figure 2.
+\begin{figure}[b]\includegraphics{boat.png}\caption{The same boat, seen from the quay.}\end{figure}
+\section{Ropes}FILLER
 \end{document}
 """.replace("FILLER", FILLER)
-    res, md, report = latex_paper(td, main)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 100, 50))
+    pix.set_rect(pix.irect, (40, 90, 160))
+    res, md, report = latex_paper(td, main, [("boat.png", pix.tobytes("png"))])
     passes(res, md, report)
     P = td / "paper"
-    for right, wrong in (("both the lighthouse and warehouse", "both the and warehouse"), ("for each candidate c", "for each c")):
+    for right, wrong in (("both the lighthouse and warehouse", "both the and warehouse"), ("for each candidate c", "for each c"), ("appears in Figure 2.", "appears in Figure 9.")):
         assert right in md, right
         (P / "out/paper.md").write_text(md.replace(right, wrong))
         subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)

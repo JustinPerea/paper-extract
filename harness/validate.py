@@ -1050,6 +1050,19 @@ def in_prose(i, j):
     t = prose_text.get(pg[i], "")
     return f" {' '.join(pw[max(0, i - 3):j])} " in t or f" {' '.join(pw[i:j + 3])} " in t
 
+# lines that the harness writes itself, below figures, tables and equations
+_BOILER_RE = re.compile(
+    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Automatic rendering|Merged cells|Code|Source)(?:\s*\([^)]*\))?:|"
+    r"\*?The transcription below was written during extraction|"
+    r"(?:- )?This figure \"[^\"]+\" is available in \"\w+\"|format from: https?://arxiv\.org/ps/|"        # arXiv's notice, which is left out of the PDF's text too
+    r"\*?Data points copied exactly from the figure's pgfplots source|(?:title: .* · )?x-axis: .* · y-axis: |title: .* · [xy]-axis: |"
+    r"Text printed inside the figure, machine-extracted|"
+    r"\*?\(verbatim from the paper\)|"
+    r"\*?Table printed with the figure|"
+    r"x-axis: |Panel \d+ \(`|\*Extracted by the PDF route|"
+    r"\*\*(?:Eq\. \(|Unnumbered equation\b))"
+)
+OWN_LINES = {k for k, l in enumerate(md_lines) if _BOILER_RE.match(l.strip()) or l.strip().startswith(("![", "> **"))}
 # displays that stand in paper.md as LaTeX (``` math): the names of accents and fonts are not printed
 LATEX_WORDS = {"bar", "hat", "tilde", "vec", "dot", "ddot", "overline", "underline", "widehat", "widetilde", "mathbf", "mathrm", "mathcal", "mathbb", "mathfrak", "mathscr", "boldsymbol",
                "bf", "rm", "frac", "left", "right", "quad", "qquad", "cdot", "operatorname", "text", "textbf"}
@@ -1154,7 +1167,7 @@ for i, j in runs:
     # paper.md has them there in pieces ("l e t t"), and no "not".
     a, b = win_at.get((i, j), (0, 0))
     pieces = [mw[a:b], [w for k, w in enumerate(mw[a:b], a) if ml[k] not in LATEX_LINES or w not in LATEX_WORDS]]
-    here = [mw[k] for k in range(a, b) if not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k])]
+    here = [mw[k] for k in range(a, b) if ml[k] not in OWN_LINES and (not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k]))]          # "fig2.png" is no 2 of the paper
     noted = {w for w in left if any(re.fullmatch(re.escape(w) + r"\d{1,3}", x) for x in here)} if left else set()          # "expression" with the raised number 13 of a reference
     lacking = [w for w in left - Counter(here) if w not in noted]          # what the window has as a word is no piece
     if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or any(in_pieces(w, p) for p in pieces) for w in lacking):
@@ -1313,17 +1326,6 @@ if unaccounted:
     failures.append("unaccounted text")
 
 # ---------- 1b. symmetric body-prose precision (output -> PDF) ----------
-_BOILER_RE = re.compile(
-    r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Automatic rendering|Merged cells|Code|Source)(?:\s*\([^)]*\))?:|"
-    r"\*?The transcription below was written during extraction|"
-    r"(?:- )?This figure \"[^\"]+\" is available in \"\w+\"|format from: https?://arxiv\.org/ps/|"        # arXiv's notice, which is left out of the PDF's text too
-    r"\*?Data points copied exactly from the figure's pgfplots source|(?:title: .* · )?x-axis: .* · y-axis: |title: .* · [xy]-axis: |"
-    r"Text printed inside the figure, machine-extracted|"
-    r"\*?\(verbatim from the paper\)|"
-    r"\*?Table printed with the figure|"
-    r"x-axis: |Panel \d+ \(`|\*Extracted by the PDF route|"
-    r"\*\*(?:Eq\. \(|Unnumbered equation\b))"
-)
 # paper text behind a label the harness writes: checked for insertions, left out of the body-prose precision
 _LABELLED_RE = re.compile(r"^(?:\*\*(?:Figure|Table)\b|\*?Table notes?(?:\s*\([^)]*\))?:|\[\^)")
 _agent_md_lines = set()
