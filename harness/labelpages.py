@@ -83,7 +83,8 @@ class Printed:
                     for span in line["spans"]:
                         font = span["font"].split("+")[-1]
                         for char in span["chars"]:
-                            if not char["c"].isspace():
+                            space = char["c"].isspace() and char["c"] >= " "           # a code below that is a sign: the piece of a tall | is a form feed in cmex10
+                            if not space:
                                 self.signs[-1].append((char["c"], span["color"]))
                                 self.all.append((char["c"], n, char["origin"][1] * c - char["origin"][0] * s, char["bbox"][0], char["bbox"][2], span["size"]))
                             x, y = char["origin"]
@@ -92,7 +93,7 @@ class Printed:
                                 out.append(letter)
                                 self.at.append([n, x * c + y * s, y * c - x * s, span["size"], (round(c, 2), round(s, 2)), fresh, edge, len(self.all) - 1, font, edge - x * c - y * s])
                                 fresh = False
-                            if not letters(char["c"]) and not fresh and not char["c"].isspace():
+                            if not letters(char["c"]) and not fresh and not space:
                                 self.at[-1][6] = edge
             self.pages.append((first, len(out)))
         self.text = "".join(out)
