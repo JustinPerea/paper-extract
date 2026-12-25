@@ -4,7 +4,7 @@
   "math/0311282v2",
   "2211.16641v3"
  ],
- "note": "The measuring script was stopped after 12 papers; the other 16 ran a second time with the same code and gave the same paper.md and verdict (15 compared, 1 ran for more than 30 minutes both times). Other work ran on the computer at the same time, so the seconds are too high.",
+ "note": "The measuring script was stopped while it waited for 2402.11657v2, with 11 papers recorded. The other 17 ran again from their raw files with the same code: 16 gave the same paper.md and verdict as the first time, and 2402.11657v2, still running when the first try was stopped, took more than 30 minutes. Other work ran on the computer at the same time, so the seconds are too high.",
  "results": [
   {
    "id": "2205.12920v2",
