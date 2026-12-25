@@ -11,7 +11,8 @@ number from our build holds for the published PDF only when the object is found 
    - the line of a label in running text, and the words on both sides of it.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
-   a copy is missing or new, the label is not proven: nothing tells the copies apart.
+   a copy is missing or new, the label is not proven: nothing tells the copies apart. The number of the object proves nothing either, because the
+   published PDF can have one theorem more: the same has to hold for the text with any number in the place of its own.
    What is printed right before the label has to pass the same way: LaTeX can break the page at the label and leave the label on either side.
 3. An object without text of its own, such as a figure without a caption, or with text that is printed on several pages, is proven only when
    the two PDFs look the same from their first page to the page after the label's. (That the page before and the page after are the same is not
@@ -111,6 +112,18 @@ class Printed:
             k = self.text.find(text, k + 1)
         return out
 
+    def numbered(self, text, size, number):
+        """The pages of every copy of `text` with any number in the place of its own `number`, which stands at the start, also after the name of the
+        object, or at the end. Nothing when it has no number there, or no other letters."""
+        at = text.find(number) if 0 <= text.find(number) <= 25 else len(text) - len(number) if text.endswith(number) else -1
+        if not number or at < 0 or text == number:
+            return []
+        rest = text[at + len(number):]
+        if not at or not rest:
+            return self.copies(rest or text[:at], size)
+        found = re.finditer(f"(?={re.escape(text[:at])}([^\\W_]{{1,6}}?{re.escape(rest)}))", self.text)
+        return [{self.at[m.start()][0], self.at[m.end(1) - 1][0]} for m in found if abs(self.at[m.start()][3] - size) <= SIZE]
+
     def look(self, n):
         """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
         first, last = self.pages[n]
@@ -141,8 +154,9 @@ def places(aux):
             open_caption["number"], open_caption["words"] = m.group(1), _plain(m.group(2))
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
             at = k and re.match(r"% paper-extract at: (-?\d+) (-?\d+) (\w+) (\d+) (\d+)$", lines[k - 1])
+            number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and (int(at.group(1)), int(at.group(2))), "mode": at and at.group(3), "next": at and at.group(4),
-                               "float": at and at.group(5) != "0" and at.group(5)}
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(5) != "0" and at.group(5)}
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
                 open_caption["to"] = (*out[m.group(1)]["at"], out[m.group(1)]["mode"][0])
                 if not open_caption["number"]:        # some classes write no such entry; the first label after the caption has its number
@@ -249,11 +263,14 @@ def labels_not_there(ours, theirs, labels):
             continue
         if same > n and _same_look(ours, theirs, n + 1):
             continue
+        # the captions of a float have their own number: a label before the caption has another one
+        number = next((letters(c["number"] or "") for c in lab["captions"] if c["page"] == lab["page"]), lab["number"])
         for start, end in own:
             # a formula and its number stand on one line. Without this, a text and the page number below it would pass for a formula without letters
             step = ours.step(end - 1) if lab["mode"] in ("m", "hi") and not lab["float"] and end - start > 1 else None
-            here, there = (pdf.copies(ours.text[start:end], ours.at[start][3], step) for pdf in (ours, theirs))
-            if len(here) != len(there) or any(pages != {n} for pages in there):
+            what = ours.text[start:end], ours.at[start][3]
+            tries = [[pdf.copies(*what, step) for pdf in (ours, theirs)], [pdf.numbered(*what, number) for pdf in (ours, theirs)]]
+            if any(len(here) != len(there) or any(pages != {n} for pages in there) for here, there in tries):
                 own = []
                 break
         if not own:

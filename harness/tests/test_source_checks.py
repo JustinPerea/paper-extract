@@ -1001,6 +1001,7 @@ def test_page_check_rules(td):
     other = "Nothing else on this page is like the page of the other document."
     hill = "Snow stays on the northern hills until May and feeds the smaller streams for some weeks after that."
     new = "\n\n\\newpage "
+    thms = "\\newtheorem{thm}{Theorem}\\pagestyle{empty}"
 
     # the text of the object has to be there, on this page only, and as often as in our build
     item = f"\n\nThe survey of the river has one step, which the people of the valley carry out in spring.\n\\begin{{enumerate}}\\item \\label{{x}}{gauge}\\end{{enumerate}}"
@@ -1053,6 +1054,14 @@ def test_page_check_rules(td):
     assert kept(river + "\n\n" + gauge + first + after % "", other + "\n\n" + gauge + first + after % "") == {"x"}
     assert not kept(river + new + river + new + gauge + first + after % "" + new + gauge + new + second + after % new,
                     gauge + new + first + after % new + "\n\n" + gauge + second + after % "" + new + river)
+
+    # the published PDF has one object more, so its Theorem 2 is our Theorem 1, and what is our Theorem 2 stands on another page
+    theorem = lambda mark: f"\\begin{{thm}}{mark}Every river ends in the sea.\\end{{thm}}\n\n"
+    caption = lambda mark: f"\\begin{{figure}}[h]\\centering\\rule{{2cm}}{{1cm}}\\caption{{{gauge}}}{mark}\\end{{figure}}\n"
+    formula = lambda mark: f"\\begin{{equation}}q = w h{mark}\\end{{equation}}"
+    for thing, more in (theorem, "\\begin{thm}Sand.\\end{thm}"), (caption, "\\begin{figure}[h]\\caption{Sand.}\\end{figure}"), (formula, "\\begin{equation}a\\end{equation}"):
+        assert not kept(river + thing("") + new + hill + thing("\\label{x}") + new + other, more + river + new + thing("") + new + hill + thing("") + other, thms), thing("")
+        assert kept(river + "\n\n" + gauge + thing("\\label{x}") + new + hill, other + "\n\n" + gauge + thing("\\label{x}") + new + hill, thms) == {"x"}, thing("")
 
     # two columns: the label is at the right edge of the first one, and the line beside it in the second one is not its own
     side = lambda left, right: f"\\noindent\\begin{{minipage}}[t]{{160pt}}{left}\\end{{minipage}}\\hspace{{12pt}}\\begin{{minipage}}[t]{{160pt}}{right}\\end{{minipage}}\n\n"
