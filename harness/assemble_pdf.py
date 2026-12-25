@@ -68,7 +68,12 @@ if _ocr_out.exists() and _ocr_meta.exists() and json.loads(_ocr_meta.read_text()
     ocr = "PyMuPDF + Tesseract pre-pass (work/ocr.pdf) generated the text layer; every word below is OCR output, not text the PDF stored"
 glyph_fix = {"unmapped": 0}
 if not ocr:      # glyphs the text layer maps to no character: work/text.pdf maps them (glyphs.py)
-    fixed, glyph_fix = repair(src_pdf, P)
+    try:
+        fixed, glyph_fix = repair(src_pdf, P)
+    except Exception as e:      # the text can still be read; validate.py says that its letters were not checked, and the run cannot pass
+        import traceback
+        traceback.print_exc()
+        fixed, glyph_fix = None, {"unmapped": 0, "stopped": f"{type(e).__name__}: {str(e)[:200]}"}
     if fixed:
         src_pdf, text_pdf = fixed, "work/text.pdf"
 un_glyphs = json.loads((W / "glyphs/unmapped.json").read_text())["glyphs"] if glyph_fix["unmapped"] else []
@@ -1548,8 +1553,10 @@ if SCAN:
                  + "No check compares the text with the printed page, so look at the page image before relying on a number.")
 if glyph_fix["unmapped"]:
     g = glyph_fix
-    how = [f"{g['labelled_exact']} by an exact outline match with a full copy of the font installed on the extraction "
-           f"machine" if g["labelled_exact"] else "",
+    known = g.get("labelled_known", 0)
+    how = [f"{known} by an exact match with the known outlines of the font"] * bool(known)
+    how += [f"{g['labelled_exact'] - known} by an exact outline match with a full copy of the font installed on the extraction "
+           f"machine" if g["labelled_exact"] - known else "",
            f"{g['labelled_agent']} from `agent/glyphs.json` (labels an agent read off the glyph sheet; not checked "
            f"against the font; {g.get('agent_checked', 0)} of them agree with a machine reading made without the agent: "
            f"a checked equation proposal, or OCR and the shape match together)" if g["labelled_agent"] else "",

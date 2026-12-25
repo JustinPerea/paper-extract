@@ -54,6 +54,38 @@ def test_font_without_charset(td):
         TopDict.decompile = was
 
 
+def test_font_with_a_short_table(td):
+    """A TrueType font whose table of widths is cut short (a Word export) can still be drawn."""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    fb = FontBuilder(1000, isTTF=True)
+    names = [".notdef", "a", "b", "c"]
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({97: "a", 98: "b", 99: "c"})
+    pen = TTGlyphPen(None)
+    pen.moveTo((0, 0)); pen.lineTo((100, 0)); pen.lineTo((100, 700)); pen.closePath()
+    fb.setupGlyf({n: pen.glyph() for n in names})
+    fb.setupHorizontalMetrics({n: (500 + k, 0) for k, n in enumerate(names)})
+    fb.setupHorizontalHeader(), fb.setupPost(), fb.setupOS2()
+    whole = io.BytesIO()
+    fb.save(whole)
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables.DefaultTable import DefaultTable
+    font = TTFont(io.BytesIO(whole.getvalue()), lazy=True)
+    short = DefaultTable("hmtx")
+    short.data = font.reader["hmtx"][:6]
+    font.tables["hmtx"] = short
+    cut = io.BytesIO()
+    font.save(cut)
+    try:
+        TTFont(io.BytesIO(cut.getvalue())).getGlyphSet()
+    except Exception:
+        pass
+    else:
+        raise AssertionError("the test font is not damaged")
+    assert "c" in glyphs.open_font(cut.getvalue()).getGlyphSet()
+
+
 def _stub_pipeline(td, bodies, tex=False):
     """A paper folder and a harness folder whose stages are the given scripts; every other stage does nothing."""
     P, H = td / "paper", td / "harness"
@@ -295,7 +327,7 @@ def test_known_outlines(td):
     assert {"=", "±", "⊙"} <= {c for font in json.loads(glyphs.KNOWN.read_text())["fonts"].values() for c in font.values()}
 
 
-def pdf_paper(td, pages, name="paper", **meta):
+def pdf_paper(td, pages, name="paper", harness=HARNESS, **meta):
     """A PDF of our own without LaTeX source: pages of [(x, y, text)] lines. (folder, summary, paper.md, report) of a plain run."""
     P = td / name
     (P / "raw").mkdir(parents=True)
@@ -308,7 +340,7 @@ def pdf_paper(td, pages, name="paper", **meta):
     (P / "raw/no_tex_source").write_text("own test\n")
     (P / "raw/metadata.json").write_text(json.dumps({"id": name, "title": "Boats in the Harbour", "authors": ["Ada Example"], "published": "", "updated": "", "abstract": "",
                                                      "categories": [], "links": {}, **meta}))
-    cp = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--json"], capture_output=True, text=True)
+    cp = subprocess.run([PY, str(harness / "cli.py"), "run", str(P), "--dir", str(P), "--json"], capture_output=True, text=True)
     return P, json.loads(cp.stdout[cp.stdout.index("{"):]), (P / "out/paper.md").read_text(), (P / "out/validation_report.md").read_text()
 
 
@@ -338,6 +370,18 @@ def test_title_with_latex(td):
     doc.save(td / "raw/paper.pdf")
     head = auto_header(td, {"id": "x", "title": r"Boats of $\sim 3.4 M_{\odot}$", "authors": []}, {"route": "pdf"}, venue=False)
     assert head.startswith("# Boats of ~ 3.4 M_⊙"), head
+
+
+def test_fonts_that_stop_the_check(td):
+    """When the fonts of a PDF cannot be checked, the text is still converted, but the run fails and says so."""
+    (td / "h").mkdir()
+    for f in HARNESS.glob("*.py"):
+        shutil.copy2(f, td / "h")
+    (td / "h/known_glyphs.json").write_text((HARNESS / "known_glyphs.json").read_text())
+    text = (td / "h/glyphs.py").read_text()
+    (td / "h/glyphs.py").write_text(text.replace("def repair(pdf_path, paper_dir):\n", "def repair(pdf_path, paper_dir):\n    raise KeyError('a table')\n"))
+    P, res, md, report = pdf_paper(td, [[(72, 80, "Boats in the Harbour", 18), *_paragraph(120, FILLER.split())]], harness=td / "h")
+    assert res["verdict"] == "FAIL" and res["failures"] == ["fonts not checked"] and "every boat that leaves" in md and "letters and symbols can be wrong" in report, report[:1500]
 
 
 def test_scan_with_old_text(td):

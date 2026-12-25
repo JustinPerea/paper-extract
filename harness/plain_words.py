@@ -14,6 +14,7 @@ _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX 
           "unresolved refs": "A reference in the text points to nothing (??)", "figures": "A figure is missing in paper.md", "tables": "A table is missing in paper.md",
           "numbered equations": "The number of an equation is missing", "unnumbered equations": "A displayed equation is missing",
           "chart stage stopped": "The charts could not be measured, because a stage of paper-extract stopped with an error", "glyph labels": "A label for an unknown symbol does not fit",
+          "fonts not checked": "The fonts of the PDF could not be read, so single letters and symbols can be wrong without a notice",
           "claims": "A calculation in agent/claims.json does not hold", "placeholders": "A place holder was left where an object should be"}
 
 
@@ -29,7 +30,7 @@ def _short(t, n=110):
 
 def _kind(words):
     t = " ".join(words)
-    if _ADDRESS.search(t):
+    if _ADDRESS.search(t) and len(words) <= 12:
         return "a web address"
     if all(w.isdigit() for w in words):
         return "a number" if len(words) == 1 else "numbers"

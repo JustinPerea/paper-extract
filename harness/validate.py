@@ -1192,9 +1192,12 @@ if man.get("route") == "pdf":
     head = [f"Route: PDF text layer ({why}). {('Text layer: ' + man['ocr'] + '. ') if man.get('ocr') else ''}"
             f"Equation LaTeX engine: {man.get('equation_engine')}."]
     gr = man.get("glyph_repair") or {}
+    if gr.get("stopped"):
+        head.append(f"The fonts of this PDF could not be checked ({gr['stopped']}): letters and symbols are given as its text layer has them, and some can be wrong.")
+        failures.append("fonts not checked")
     if gr.get("unmapped"):
         head.append(f"Text layer: `work/text.pdf`, the PDF with characters added for {gr['unmapped']} glyphs its text layer "
-                    f"maps to none ({gr['labelled_exact']} by exact outline match with a full copy of the font, "
+                    f"maps to none ({gr['labelled_exact']} by exact outline match with a full copy of the font or its known outlines, "
                     f"{gr['labelled_agent']} from agent/glyphs.json, {gr['unknown']} unknown and shown as ⍰); every count "
                     f"below is against that text.")
         head += [f"- glyph label error: {p}" for p in gr.get("problems", [])]

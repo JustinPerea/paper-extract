@@ -22,7 +22,7 @@ import glob, hashlib, io, json, os, pathlib, re, sys
 import unicodedata
 from collections import Counter
 import pymupdf
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
 from fontTools.pens.basePen import BasePen
 from fontTools.pens.recordingPen import DecomposingRecordingPen
 
@@ -321,8 +321,8 @@ def _candidates(doc):
                     continue
             buf = doc.extract_font(xref)[3]
             try:
-                tt = TTFont(io.BytesIO(buf)) if buf else None
-            except Exception:
+                tt = open_font(buf) if buf else None
+            except Exception:       # the letters stay as the PDF's own map gives them
                 tt = None
             if tt is None:
                 continue
@@ -353,6 +353,21 @@ def _candidates(doc):
         out.update({x: f for x, f in cff.items()})
     out.update({x: f for x, f in cff.items() if f["known_wrong"]})
     return out
+
+
+def open_font(buf):
+    """An embedded TrueType font whose outlines can be drawn. Some programs cut the table of widths short; it is filled up with zeros, because only the outlines
+    count here. Raises when the font cannot be read."""
+    font = TTFont(io.BytesIO(buf))
+    try:
+        font["hmtx"]
+    except Exception:
+        wide, all_ = font["hhea"].numberOfHMetrics, font["maxp"].numGlyphs
+        table = newTable("hmtx")
+        table.decompile(font.reader["hmtx"].ljust(4 * wide + 2 * max(0, all_ - wide), b"\0"), font)
+        font.tables["hmtx"] = table
+    font.getGlyphSet(), font.getGlyphOrder()
+    return font
 
 
 def fonts_with_gaps(doc, path, limit=3):
@@ -750,6 +765,7 @@ def repair(pdf_path, paper_dir):
             rep.xref_set_key(f["xref"], "ToUnicode", f"{nx} 0 R")
     rep.save(W / "text.pdf", garbage=0)
     summary = {"unmapped": len(glyphs),
+               "labelled_known": sum(1 for g in glyphs if (g["label_source"] or "") == f"exact outline match in {KNOWN.name}"),
                "labelled_exact": sum(1 for g in glyphs if g["label_source"] and g["label_source"].startswith("exact")),
                "labelled_agent": sum(1 for g in glyphs if g["label_source"] == "agent/glyphs.json"),
                "unknown": len(todo), "fonts": sorted({f["base"] for f in gaps}), "sheets": [f"work/glyphs/{s}" for s in sheets],
