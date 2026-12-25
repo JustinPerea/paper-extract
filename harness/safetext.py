@@ -86,8 +86,9 @@ def esc(t, start=False, cell=False, marks=False, dollars=False):
     out = []
     lines = clean(t).split("\n")
     last_close = max((n for n, line in enumerate(lines) if ">" in line), default=-1)          # a tag can go on over the end of a line
+    targets = any(line.lstrip().startswith("[") for line in lines[:-1])          # the label of a link's target can too: "[a", "b]: address"
     for n, line in enumerate(lines):
-        got = _line(line, marks, n < last_close, dollars)
+        got = _line(line, marks, n < last_close, dollars, targets)
         if start or n:
             got = _START.sub(r"\1\\", got)
         out.append(got)
@@ -110,7 +111,7 @@ def _in_address(s, k, address):
     return not c.isspace() and (address or c == "@" or c == ":" and (s.startswith("://", k) or s[max(0, k - 6):k].lower().endswith(("mailto", "xmpp"))) or c == "." and s[max(0, k - 3):k].lower() == "www")
 
 
-def _line(s, marks, closes, dollars=False):
+def _line(s, marks, closes, dollars=False, targets=False):
     out, k, end, address = [], 0, len(s), False
     bold = s.count("**") > 1          # "***q < 0.001" alone makes no bold text
     while k < end:
@@ -119,7 +120,7 @@ def _line(s, marks, closes, dollars=False):
             out.append(m[0])
             k = m.end()
             continue
-        special = c == "`" or c == "<" and _opens(s, k, True, closes) or c == "]" and after == "(" or not address and (
+        special = c == "`" or c == "<" and _opens(s, k, True, closes) or c == "]" and (after == "(" or after == ":" and targets) or not address and (
             c == "\\" and (not after or after in PUNCTUATION) or c == "&" and _ENTITY.match(s, k) or c == "[" and after == "^" or c == "!" and after == "["
             or c == "*" and bold and "*" in (after, s[k - 1:k]) or c == "$" and not after.isspace() and (dollars or after and s.find("$", k + 1) >= 0) or c == ":" and _EMOJI.match(s, k))
         out.append(_safe(c, address) if special else c)
