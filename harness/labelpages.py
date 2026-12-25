@@ -11,8 +11,8 @@ number from our build holds for the published PDF only when the object is found 
    - the line of a label in running text, and the words on both sides of it.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
-   a copy is missing or new, the label is not proven: nothing tells the copies apart. The number of the object proves nothing either, because the
-   published PDF can have one theorem more: the same has to hold for the text with any number in the place of its own.
+   a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
+   that our Theorem 3 is its Theorem 4. So all objects with this text must have the same numbers in both.
    What is printed right before the label has to pass the same way: LaTeX can break the page at the label and leave the label on either side.
 3. An object without text of its own, such as a figure without a caption, or with text that is printed on several pages, is proven only when
    the two PDFs look the same from their first page to the page after the label's. (That the page before and the page after are the same is not
@@ -112,17 +112,16 @@ class Printed:
             k = self.text.find(text, k + 1)
         return out
 
-    def numbered(self, text, size, number):
-        """The pages of every copy of `text` with any number in the place of its own `number`, which stands at the start, also after the name of the
-        object, or at the end. Nothing when it has no number there, or no other letters."""
+    def numbers(self, text, size, number):
+        """The numbers of all objects with this text, in order. `text` has its own `number` at the start, also after the name of the object, or at the end;
+        nothing when it has none there, or no other letters."""
         at = text.find(number) if 0 <= text.find(number) <= 25 else len(text) - len(number) if text.endswith(number) else -1
         if not number or at < 0 or text == number:
             return []
-        rest = text[at + len(number):]
-        if not at or not rest:
-            return self.copies(rest or text[:at], size)
-        found = re.finditer(f"(?={re.escape(text[:at])}([^\\W_]{{1,6}}?{re.escape(rest)}))", self.text)
-        return [{self.at[m.start()][0], self.at[m.end(1) - 1][0]} for m in found if abs(self.at[m.start()][3] - size) <= SIZE]
+        name, rest = text[:at], text[at + len(number):]
+        any_number = r"[^\W\d_]{0,3}\d+|[^\W_]" if not rest else r"\d+|[^\W_]" if not name else r"[^\W_]{1,6}?"
+        found = re.finditer(f"(?={re.escape(name)}({any_number}){re.escape(rest)})" if name else f"(?<!\\d)({any_number})(?={re.escape(rest)})", self.text)
+        return sorted(m.group(1) for m in found if abs(self.at[m.start()][3] - size) <= SIZE)
 
     def look(self, n):
         """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
@@ -269,8 +268,8 @@ def labels_not_there(ours, theirs, labels):
             # a formula and its number stand on one line. Without this, a text and the page number below it would pass for a formula without letters
             step = ours.step(end - 1) if lab["mode"] in ("m", "hi") and not lab["float"] and end - start > 1 else None
             what = ours.text[start:end], ours.at[start][3]
-            tries = [[pdf.copies(*what, step) for pdf in (ours, theirs)], [pdf.numbered(*what, number) for pdf in (ours, theirs)]]
-            if any(len(here) != len(there) or any(pages != {n} for pages in there) for here, there in tries):
+            here, there = (pdf.copies(*what, step) for pdf in (ours, theirs))
+            if len(here) != len(there) or any(pages != {n} for pages in there) or ours.numbers(*what, number) != theirs.numbers(*what, number):
                 own = []
                 break
         if not own:
