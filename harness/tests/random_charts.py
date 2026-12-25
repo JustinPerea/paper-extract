@@ -128,7 +128,7 @@ def judge(row, t, tol):
                             c = t.x(float(str(cat).replace("−", "-")))
                         except ValueError:
                             pass
-                        steps = [abs(q - s["X"][k]) for j, q in enumerate(s["X"]) if j != k]            # bars side by side at a number have it as their name
+                        steps = [abs(q - s["X"][k]) for j, q in enumerate(s["X"]) if j != k and q is not None]            # bars side by side at a number have it as their name
                         if c is None or abs(c - s["X"][k]) > max(tol, 0.5 * min(steps, default=0)):
                             why = "tick label as category"
                             continue
