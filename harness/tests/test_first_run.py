@@ -648,6 +648,39 @@ def test_heads_that_come_in_pieces(td):
         assert sorted(t for (p, _, _), t in said.items() if p == n) == sorted(t for t in row if not t.isdigit()), (n, said)
 
 
+def _live(markdown, bare=True):
+    """What works in this Markdown as HTML or as a link, by pandoc's reading of GitHub's Markdown. bare: also a printed address, which leads where it says."""
+    html = subprocess.run(["pandoc", "-f", "gfm" if bare else "gfm-autolink_bare_uris", "-t", "html"], input=markdown, capture_output=True, text=True).stdout
+    return re.findall(r"<(?:a|img|script|b|details|h1)\b[^>]*>", html.split("</h1>", 1)[-1])
+
+
+def test_a_paper_cannot_write_into_the_report(td):
+    """Text of a paper does not become HTML or a link in validation_report.md: an error message of its LaTeX, words of its pages, names of glyphs and files, with backticks or without."""
+    import plain_words
+    import safetext
+    bad = ["<img src=x onerror=1>", "`<script>alert(1)</script>", "[boats](https://example.org)", "``` <b>x</b> `y` <b>", "\\`<b>x</b>`", "<https://example.org>", "www.example.org/a", "a ` b", "![b](c)", "[b][c]", "<!-- x"]
+    for b in bad:
+        for line in (f"- {b}", f"- {safetext.code(b)}", f"- said: {b} and `more` {b}"):
+            assert not _live(f"# Report\n\n- one ` tick\n{safetext.harmless(line)}\n\n{safetext.harmless('[c]: https://example.org')}\n"), (b, line, safetext.harmless(line))
+    assert safetext.harmless("- `a < b` and 3 < 4, **bold** (`x_1`)") == "- `a < b` and 3 < 4, **bold** (`x_1`)"
+    lines = plain_words.explain("FAIL", ["unaccounted text"], 100, [(1, ["boats"], "boats` <img src=x>", "`[a](https://example.org)")], [(3, ["`<b>x</b>"])], [], [], [], "papers/x", fell_back="`<b>! an error</b>")
+    text = "\n".join(lines)
+    assert not _live("# R\n\n" + text), text
+    assert "<img src=x>" in plain_words.from_report(safetext.harmless(text + "\n## 1"))          # readable in the terminal
+    main = r"""\documentclass{article}\title{Errors}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER\errmessage{`<img src=x onerror=1> [boats](https://example.org)} FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    _, _, report = latex_paper(td, main)
+    assert "onerror=1" in report and not _live(report), [l for l in report.split("\n") if "onerror" in l]
+    P = td / "stopped"
+    P.mkdir()
+    with contextlib.redirect_stderr(io.StringIO()):
+        cli_mod._stopped_report(P, "2 prepare TeX", 1, "Traceback (most recent call last):\nFileNotFoundError: `<img src=x>` [a](https://example.org)", "tex", False)
+    said = (P / "out/validation_report.md").read_text()
+    assert "FileNotFoundError" in said and not _live(said), said
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf

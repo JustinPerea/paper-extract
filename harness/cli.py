@@ -38,6 +38,7 @@ import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 import plain_words  # noqa: E402
+import safetext  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -212,9 +213,9 @@ def _stopped_report(P, label, rc, out, route, had_paper):
             todo.append("Or leave out `--route tex`: the paper is then read from its PDF when its LaTeX does not build.")
     failure = f"stage {label} stopped"
     (P / "out").mkdir(parents=True, exist_ok=True)
-    (P / "out/validation_report.md").write_text("\n".join([
+    (P / "out/validation_report.md").write_text(safetext.harmless("\n".join([
         "# Validation report", "", f"**Verdict: FAIL** (failures: {failure})", "", f"The run stopped in stage {label}. {state}", "",
-        f"- Error: `{error}`", *(f"- {t}" for t in todo), ""]))
+        f"- Error: {safetext.code(error)}", *(f"- {t}" for t in todo), ""])))
     print(f"\nThe run stopped in stage {label}: {error}\n{state}\n" + "\n".join(todo), file=sys.stderr)
 
 

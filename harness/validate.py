@@ -27,6 +27,7 @@ import raster_chart
 import scan
 import tablecheck
 from labelpages import labels_said
+from safetext import code, harmless
 from pdftext import MATHFONT, footnote_marks, running_heads, text_dict
 from texmath import FUNC_NAMES, tex_to_text
 from views import VALUES_LINK, without_explanations
@@ -1284,7 +1285,7 @@ if man.get("route") == "pdf":
             f"Equation LaTeX engine: {man.get('equation_engine')}."]
     gr = man.get("glyph_repair") or {}
     if gr.get("stopped"):
-        head.append(f"The fonts of this PDF could not be checked ({gr['stopped']}): letters and symbols are given as its text layer has them, and some can be wrong.")
+        head.append(f"The fonts of this PDF could not be checked ({code(gr['stopped'])}): letters and symbols are given as its text layer has them, and some can be wrong.")
         failures.append("fonts not checked")
     if gr.get("unmapped"):
         head.append(f"Text layer: `work/text.pdf`, the PDF with characters added for {gr['unmapped']} glyphs its text layer "
@@ -1489,7 +1490,7 @@ report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_
 if _unplaced_toks:
     report.append(f"  - {_unplaced_toks} words have no exact match before or after them to compare with")
 for _lnno, _ex, _snip in inserted_runs[:20]:
-    report.append(f"  - L{_lnno}: `{_snip}` — extra: {_ex}")
+    report.append(f"  - L{_lnno}: {code(_snip)} — extra: {_ex}")
 if inserted_runs:
     failures.append("inserted/ungrounded text")
 
@@ -1535,7 +1536,7 @@ if (P / "raw/src").is_dir():
             if _m.group(1) in _tex_names and (_word not in _pdf_flat if _word != _m.group(1) else _word.lower() not in _pdf_letters):
                 _leaks.append((_li + 1, _m.group(1), _ln[max(0, _m.start() - 30):_m.end() + 30].strip()))
     report.append(f"- LaTeX command names left in the text: {len(_leaks)}")
-    report += [f"  - L{n}: `{name}` in `{near}`" for n, name, near in _leaks[:20]]
+    report += [f"  - L{n}: {code(name)} in {code(near)}" for n, name, near in _leaks[:20]]
     if _leaks:
         failures.append("LaTeX left in the text")
 
@@ -1567,7 +1568,7 @@ if miss_neg:
     failures.append("missing signed numbers")
 for n in miss:
     ctx = re.search(r".{0,50}(?<![\d.])" + re.escape(n) + r"(?![\d.]).{0,50}", pdf_n.replace("\n", " "))
-    report.append(f"  - `{n}` — context: `{ctx.group(0).strip() if ctx else '?'}`")
+    report.append(f"  - `{n}` — context: {code(ctx.group(0) if ctx else '?')}")
 for n in miss_neg[:20]:
     report.append(f"  - signed `{n}` missing minus sign in output")
 # Sidecar consistency: agent/data/fig*.json must match out/figures/fig*.json
@@ -2030,7 +2031,7 @@ failures += _cv_fail
 warnings = list(meaning.WARNINGS) + _tbl_warn
 _stopped = json.loads((P / "work/stage_errors.json").read_text()) if (P / "work/stage_errors.json").exists() else []
 if _stopped:
-    report += ["", "## 5. Stages that stopped", ""] + [f"- stage {e['stage']}: `{e['error']}`" for e in _stopped]
+    report += ["", "## 5. Stages that stopped", ""] + [f"- stage {e['stage']}: {code(e['error'])}" for e in _stopped]
     failures.append("chart stage stopped")
 warnings += _num_warn
 _hidden = scan.hidden_text_pages(_doc)
@@ -2053,7 +2054,7 @@ if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists():
 if man.get("missing_from_tex"):
     warnings.insert(0, man["missing_from_tex"])
 if man.get("latex_error"):
-    warnings.append(f"the paper's LaTeX has an error, and the build went on after it, as arXiv's does: {man['latex_error']}")
+    warnings.append(f"the paper's LaTeX has an error, and the build went on after it, as arXiv's does: {code(man['latex_error'])}")
 if man.get("pstricks"):
     warnings.append(man["pstricks"])
 if man.get("labels_without_page"):
@@ -2096,7 +2097,7 @@ head += plain_words.explain(
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
-(O / "validation_report.md").write_text("\n".join(report) + "\n")
+(O / "validation_report.md").write_text(harmless("\n".join(report) + "\n"))
 print("\n".join(head))
 print("\n".join(l for l in report if re.match(r"- (PDF words|Exact 8-gram|Accounted for|Unaccounted)", l)))
 print("failures:", failures)
