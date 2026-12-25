@@ -361,6 +361,17 @@ def test_running_heads_and_broken_addresses(td):
     assert res["verdict"] == "PASS" and "Journal of Harbours" not in md and all(f"doi.org/10.5555/BOATS{n}7" in md for n in range(1, 4)), (report[:300], md[:3000])
 
 
+def test_sections_as_running_heads(td):
+    """The title of the section beside the page number is a running head, also when the section is only a page long."""
+    pages = []
+    for n, head in enumerate(("Boats", "Bells", "Ropes", "Sails")):
+        words = [w.replace("boat", f"boat{n}{k % 7}") for k, w in enumerate(FILLER.split())]
+        body = _paragraph(110, words)
+        pages.append([(72, 40, head.upper() + " OF THE HARBOUR", 9), (520, 40, str(n + 11), 9), *([(72, 70, "Things in the Harbour", 18)] if not n else []), (72, 95, f"{head} of the harbour", 14), *body])
+    P, res, md, report = pdf_paper(td, pages)
+    assert res["verdict"] == "PASS" and "OF THE HARBOUR" not in md and "Ropes of the harbour" in md, (report[:1500], md[:2500])
+
+
 def test_title_with_latex(td):
     """arXiv writes titles in LaTeX; the header of a paper without LaTeX source gives them as text."""
     from views import auto_header
@@ -747,10 +758,10 @@ def test_units_of_siunitx(td):
     """\\SI, \\num, \\si and their ranges print what siunitx prints, in the text and in formulas."""
     main = r"""\documentclass{article}\usepackage{siunitx}\DeclareSIUnit{\boat}{boat}\title{Units of Boats}\author{Ada Example}\begin{document}\maketitle
 \section{Measures}FILLER The harbour is \SI{300}{\metre} long and \SI{12.5}{\kilo\gram\per\cubic\metre} heavy at \SI{20}{\celsius}, with \num{1.5e-3} and \num{12345} bells. FILLER
-In $t=\SI{5}{\micro\second}$ there are \SIrange{1}{4}{\boat} at \ang{45}. FILLER\end{document}
+In $t=\SI{5}{\micro\second}$ and $a\equiv b\pmod{3}$ there are \SIrange{1}{4}{\boat} at \ang{45}. FILLER\end{document}
 """.replace("FILLER", FILLER)
     res, md, report = latex_paper(td, main)
-    passes(res, md, report, "300 m long", "12.5 kg m^-3 heavy", "20 °C", "1.5× 10^-3", "12 345 bells", "5 μ s", "1 boat to 4 boat", "45°")
+    passes(res, md, report, "300 m long", "12.5 kg m^-3 heavy", "20 °C", "1.5× 10^-3", "12 345 bells", "5 μ s", "a≡ b (mod 3)", "1 boat to 4 boat", "45°")
 
 
 def test_words_that_journals_print(td):

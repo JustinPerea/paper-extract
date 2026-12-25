@@ -464,6 +464,9 @@ def tex_to_text(s):
                 if out and re.search(r"\w$", out[-1]):
                     out.append(" ")
                 out.append(f"cancel({tex_to_text(a).strip()})" + (f"→{tex_to_text(to).strip()}" if name == "cancelto" else ""))
+            elif name in ("pmod", "pod"):              # a \\equiv b \\pmod{3} prints a ≡ b (mod 3)
+                a, i = _read_arg(s, i)
+                out.append(f" ({'mod ' if name == 'pmod' else ''}{tex_to_text(a).strip()})")
             elif name == "substack":                   # \substack{a\\ b}: stacked limits, one row each
                 a, i = _read_arg(s, i)
                 out.append(tex_to_text(a).strip())
