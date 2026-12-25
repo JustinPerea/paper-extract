@@ -248,6 +248,13 @@ class Printed:
         box = min(a[1] for a in at) - 5, min(a[2] - 1.1 * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + .45 * a[3] for a in at)
         return at[0][0], u, v, tuple(round(x) for x in (box[0] - u, box[1] - v, box[2] - u, box[3] - v))
 
+    def strokes(self, start, end):
+        """How many lines and boxes are drawn at these letters: the bar of a fraction, an overline, a frame."""
+        if not (place := self.drawn(start, end)):
+            return None
+        n, u, v, (x0, y0, x1, y1) = place
+        return sum(box[0] < u + x1 and box[2] > u + x0 and box[1] < v + y1 and box[3] > v + y0 for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind)
+
     def pixels(self, n, u, v, box):
         z = 150 / 72
         p = self.pdf[n].get_pixmap(matrix=pymupdf.Matrix(z, 0, 0, z, -u * z, -v * z), clip=pymupdf.Rect(u + box[0], v + box[1], u + box[2], v + box[3]), colorspace=pymupdf.csRGB, annots=False)
@@ -483,6 +490,11 @@ def _same_look(ours, theirs, n):
         and _same_picture(ours, theirs, n)
 
 
+def _kind(font):
+    """A font without its size: CMMI7 and CMMI8 are both CMMI."""
+    return re.sub(r"\d", "", font)
+
+
 def _fonts(ours, theirs):
     """{font of our PDF that the published one does not have: the font in which that prints the same text}, from samples that both print once. When two kinds of
     our fonts become the same one there, only the more common kind has it, because the others cannot be told from that."""
@@ -497,17 +509,17 @@ def _fonts(ours, theirs):
             for i in range(LONG):
                 seen[ours.at[k + i][8]][theirs.at[m + i][8]] += 1
     new = {font: found.most_common(1)[0] for font, found in seen.items() if font not in known}
-    kind, most = lambda font: re.sub(r"\d", "", font), collections.defaultdict(collections.Counter)
+    most = collections.defaultdict(collections.Counter)
     for font, (other, often) in new.items():
-        most[other][kind(font)] += often
-    return {font: other if most[other].most_common(1)[0][0] == kind(font) else "" for font, (other, _) in new.items()}
+        most[other][_kind(font)] += often
+    return {font: other if most[other].most_common(1)[0][0] == _kind(font) else "" for font, (other, _) in new.items()}
 
 
 def _same_drawing(ours, theirs, start, end, k, text):
     """Whether both PDFs draw these letters alike, with their fonts, colours, accents and the lines around them. A line of running `text` can have wider spaces in
-    one of them; then it cannot be compared so."""
-    if text and any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 for i in range(1, min(end - start, len(theirs.at) - k))):
-        return True
+    one of them, and a formula other ones with another version of a font; then only the number of lines around it is compared."""
+    if any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 or abs(ours.at[start + i][3] - theirs.at[k + i][3]) > .1 for i in range(1, min(end - start, len(theirs.at) - k))):
+        return text or ours.strokes(start, end) == theirs.strokes(k, k + end - start)
     a, b = ours.drawn(start, end), theirs.drawn(k, k + end - start)
     if not a or not b or any(abs(x - y) > 2 for x, y in zip(a[3], b[3])):
         return False
@@ -523,14 +535,18 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=None):
         a, b = start + i, k + i
         if i >= end - start and (ours.edge(a) or theirs.edge(b)):
             return True
-        if b >= len(theirs.at) or ours.text[a] != theirs.text[b]:
+        if b >= len(theirs.at):
             return False
+        if ours.text[a] != theirs.text[b]:
+            # Another word further on: another version of TeX or of a package can print "Appendix B" as "Section B". When two objects changed places, what our
+            # PDF prints there stands elsewhere in the published one
+            return i >= end - start + LONG and not any(ours.text[a - before:a + after] in theirs.text for before, after in ((LONG, 1), (12, 12), (0, LONG)))
         p, q = ours.at[a], theirs.at[b]
         x, y = ours.all[p[7]][0], theirs.all[q[7]][0]
         # one PDF can have a ligature for two letters, and call small capitals capitals; those have the font and width of the letters of the other
         if x != y and len(letters(x)) == len(letters(y)) == 1 and not (p[8] == q[8] and x.casefold() == y.casefold() and abs(p[6] - p[1] - q[6] + q[1]) < 0.02 * p[3]):
             return False
-        if fonts.get(p[8], p[8]) != q[8] or abs(p[3] - q[3]) > SIZE:
+        if _kind(fonts.get(p[8], p[8])) != _kind(q[8]) or abs(p[3] - q[3]) > 1:                # an index can be a little larger in another version of a font package
             return False
         if i and not ours.edge(a) and not theirs.edge(b):
             (u, v), (s, t) = ours.step(a), theirs.step(b)
@@ -578,6 +594,11 @@ def labels_not_there(ours, theirs, labels):
             continue
         if same > n and looks(n + 1):
             continue
+        # The published PDF can print another word in a caption. Then its first line has to be there, and the rest as above
+        rest = 0
+        if lab["float"] and own and not theirs.copies(ours.text[slice(*own[0])], ours.at[own[0][0]][3]):
+            line = _first(ours, own[0][0], next((k for k in range(own[0][0] + 1, own[0][1]) if abs(ours.at[k][2] - ours.at[own[0][0]][2]) > BASELINE), own[0][1]))
+            own, rest = [line], own[0][1] - line[1]
         # a caption has its own number, which a label before it does not know, and an item its marker
         number = next((letters(c["number"] or "") for c in lab["captions"] if c["page"] == lab["page"]), lab.get("marker") or lab["number"])
         # The numbers are compared in the object's own line only: in more text a page break stands at other places of the two PDFs. When its number is
@@ -594,7 +615,7 @@ def labels_not_there(ours, theirs, labels):
             if (start, end) == line and not lab["float"] and (lab["mode"] in ("m", "hi") or not fonts):
                 a, b = start if line == own[0] else max(start, ours.formula(end - 1, 0)), end - len(number) * (len(number) < end - start and what[0].endswith(number))
                 look = (a, b, lab["mode"] not in ("m", "hi")) if a < b else None         # a formula without letters is compared by its signs
-            on = ON if (start, end) == own[0] and not lab["float"] else 0
+            on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
                     (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"]) for spot in _spots(what[0], number))) or (
                     not any(_same_letters(ours, theirs, fonts, start, end, k, on, look) for _, _, k in there)):

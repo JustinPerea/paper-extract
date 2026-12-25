@@ -1280,6 +1280,11 @@ def test_objects_that_differ_a_little(td):
         for name, wrong, lost in pool.map(pair, pairs):
             assert not wrong, (name, wrong)
             assert not lost or name in ("equal captions", "formula in a caption"), (name, "a label that did not move lost its page", lost)       # their letters are equal
+    # another version of TeX or a font package: \cref prints another word further on, also in a caption, and an index is a little larger. No object moved
+    text = "\\begin{thm}\\label{a}" + shared + "%s\\end{thm}" + figure("Net", wide + "all rivers of the north and of the south, as %s says.", "b") + "\n\nSo it goes on for all the other gauges of the valley.\n\n" + formula("a_b+c_d=x_{yz}", "c")
+    (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
+                              enumerate((("the appendix shows", ""), ("the section shows", "\\DeclareMathSizes{10}{10}{7.6}{5}"))))
+    assert set(labelpages.labels_not_there(ours, theirs, a)) == set()
     # one formula less: the same number and the same end of a formula, but another formula
     for kind in ("equation", "dmath"):
         set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\nReach {letter * 9} is wide.\n\n{around[0]}\n\n"
