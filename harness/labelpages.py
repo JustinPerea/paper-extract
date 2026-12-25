@@ -274,14 +274,14 @@ class Printed:
         return at[0][0], u, v, tuple(round(x) for x in (box[0] - u, box[1] - v, box[2] - u, box[3] - v))
 
     def figure_of(self, start, end):
-        """(like drawn(), the boxes of the lines and drawings in it) for all that hangs together with the letters start to end - 1: other rows of a formula, the rules of a matrix, a frame, a drawing. What is
+        """(what drawn() gives, the boxes of all lines and drawings that hang together with the letters start to end - 1): the rules of a matrix, a frame, a sketch. What is
         nearer than a space in the text belongs to it, and letters above and below only where lines of text are never so close, but not the number to the right, which starts at letter `end`."""
         if not (place := self.drawn(start, end)):
             return None, []
-        n, u, line, _ = place
+        n, _, line, _ = place
         if n not in self.boxes:
             self.boxes[n] = [(*box, 3) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind] + [(x0, v - .75 * size, x1, v + .2 * size, 1) for _, m, v, x0, x1, size in self.all if m == n]
-        letters_at = [a for a in self.at[start:end]]
+        letters_at = self.at[start:end]
         area = min(a[1] for a in letters_at), line - .7 * letters_at[0][3], max(a[1] + a[9] for a in letters_at), line
         right = self.at[end][1] - 6 if end < len(self.at) and self._one_line(end - 1, end) else 1e9
         left, more = [box for box in self.boxes[n] if box[2] - box[0] < 400 and box[2] < right], True
@@ -290,8 +290,7 @@ class Printed:
             left = [box for box in left if box not in more]
             area = min([area[0], *(b[0] for b in more)]), min([area[1], *(b[1] for b in more)]), max([area[2], *(b[2] for b in more)]), max([area[3], *(b[3] for b in more)])
         rest = set(left)
-        return (n, u, line, tuple(round(x) for x in (area[0] - u - 1, area[1] - line - 1, area[2] - u + 1, area[3] - line + 1))), [
-            box for box in self.boxes[n] if box[4] == 3 and box not in rest]
+        return place, [box for box in self.boxes[n] if box[4] == 3 and box not in rest]
 
     def signs_at(self, k):
         """The signs between letter k and the one before it, each with its height over the letter whose line is nearer: f* has its star above, f_* below."""
@@ -601,12 +600,10 @@ def _same_drawing(ours, theirs, start, end, k, text):
 
 
 def _same_figure(ours, theirs, start, end, k):
-    """Whether all that hangs together with these letters of a formula looks the same in both PDFs, or at least each line and drawing in it, at the same place."""
+    """Whether each line and drawing that hangs together with these letters of a formula looks the same in both PDFs, at the same place. Its letters and signs are compared elsewhere."""
     (a, lines), (b, others) = ours.figure_of(start, end), theirs.figure_of(k, k + end - start)
     if not a or not b or len(lines) != len(others):
         return False
-    if all(abs(x - y) <= 2 for x, y in zip(a[3], b[3])) and _same_pixels(ours.pixels(*a), theirs.pixels(*b[:3], a[3])):
-        return True
     for p, q in zip(lines, others):
         if any(abs(x - y) > SHIFT for x, y in zip((p[0] - a[1], p[1] - a[2], p[2] - a[1], p[3] - a[2]), (q[0] - b[1], q[1] - b[2], q[2] - b[1], q[3] - b[2]))):
             return False
@@ -730,7 +727,8 @@ def labels_not_there(ours, theirs, labels):
         if own and lab["float"]:
             at = ours.point(n, lab["at"])
             rows = ours.rows(n, at) if at else ()
-            if not all(_on_page_too(ours, theirs, fonts, *row[:2], n) for row in rows) or not at and not ours.right_after(own[0][1] + rest - 1, lab["at"]):
+            # what both print letter by letter, above, is there also when its lines break elsewhere
+            if not all(own[0][0] <= row[0] < row[1] <= own[0][1] or _on_page_too(ours, theirs, fonts, *row[:2], n) for row in rows) or not at and not ours.right_after(own[0][1] + rest - 1, lab["at"]):
                 own = []
         # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
         if own and (caption := lab.get("long_table")):

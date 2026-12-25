@@ -1386,6 +1386,23 @@ def test_label_inside_a_float(td):
             assert not lost or name == "row of a turned table" and lost == ["x"], (name, top, lost)
 
 
+def test_label_in_the_last_line_of_a_caption(td):
+    """That line does not have to be the same one in the published PDF: its first letter can be an index, which is larger there."""
+    import labelpages
+    import random_labels
+    source = ("\\documentclass{article}\\usepackage[singlelinecheck=off]{caption}\\begin{document}The %s.\\begin{figure}[h]\\rule{2cm}{1cm}\\caption[Sand]{Sand of the valley at the "
+                           "mill.\\\\{\\fontsize{%s}{8}\\selectfont c} is the level of the gauge.\\label{c}}\\end{figure}\\end{document}")
+    (ours, a), (theirs, _) = (random_labels.build(td / size, source % (word, size), passes=1) for word, size in (("river", "7"), ("stream of the valley", "8")))
+    assert labelpages.labels_not_there(ours, theirs, a) == []
+    # the lines of an algorithm look like more of its caption, and are none
+    steps = lambda *lines: "\\begin{algorithm}[h]\\caption{Early values of the bank.}\\begin{algorithmic}[1]" + "".join(f"\\State {line}" for line in lines) + "\\end{algorithmic}\\end{algorithm}"
+    mine = "Grain size depends on the slope\\label{x}"
+    source = lambda first, second: ("\\documentclass{article}\\usepackage{algorithm,algpseudocode}\\begin{document}The river.\n\n" + steps("Gravel fills the channel", *first) + "\\newpage The gauge.\n\n"
+                                    + steps("Late water cuts the bed", *second).replace("Early values of the bank", "Late storms") + "\\end{document}")
+    (ours, a), (theirs, _) = (random_labels.build(td / f"steps{k}", source(*lines), passes=1) for k, lines in enumerate((([mine], []), ([], [mine]))))
+    assert labelpages.labels_not_there(ours, theirs, a) == ["x"]
+
+
 def test_page_check_places(td):
     """labelpages.py takes the line that a mark belongs to, and the caption between two marks."""
     import labelpages
