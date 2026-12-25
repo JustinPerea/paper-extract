@@ -20,7 +20,8 @@ A paper must not be able to start a program:
   that has no conversion command and with a PATH on which it finds no program (driver_command).
 - LuaLaTeX and biber run only inside an OS sandbox. LuaLaTeX runs Lua code of the paper. Biber evaluates text of the paper as Perl:
   the replacements in \\DeclareSourcemap or a biber.conf, sort keys, the sorting locale and the type of a .bib file. That is too much
-  to filter. Without a sandbox the .bbl file that comes with the paper is used.
+  to filter. Without a sandbox the .bbl file that comes with the paper is used, and a paper that asks for LuaLaTeX is tried with
+  XeLaTeX first; when that fails it takes the PDF route.
 - TeX's own scripts that make a missing font, format or input file (mktexpk, mktextfm, mktexmf, mktexfmt ...) are switched off. They
   read font sources from the paper's folder, and for some fonts they start Ghostscript without -dSAFER. A font that exists only as a
   bitmap borrows the shapes of cmr10 in our build (borrow_shapes). Its widths, and so the pages, stay as they are.

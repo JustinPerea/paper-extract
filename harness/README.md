@@ -86,8 +86,10 @@ extraction, by comparing its lines with the files in `agent/`).
 When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API
 for an open-access or arXiv mirror (with DNS-pinned public-IP connections to block DNS-rebinding SSRF).
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
-agent workers run inside an OS sandbox (`harness/sandbox.py`: macOS Seatbelt by default on Darwin, or `--sandbox docker`
-with the repo-root `Dockerfile` on Linux/CI), and `pandoc` runs with `--sandbox`.
+agent workers run inside an OS sandbox (`harness/sandbox.py`): macOS Seatbelt by default on Darwin. **On Linux there is none by default.** With docker and
+the image of the repo-root `Dockerfile`, `PAPER_EXTRACT_SANDBOX=docker PAPER_EXTRACT_DOCKER_IMAGE=<image>` runs the TeX tools and Ghostscript in a
+container without network that sees only the build folder and a temporary one. This was tried with all three engines and two papers. The image has no
+`claude` or `codex`, so chart readers and agent workers cannot run in it. `pandoc` runs with `--sandbox`.
 A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
 - runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures and a `PATH` on which it finds no program. XeLaTeX
@@ -102,8 +104,11 @@ A paper must not be able to start a program. Turning off LaTeX's shell escape is
 - loads TeX formats only from TeX's own folders, and gives every engine a temporary folder for its caches;
 - removes links that leave `build/` after every tool, also in folders without read permission, and reads no file there through such a link or
   with a second name (a hard link);
-- gives Tesseract only images that it decoded and wrote itself, because Tesseract reads a file that is no image as a list of image paths;
 - refuses figure files with quotes or control characters in their names, and names them in the report.
+
+Later stages have two rules of their own: they open a figure file only when it is inside the paper's folder (`figsource.py`), also when a link or the
+manifest says otherwise; and Tesseract gets only images that we decoded and wrote (`meaning.py`), because it reads a file that is no image as a
+list of image paths.
 
 Two limits:
 - **The EPS files themselves still go through Ghostscript,** and versions before 10.08.0 have flaws that a crafted file can use to run commands.
@@ -114,14 +119,16 @@ Two limits:
 
 The build can also fail the run or warn:
 - **A figure that is missing from the built PDF fails the run** (`figures missing from the build`), and the report names it: an EPS figure that could not be
-  converted or was not placed, one placed with a PostScript command such as `\epsfbox`, or a drawing in PostScript code (`\special{" ...}`),
-  when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
+  converted or was not placed, one placed with a PostScript command such as `\epsfbox`, or a drawing in PostScript code (`\special{" ...}`,
+  `\special{ps: ...}`), when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
 - **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
-- **The page of a label is given only when it is proven.** The build records which label is on which of its pages, and the text around the label must be
-  on the same page of `raw/paper.pdf` (`labelpages.py`): the whole page has the same letters, or every word of the label's own line is there, in a run of words that each PDF prints
-  only once. A number alone proves nothing. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the manifest). How many there are
-  depends on the computer's TeX, which can set lines a little differently.
-- **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]` and stops the build.
+- **The page of a label is given only when it is proven** (`labelpages.py`). The build records where each label is, where the paragraph after it starts and which float it is
+  in. The object's own text (its caption, the first line of the item, theorem or paragraph, the row of the formula) and the text printed right before the
+  label must occur equally often in the whole of both PDFs, and in `raw/paper.pdf` only on the label's page. An object without text, such as a figure without a caption,
+  needs two PDFs that look the same up to the page after it. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the
+  manifest). How many there are depends on the computer's TeX, which can set lines a little differently.
+- **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
+  pass that is stopped does not, when the later ones finish.
 - **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.
 - **A biber that is installed but does not start** is reported as that, by the build and by `doctor`.
 
