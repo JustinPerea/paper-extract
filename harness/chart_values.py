@@ -155,7 +155,8 @@ def _exactness(p):
     loose = [a for a in ("x", "y") if (F := p.get(f"{a}_axis")) and F.get("snapped_to_lines") == 0]
     out = ("the place of each mark is taken from the PDF without rounding, and the scale is fitted to the tick marks at the printed numbers. In charts drawn from known data, "
            "values without a note were at most 0.35 points of the page from the true ones; one_point says what that is in units of the axis. A line has the points the "
-           "drawing program kept: it can leave out points in the middle of a straight stretch")
+           "drawing program kept: it can leave out points in the middle of a straight stretch. Programs that draw for a screen (D3, Vega) set the tick marks half a pixel beside "
+           "the data, and the values are then off by as much")
     if loose:
         out += f". On the {' and '.join(loose)} axis no tick marks stand at the numbers: that scale is fitted to the middle of the printed numbers and can be off by two points"
     return out
