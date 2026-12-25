@@ -1009,12 +1009,12 @@ def analyse(path):
                             "x": tx(cx), "y": ty(cy), "fill": d.get("fill"), "stroke": d.get("color"),
                             "nearest_text": nearest_text(cx, cy)})
         elif d.get("type") == "s" and "c" in kinds and not square:
-            pts = [p for it in d["items"] for p in (it[1], it[-1])]
+            pts = [p for it in d["items"] if it[0] in "lc" for p in (it[1], it[-1])]
             paths.append({"kind": "curve", "start_pt": [round(pts[0].x, 1), round(pts[0].y, 1)],
                           "end_pt": [round(pts[-1].x, 1), round(pts[-1].y, 1)], "stroke": d.get("color"),
                           "dashes": d.get("dashes")})
         elif d.get("type") == "s" and kinds.startswith("l") and d.get("dashes") not in (None, "[] 0"):
-            pts = [p for it in d["items"] for p in (it[1], it[-1])]
+            pts = [p for it in d["items"] if it[0] in "lc" for p in (it[1], it[-1])]
             paths.append({"kind": "dashed_polyline", "points_data": [[tx(p.x), ty(p.y)] for p in pts[::2] + [pts[-1]]],
                           "stroke": d.get("color"), "dashes": d.get("dashes")})
     marker_like = lambda d: 2 < d["rect"].width < 40 and abs(d["rect"].width - d["rect"].height) < 1.5
@@ -1025,7 +1025,7 @@ def analyse(path):
     if not xfit and not yfit and not any(p["x_axis"] or p["y_axis"] for p in pans) and len(nums) < 4:
         if outlined := _outlined_panels(page):
             pans, axis_cal = outlined, "ocr_vector"
-    segments, boxes = segments_and_boxes(page, words, marker_like, [pymupdf.Rect(p["bbox_pt"]) for p in pans])
+    segments, boxes = segments_and_boxes(page, words, marker_like, [pymupdf.Rect(p["bbox_pt"]) for p in pans if p["x_axis"] or p["y_axis"]])
     res = {"file": path, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
            "markers": markers, "paths": paths, "segments": segments, "filled_boxes": boxes,
            "panels": pans,

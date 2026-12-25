@@ -237,7 +237,7 @@ def compare(truth, fig, boxes, image):
         rows, near = seen[id(t)], lambda X, Y, r: abs(X - r[0]) <= tol and abs(Y - r[1]) <= tol
         at = [(t.x(r["x"]) if isinstance(r["x"], (int, float)) else None, t.y(r["y"]), r["mark"], r["colour"]) for r in rows if isinstance(r["y"], (int, float))]
         level = [(t.y(r["y"]), r["colour"]) for r in rows if r["mark"] == "reference line" and isinstance(r["y"], (int, float))]
-        named = left or any("second" in r["note"] for v in seen.values() for r in v)
+        named = left or any("second" in r["note"] for v in seen.values() for r in v) or any("x axis could not be read" in r["note"] for r in rows)
         marks, lines, bars = ([q for q in at if None not in q[:2] and ("marker" in q[2] or q[2] == "dot")], [q for q in at if None not in q[:2] and q[2] == "line"] + [q for y, c in level for q in ((0, y, "line", c), (t.w, y, "line", c))], [q for q in at if q[2] == "bar"])
         for s in t.series:
             if s["mark"] in ("marker",) and s["X"]:

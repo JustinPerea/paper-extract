@@ -137,9 +137,10 @@ def drawn_dashes(ss):
 
 
 def text_runs(page, ss=()):
-    """The pieces of text as they were written, one after the other: [(x0, y0, x1, y1, text, number, upward, marked, open)]. The words of the text layer are sorted
-    by place, so labels that touch or lie over each other come out mixed; what one drawing program wrote in one go does not. "marked" has raised digits as
-    10^{-3}. "open" pieces may be a part of a longer text written word by word. A minus drawn as a bar is read as one."""
+    """The pieces of text as they were written, one after the other: [(x0, y0, x1, y1, text, number, upward, marked, open)]. The words of the text layer are
+    sorted by place, so labels that touch or lie over each other come out mixed; what one drawing program wrote in one go does not. upward: 0 for level text,
+    1 for text that runs up (or down) the page, 2 for slanted text. "marked" has raised characters as 10^{-3}. An "open" piece may be only a part of its text:
+    the rest was written on its own, or a character in it has no readable form. A minus drawn as a bar is read as one."""
     out, dashes = [], drawn_dashes(ss)
 
     def minus(b, size):
@@ -147,60 +148,100 @@ def text_runs(page, ss=()):
         lo, hi = b[1] + 0.35 * (b[3] - b[1]), b[1] + 0.8 * (b[3] - b[1])
         return next((d for y in range(math.floor(lo), math.ceil(hi) + 1) for d in dashes.get(y, ()) if lo <= d[2] <= hi and -0.05 * size <= b[0] - d[1] <= 0.22 * size
                      and 0.3 * size <= d[1] - d[0] <= 1.0 * size), None)
+    p = None
     for sp in page.get_texttrace():
         if sp.get("type") == 3:
             continue
-        up, size = 0 if abs(sp["dir"][0]) > 0.99 else 1 if abs(sp["dir"][1]) > 0.99 else 2, sp["size"]
-        text, last, box, hole = "", None, None, False
+        dx, dy = sp["dir"]
+        up, size, seq = 0 if abs(dx) > 0.99 else 1 if abs(dy) > 0.99 else 2, sp["size"], sp["seqno"]
         for ch in sp["chars"]:
-            c, b = LIGATURES.get(chr(ch[0]), chr(ch[0])), ch[3]
+            c, base, b = LIGATURES.get(chr(ch[0]), chr(ch[0])), ch[2], ch[3]
             c = "−" if c == "\u00a1" else c                       # the minus of Computer Modern, stored without its meaning
-            bar = minus(b, size) if dashes and not up and c.isdigit() and (last is None or b[0] - last > 0.3 * size) else None
-            if bar and (last is None or bar[0] > last - 0.1 * size):
-                c, b = "−" + c, (bar[0], *b[1:])
-            hole = hole or last is not None and not up and b[0] - last > 0.62 * size
-            if last is not None and not up and b[0] - last > 0.17 * size and not text.endswith(" ") and c != " ":
-                text += " "
-            text += c
-            last = b[2]
-            if c.strip():
-                box = b if box is None else (min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3]))
-        if box is None:
-            continue
-        base, p = sp["chars"][0][2], out[-1] if out else None
-        if p and p["up"] == up and up < 2 and 0.5 * p["size"] <= size <= 2 * p["size"] and 0 <= sp["seqno"] - p["seq"] <= 3:
-            q = p["b"]
-            along = (box[0] - q[2]) if not up else (q[1] - box[3])
-            off = (p["base"][1] - base[1]) if not up else (p["base"][0] - base[0])
-            script = abs(off) > 0.08 * size and size < 0.95 * p["size"]
-            # two texts written on their own are one only when a word space, or a raised digit, stands between them
-            one = sp["seqno"] == p["seq"] or script            # a drawn minus can stand between a 10 and its exponent
-            if not one and -0.15 * size < along < 0.45 * size and abs(off) < 0.02 * size and abs(size - p["size"]) < 0.02 and not NUMBER.fullmatch(text.strip()) and "1e" not in text:
-                p["open"] = True
-            if sp["seqno"] == p["seq"] and 0.62 * p["size"] <= along < 3 * p["size"] and abs(off) < 0.75 * p["size"]:
-                p["open"] = True                    # a sign between the two is drawn as a shape
-            if one and -0.15 * size < along < 0.62 * p["size"] and abs(off) < 0.75 * p["size"] and (script or abs(off) <= 0.08 * size):
-                gap = " " if not script and along > 0.17 * p["size"] and not p["text"].endswith(" ") and not text.startswith(" ") else ""
-                p["text"] += gap + text
-                p["last"] = text
-                p["marks"].append((gap + text, off > 0 and script))
-                p["b"] = (min(q[0], box[0]), q[1] if script and not up else min(q[1], box[1]), max(q[2], box[2]), q[3] if script and not up else max(q[3], box[3]))
-                p["seq"] = sp["seqno"]
-                p["open"] = p["open"] or hole
+            if not c.strip():
+                if p is not None and not p["text"].endswith(" "):
+                    p["text"] += " "
+                    p["marks"].append((" ", p["marks"][-1][1]))
                 continue
-        out.append({"text": text, "last": text, "marks": [(text, False)], "b": box, "size": size, "up": up, "base": base, "seq": sp["seqno"], "open": bool(out and out[-1].get("open") and out[-1]["seq"] in (sp["seqno"] - 1, sp["seqno"])) or hole})
+            if p is not None and seq == p["seq"] and up == p["up"] and math.dist(base, p["at"]) < 0.02:      # the second letter of a ligature
+                p["text"] += c
+                p["marks"].append((c, p["marks"][-1][1]))
+                p["last"] = tuple(b) if b[2] - b[0] > p["last"][2] - p["last"][0] else p["last"]
+                continue
+            strange = c == "\ufffd" or "\ue000" <= c <= "\uf8ff" or ord(c[0]) < 32
+            # where the character stands on the line of the piece before it: along the writing direction, and above its base line
+            if p is not None and p["up"] == up and up < 2:
+                sign = (dx > 0) - (dx < 0) if not up else (dy > 0) - (dy < 0)
+                along = ((b[0] - p["last"][2]) if sign > 0 else (p["last"][0] - b[2])) if not up else ((p["last"][1] - b[3]) if sign < 0 else (b[1] - p["last"][3]))
+                high = (p["base"][1] - base[1]) * (1 if sign > 0 else -1) if not up else (p["base"][0] - base[0]) * (1 if sign < 0 else -1)
+                bar = minus(b, size) if dashes and not up and c.isdigit() and along > 0.3 * size else None
+                if bar and bar[0] > p["last"][2] - 0.1 * size:
+                    c, b, along = "−" + c, (bar[0], *b[1:]), bar[0] - p["last"][2]
+                whole = p["size"]
+                script = size < 0.95 * whole and abs(high) > 0.08 * size and abs(high) < 0.8 * whole
+                level = abs(high) <= 0.08 * whole
+                near = -0.35 * whole < along < 0.9 * whole
+                if near and (level and seq == p["seq"] or script and 0 <= seq - p["seq"] <= 3):              # a drawn minus can stand between a 10 and its exponent
+                    raised = script and high > 0
+                    if along > 0.17 * size and not p["text"].endswith(" "):
+                        p["text"] += " "
+                        p["marks"].append((" ", p["marks"][-1][1] and raised))
+                    p["open"] = p["open"] or strange or along > 0.55 * size and not p["text"].endswith(" ") or along > 0.62 * whole
+                    p["text"] += c
+                    p["marks"].append((c, raised))
+                    q = p["b"]
+                    if script and not up:
+                        p["b"] = (min(q[0], b[0]), q[1], max(q[2], b[2]), q[3])
+                    elif script:
+                        p["b"] = (q[0], min(q[1], b[1]), q[2], max(q[3], b[3]))
+                    else:
+                        p["b"] = (min(q[0], b[0]), min(q[1], b[1]), max(q[2], b[2]), max(q[3], b[3]))
+                    p["last"], p["seq"], p["at"] = b, seq, base
+                    continue
+                # the text goes on in another piece
+                goes_on = level and abs(size - whole) < 0.02 and (-0.15 * size < along < 0.45 * size and seq != p["seq"] and not NUMBER.fullmatch(p["text"].strip()) and c not in "0123456789<>≤≥"
+                                                                  or seq == p["seq"] and 0.9 * whole <= along < 1.6 * whole)
+                p["open"] = p["open"] or goes_on
+                strange = strange or goes_on
+            elif not up and dashes and c.isdigit() and (bar := minus(b, size)):
+                c, b = "−" + c, (bar[0], *b[1:])
+            if not up and p is not None and c.isdigit() and dashes and (bar := minus(b, size)):
+                c, b = "−" + c, (bar[0], *b[1:])
+            if up == 2 and p is not None and p["up"] == 2 and seq == p["seq"] and math.dist(base, p["at"]) < 2.2 * size:
+                q = p["b"]
+                gap = math.dist(base, p["at"])
+                p["text"] += (" " if gap > 1.25 * size and not p["text"].endswith(" ") else "") + c
+                p["marks"].append((c, False))
+                p["b"], p["at"] = (min(q[0], b[0]), min(q[1], b[1]), max(q[2], b[2]), max(q[3], b[3])), base
+                p["open"] = p["open"] or strange
+                continue
+            p = {"text": c, "marks": [(c, False)], "b": b, "last": b, "size": size, "up": up, "base": base, "at": base, "seq": seq, "open": strange}
+            out.append(p)
     runs = []
     for k, p in enumerate(out):
         marked, raised = "", False
         for text, high in p["marks"]:
             marked += ("^{" if high and not raised else "}" if raised and not high else "") + text
             raised = high
-        runs.append((*p["b"], " ".join(p["text"].split()), k, p["up"], " ".join((marked + "}" * raised).split()), p["open"]))
+        text = " ".join(p["text"].split())
+        # a text that begins or ends with an operator, or with a bracket too few, has lost a part
+        cut = bool(re.match(r"[/=·×^_,;)\]⟩]", text) or re.search(r"[/=·×^_,;(\[⟨]$", text)) or any(text.count(x) != text.count(y) for x, y in ("()", "[]", "⟨⟩"))
+        runs.append((*p["b"], text, k, p["up"], " ".join((marked + "}" * raised).replace(" }", "} ").split()), p["open"] or cut and len(text) > 1))
     return runs
 
 
 NUMBER = re.compile(r"[<>≤≥~]?\s?[-−–+]?\s?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?\s?[%kKM]?")
 POWER = re.compile(r"([-−–+]?)\s?(?:(\d+(?:\.\d+)?)\s?[×x·⋅*]\s?)?(10|2|e)\^\{\s?([-−–+]?)\s?(\d+)\}")
+
+
+def once(runs):
+    """The pieces of text without those that are written a second time at the same place."""
+    seen, out = set(), []
+    for w in runs:
+        key = (w[4], round(w[0]), round(w[1]))
+        if key not in seen:
+            seen.add(key)
+            out.append(w)
+    return out
 
 
 def labels_of(runs):
@@ -364,13 +405,13 @@ def _row(nums, b, boxes, side):
 
 
 # ---------- the scale ----------
-def _match_ticks(centres, ticks):
-    """Each label's tick mark: all labels stand at the same small distance from theirs. (positions, offset) or None."""
+def _match_ticks(centres, ticks, reach=6):
+    """Each label's tick mark: all labels stand at the same distance from theirs, at most reach. (positions, offset) or None."""
     best = None
     for c in centres:
         for t in ticks:
             o = c - t
-            if abs(o) > 6:
+            if abs(o) > reach:
                 continue
             pos = []
             for q in centres:
@@ -393,18 +434,34 @@ def _match_ticks(centres, ticks):
     return pos, o
 
 
-def scale(labels, ticks, along, extra_ticks=()):
-    """(fit, doubts) from tick labels [(value, centre, printed as a power)] and the places of tick marks; fit is None when they do not agree with each other."""
+def _one_to_one(centres, ticks):
+    """The tick marks of labels that do not stand on theirs (slanted ones, or numbers over their grid line): only when there is exactly one mark for each label
+    and none between, because minor ticks fit just as well after a shift. (positions, offset) or None."""
+    gaps = np.diff(sorted(centres))
+    got = _match_ticks(centres, ticks, 0.45 * gaps.min()) if len(gaps) and gaps.min() > 4 else None
+    if not got or None in got[0]:
+        return None
+    lo, hi = min(got[0]) - 0.5, max(got[0]) + 0.5
+    return got if sum(lo <= t <= hi for t in ticks) == len(centres) else None
+
+
+def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=()):
+    """(fit, doubts) from tick labels [(value, centre, printed as a power)] and the places of tick marks; fit is None when they do not agree with each other.
+    reach: how far the middle of a label can be from its mark. 0: the labels are slanted, and their middle says little."""
     labels = sorted(labels, key=lambda l: l[1])
     if len(labels) < 2 or len({l[0] for l in labels}) < len(labels):
         return None, ["its tick labels repeat"] if len(labels) >= 2 else []
     doubts, got = [], None
     for some in ticks.major() if isinstance(ticks, Ticks) else [sorted(ticks)]:
-        now = _match_ticks([l[1] for l in labels], some)
+        now = _match_ticks([l[1] for l in labels], some, reach) if reach else None
         if now and (got is None or sum(p is not None for p in now[0]) > sum(p is not None for p in got[0])):
             got = now
         if got and None not in got[0]:
             break
+    if got is None or None in got[0]:
+        got = _one_to_one([l[1] for l in labels], sorted(ticks)) or next((o for some in (ticks.major() if isinstance(ticks, Ticks) else []) if (o := _one_to_one([l[1] for l in labels], some))), None) or got
+    if not got and not reach:
+        return None, [f"the numbers of its {along} axis are slanted, and which tick mark belongs to which is not certain"]
     if got and sum(p is not None for p in got[0]) == len(labels):
         pos, snapped = got[0], len(labels)
     elif got and sum(p is not None for p in got[0]) >= max(3, len(labels) - 1):         # one label without a mark
@@ -426,6 +483,9 @@ def scale(labels, ticks, along, extra_ticks=()):
     lin_ok = fit(v) <= limit
     if len(v) == 2:                           # two labels fit both: the other tick marks decide
         lin_ok, log_ok = _two_labels(v, p, powers, log_ok, extra_ticks or ticks, doubts, along)
+    kilo = [t for t in texts if re.search(r"\d\s?[kKM]$", t)]
+    if kilo and all(float(re.sub(r"[^\d.]", "", t) or 3) in {2.0 ** k for k in range(0, 14)} for t in texts):
+        doubts.append(f"K or M on the {along} axis can stand for 1024 as well as for 1000")
     if log_ok and (not lin_ok or powers >= 2):
         kind, u = "log10", np.log10(v)
     elif lin_ok and not powers:
@@ -829,11 +889,28 @@ def legends(ss, marks, rest, words, boxes):
                 and (all(e.line and not e.mark for e in col) or any(m.s.home == home for m in marks))
         if home is None:
             sure = different and (len(col) == 1 or even)
+        if len(col) == 1 and a.mark and not a.line and sum(m.look == a.mark.look and m.s.home is None for m in marks) > 1:
+            sure = False                                        # a series that is not cut to the plot, with a word beside one of its points
         out.append([sure and not any(e.mark and not e.line and plotted(e) for e in col), col, None])
     sides = collections.defaultdict(list)                       # a text on both sides of a sample: neither is its name for certain
     for g in out:
         for e in g[1]:
             sides[(round(e.x0, 1), round(e.y, 1))].append((g, e))
+    # one text beside two samples names the one in the larger legend; and a legend has all its texts on one side of the samples
+    users = collections.defaultdict(list)
+    for g in out:
+        for e in g[1] if g[0] else ():
+            users[id(e.words[0])].append((len(g[1]) + 9 * bool(g[2]), e))
+    for us in users.values():
+        best = max(n for n, _ in us)
+        for n, e in us:
+            if len(us) > 1 and (n < best or sum(m == best for m, _ in us) > 1):
+                e.label = None
+    right = [e for g in out if g[0] for e in g[1] if e.side == "right"]
+    for g in out:
+        for e in g[1] if g[0] and g[1][0].side == "left" else ():
+            if any(abs(o.y - e.y) < 1 and abs(o.x0 - e.x0) > 3 for o in right):
+                e.label = None
     for es in sides.values():
         if len({e.side for _, e in es}) > 1:
             best = max(len(g[1]) for g, _ in es)
@@ -886,7 +963,7 @@ def bars_of(rects, b, xfit, yfit):
             for r in sorted(rects, key=lambda r: min(abs(r[lo] - base), abs(r[hi] - base))):
                 if r[hi] - r[lo] < 0.05:
                     continue
-                for near, far in ((lo, hi), (hi, lo)):
+                for near, far in sorted(((lo, hi), (hi, lo)), key=lambda k: abs(r[k[0]] - base)):
                     foot = abs(r[near] - base) < 0.6
                     if not foot:                       # on top of another bar
                         foot = any(abs(q[0] - r[side[0]]) < 0.4 and abs(q[1] - r[side[1]]) < 0.4 and abs(q[2] - r[near]) < 0.25 and (r[far] - r[near]) * q[3] > 0 for q in tops)
@@ -919,7 +996,19 @@ def heat_map(rects):
     """Whether filled rectangles tile an area in both directions with several colours."""
     if len(rects) < 6:
         return False
-    xs, ys = collections.Counter(round(r[0]) for r in rects), collections.Counter(round(r[1]) for r in rects)
+
+    def edges(k):
+        out = []
+        for v in sorted(r[k] for r in rects):
+            if not out or v - out[-1] > 0.7:
+                out.append(v)
+        return out
+    xs, ys = edges(0), edges(1)
+    # cells of one size in even rows and columns, whatever their colours
+    even = lambda v: len(v) < 3 or np.ptp(np.diff(v)) < 0.06 * np.diff(v).mean() + 0.4
+    wide, high = [r[2] - r[0] for r in rects], [r[3] - r[1] for r in rects]
+    if len(xs) >= 3 and len(ys) >= 3 and even(xs) and even(ys) and len(rects) >= 0.6 * len(xs) * len(ys) and np.ptp(wide) < 0.7 and np.ptp(high) < 0.7:
+        return True
     return len(xs) >= 2 and len(ys) >= 2 and len(rects) >= 0.8 * len(xs) * len(ys) and len({r[4].fill for r in rects}) >= min(5, 0.4 * len(rects)) and len(ys) * len(xs) >= 6 \
         and np.ptp([r[3] - r[1] for r in rects]) < 0.8
 
@@ -1028,6 +1117,11 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     turned = [(v, w) for v, w in nums if w[6] == 1 or len(w[4]) == 1]                  # R prints the numbers of the y axis upwards
     side = lambda b, s: max(_column(flat, b, boxes, s), _column(turned, b, boxes, s), key=len)
     got = {id(b): (side(b, "left"), _row(nums, b, boxes, "below"), side(b, "right"), _row(nums, b, boxes, "above")) for b in boxes}
+    # the ground of a page or the clip of a whole picture holds plots, and has no tick marks of its own: no number belongs to it
+    ground = lambda b: any(o is not b and _inside(o, b) and not touches(o, b) and any(got[id(o)]) for o in boxes) and len(_edge_ticks(b, H, V, "left")[0]) < 2 and len(_edge_ticks(b, H, V, "below")[0]) < 2
+    touches = lambda b, o: _inside(b, o, 1.0) and any(abs(b[k] - o[k]) <= 1.2 for k in range(4))
+    boxes = [b for b in boxes if not ground(b)]
+    got = {id(b): (side(b, "left"), _row(nums, b, boxes, "below"), side(b, "right"), _row(nums, b, boxes, "above")) for b in boxes}
     # numbers under one box and over the next, or between two boxes, belong to the first of each pair
     owned = {k: {id(w) for b in boxes for _, w in got[id(b)][k]} for k in (0, 1)}
     got = {k: (q[0], q[1], [] if {id(w) for _, w in q[2]} & owned[0] else q[2], [] if {id(w) for _, w in q[3]} & owned[1] else q[3]) for k, q in got.items()}
@@ -1037,7 +1131,6 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     # a bar or a shaded part of a plot stands on the axis of the plot it is in
     boxes = [b for b in boxes if is_clip(b) or not any(o is not b and _inside(b, o) and (abs(b[3] - o[3]) <= 2 or abs(b[0] - o[0]) <= 2 or abs(b[1] - o[1]) <= 2 or abs(b[2] - o[2]) <= 2) for o in labelled)]
     # a clip around one line (MATLAB cuts each line on its own) lies in the plot area and shares an edge with it
-    touches = lambda b, o: _inside(b, o, 1.0) and any(abs(b[k] - o[k]) <= 1.2 for k in range(4))
     sides = lambda b: sum(len(q) >= 3 for q in got[id(b)][:2])
     boxes = [b for b in boxes if not any(o is not b and touches(b, o) and (o[2] - o[0]) * (o[3] - o[1]) > 1.01 * (b[2] - b[0]) * (b[3] - b[1]) and sides(o) > sides(b) for o in boxes)]
     boxes = [b for b in boxes if any(got[id(b)]) or is_clip(b) or not any(_inside(b, o) and o is not b for o in labelled) and len(_edge_ticks(b, H, V, "left")[0]) >= 2 and len(_edge_ticks(b, H, V, "below")[0]) >= 2]
@@ -1061,9 +1154,11 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 if any(re.match(r"[-−]?0\d", w[4]) or w[0] < 0.6 or w[2] > page.rect.width - 0.1 for _, w in labels):
                     found.append((None, ["a part of its tick labels is cut off"], labels, side, []))
                     continue
-                fit, doubts = scale(ls, short, along)
+                high = max(w[3] - w[1] for _, w in labels) if not labels[0][1][6] else max(w[2] - w[0] for _, w in labels)
+                reach = 0 if any(w[6] == 2 for _, w in labels) else 1.5 if along == "x" else 0.6 + 0.22 * high
+                fit, doubts = scale(ls, short, along, reach=reach, texts=[w[4] for _, w in labels])
                 if fit is None or fit["snapped_to_lines"] == 0:
-                    fit2, doubts2 = scale(ls, grid, along, short)
+                    fit2, doubts2 = scale(ls, grid, along, short, reach=reach, texts=[w[4] for _, w in labels])
                     if fit2 and (fit is None or fit2["snapped_to_lines"]):
                         fit, doubts = fit2, doubts2
                 if along == "x" and side == "below" and (fit is None or any(v <= 0 for v, _, p in ls) and any(p for _, _, p in ls)):
@@ -1091,7 +1186,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 a.used += [w for _, w in second[2]]
                 place = lambda f, p: value(f, p)
                 p0, p1 = (b[1], b[3]) if along == "y" else (b[0], b[2])
-                twin = second[0] and fit and all(abs(place(second[0], p) - place(fit, p)) <= 0.01 * abs(place(fit, p0) - place(fit, p1)) for p in (p0, p1))
+                twin = second[0] and fit and all(abs(place(second[0], p) - place(fit, p)) <= 0.0015 * abs(place(fit, p0) - place(fit, p1)) for p in (p0, p1))
                 if not twin:
                     a.doubts.append(f"the plot has a second {along} axis {'on the right' if along == 'y' else 'at the top'}, and the drawing does not say which marks belong to it: this is the "
                                     f"{'left' if along == 'y' else 'lower'} scale")
@@ -1102,7 +1197,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
             used = {tuple(round(q, 1) for q in w[:4]) for w in a.used}
             ticks = a.fit[along]["ticks"]
             covered = [w for _, w in a.labels[along]]
-            for v, w in a.labels[along]:
+            for v, w in a.labels[along] if a.fit[along]["n_ticks"] < len(a.labels[along]) else ():
                 c = (w[1] + w[3]) / 2 if along == "y" else (w[0] + w[2]) / 2
                 if min(abs(c - t["pos"]) for t in ticks) > 7:
                     a.odd[along].append((c, w[4]))
@@ -1152,6 +1247,7 @@ def borrow(areas, words):
                     a.fit[along] = {**o.fit[along], "borrowed": True}
                     where = ("left of" if o.b[0] < a.b[0] else "right of") if along == "y" else ("under" if o.b[1] > a.b[1] else "above")
                     a.doubts += [d for d in o.doubts if f" {along} axis" in d]
+                    a.doubts.append(f"no numbers are printed at the {along} axis of this plot: the scale is that of the plot {where} it")
                     a.shared = getattr(a, "shared", []) + [f"the {along} scale is printed at the plot {where} this one"]
                     break
             else:
@@ -1185,9 +1281,12 @@ def _collinear_back(a, b):
 
 
 def one_sided(pts, hit, stems):
-    """Whether the points of a series stand at the ends of their bars, and not in the middle."""
+    """Whether the points of a series stand at the ends of their bars, and not in the middle. The stems of a lollipop chart do so too: they all start at one
+    level, or all points stand on one."""
     at_end = [min(pts[i][1] - stems[k][1], stems[k][2] - pts[i][1]) < 0.3 for i, ks in hit.items() for k in ks]
-    return sum(at_end) >= 0.8 * len(at_end)
+    far = [stems[k][2] if pts[i][1] - stems[k][1] < 0.3 else stems[k][1] for i, ks in hit.items() for k in ks]
+    foot = collections.Counter(round(y) for y in far).most_common(1)[0][1]
+    return sum(at_end) >= 0.8 * len(at_end) and foot < max(2, 0.5 * len(far)) and np.ptp([pts[i][1] for i in hit]) > 1
 
 
 class Contents:
@@ -1269,9 +1368,12 @@ class Contents:
             self.marks.append(m)
         if aside:
             self.left["mark drawn outside the clip of the data"] += aside
+        looks = collections.Counter(m.look for m in self.marks)
         for m in self.marks:
             if not m.sure:
                 m.note.append("which point of this triangle marks the value is not certain")
+            if looks[m.look] <= 2 and not on_line(m) and ("mark", m.look) not in self.looks and (len(looks) == 1 or looks[m.look] == 1):
+                m.note.append("nothing else in the plot looks like this mark, so it may be an annotation")
 
     @staticmethod
     def _beside_legend(m, g):
@@ -1382,7 +1484,7 @@ class Contents:
         named = {k[1:] for k in self.looks if k[0] == "line"}
         plain = lambda s: (s.ink, s.dash if s.dash not in (None, "[] 0") else None, s.width)
         grid = {k for k, v in across.items() if len(v) >= 2 and sum(v) >= 0.6 * len(v) or len(v) >= 5}
-        stems, caps, small, self.shafts = [], [], [], []
+        stems, caps, small, level_bars, self.shafts = [], [], [], [], []
         samples = [e for e in maybe if e.line]
         tips = collections.defaultdict(list)                  # the ends of upright strokes
         for s, p, curved, closed in pieces:
@@ -1403,7 +1505,7 @@ class Contents:
             elif level(p) or upright(p):
                 flat = level(p)
                 n = len({round(q[0 if flat else 1], 1) for q in p})
-                if flat and x1 - x0 <= 16 and any(abs((x0 + x1) / 2 - x) < 0.3 and abs(p[0][1] - y) < 0.3 for x, y in tips.get(round((x0 + x1) / 2), ())):
+                if flat and x1 - x0 <= max(16, 0.35 * W) and any(abs((x0 + x1) / 2 - x) < 0.3 and abs(p[0][1] - y) < 0.3 for x, y in tips.get(round((x0 + x1) / 2), ())):
                     caps.append((p[0][1], x0, x1, s))
                     continue
                 if n >= 3 and flat and s.parts > 1 and min(abs(p[0][1] - b[1]), abs(p[0][1] - b[3])) < 1.2:
@@ -1446,6 +1548,11 @@ class Contents:
                     stems.append((pos, y0, y1, s))
                 elif aside or len({round(q[0]) for q in p}) < 2:
                     self.left["straight stroke"] += 1
+                elif flat and n == 2 and any(x0 + 0.5 < m.x < x1 - 0.5 and abs(m.y - pos) < 0.4 for m in self.marks):
+                    self.left["level error bar"] += 1
+                    level_bars.append((x0, x1, pos))
+                elif flat and n == 2 and span < 0.3 * full and not is_named:
+                    self.left["short level stroke"] += 1                                        # a line that leads to a label, a median, a bracket
                 else:
                     self._line(s, p, None if self.cut or is_named else "this is one straight stroke, and nothing shows whether it is data")
                 continue
@@ -1457,6 +1564,12 @@ class Contents:
                     continue
                 self.left["closed outline"] += 1
                 continue
+            turns = [(abs(q[0] - r[0]), abs(q[1] - r[1])) for q, r in zip(p, p[1:])]
+            main = max(range(len(turns)), key=lambda k: max(turns[k])) if len(p) <= 4 else 0
+            if 3 <= len(p) <= 4 and all(min(d) < 0.05 for d in turns) and all(max(d) <= 10 for k, d in enumerate(turns) if k != main) and (
+                    turns[main][0] >= 0.85 * W and min(abs(p[main][1] - b[1]), abs(p[main][1] - b[3])) < 1.2 or turns[main][1] >= 0.85 * H and min(abs(p[main][0] - b[0]), abs(p[main][0] - b[2])) < 1.2):
+                self.frames.append({"stroke": s.ink, "points_pt": [[round(q[0], 1), round(q[1], 1)] for q in p]})       # D3 draws an axis with its end ticks in one go
+                continue
             if self._frame(s, p, pieces):
                 self.frames.append({"stroke": s.ink, "points_pt": [[round(q[0], 1), round(q[1], 1)] for q in p]})
                 continue
@@ -1464,6 +1577,9 @@ class Contents:
                 if len(p) == 2:
                     self.shafts.append((s, p))
                 self.left["stroke drawn outside the clip of the data"] += 1
+                continue
+            if len(p) == 2 and max(x1 - x0, y1 - y0) < 0.15 * max(W, H) and plain(s) not in named:
+                self.left["short straight stroke"] += 1
                 continue
             if len(p) == 2:
                 if s.dash not in (None, "[] 0") and plain(s) in named or self.cut or plain(s) in named:
@@ -1482,7 +1598,8 @@ class Contents:
             self.lines = [l for l in self.lines if not (feet and l["s"].ink in inks and all(abs(q[1] - feet[0]) < 0.6 for q in l["pts"]))]
             self.lines = [l for l in self.lines if sum(map(near, l["pts"])) < (0.9 if len(l["pts"]) > 9 else 1) * len(l["pts"]) or len({round(q[1], 1) for q in l["pts"]}) < 2]
         self._arrowheads(small)
-        self.stems, self.caps = stems, caps
+        self.caps = caps                                  # the caps of level error bars are upright
+        self.stems = [st for st in stems if not any(min(abs(st[0] - x) for x in q[:2]) < 0.3 and abs((st[1] + st[2]) / 2 - q[2]) < 0.4 for q in level_bars)]
 
     def _arrowheads(self, small):
         """Small open angles are the heads of arrows; the stroke that ends in one is its shaft."""
@@ -1595,14 +1712,19 @@ class Contents:
                         obj["err"][i] = (y1, y0, note)
                     else:
                         obj[i].bar = (y1, y0, note)
-        # on bars
+        # on bars: through the end of the bar, or from it outwards on most bars (a single one can belong to a bracket or a letter above the bar)
+        on, outward = {}, 0
         for k, (x, y0, y1, s) in enumerate(stems):
-            if k in used:
-                continue
-            hit = [q for q in self.bars if not q["level"] and abs(q["at"] - x) < 0.3 and y0 - 0.1 <= q["to"] <= y1 + 0.1]
-            if len(hit) == 1 and hit[0]["err"] is None:
-                hit[0]["err"] = (y1, y0)
-                used.add(k)
+            hit = [q for q in self.bars if not q["level"] and abs(q["at"] - x) < 0.3 and y0 - 0.1 <= q["to"] <= y1 + 0.1] if k not in used else []
+            if len(hit) == 1:
+                on.setdefault(id(hit[0]), (hit[0], []))[1].append(k)
+                outward += min(hit[0]["to"] - y0, y1 - hit[0]["to"]) < 0.3
+        if outward <= 0.2 * len(on) or outward == len(on) >= 0.6 * len(self.bars):
+            for q, ks in on.values():
+                x, y0, y1, _ = stems[ks[0]]
+                if len(ks) == 1 and (min(q["to"] - y0, y1 - q["to"]) >= 0.3 or outward == len(on)):
+                    q["err"] = (y1, y0)
+                    used.add(ks[0])
         free = [k for k in range(len(stems)) if k not in used]
         if free:
             self.left["upright stroke (perhaps an error bar) that no point explains"] += len(free)
@@ -1691,7 +1813,10 @@ def categories(area, bars, runs):
     """Give each bar the text printed at it, when all bars and texts match one to one (or group by group)."""
     b, level = area.b, bars[0]["level"]
     if level:
-        lab = [((w[1] + w[3]) / 2, w[4]) for w in runs if -1 <= b[0] - w[2] < 14 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3 and not w[6]]
+        side = [w for w in runs if -1 <= b[0] - w[2] < 14 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3 and not w[6]]
+        if any(w[8] for w in side):
+            return False
+        lab = [((w[1] + w[3]) / 2, w[7]) for w in side]
     else:
         near = [w for w in runs if b[3] - 2 <= w[1] <= b[3] + 16 and b[0] - 30 <= (w[0] + w[2]) / 2 <= b[2] + 10]
         kinds = collections.Counter(w[6] for w in near)
@@ -1700,7 +1825,24 @@ def categories(area, bars, runs):
         if turned == 2 or not near:                  # slanted text: which end stands at the bar is not known
             return False
         top = min(w[1] for w in near)
-        lab = [((w[0] + w[2]) / 2, w[4]) for w in near if turned or w[1] <= top + 4]
+        first = [w for w in near if turned or w[1] <= top + 4]
+        if any(w[8] for w in first):
+            return False
+        lab = [((w[0] + w[2]) / 2, w[7]) for w in first]
+        if not turned:                               # labels of two or three lines
+            for _ in range(2):
+                low = max(w[3] for w in first)
+                under = [w for w in runs if not w[6] and low - 2 <= w[1] <= low + 0.5 * (first[0][3] - first[0][1]) and b[0] - 30 <= (w[0] + w[2]) / 2 <= b[2] + 10]
+                pairs = [(k, w) for w in under for k, (x, _) in enumerate(lab) if abs(x - (w[0] + w[2]) / 2) < 3]
+                if not pairs or len(under) == 1 and abs((under[0][0] + under[0][2] - b[0] - b[2]) / 2) < 3:
+                    if under and not (len(under) == 1 and abs((under[0][0] + under[0][2] - b[0] - b[2]) / 2) < 3):
+                        return False
+                    break
+                if len(pairs) != len(under):
+                    return False
+                for k, w in pairs:
+                    lab[k] = (lab[k][0], f"{lab[k][1]} {w[7]}")
+                first = under
     lab.sort()
     if len(lab) < 2 or len({t for _, t in lab}) < len(lab):
         return False
@@ -1737,12 +1879,13 @@ def axis_words(area, runs, others, skip):
     def nearest(ws, gap, other):
         """The text nearest to this plot area, unless it stands about as near to the next one."""
         ws = sorted(ws, key=gap)
-        if len(ws) > 1 and (gap(ws[1]) - gap(ws[0]) <= 2 or other(ws[0]) < 40):
+        if len(ws) > 1 and gap(ws[1]) - gap(ws[0]) <= 2:
             return None
-        return ws[0][4] if ws and not ws[0][8] and gap(ws[0]) < (0.6 if other(ws[0]) > 40 else 0.25) * other(ws[0]) else None
+        # between two plots stand the label of one and the title of the next: a single text can be either
+        return ws[0][7] if ws and not ws[0][8] and gap(ws[0]) < (0.6 if other(ws[0]) > 40 or len(ws) == 2 else 0.3) * other(ws[0]) else None
     xl = None
     if area.labels["x"] and area.side["x"] == "below":
-        xl = nearest([w for w in level if under - 2 <= w[1] <= under + 22], lambda w: max(0.5, w[1] - under + 2), lambda w: max(0.1, below - w[3]))
+        xl = nearest([w for w in level if under - 1 <= w[1] <= under + 22], lambda w: max(0.5, w[1] - under + 2), lambda w: max(0.1, below - w[3]))
     title = nearest([w for w in level if b[1] - 24 <= w[3] <= b[1] + 1], lambda w: max(0.5, b[1] - w[3]), lambda w: max(0.1, w[1] - above + 2))
     yl = None
     if area.labels["y"] and area.side["y"] == "left":
@@ -1760,7 +1903,7 @@ def panels(page, words):
     """The plot areas of a page with the data drawn in them, in the form work/charts/<figure>.json holds (see harness/README.md)."""
     from chart_points import script_words
     ss = shapes(page)
-    swords, runs = script_words(page), text_runs(page, ss)
+    swords, runs = script_words(page), once(text_runs(page, ss))
     nums = labels_of(runs)
     H, V = segments(ss)
     areas = find_areas(page, runs, swords, nums, ss, H, V)

@@ -198,7 +198,13 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
         if how == "horizontal":
             ax.set_yticks(at, cats)
         elif not numeric:
-            ax.set_xticks(at, cats, rotation=(rot := r.choice([0, 0, 0, 45, 90])), ha="right" if rot == 45 else "center")
+            two = r.random() < .2
+            shown = [f"{q}\n{r.choice(['basin', 'river'])}" for q in cats] if two else cats
+            ax.set_xticks(at, shown, rotation=(rot := 0 if two else r.choice([0, 0, 0, 45, 90])), ha="right" if rot == 45 else "center")
+            if two:
+                for s in series:
+                    if s.get("cats") is not None:
+                        s["cats"] = [q.replace("\n", " ") for q in shown]
 
     def heat():
         a = c.np.uniform(size=(r.randint(3, 12), r.randint(3, 12))) * sy
@@ -224,9 +230,55 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
         ax.add_patch(Polygon(ax.transData.inverted().transform(ring), closed=True, fc=colours[j], ec="none", label=names[j]))
         add(names[j], "outline", x, y, colours[j])
 
+    def stem(j):
+        """A mark on an upright stroke that starts at one level: no error bar."""
+        n = r.choice([5, 8, 12])
+        x, y, foot = X(n + 2)[1:-1], to_y(c.np.uniform(.2, .95, n)), float(to_y(0 if r.random() < .6 else .1))
+        ax.vlines(x, foot, y, color=colours[j], lw=1)
+        ax.scatter(x, y, color=colours[j], marker="o", s=20, label=names[j], zorder=3)
+        add(names[j], "marker", x, y, colours[j])
+
+    def xerr(j):
+        """Error bars that lie, with and without caps, and points with a line to a name."""
+        n = r.choice([4, 6, 9])
+        x, y = np.sort(c.np.uniform(x0 + .15 * (x1 - x0), x1 - .15 * (x1 - x0), n)), to_y(np.linspace(.1 + .05 * j, .85 + .05 * j, n))
+        ax.errorbar(x, y, xerr=c.np.uniform(.02, .12, n) * (x1 - x0), fmt=r.choice(["o", "s"]), color=colours[j], capsize=r.choice([0, 3, 14]), label=names[j])
+        add(names[j], "marker", x, y, colours[j])
+
+    def leader():
+        """A short stroke in the colour of a line that leads to its name."""
+        lines(0)
+        s = series[-1]
+        m = len(s["x"]) // 2
+        px, py = s["x"][m], s["y"][m]
+        if log[0] != "log":
+            ax.plot([px, px + .08 * (x1 - x0)], [py, py], color=colours[0], lw=1)
+            ax.text(px + .09 * (x1 - x0), py, names[7], color=colours[0], va="center")
+            add(None, "leader", [px, px + .08 * (x1 - x0)], [py, py], colours[0])
+
     if kind == "lines":
         for j in range(k):
             lines(j, marker=r.random() < .35)
+    elif kind == "stem":
+        stem(0)
+    elif kind == "xerr" and log[0] != "log":
+        for j in range(min(k, 2)):
+            xerr(j)
+    elif kind == "xerr":
+        scatter(0)
+    elif kind == "leader":
+        leader()
+    elif kind == "heat line":
+        nx, ny = r.randint(4, 12), r.randint(3, 8)
+        x0, x1, y0, y1 = 0, nx, 0, ny
+        two = r.random() < .3
+        for i in range(nx):
+            for q in range(ny):
+                ax.add_patch(matplotlib.patches.Rectangle((i, q), 1, 1, fc=plt.get_cmap("viridis")(r.choice([.2, .7]) if two else r.random()), ec=r.choice(["none", "white"])))
+        ax.set_xlim(0, nx), ax.set_ylim(0, ny)
+        lx, ly = np.arange(nx) + .5, c.np.uniform(.5, ny - .5, nx)
+        ax.plot(lx, ly, color="red", marker="o", label=names[0])
+        add(None, "heat map"), add(names[0], "line", lx, ly, "red"), add(names[0], "marker", lx, ly, "red")
     elif kind == "scatter":
         for j in range(k):
             scatter(j)
@@ -242,7 +294,7 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
         heat()
     else:
         bars(kind)
-    if kind not in ("simple", "grouped", "stacked", "horizontal", "hist", "heat"):
+    if kind not in ("simple", "grouped", "stacked", "horizontal", "hist", "heat", "heat line"):
         if limits:
             ax.set_xlim(x0, x1), ax.set_ylim(y0, y1)
         elif r.random() < .15:                      # curves leave the plot area
@@ -266,6 +318,14 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
             ax.text(r.uniform(.1, .7), r.uniform(.1, .9), r.choice(["n = 24", "(a)", "R2 = 0.94", "0.5", "down", "No. 3"]), transform=ax.transAxes)
     if kind not in ("simple", "grouped", "stacked", "horizontal") and r.random() < .08:
         ax.invert_xaxis()
+    # minor tick marks, and numbers that do not stand on their marks
+    if r.random() < .25 and log == ("", ""):
+        ax.minorticks_on()
+        if r.random() < .3:
+            ax.tick_params(which="major", length=0)
+            ax.grid(True, which="major")
+    if r.random() < .15 and kind not in ("simple", "grouped", "stacked", "horizontal", "tail"):
+        plt.setp(ax.get_xticklabels(), rotation=r.choice([30, 45, 60, 90]), ha=r.choice(["right", "center", "left"]), rotation_mode=r.choice(["anchor", "default"]))
     if r.random() < .08 and kind != "horizontal":
         ax.invert_yaxis()
     if with_legend and kind != "heat":
@@ -291,13 +351,13 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
 
 
 KINDS = ["lines"] * 5 + ["scatter"] * 3 + ["mixed"] * 3 + ["errorbar"] * 2 + ["band", "band", "step", "outline", "hist", "hist", "simple", "simple", "grouped", "grouped",
-                                                                                "stacked", "horizontal", "heat"]
+                                                                                "stacked", "horizontal", "heat", "stem", "xerr", "leader", "heat line"]
 
 
 def draw(c):
     r = c.r
     style(c)
-    layout = r.choice(["one"] * 5 + ["grid"] * 4 + ["shared", "shared", "inset", "twin", "broken", "tail"])
+    layout = r.choice(["one"] * 5 + ["grid"] * 4 + ["shared", "shared", "inset", "twin", "broken", "tail", "subfigures", "subfigures"])
     logs = lambda: (r.choice(["", "", "", "log"]), r.choice(["", "", "", "log"]))
     size = lambda w, h: (r.uniform(.8, 1.4) * w, r.uniform(.8, 1.4) * h)
     curves = ("lines", "scatter", "mixed", "errorbar", "band", "step", "outline")
@@ -312,6 +372,20 @@ def draw(c):
         for ax in np.ravel(axes):
             kind = r.choice(KINDS)
             draw_panel(c, ax, kind, logs() if kind in curves else ("", ""), lone=False)
+    elif layout == "subfigures":          # each half has its own ground; numbers of one half at its right edge
+        fig = plt.figure(figsize=size(6.4, 2.8), layout="constrained")
+        for sub in fig.subfigures(1, 2):
+            ax = sub.subplots()
+            draw_panel(c, ax, r.choice([k for k in KINDS if k in curves]), lone=False)
+            how = r.choice(["left", "right", "twin"])
+            if how == "right":
+                ax.yaxis.tick_right(), ax.yaxis.set_label_position("right")
+                ax.set_ylabel("")
+            elif how == "twin":
+                right = ax.twinx()
+                x, y = np.linspace(*sorted(ax.get_xlim()), 12)[1:-1], c.curve(10) * c.scale()[0]
+                right.plot(x, y, color="crimson", marker="o")
+                c.panels.append((right, {"kind": "lines", "right": True, "series": [{"name": None, "mark": m, "x": x.tolist(), "y": y.tolist(), "colour": "#dc143c", "dash": "-"} for m in ("line", "marker")]}))
     elif layout == "shared":              # tick labels only at the edge of the grid
         rows, cols = r.choice([(1, 2), (1, 3), (2, 2), (2, 1), (3, 2)])
         fig, axes = plt.subplots(rows, cols, figsize=size(2.4 * cols, 1.9 * rows), sharex=True, sharey=True, **tight)
