@@ -96,6 +96,15 @@ def test_sandbox_setting_counts_without_the_option(td):
         assert cli_mod._run_agent_worker(P, P / "p.md", agent_cmd=f"{PY} -c pass", quiet=True)[1]["sandbox"] == "none"
 
 
+def test_nul_byte_in_the_name_of_a_file(td):
+    r"""An \input with a NUL byte in its name is a file that does not exist, and no crash."""
+    src = (HARNESS / "prepare_tex.py").read_text()
+    space = {"re": re}
+    exec(src[src.index("def _safe_under"):src.index("INPUTENC = ")], space)
+    (td / "a.tex").write_text("x")
+    assert space["_safe_under"](td, td / "a.tex") == td / "a.tex" and space["_safe_under"](td, td / "a\0b.tex") is None and space["_safe_under"](td, td / "../b.tex") is None
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

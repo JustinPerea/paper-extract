@@ -76,7 +76,7 @@ def _safe_under(root, cand):
     try:
         r = cand.resolve()
         return r if r.is_relative_to(root) else None
-    except OSError:
+    except (OSError, ValueError):          # ValueError: a NUL byte in the name
         return None
 
 
