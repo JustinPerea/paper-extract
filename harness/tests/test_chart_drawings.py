@@ -85,6 +85,7 @@ def close(a, b, by=0.01):
 
 BOX = (60, 30, 400, 240)
 UP = [(0, 10), (2, 30), (4, 25), (6, 60), (8, 80)]
+MIDDLE = UP[1:4]
 
 
 def test_error_bars_are_strokes_of_their_own(td):
@@ -839,6 +840,130 @@ def test_more_signs_of_other_things(td):
             page.draw_rect((x - 4, y - 4, x + 4, y + 4), color=None, fill=BLUE)
     rows, _ = read(td, caps)
     assert sum(r["mark"] == "marker (square)" for r in rows) == 4, rows
+
+
+def test_units_and_factors(td):
+    """77K can be kelvin and 30m metres: such values have a note. A factor counts in each form it is printed in; a factor with an offset gives no scale."""
+    def draw(nums, extra=None, at=(60, 24)):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80], ynums=nums)
+            p.line(MIDDLE)
+            if extra:
+                page.insert_text(at, extra, fontname="helv", fontsize=9)
+        return go
+    plain = ["0", "20", "40", "60", "80"]
+    for nums in ([f"{v}K" for v in (0, 20, 40, 60, 80)], [f"{v}m" for v in (0, 20, 40, 60, 80)]):
+        rows, _ = read(td, draw(nums))
+        assert len(rows) == 3 and not sure(rows), rows
+    rows, _ = read(td, draw(["0", "500", "1k", "1.5k", "2k"]))
+    assert [round(r["y"]) for r in sure(rows)] == [750, 625, 1500], rows
+    for text in ("\u00d71000", "\u00d7 1,000", "(\u00d710\u00b3)", "1e3"):
+        rows, _ = read(td, draw(plain, text))
+        assert [round(r["y"]) for r in sure(rows)] == [30000, 25000, 60000], (text, rows)
+    rows, _ = read(td, draw(plain, "1e-3+1.2345e3"))
+    assert not rows, rows
+
+
+def test_groups_of_bars_on_a_number_axis(td):
+    """Bars side by side belong to the number in the middle of their group, also when a bar is missing or a number is not printed."""
+    def draw(page):
+        p = Plot(page, BOX, [2010, 2012, 2014], [0, 20, 40, 60, 80], xlim=(2009, 2015))
+        for k, year in enumerate(range(2010, 2015)):
+            if year != 2012:
+                p.bar(year - 0.2, 20 + 5 * k, 0.4, RED)
+            p.bar(year + 0.2, 60 - 5 * k, 0.4, BLUE)
+    rows, _ = read(td, draw)
+    got = {c: [round(r["x"], 2) for r in rows if r["colour"] == c] for c in ("#ff0000", "#0000ff")}
+    assert got == {"#ff0000": [2010, 2011, 2013, 2014], "#0000ff": [2010, 2011, 2012, 2013, 2014]}, got
+
+
+def test_cut_error_bars_of_bars(td):
+    """The error bar of a bar that ends at the edge of the plot has a note, as those of points have."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in ((1, 50), (3, 76), (5, 40)):
+            p.bar(x, y, 1)
+            page.draw_line((p.X(x), p.Y(y - 6)), (p.X(x), p.Y(min(80, y + 6))), color=BLACK, width=0.8)
+    rows, _ = read(td, draw)
+    assert [bool(r["note"]) for r in rows] == [False, True, False] and all(r["y_high"] for r in rows), rows
+
+
+def test_what_a_label_is(td):
+    """A label or title of two lines is given in full. A caption, one of several texts in a row, the title of a legend and a text that lost a part are no labels."""
+    def draw(texts):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            p.line(UP)
+            for text, x, y, size in texts:
+                p.text(text, x, y, "middle", size)
+        return go
+    rows, _ = read(td, draw([("Number of parameters", 230, 270, 9), ("(millions)", 230, 281, 9), ("Accuracy on the test set", 230, 13, 9), ("(n = 34)", 230, 24, 9)]))
+    assert (rows[0]["x_label"], rows[0]["panel_name"]) == ("Number of parameters (millions)", "Accuracy on the test set (n = 34)"), rows[0]
+    for texts in ([("Fig. 3. Training curves.", 230, 272, 9)], [("Kidney", 110, 272, 9), ("Spleen", 230, 272, 9), ("Liver", 350, 272, 9)], [("Mass of", 218, 272, 9), ("fish", 245, 272, 11)],
+                  [("a. Training loss", 230, 272, 9)]):
+        rows, _ = read(td, draw(texts))
+        assert not rows[0]["x_label"], (texts, rows[0]["x_label"])
+
+
+def test_thresholds_are_no_grid(td):
+    """Two or three parallel lines of one style are thresholds; a line at every number is a grid. A level stroke over a few points has a note."""
+    def draw(at):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            p.dots([(1, 20), (3, 40), (5, 10), (7, 70)])
+            for x in at:
+                page.draw_line((p.X(x), 30), (p.X(x), 240), color=GREY, width=0.5, dashes="[3 2] 0")
+        return go
+    rows, _ = read(td, draw((3, 5)))
+    assert sorted(round(r["x"], 1) for r in rows if r["mark"] == "reference line") == [3, 5], rows
+    rows, _ = read(td, draw((0, 2, 4, 6, 8)))
+    assert not [r for r in rows if r["mark"] == "reference line"], rows
+
+    def star(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP)
+        page.draw_line((p.X(1), p.Y(70)), (p.X(5), p.Y(70)), color=BLACK, width=0.8)
+    rows, _ = read(td, star)
+    assert not [r for r in sure(rows) if r["colour"] == "#000000"], rows
+
+
+def test_cells_with_gaps_and_plots_with_insets(td):
+    """The cells of a map with empty places are no square marks. A plot without tick marks is not taken for the ground of its inset."""
+    def cells(page):
+        p = Plot(page, (60, 30, 260, 230), [0, 5, 10], [0, 5, 10])
+        for i, j in ((1, 1), (1, 2), (2, 2), (3, 2), (3, 3), (4, 5), (5, 5), (5, 6), (6, 6), (7, 8), (8, 8), (2, 7), (9, 1)):
+            page.draw_rect((p.X(i), p.Y(j + 1), p.X(i + 1), p.Y(j)), color=None, fill=BLUE)
+    rows, fig = read(td, cells)
+    assert not rows and "13 cells" in said(fig), (rows, said(fig))
+
+    def inset(page):
+        page.draw_rect(BOX, color=None, fill=(0.92, 0.92, 0.95))
+        p = Plot(page, BOX, [], [], xlim=(0, 8), ylim=(0, 80), frame=False)
+        for v in (0, 2, 4, 6, 8):
+            page.draw_line((p.X(v), 30), (p.X(v), 240), color=(1, 1, 1), width=0.8), p.text(str(v), p.X(v), 254, "middle")
+        for v in (0, 20, 40, 60, 80):
+            page.draw_line((60, p.Y(v)), (400, p.Y(v)), color=(1, 1, 1), width=0.8), p.text(str(v), 53, p.Y(v) + 3, "end")
+        p.line(UP)
+        page.draw_rect((280, 150, 380, 210), color=None, fill=(1, 1, 1))
+        q = Plot(page, (280, 150, 380, 210), [0, 1, 2], [0, 5, 10])
+        q.line([(0.5, 2), (1, 9), (1.5, 3)], BLUE)
+    rows, _ = read(td, inset)
+    assert {r["colour"] for r in rows} == {"#ff0000", "#0000ff"}, rows
+
+
+def test_logarithmic_marks_say_where_the_numbers_stand(td):
+    """Numbers written a little beside their mark, all marks of one length: the marks at 2, 3 ... 9 show which one is the decade."""
+    def draw(page):
+        p = Plot(page, BOX, [1, 1000], [0, 20, 40, 60, 80], xlog=True, xnums=["", ""])
+        for e in range(4):
+            for m in range(1, 10):
+                if m * 10 ** e <= 1000:
+                    page.draw_line((p.X(m * 10 ** e), 240), (p.X(m * 10 ** e), 244), color=BLACK, width=0.8)
+            page.insert_font(fontname="helv")
+            append(page, f"BT /helv 9 Tf {p.X(10 ** e) - 5 - 7.5} 44 Td (10) Tj /helv 6 Tf 10 4 Td ({e}) Tj ET")
+        p.line([(1, 10), (10, 50), (100, 30), (1000, 60)])
+    rows, _ = read(td, draw)
+    assert [round(r["x"], 1) for r in rows] == [1, 10, 100, 1000] or not sure(rows), rows
 
 
 def test_random_chart_drawings(td):

@@ -594,6 +594,10 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
         doubts.append(f"K or M on the {along} axis can stand for 1024 as well as for 1000")
     if log_ok and (not lin_ok or powers >= 2):
         kind, u = "log10", np.log10(v)
+        moved = _log_marks(v, p, sorted(ticks) if len(ticks) else sorted(extra_ticks))
+        if moved is None:
+            return None, [f"the tick marks between the numbers of its {along} axis do not stand where a logarithmic scale has them"]
+        p = p + moved
     elif lin_ok and not powers:
         kind, u = None, v
     elif lin_ok and powers:
@@ -606,6 +610,26 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
     if along == "y":
         out["ticks"].sort(key=lambda t: t["pos"])
     return out, doubts
+
+
+def _log_marks(v, p, ticks):
+    """How far the places p of the numbers v must be moved so that the marks between them stand at 2, 3 ... 9 of each decade; None when that is not certain.
+    Numbers written beside their mark fit the marks of 8 or 9 just as well."""
+    k = np.polyfit(np.log10(v), p, 1)
+    if abs(k[0]) < 12:
+        return 0.0
+    lo, hi = sorted((p.min(), p.max()))
+    e0, e1 = math.floor(math.log10(v.min())) - 1, math.ceil(math.log10(v.max())) + 1
+    want = np.array([k[0] * math.log10(m * 10.0 ** e) + k[1] for e in range(e0, e1) for m in range(1, 10)])
+
+    def off(s):
+        inner = [t for t in ticks if lo + s - 0.5 < t < hi + s + 0.5]
+        return [float(np.abs(want + s - t).min()) for t in inner]
+    now = off(0.0)
+    if len(now) < 3 * max(1, round(math.log10(v.max() / v.min()))) or sum(d > 0.5 for d in now) <= 0.3 * len(now):
+        return 0.0
+    fits = [s for t in ticks if abs(s := t - p[0]) <= 9 and (o := off(s)) and all(d <= 0.4 for d in o) and all(min(abs(t2 - q - s) for t2 in ticks) < 0.4 for q in p)]
+    return float(fits[0]) if len(fits) == 1 else None
 
 
 def symlog(labels, ticks, along):
@@ -2471,7 +2495,8 @@ def axis_words(area, runs, others, skip):
         xl = nearest([w for w in level if under - 1 <= w[1] <= under + 22], lambda w: max(0.5, w[1] - under + 2), lambda w: max(0.1, below - w[3]), "down")
         if xl and any(g[0] and any(0 < e.y - w[1] < (4 if g[2] and _inside(w[:4], g[2], 1) else 2) * height(w) for e in g[1]) and min(e.x0 for e in g[1]) - 30 < (w[0] + w[2]) / 2 < max(e.words[0][2] for e in g[1]) + 30 for g in area.groups for w in level if w[7] and xl.startswith(w[7])):
             xl = None                                # the title of a legend under the plot
-    printed = lambda w: max([r[3] for r in runs if r is not w and above - 3 <= r[1] and r[3] <= w[1] + 1 and r[0] < b[2] and r[2] > b[0]], default=above)      # such as slanted categories
+    printed = lambda w: max([r[3] for r in runs if r is not w and above - 3 <= r[1] and r[3] <= w[1] + 1 and r[0] < b[2] and r[2] > b[0]
+                                 and not (abs((r[0] + r[2] - w[0] - w[2]) / 2) < 3 and abs(height(r) - height(w)) < 0.12 * height(w) and w[1] - r[1] < 1.6 * height(w))], default=above)      # such as slanted categories
     title = nearest([w for w in level if b[1] - 24 <= w[3] <= b[1] + 1], lambda w: max(0.5, b[1] - w[3]), lambda w: max(0.1, w[1] - printed(w) + 2), "up")
     peers = sorted((o.b for o in others if abs(o.b[1] - b[1]) < 3), key=lambda q: q[0])
     if title and len(peers) >= 3 and len(peers) % 2 and peers[len(peers) // 2][0] == b[0]:
@@ -2640,8 +2665,12 @@ def _panel(a, c, areas, runs, skip):
             bands.append(put({"fill": list(s.fill), "fill_opacity": s.alpha[1], "points": pts, "series": q["series"]}, []))
         else:
             c.left["filled shape"] += 1
+    line_looks = {k for k in c.looks if k[0] == "line"}
+    alike = collections.Counter(_line_look(q["s"]) for q in c.levels if not q["level"])
+    line_looks |= {k for k, n in alike.items() if n >= 2 and k[2] is None and max(k[1]) - min(k[1]) > 0.15}
     for q in c.levels:
-        levels.append(put({"stroke": q["s"].ink, "dashes": q["s"].dash, ("y" if q["level"] else "x"): (Y if q["level"] else X)(q["pos"])}, notes(None if q["level"] else q["pos"], q["pos"] if q["level"] else None)))
+        more = ["this can be a piece of a line that is out of sight elsewhere"] if not q["level"] and _line_look(q["s"]) in line_looks else []
+        levels.append(put({"stroke": q["s"].ink, "dashes": q["s"].dash, ("y" if q["level"] else "x"): (Y if q["level"] else X)(q["pos"])}, notes(None if q["level"] else q["pos"], q["pos"] if q["level"] else None, more)))
     got = markers or cloud or lines or bars or bands or levels
     if not (got or c.left or a.fit["x"] and a.fit["y"]):
         return None
