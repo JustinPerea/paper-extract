@@ -428,6 +428,26 @@ FILLER\newpage FILLER
     passes(res, md, report, "k = m + n (1.3)")
 
 
+def test_word_that_is_gone(td):
+    """A word that is gone from a sentence is found although a heading of one word says the same, and although its letters stand in the words around a formula."""
+    main = r"""\documentclass{article}\usepackage{amsmath}\title{Words That Are Gone}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The harbour has two parts, and we add a rope to the sum of the boats in both the lighthouse and warehouse piles. The rate for small boats is $r=1$.
+\subsubsection*{Lighthouse}FILLER
+\section{Candidates}The master and the ferryman jointly choose the list $\Pi$ in Eq.~\eqref{one}, and the clerk computes $E$ in Eq.~\eqref{two} for each candidate $c_i$ admitted to the final count.
+\begin{equation}\Pi = \{c_1, \dots, c_n\}\label{one}\end{equation}\begin{equation}E(c_i) = c_i^2\label{two}\end{equation}FILLER All candidates are named.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    for right, wrong in (("both the lighthouse and warehouse", "both the and warehouse"), ("for each candidate c", "for each c")):
+        assert right in md, right
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+        report = (P / "out/validation_report.md").read_text()
+        assert "unaccounted text" in re.search(r"\*\*Verdict:.*", report)[0], (wrong, report[:600])
+
+
 def test_page_two_of_three(td):
     """The foot of the page says "2 of 3". It is left out once, as a page number, and takes no "of" from the text: an "of" that is gone there is found."""
     main = r"""\documentclass{article}\usepackage{fancyhdr}\pagestyle{fancy}\fancyhf{}\fancyhead[L]{Counting boats}\fancyfoot[R]{\thepage\ of 3}\renewcommand{\headrulewidth}{0pt}

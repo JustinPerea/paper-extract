@@ -17,7 +17,7 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import ast, bisect, csv, functools, json, math, operator, pathlib, re, sys, unicodedata
+import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re, sys, unicodedata
 import pymupdf
 import agentnums
 import chart_values
@@ -460,8 +460,27 @@ for i, w in enumerate(pw):
     _pw_at[w].append(i)
 _note_at = []           # (paper.md number, the printed words before the note, place in the PDF, words that only this rule can account for)
 _note_taken = set()
+# a short heading, or a short note without a number, is only looked for where the PDF has it on a line of its own: the heading "Encoder" is no evidence for the
+# word "encoder" in a sentence
+_own_line = defaultdict(list)
+for _t in pages:
+    _ls = [norm(l) for l in _t.split("\n") if norm(l)]
+    for _k, _l in enumerate(_ls):
+        if len(_l) <= N + 2:
+            _own_line[" ".join(_l)].append((_ls[_k - 1][-2:] if _k else [], _ls[_k + 1][:2] if _k + 1 < len(_ls) else []))
+
+
+def _stands_alone(t, i):
+    n = len(t)
+    for said in (t, pw[i - 1:i + n] if i else t, pw[i - 2:i + n] if i > 1 else t):          # also with its number: 3.1 Encoder
+        for before, after in _own_line.get(" ".join(said), ()):
+            if not before or pw[max(0, i + n - len(said) - len(before)):i + n - len(said)] == before or not after or pw[i + n:i + n + len(after)] == after:
+                return True
+    return False
+
+
 for _num, _t in _notes:
-    _hits = [i for i in _pw_at[_t[0]] if pw[i:i + min(len(_t), N)] == _t[:N] and i not in _note_taken]
+    _hits = [i for i in _pw_at[_t[0]] if pw[i:i + min(len(_t), N)] == _t[:N] and i not in _note_taken and (_num or len(_t) >= N or _stands_alone(_t, i))]
     _short = len(_t) < N
     # of several places take the one that starts with the note's own number, then one that nothing else accounts for
     _hits.sort(key=lambda i: (not (i and pw[i - 1] == _num), not (_short and any(s is None for s in status[i:i + len(_t)]))))
@@ -574,6 +593,7 @@ CAPTION_LINE = re.compile(r"\*\*(?:Figure|Table) [^*\n]*?\.\*\*")
 
 
 win_at = {}                  # (i, j) -> the run's in-place window, as paper.md tokens
+win_beside = {}              # (i, j) -> how many words of the PDF before and after the run that window holds as well
 win_glued = {}               # (i, j) -> math_glued() of the run's in-place window
 _taken = set()               # paper.md windows matched to a run whose bracketing 8-grams occur more than once
 
@@ -594,9 +614,10 @@ def local_window(i, j):
     found = bracketed(lefts, rights, cap)
     # in dense math the words next to a run are matched by 8-grams that reach past them, so the 8-gram just
     # before or after the run may not occur in paper.md: take the nearest one within 8 words instead
+    before = after = 0          # so many words of the PDF beside the run stand in the window too
     if not found and i >= 2 * N and j + 2 * N <= len(pw):
-        lefts = next((ls for d in range(N + 1) if (ls := [s + N for s in gram_pos.get(tuple(pw[i - N - d:i - d]), [])])), [])
-        rights = next((rs for d in range(N + 1) if (rs := gram_pos.get(tuple(pw[j + d:j + d + N]), []))), [])
+        lefts, before = next(((ls, d) for d in range(N + 1) if (ls := [s + N for s in gram_pos.get(tuple(pw[i - N - d:i - d]), [])])), ([], 0))
+        rights, after = next(((rs, d) for d in range(N + 1) if (rs := gram_pos.get(tuple(pw[j + d:j + d + N]), []))), ([], 0))
         found = bracketed(lefts, rights, cap)
     if not found:
         return None
@@ -611,6 +632,7 @@ def local_window(i, j):
     # glued math is read from the window widened by one word: a glyph that norm() drops (√, ∫) leaves an empty
     # window (math_variants takes the spans that touch the window)
     win_at[(i, j)] = (best[1], best[2])
+    win_beside[(i, j)] = (before, after)
     lo, hi = max(0, best[1] - 1), min(len(mw), best[2] + 1)
     win = free_bag(best[1], best[2], i, j) | math_variants(best[1], best[2])
     win_glued[(i, j)] = math_glued(lo, hi)
@@ -1046,6 +1068,18 @@ for _w in {x for x in re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", md.r
         shed[_bare] = _whole
 shed_whole = {v: k for k, v in shed.items()}
 figure_captions = {tuple(mw[k + 1:k + 5]) for k in range(len(mw) - 4) if mw[k] == "figure"}
+
+
+def in_pieces(w, toks):
+    """Whether these tokens have w in pieces, cut at one place at least: "l e t t", and not "candidate" within "candidates"."""
+    ends = set(itertools.accumulate(map(len, toks)))
+    s, at = "".join(toks), -1
+    while (at := s.find(w, at + 1)) >= 0:
+        if any(e in ends for e in range(at + 1, at + len(w))):
+            return True
+    return False
+
+
 unaccounted = []
 for i, j in runs:
     need = Counter(pw[i:j])
@@ -1116,16 +1150,21 @@ for i, j in runs:
     left = +left
     # Formulas in the text print without word breaks, and the PDF and paper.md cut them into words in other places (a^2 K: "a2k", "a 2k"). When every letter
     # and digit of the run is in paper.md between the same two passages, as often as the PDF prints it, only the breaks differ. A digit that changed or a
-    # letter that is gone is missing in that count. It speaks for pieces of formulas only: no words of four letters or more, and no "not".
+    # letter that is gone is missing in that count. It speaks for pieces of formulas only: no words of four letters or more, unless
+    # paper.md has them there in pieces ("l e t t"), and no "not".
     a, b = win_at.get((i, j), (0, 0))
-    joined = "".join(mw[a:b]), "".join(w for k, w in enumerate(mw[a:b], a) if ml[k] not in LATEX_LINES or w not in LATEX_WORDS)
-    if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or w in joined[0] or w in joined[1] for w in left):
-        letters = Counter("".join(mw[k] for k in range(a, b) if not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k])))
+    pieces = [mw[a:b], [w for k, w in enumerate(mw[a:b], a) if ml[k] not in LATEX_LINES or w not in LATEX_WORDS]]
+    here = [mw[k] for k in range(a, b) if not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k])]
+    noted = {w for w in left if any(re.fullmatch(re.escape(w) + r"\d{1,3}", x) for x in here)} if left else set()          # "expression" with the raised number 13 of a reference
+    lacking = [w for w in left - Counter(here) if w not in noted]          # what the window has as a word is no piece
+    if left and b > a and all(any(c.isdigit() for c in w) or len(w) <= 3 and w not in ("not", "no", "nor") or any(in_pieces(w, p) for p in pieces) for w in lacking):
+        letters = Counter("".join(here))
         signs = Counter("".join(w for p in dict.fromkeys((pg[i], pg[j - 1])) for w in pw[i:j] if w in operator_words[p]))
         for w, p in {(pw[k], pg[k]) for k in range(i, j)}:
             for by in operator_letters[p, w][:sum(pw[k] == w and pg[k] == p for k in range(i, j))]:
                 signs += by
-        if not Counter("".join(pw[i:j])) - signs - letters:
+        # the window can reach over the words beside the run: their letters are asked for as well, or they would stand in for a word that is gone
+        if not Counter("".join(pw[i - win_beside[(i, j)][0]:j + win_beside[(i, j)][1]])) - signs - letters:
             credit["reordered"] += sum(left.values())
             left = Counter()
     for kind, bag in (("reordered", win), ("break", brk)):
