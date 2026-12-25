@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 import safetext
 
@@ -29,7 +30,8 @@ class TookTooLong(BaseException):
 
 
 def limit(pages=0):
-    """Set the time limit of this program. The first signal ends the check where it is, and its error says where that was; the system kills a program that goes on."""
+    """Set the time limit of this program. The first signal ends the check where it is, and its error says where that was. A check that goes on is ended five seconds later by a
+    timer: Linux would kill it at the hard limit, macOS only warns."""
     import resource
     n = seconds(pages)
 
@@ -37,9 +39,9 @@ def limit(pages=0):
         raise TookTooLong(f"the check took more than {n} seconds of computing time")
     signal.signal(signal.SIGXCPU, stop)
     most = resource.getrlimit(resource.RLIMIT_CPU)[1]
-    fits = lambda x: x if most == resource.RLIM_INFINITY else min(x, most)
-    # the first call, before the PDF is open, does not know the pages: the second one may give more time, but never above the hard limit of the first
-    resource.setrlimit(resource.RLIMIT_CPU, (fits(n), fits(max(n, seconds(10 ** 6) if not pages else 0) + 5)))
+    resource.setrlimit(resource.RLIMIT_CPU, (n if most == resource.RLIM_INFINITY else min(n, most), most))
+    signal.signal(signal.SIGPROF, signal.SIG_DFL)          # what it does by itself: it ends the program
+    signal.setitimer(signal.ITIMER_PROF, max(0.1, n + 5 - time.process_time()))
 
 
 def run(script, paper):
@@ -72,7 +74,9 @@ def run(script, paper):
     reader.join(timeout=5)
     if report.exists():
         return rc
-    if rc == -signal.SIGKILL and "TookTooLong" not in "".join(kept):
+    if rc == -signal.SIGPROF:
+        kept.append("TookTooLong: the check took more computing time than it may, and did not stop by itself\n")
+    elif rc == -signal.SIGKILL and "TookTooLong" not in "".join(kept):
         kept.append("the system stopped the check: it used too much memory, or took too long\n")
     try:
         route = json.loads((P / "work/manifest.json").read_text()).get("route") or "tex"

@@ -303,7 +303,7 @@ def test_a_check_that_stops_leaves_a_report(td):
     copy = td / "harness"
     shutil.copytree(HARNESS, copy, ignore=shutil.ignore_patterns("tests", "qa", "__pycache__"))
     source = (copy / "signs.py").read_text()
-    for what, limit, error in (("while True:\n    pass", "2", "TookTooLong: the check took more than 2 seconds"), ("while True:\n    try:\n        re.match('(a|a)*b', 'a' * 40)\n    except BaseException:\n        pass", "2", "took too long"),
+    for what, limit, error in (("while True:\n    pass", "2", "TookTooLong: the check took more than 2 seconds"), ("while True:\n    try:\n        re.match('(a|a)*b', 'a' * 40)\n    except BaseException:\n        pass", "2", "did not stop by itself"),
                                ("import os\nos.kill(os.getpid(), 9)", "", "the system stopped the check")):
         (copy / "signs.py").write_text(source.replace("import re\n", "import re\n" + what + "\n", 1))
         cp = subprocess.run([PY, "-B", str(copy / "validate.py"), str(P)], capture_output=True, text=True, timeout=60, env={**os.environ, "PAPER_EXTRACT_CHECK_SECONDS": limit})
