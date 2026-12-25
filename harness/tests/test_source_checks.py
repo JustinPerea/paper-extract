@@ -1503,6 +1503,10 @@ def test_page_check_places(td):
     assert not same(one, two), "a real capital is wider"
     twice = pdf("twice.pdf", (60, 100, "Sand"), (60, 130, "Sand"))
     assert labelpages._on_page_too(twice, twice, {}, 0, 4, 0, (60, 100)) and not labelpages._on_page_too(twice, one, {}, 0, 4, 0, (60, 100)), "one of the two rows is gone, and nothing tells which"
+    # the pieces of a tall | have the code of a form feed, and are no space
+    import random_labels
+    bar, _ = random_labels.build(td / "bar", "\\documentclass{article}\\begin{document}$$\\left|\\begin{array}{c}a\\\\b\\end{array}\\right.$$\\end{document}\n", passes=1)
+    assert [sign for sign, *_ in labelpages.Printed(bar).all].count("\x0c") > 1
     # the lines that belong to a formula: not a frame as wide as the page, and not what is at its number
     page = pymupdf.open().new_page(width=600, height=800)
     for x, word in (60, "abc"), (86, "7"):
@@ -1512,6 +1516,7 @@ def test_page_check_places(td):
     page.parent.save(str(td / "lines.pdf"))
     place, lines = labelpages.Printed(td / "lines.pdf").figure_of(0, 3)
     assert place and len(lines) == 1 and lines[0][0] < 62, lines
+    assert all(box[2] - box[0] < 400 for box in labelpages.Printed(td / "lines.pdf").figure_of(3, 4)[1])
     # every text with other numbers in the same places, in order
     numbers = pdf("numbers.pdf", (60, 100, "Table V: Sand"), (60, 120, "Table IV: Sand"), (60, 140, "Reach [3] here"), (60, 160, "Reach here"), (60, 180, "Reach [12] here"),
                   (60, 200, "q 18"), (60, 220, "1"), (60, 240, "b Mud"), (60, 260, "c Mud"), (60, 280, "between a Mud"), (90, 300, "Basalt"), (60, 300, "15"), (60, 320, "Basalt"), (60, 340, "Silt"),
