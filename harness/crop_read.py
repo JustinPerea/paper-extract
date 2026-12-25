@@ -13,7 +13,7 @@ is trusted alone. This stage:
      (the prompt is passed as the last argument, in the packet directory). PAPER_EXTRACT_READER_2, when set, is
      used for the even runs, so a second model reads each chart: runs of one model share mistakes.
      Without a reader the packets are left for an
-     agent to give to subagents: save each answer as work/reading/<name>/panelK.runN.txt and run --compare;
+     agent to give to subagents, which must start in the packet directory or be told where it is: save each answer as work/reading/<name>/panelK.runN.txt and run --compare;
   3. compares the runs with each other and with the pixel measurement (markers, dotted-line dots, curve tracks and
      bars of work/charts/<name>_raster.json) and writes work/charts/<name>_reading.json. Each point gets a status:
        confirmed     the runs agree and the pixel measurement agrees (each within 0.5% of the y-axis span, and at
@@ -39,7 +39,7 @@ import sandbox  # noqa: E402
 AGREE = 0.005    # runs, and runs against pixels, agree within this share of the y-axis span (at least 2 pixels)
 LONG_SIDE = 2000
 PROMPT = """You are reading the values plotted in one chart from a scientific paper. Use only the image files
-named below; do not open any other file.
+named below, in the folder where you start; do not open any other file.
 
 Figure {number} caption, as printed: "{caption}"
 
@@ -204,15 +204,15 @@ def packets(P, name, man):
     if not is_fallback_regions and (not rj["panels"] or (len(rj["panels"]) == 1 and not part(rj["panels"][0]["plot_box_px"]))):
         k = rj["panels"][0]["panel"] if rj["panels"] else 1
         out.append((k, PROMPT.format(number=fig.get("number") or fid, caption=caption,
-                                     images=f"Image: {D / 'figure.png'}", target="this chart")))
+                                     images="Image: figure.png", target="this chart")))
     elif not is_fallback_regions:
         for p in rj["panels"]:
             k = p["panel"]
             save_png(panel_crop(arr, p["plot_box_px"]), D / f"{stem(k)}.png")
             out.append((k, PROMPT.format(
                 number=fig.get("number") or fid, caption=caption,
-                images=(f"Image 1, the whole figure (for the legend and context): {D / 'figure.png'}\n"
-                        f"Image 2, one panel of it: {D / f'{stem(k)}.png'}"),
+                images=(f"Image 1, the whole figure (for the legend and context): figure.png\n"
+                        f"Image 2, one panel of it: {stem(k)}.png"),
                 target="the panel in Image 2 only (use Image 1 only for the legend)")))
     if out and len(out) == 1 and rj.get("unread_regions"):
         out = [(out[0][0], out[0][1].replace("read the plotted data of this chart",
@@ -226,8 +226,8 @@ def packets(P, name, man):
         save_png(arr[t:b, l:r], D / f"{stem(k)}.png")
         out.append((k, PROMPT.format(
             number=fig.get("number") or fid, caption=caption,
-            images=(f"Image 1, the whole figure (for the legend and context): {D / 'figure.png'}\n"
-                    f"Image 2, panel ({k}) of it: {D / f'{stem(k)}.png'}"),
+            images=(f"Image 1, the whole figure (for the legend and context): figure.png\n"
+                    f"Image 2, panel ({k}) of it: {stem(k)}.png"),
             target=f"panel ({k}) in Image 2 only (use Image 1 only for the legend). If it is not a chart with "
                    "axes (a table, a diagram, an image), return an empty series list and say what it is in notes")))
     for k, prompt in out:
@@ -260,22 +260,22 @@ def parse_answer(text):
     return None
 
 
-def _run_key(prompt, cmd, n, legacy=False):
-    # the prompt names its images by absolute path: the key leaves out where the paper directory is, so a copied
-    # or moved paper keeps its answers (legacy: the key of answers saved before that, path included)
-    if not legacy:
-        prompt = re.sub(r"/\S*?/work/reading/", "<paper>/work/reading/", prompt)
+def _run_key(prompt, cmd, n, D, legacy=False):
+    # until December 2026 the prompt named its images by their full path, and said so in one line less. A saved answer cost a model run, so the key is still
+    # that of the old prompt, without the place of the paper's folder (legacy: with it, as the oldest answers have it)
+    prompt = prompt.replace("named below, in the folder where you start; do", "named below; do")
+    prompt = re.sub(r"(?m)^(Image[^\n]*: )([^\s/]+\.png)$", lambda m: f"{m[1]}{D if legacy else f'<paper>/work/reading/{D.name}'}/{m[2]}", prompt)
     return hashlib.sha256((prompt + " ".join(cmd) + str(n)).encode()).hexdigest()[:16]
 
 
-def _key_matches(key, prompt, cmd, n):
-    return key in (_run_key(prompt, cmd, n), _run_key(prompt, cmd, n, legacy=True))
+def _key_matches(key, prompt, cmd, n, D):
+    return key in (_run_key(prompt, cmd, n, D), _run_key(prompt, cmd, n, D, legacy=True))
 
 
 def run_reader(D, k, n, prompt, cmd, force):
     raw, meta = D / f"{stem(k)}.run{n}.txt", D / f"{stem(k)}.run{n}.meta.json"
-    key = _run_key(prompt, cmd, n)
-    if raw.exists() and meta.exists() and not force and _key_matches(json.loads(meta.read_text()).get("key"), prompt, cmd, n):
+    key = _run_key(prompt, cmd, n, D)
+    if raw.exists() and meta.exists() and not force and _key_matches(json.loads(meta.read_text()).get("key"), prompt, cmd, n, D):
         return "cached"
     r = subprocess.run(cmd + [prompt], cwd=D, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=900, env=sandbox.agent_env(cmd))
     raw.write_text(r.stdout)
@@ -717,7 +717,7 @@ def main():
                 jobs += [(P / "work/reading" / name, k, n, prompt) for n in range(1, runs + 1)]
         if not cmd:
             print(f"crop_read: {len(names)} charts, {len(jobs) // max(1, runs)} reading packets in work/reading/ "
-                  "(PAPER_EXTRACT_READER not set: give each panelK.prompt.txt to a reader, save the answers as "
+                  "(PAPER_EXTRACT_READER not set: give each panelK.prompt.txt to a reader that starts in its folder, save the answers as "
                   "panelK.runN.txt, then run crop_read.py --compare)")
         else:
             with cf.ThreadPoolExecutor(int(os.environ.get("PAPER_EXTRACT_READER_JOBS", "6"))) as ex:

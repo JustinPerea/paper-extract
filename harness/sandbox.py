@@ -18,6 +18,7 @@ Modes:
 """
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,11 @@ def agent_env(*commands, base=None, **own) -> dict:
     except (RuntimeError, ValueError):
         pass                    # wrap_command() says what is wrong with the sandbox
     return {k: v for k, v in base.items() if k in names or k.startswith(_BASE_PREFIXES)} | own
+
+
+def images_in(prompt: str) -> list[str]:
+    """The image files a chart prompt names: `Image 1, ...: figure.png` in the folder where the reader starts, or full paths."""
+    return list(dict.fromkeys(re.findall(r"(?m)^Image[^\n]*: ([^\s/]+\.(?:png|jpe?g))$", prompt, re.I) + re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt, re.I)))
 
 
 def _sbpl_quote(path_str: str) -> str:

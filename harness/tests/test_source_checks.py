@@ -5,6 +5,8 @@ Run by run_all.py; on its own: .venv/bin/python harness/tests/test_source_checks
 import argparse
 import contextlib
 import csv
+import hashlib
+import inspect
 import io
 import json
 import os
@@ -1888,6 +1890,40 @@ def test_agents_see_only_the_names_they_need(td):
         for seen in map(set, map(str.split, runs)):
             assert not seen & set(secrets) and seen & set(keys) == {wanted[name]} - {None}, (name, sorted(seen))
             assert {"PATH", "LC_TIME", "HTTPS_PROXY", "SSL_CERT_FILE", "LISTED_BY_USER", "PAPER_EXTRACT_SANDBOX"} <= seen, (name, sorted(seen))
+
+
+def test_prompts_name_no_folder_of_the_user(td):
+    """The prompts for `decompose`, `--audit` and the chart readers name files relative to the folder where the agent starts. Only our README has a full path,
+    because it is outside. The answer of a model to an old prompt with full paths is still used."""
+    P = td / "home/ada.brook/papers/2401.00001"
+    for d in ("agent/figures", "work/charts", "work/reading/fig1", "out/figures", "out/tables"):
+        (P / d).mkdir(parents=True)
+    man = {"route": "tex", "figures": [{"id": "fig1", "number": "1", "caption": "Flow of a river."}], "tables": [{"id": "table01"}], "equations": [{"id": "eq1", "number": "1"}]}
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    (P / "out/validation_report.md").write_text(f"# Validation report\n\n**Verdict: FAIL** (failures: unaccounted text)\n\n**Warnings**\n\n- see {P}/work/log.txt in {P}.\n")
+    for f in ("out/paper.md", "out/index.json", "out/equations.json", "out/tables/table01.csv", "agent/figures/fig2.md", "agent/overview.md", "work/charts/fig1_raster.json"):
+        (P / f).write_text("{}")
+    wl = cli_mod.build_worklist(P)
+    texts = [cli_mod._write_decompose_prompt(P, wl, 1).read_text()] + [cli_mod._write_audit_prompt(P, focus, wl).read_text() for focus in cli_mod.AUDIT_FOCUSES]
+    readme = str(HARNESS / "README.md")
+    for text in texts:
+        assert "ada.brook" not in text.replace(readme, "") and "`out/" in text and "Write ONLY inside `agent/`" in text, text
+    assert "see work/log.txt in ." in texts[0] and "`out/paper.md`" in texts[0], texts[0]
+    # chart readers
+    import crop_read
+    import sandbox
+    D = P / "work/reading/fig1"
+    images = "Image 1, the whole figure (for the legend and context): {}figure.png\nImage 2, one panel of it: {}panel2.png"
+    form = dict(number="1", caption="Flow, as in /data/x.txt.", target="this chart")
+    prompt = crop_read.PROMPT.format(images=images.format("", ""), **form)
+    assert "{D" not in "".join(inspect.getsource(crop_read.packets).split()) and "folder where you start" in prompt
+    assert sandbox.images_in(prompt) == ["figure.png", "panel2.png"] and sandbox.images_in("Read /tmp/a.png") == ["/tmp/a.png"]
+    before = crop_read.PROMPT.replace(", in the folder where you start;", ";").format(images=images.format(f"{D}/", f"{D}/"), **form)
+    elsewhere = re.sub(r"/\S*?/work/reading/", "<paper>/work/reading/", before)
+    for old in (before, elsewhere):          # what the key was made of until December 2026
+        key = hashlib.sha256((old + "reader --fast" + "1").encode()).hexdigest()[:16]
+        assert crop_read._key_matches(key, prompt, ["reader", "--fast"], 1, D), old
+        assert not crop_read._key_matches(key, prompt.replace("Flow", "Depth"), ["reader", "--fast"], 1, D)
 
 
 def test_requests_name_the_project(td):

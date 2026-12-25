@@ -670,13 +670,22 @@ def _report_diagnostics(P):
     return out[:40]
 
 
+def _in_folder(P, text):
+    """A prompt with every path relative to the paper's folder, where the agent starts. A full path often has the user's name in it, and a prompt goes to the
+    agent's maker."""
+    for folder in dict.fromkeys((str(P), str(P.resolve()))):
+        text = re.sub(re.escape(folder) + r"/(?=[\w.])", "", text)
+        text = re.sub(re.escape(folder) + r"/?(?![\w-]|\.\w)", ".", text)
+    return text
+
+
 def _write_decompose_prompt(P, wl, round_num):
-    readme = HARNESS / "README.md"
+    readme = HARNESS / "README.md"          # the one full path in the prompt: this file is not in the paper's folder, so the agent could not find it otherwise
     lines = [
-        f"You are completing the agent-authored extraction files for the paper bundle at `{P}` (round {round_num}).",
+        f"You are completing the agent-authored extraction files for the paper bundle in the folder where you start (round {round_num}). Paths are relative to it.",
         "",
         "## Hard rules",
-        f"- Write ONLY inside `{P}/agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
+        "- Write ONLY inside `agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
         f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
         "- Do NOT use `#` or `##` headings inside `agent/figures/*.md` or `agent/equations/*.md` (Markdown headings are reserved for paper sections and `agent/header.md`).",
@@ -714,11 +723,11 @@ def _write_decompose_prompt(P, wl, round_num):
                 lines.append("  - Evidence: " + ", ".join(f"`{e}`" for e in it["evidence"]))
     lines += [
         "",
-        f"When finished writing all files in `{P}/agent/`, summarize which files you created or updated.",
+        "When finished writing all files in `agent/`, summarize which files you created or updated.",
     ]
     pf = P / "work/decompose_prompt.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
-    pf.write_text("\n".join(lines) + "\n")
+    pf.write_text(_in_folder(P, "\n".join(lines) + "\n"))
     return pf
 
 
@@ -827,10 +836,10 @@ def _write_audit_prompt(P, focus, wl):
     ev = _audit_evidence_files(P, focus)
     lines = [
         f"You are an INDEPENDENT REVIEWER running a focused audit pass (`focus={focus}`: {spec['title']}) "
-        f"on the verified paper bundle at `{P}`.",
+        "on the verified paper bundle in the folder where you start. Paths are relative to it.",
         "",
         "## Hard rules",
-        f"- Write ONLY inside `{P}/agent/` if you find a genuine defect.",
+        "- Write ONLY inside `agent/` if you find a genuine defect.",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
         "- Stay strictly within this focus checklist. Do not rewrite stylistic phrasing that is already accurate.",
         "- If you inspected every item on the checklist below and all of it is already accurate and complete, make NO file edits and reply with `AUDIT_OK`.",
@@ -854,7 +863,7 @@ def _write_audit_prompt(P, focus, wl):
     ]
     pf = P / f"work/audit_prompt_{focus}.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
-    pf.write_text("\n".join(lines) + "\n")
+    pf.write_text(_in_folder(P, "\n".join(lines) + "\n"))
     return pf
 
 

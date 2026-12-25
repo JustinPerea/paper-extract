@@ -2,12 +2,11 @@
 """A crop_read.py reader that runs Claude via the Claude Code CLI (Claude subscription login, read-only).
 
 crop_read.py passes the prompt as the last argument, in the packet directory. The prompt names its image files
-by absolute path; this wrapper verifies every image path stays inside cwd and runs Claude under the OS
+relative to it; this wrapper verifies every image path stays inside cwd and runs Claude under the OS
 sandbox (read-only against the packet directory, host secrets denied).
 usage: PAPER_EXTRACT_READER='<python> harness/claude_reader.py [--model sonnet]'
 """
 import pathlib
-import re
 import shutil
 import sys
 import tempfile
@@ -19,8 +18,8 @@ import sandbox as sb_mod  # noqa: E402
 def _extract_confined_images(prompt: str, cwd_root: pathlib.Path) -> list[str]:
     """Validate that every image path named in the prompt lives inside `cwd_root`."""
     confined = []
-    for p in dict.fromkeys(re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt, re.I)):
-        rp = pathlib.Path(p).resolve()
+    for p in sb_mod.images_in(prompt):
+        rp = (cwd_root / p).resolve()
         if not rp.is_relative_to(cwd_root):
             raise ValueError(f"image path escapes packet directory {cwd_root}: {p}")
         if rp.is_file():

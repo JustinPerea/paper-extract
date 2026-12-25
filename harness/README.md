@@ -140,6 +140,11 @@ have written. An agent gets only (`agent_env()` in `sandbox.py`):
 the key of an agent of your own. An agent that says it is not signed in, and was before, needs its variable here. The files in your home folder that an agent may read are the sandbox's
 matter; without one it can read what you can.
 
+**Paths in prompts** are relative to the folder where the agent starts: the paper's folder for `decompose` and `--audit`, `work/reading/<name>/` for a chart reader. A full path
+often has the user's name in it, and a prompt goes to the agent's maker. Two full paths stay, because the relative one would not work: this README in the `decompose` prompt, which is outside the
+paper's folder, and the folder and prompt file in the command line of `droid`, `codex` and your own `--agent-cmd` (`{paper_dir}`, `{prompt_file}`), which the program reads and not the
+model. An agent can still tell its model by itself where it was started.
+
 A paper must not be able to start a program. Turning off LaTeX's shell escape is not enough for that, so `build_tex.py` also:
 - converts EPS figures to PDF before LaTeX runs, by one fixed Ghostscript command on a copy with a fixed name in an empty folder;
 - runs `xdvipdfmx` itself after XeLaTeX, with a configuration that has no command for figures and a `PATH` on which it finds no program. XeLaTeX
@@ -403,7 +408,7 @@ command that it does not know. Nothing that the page does not print is added thi
   0.03–0.6% of the value on four raster figures with printed ground truth). Neither is trusted alone. For each
   chart with a `_raster.json`, the stage writes `work/reading/<name>/`: `figure.png` (long side at least
   2000 px), `panelK.png` per panel when there are several, or when the one panel covers less than half the
-  image (tick labels and title included), and `panelK.prompt.txt`, which asks for one JSON object of series and
+  image (tick labels and title included), and `panelK.prompt.txt`, which names the images without a folder (start the reader there) and asks for one JSON object of series and
   points. The prompt fixes how series are split: a curve with a few marked points (ROC operating points) is the
   curve plus a `"<name> marker"` series; a histogram or stacked bars gives one series per colour with a point at
   every bin centre, 0 where it has no bar, and each segment's own height; a shaded band is two series only when
