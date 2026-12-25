@@ -585,9 +585,11 @@ caption, table, picture, formula, page header/footer), and engines only *propose
   no heading (revtex letters) is ordered the same way.
 - **Debugging:** `work/layout_items.json` lists every layout box after pairing: page, class, first line,
   caption number, the objects a caption owns, and whether a box was taken by an object.
-- **Furniture:** boxes the layout model classes as page header or footer, and the arXiv margin stamp, are
-  left out of `paper.md`. The validator excludes exactly those texts from accounting (whole words only) and
-  lists each one in the report, marked NOT FOUND if it could not be excluded.
+- **Furniture:** running heads and feet, page numbers and the arXiv margin stamp are left out of `paper.md`, and the validator
+  leaves out the same texts (`running_heads()` and `Margins` in `pdftext.py`). No check sees what both sides leave out, so a line goes only
+  when other pages print it in the same place, with the same numbers or numbers that count with the pages. "Table 3", "Figure S2" or
+  "Appendix A" alone on a line is never a head. What the layout model alone calls a header is not enough: it takes first lines of text, captions
+  and formulas for one. Such a line stays in the text, or in the notes on page 1. The report lists every line and number that was left out.
 
 Tested on five PDF-only papers, three TeX papers forced through the PDF route and one synthetic scan: all at
 100% accounting; then on two more PDF-only papers, an APS letter (1602.03837) and a
@@ -734,6 +736,10 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   each side: in the body, appendices, captions, table notes, footnotes and the reference list. A word the PDF does not
   print there fails the run (`inserted/ungrounded text`). The harness's own labels, author names repeated in a citation
   and link addresses are allowed.
+- **Signs, numbers and order** (section 1b, `signs.py`). The accounting compares words of letters and digits, so it cannot see "+3" as "−3", "5 %" as "5", or 99.9
+  as 9.99, which has the same pieces. Where the PDF and `paper.md` have the same words around a place, its signs (`%`, `=`, `<`, `+`, a minus sign and others) must be the same (`signs`), and so must a
+  number between them (`other numbers`). Two words or numbers of the text that changed places fail as `word order`. The report says how many places were compared. Formulas whose words are cut in
+  another way are not, and a scan is not compared at all.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
@@ -778,6 +784,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     for it. On the PDF route the reference list is an object too; its output is only the words of the list in
     `paper.md` that no exact 8-gram already covers, and each credit uses them up;
   - a brace piece: each `\underbrace`/`\overbrace` prints one stray "z", allowed once per brace on its page;
+  - a piece of a formula that the PDF cuts in another place ("a2k" for `a 2k`). No bag of letters and digits excuses anything: every printed piece has to stand in the same place of `paper.md`,
+    in the printed order, on characters that no other word uses, and its digits must be a whole number of one word there. A word of four letters or more must be there in pieces, and "not" never counts;
   - or removed by a named rule in `EXCLUDE` (only the arXiv margin stamp). On the PDF route, page
     headers/footers and repeated table header rows are excluded too and listed one by one.
 
