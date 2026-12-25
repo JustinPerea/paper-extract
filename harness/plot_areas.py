@@ -528,7 +528,7 @@ def value(fit, p):
 def symbol(s):
     """(shape, x, y, size, certain) of a drawing that is one mark, or None."""
     w, h = s.w, s.h
-    if max(w, h) > SMALL or max(w, h) < 0.08:
+    if max(w, h) > SMALL or max(w, h) < (0.08 if s.round else 0.3):
         return None
     if s.round and s.subs:
         if all(s.closed) or all(math.dist(p[0], p[-1]) < 0.1 * w for p in s.subs):
@@ -944,7 +944,7 @@ class Area:
         self.b, self.doubts, self.why = b, [], {}
         self.fit, self.labels, self.ticks = {"x": None, "y": None}, {"x": [], "y": []}, {"x": [], "y": []}
         self.odd, self.holes, self.used, self.side = {"x": [], "y": []}, [], [], {"x": "below", "y": "left"}
-        self.claims = {}
+        self.claims, self.silent = {}, False
 
 
 def _edge_ticks(b, H, V, side):
@@ -995,6 +995,10 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     is_clip = lambda b: any(_same(c, b, 1.5) for c in clips)
     # a bar or a shaded part of a plot stands on the axis of the plot it is in
     boxes = [b for b in boxes if is_clip(b) or not any(o is not b and _inside(b, o) and (abs(b[3] - o[3]) <= 2 or abs(b[0] - o[0]) <= 2 or abs(b[1] - o[1]) <= 2 or abs(b[2] - o[2]) <= 2) for o in labelled)]
+    # a clip around one line (MATLAB cuts each line on its own) lies in the plot area and shares an edge with it
+    touches = lambda b, o: _inside(b, o, 1.0) and any(abs(b[k] - o[k]) <= 1.2 for k in range(4))
+    sides = lambda b: sum(len(q) >= 3 for q in got[id(b)][:2])
+    boxes = [b for b in boxes if not any(o is not b and touches(b, o) and (o[2] - o[0]) * (o[3] - o[1]) > 1.01 * (b[2] - b[0]) * (b[3] - b[1]) and sides(o) > sides(b) for o in boxes)]
     boxes = [b for b in boxes if any(got[id(b)]) or is_clip(b) or len(_edge_ticks(b, H, V, "left")[0]) >= 2 and len(_edge_ticks(b, H, V, "below")[0]) >= 2]
     # an axis line of one plot and the base line of the next make a corner that is no plot
     cross = lambda a, b: min(a[2], b[2]) - max(a[0], b[0]) > 4 and min(a[3], b[3]) - max(a[1], b[1]) > 4 and not _inside(a, b) and not _inside(b, a)
@@ -1082,11 +1086,15 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     # the box of a whole figure, placed on a page, holds the plot areas and is none
     areas = [a for a in areas if a.labels["x"] or a.labels["y"] or not any(o is not a and _inside(o.b, a.b) and (o.labels["x"] or o.labels["y"]) for o in areas)]
     for s in ss:
-        s.home = min((a.b for a in areas for c in s.clips if _same(c, a.b, 1.5)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None)
+        s.home = min((a.b for a in areas for c in s.clips if _same(c, a.b, 1.5)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None) \
+            or min((a.b for a in areas for c in s.clips if touches(c, a.b)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None)
         s.away = s.home is None and any(not any(_inside(a.b, c, 1.5) for a in areas) for c in s.clips)          # cut to something that is no plot area here
     borrow(areas, runs)
     unread_factor(areas, runs)
     keep = [a for a in areas if a.fit["x"] or a.fit["y"] or a.why or is_clip(a.b)]
+    keep = [a for a in keep if a.fit["x"] or a.fit["y"] or not any(o is not a and _inside(o.b, a.b) and o.fit["x"] and o.fit["y"] for o in keep)]
+    for a in keep:                      # a clip without numbers inside a plot is a picture or a sample in it: nothing in it is data of the plot
+        a.silent = not (a.labels["x"] or a.labels["y"]) and any(o is not a and _inside(a.b, o.b) and (o.fit["x"] or o.fit["y"]) for o in keep)
     for a in keep:
         a.holes = [o.b for o in keep if o is not a and _inside(o.b, a.b) and not _same(o.b, a.b)]
     return keep
@@ -1152,7 +1160,7 @@ def one_sided(pts, hit, stems):
 class Contents:
     """The drawings of one plot area, sorted. The attributes marks, lines, bars, bands and levels hold what is data."""
 
-    def __init__(self, area, marks, rest, groups, images, alone):
+    def __init__(self, area, marks, rest, groups, images, alone, beside):
         self.a, b = area, area.b
         self.marks, self.lines, self.bars, self.bands, self.levels, self.frames, self.heads, self.symbols = [], [], [], [], [], [], [], []
         self.left = collections.Counter()
@@ -1166,8 +1174,8 @@ class Contents:
         self.cut_marks = any(m.s.home or m.s.away for m in marks)
         here = [g for g in groups if any(inside((e.x0 + e.x1) / 2, e.y) for e in g[1])]
         self.names, self.looks = names([g for g in here if g[0]])
-        if not self.looks and alone:
-            self.names, self.looks = names([g for g in groups if g[0] and g not in here])
+        if not self.looks:
+            self.names, self.looks = names([g for g in groups if g[0] and not any(g is q for q in here)] if alone else beside)
         sure = [e for g in groups if g[0] for e in g[1]]
         maybe = [e for g in groups if not g[0] for e in g[1]]
         self._marks(points, sure, own, groups)
@@ -1193,7 +1201,7 @@ class Contents:
     def _marks(self, points, sure, own, groups):
         ends = [(p, s.ink) for s in own if s.kind == "s" and s.ink is not None for q in s.subs if len(q) <= 6 for p in (q[0], q[-1])]
         count = collections.Counter(m.look for m in points)
-        aside = 0
+        aside, clipped = 0, collections.Counter(m.look for m in points if m.s.home)
         corners = collections.defaultdict(list)
         samples = {(round(e.x0, 1), round(e.x1, 1), round(e.y, 1)) for g in groups for e in g[1] if e.line}
         for s in own:
@@ -1214,9 +1222,11 @@ class Contents:
                 continue
             if near and not on_line(m):
                 m.note.append("this may be the symbol of a legend and not a point: it stands in one column with the symbols of a legend")
-            if self.cut_marks and m.s.home is None and not on_line(m):
-                aside += 1
-                continue
+            if self.cut_marks and m.s.home is None and not on_line(m) and not clipped[m.look]:
+                if count[m.look] <= 3:
+                    aside += 1
+                    continue
+                m.note.append("this mark is not cut to the plot area as the others are, so it may belong to another plot or be an annotation")
             if m.look[0].startswith("triangle") and m.s.fill is not None and count[m.look] <= 3 and any(c == m.look[1] and math.dist(p, (m.x, m.y)) < 0.9 * m.size for p, c in ends) \
                     and (m.look[0].endswith("turned") or not on_line(m)) and self._arrow(m, points, on_line):
                 self.heads.append({"colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
@@ -1719,6 +1729,16 @@ def panels(page, words):
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
     outside = [g for g in groups if g[0] and not any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for a in areas for e in g[1])]
     shared = len(areas) == 1 or not any(g[0] for g in groups if g not in outside)
+    home = {}                                       # a legend beside the plots belongs to the one it is much nearer to than to any other
+    for g in outside:
+        x0, x1 = min(min(e.x0, e.words[0][0]) for e in g[1]), max(max(e.x1, e.words[0][2]) for e in g[1])
+        y0, y1 = min(e.y for e in g[1]), max(e.y for e in g[1])
+        far = sorted((max(a.b[0] - x1, x0 - a.b[2], 0) + max(a.b[1] - y1, y0 - a.b[3], 0), k) for k, a in enumerate(areas))
+        home[id(g)] = areas[far[0][1]] if far[0][0] < 40 and (len(far) < 2 or far[0][0] < 0.5 * far[1][0]) else None
+        if home[id(g)] is None:                     # or to the only one near it that has all of its colours
+            want = {(e.patch or e.line or e.mark.look)[1] for e in g[1]}
+            has = [k for d, k in far if d < 40 and want <= {c for s in ss if areas[k].b[0] <= s.x <= areas[k].b[2] and areas[k].b[1] <= s.y <= areas[k].b[3] for c in (s.ink, s.fill)}]
+            home[id(g)] = areas[has[0]] if len(has) == 1 and len(want) >= 2 else None
     skip = [w for g in groups if g[0] for e in g[1] for w in e.words]
     heights = sorted(a.b[3] - a.b[1] for a in areas)
     row = heights[len(heights) // 2] / 2
@@ -1729,8 +1749,9 @@ def panels(page, words):
     areas.sort(key=lambda a: (max(k for k, t in enumerate(tops) if a.b[1] >= t - 0.01), a.b[0], a.b[1]))
     out = []
     for a in areas:
-        c = Contents(a, marks, rest, groups, images, shared)
-        out.append(_panel(a, c, areas, runs, skip))
+        c = Contents(a, marks, rest, groups, images, shared, [g for g in outside if home[id(g)] is a])
+        if not a.silent:
+            out.append(_panel(a, c, areas, runs, skip))
     return [p for p in out if p]
 
 
