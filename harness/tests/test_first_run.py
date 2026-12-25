@@ -1287,15 +1287,13 @@ def test_letters_of_symbol_fonts(td):
 
 def test_list_with_something_unreadable(td):
     """When pandoc cannot read a paper as a whole, and not one of its lists either, the list keeps its numbers."""
-    import ast
-    source = (HARNESS / "assemble.py").read_text()
-    part = next(n for n in ast.parse(source).body if getattr(n, "name", None) == "by_items")
+    from safetext import no_links
     from texmath import cell_to_text
-    space = {"re": re, "cell_to_text": cell_to_text, "pandoc": lambda t: (None, "") if "\\begin" in t or "broken" in t else (t.strip(), "")}
-    exec(compile(ast.Module([part], []), "assemble.py", "exec"), space)
-    said = space["by_items"]("Before:\\begin{enumerate}\n \\item one boat\n\\item a \\emph{broken} one\n\\end{enumerate} After.")
+    by_items, _ = _functions("assemble.py", "by_items", "own_text", re=re, cell_to_text=cell_to_text, no_links=no_links, LT="\ue010",
+                             pandoc=lambda t: (None, "") if "\\begin" in t or "broken" in t else (t.strip(), ""))
+    said = by_items("Before:\\begin{enumerate}\n \\item one boat\n\\item a \\emph{broken} one\n\\end{enumerate} After.")
     assert said == "Before:\n\n1. one boat\n\n2. a broken one\n\nAfter.", said
-    assert space["by_items"]("No list.") is None
+    assert by_items("No list.") is None
 
 
 def test_area_of_a_drawn_figure(td):
