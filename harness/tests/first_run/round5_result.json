@@ -428,13 +428,16 @@
    "year": 2024,
    "latex_source": false,
    "licence": "http://creativecommons.org/licenses/by/4.0/",
-   "verdict": "PASS",
-   "words_found": 100.0,
+   "verdict": "FAIL",
+   "words_found": 99.86,
    "pdf_words": 3476,
    "seconds": 49,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "unaccounted text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2304.14820v3",

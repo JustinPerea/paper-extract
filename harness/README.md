@@ -79,7 +79,8 @@ excused real errors. The 33 conversions of then were checked again with the repa
 number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place.
 
 **After every change of `validate.py`, run `compare_checks.py <old harness> harness --wide --papers ...`.** It plants errors of 37 kinds, many in one copy, and names each one that only the old checks catch.
-The 700 errors that were used before were planted in one way for each kind and hid three holes. @@WIDE@@
+The 700 errors that were used before were planted in one way for each kind and hid three holes. On 25 December, 4,655 errors in the 20 papers and in six that nobody had worked on: the checks of `5f6fe17` catch 3,547 and those of now 4,308. Four were caught by the old ones only, and
+are caught since.
 
 ### Corpus layout (`harness/corpus.py`)
 

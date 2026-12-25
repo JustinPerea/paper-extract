@@ -48,13 +48,16 @@
    "year": 2004,
    "latex_source": true,
    "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 3137,
    "seconds": 7,
    "route": "tex",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "other words in place"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2011.13066v2",
@@ -83,13 +86,18 @@
    "year": 2020,
    "latex_source": false,
    "licence": "http://creativecommons.org/licenses/by/4.0/",
-   "verdict": "PASS",
-   "words_found": 100.0,
+   "verdict": "FAIL",
+   "words_found": 99.97,
    "pdf_words": 2996,
    "seconds": 26,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "unaccounted text",
+    "order of paragraphs",
+    "missing numbers"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "1705.06262v2",
@@ -250,14 +258,18 @@
    "year": 2016,
    "latex_source": true,
    "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
-   "verdict": "PASS",
-   "words_found": 100.0,
+   "verdict": "FAIL",
+   "words_found": 99.99,
    "pdf_words": 7119,
    "seconds": 95,
    "route": "pdf",
    "latex_not_used": "the LaTeX gave only 90.89% of the words that the PDF prints",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "unaccounted text",
+    "signs"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "q-bio/0601008v1",
