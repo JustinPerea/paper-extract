@@ -14,7 +14,7 @@ UNIT = {**{k: v for k, v in (x.split(":") for x in (
     "Hz:Hz kHz:kHz MHz:MHz GHz:GHz THz:THz mHz:mHz V:V mV:mV kV:kV uV:\\mu|V W:W mW:mW kW:kW uW:\\mu|W nW:nW MW:MW GW:GW Pa:Pa kPa:kPa MPa:MPa GPa:GPa J:J kJ:kJ mJ:mJ uJ:\\mu|J N:N mN:mN "
     "kN:kN A:A mA:mA uA:\\mu|A nA:nA kA:kA L:L mL:mL uL:\\mu|L l:l ml:ml ul:\\mu|l mol:mol mmol:mmol umol:\\mu|mol nmol:nmol kmol:kmol F:F pF:pF nF:nF uF:\\mu|F dB:dB h:h min:min T:T mT:mT "
     "C:C kWh:kWh GB:GB MB:MB kB:kB").split())},
-    "ohm": "\\Omega ", "celsius": "°C", "degreeCelsius": "°C", "degree": "°", "percent": "\\%", "angstrom": "\\AA ", "arcminute": "'", "arcsecond": "''", "micron": "\\mu m",
+    "ohm": "\\Omega ", "celsius": "°C", "degreeCelsius": "°C", "degree": "°", "percent": "\\%", "angstrom": "\\AA ", "cdot": "\\cdot ", "times": "\\times ", "arcminute": "'", "arcsecond": "''", "micron": "\\mu m",
     "kohm": "k\\Omega ", "Mohm": "M\\Omega ", "kiloohm": "k\\Omega ", "megohm": "M\\Omega ", "permille": "‰"}
 UNIT = {k: v.replace("|", " ") for k, v in UNIT.items()}
 
@@ -62,7 +62,7 @@ def _unit(u, declared, slash):
             per, power, prefix = False, None, ""
     text = ""
     for k, (sym, p, below) in enumerate(out):
-        sym = "".join(x if x.startswith("\\") else f"\\mathrm{{{x}}}" for x in re.findall(r"\\[A-Za-z]+\s?(?:\{(?:[^{}]|\{[^{}]*\})*\})?|\\%|[^\\]+", sym))
+        sym = "".join(x if x.startswith("\\") else f"\\mathrm{{{x}}}" for x in re.findall(r"\\[A-Za-z]+\s?(?:\{(?:[^{}]|\{[^{}]*\})*\})?|\\[%,;:! ]|[^\\]+", sym))
         if below and not slash:
             p = f"-{p}"
         text += ("/" if below and slash else "\\," if k else "") + sym + (f"^{{{p}}}" if p != "1" else "")

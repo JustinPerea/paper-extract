@@ -65,6 +65,19 @@ named, and counted in the last line (`tests/needs.py`). Supply the local source 
 known. `measure.py roundN.json <folder with the papers> --out roundN_result.json` runs them and prints the table. The files hold ids and
 numbers only, no text of a paper. A round counts once; after its causes are fixed, the next number needs new papers.
 
+| Round (seed) | End with PASS | With LaTeX source | Without | Words found, median |
+|---|---:|---:|---:|---:|
+| 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.87% |
+| 2 | 5 of 30 | 3 of 20 | 2 of 10 | 99.95% |
+| 3 | 13 of 28 | 6 of 20 | 7 of 8 | 100.00% |
+| 4 | 3 of 28 | 1 of 20 | 2 of 8 | 99.91% |
+| 5 | 5 of 29 | 2 of 20 | 3 of 9 | 99.97% |
+| 6 | 5 of 28 | 2 of 20 | 3 of 8 | 99.91% |
+
+The rounds differ by the draw as much as by the code: do not read a single one as progress. Rounds 2 to 5 were measured with a check that missed
+many a "not" put into a sentence. With the repaired check one PASS of round 3 failed, because of another mistake in the check; with that repaired too, it passes again.
+**Run `plant_errors.py` on two papers after every change of `validate.py`**, not once at the end: that mistake stood for four rounds.
+
 ### Corpus layout (`harness/corpus.py`)
 
 The 20-paper benchmark, extraction, and QA corpus lives in a separate private repository
@@ -203,7 +216,7 @@ the `failures: [...]` list.
 | 1 | `fetch.py <spec> <paper_dir>` | arXiv API/URL, DOI, PDF/landing URL (with OpenAlex/Crossref/arXiv mirror fallback), or local PDF | `raw/` |
 | 1b | `build_tex.py <paper_dir>` | `raw/src` (auto-detects `pdflatex`/`xelatex`/`lualatex` and `bibtex`/`biber`) | `build/` (.aux, .bbl, .pdf) |
 | 1c | `ocr_pdf.py <paper_dir>` | `raw/paper.pdf` (PDF route; no-op on born-digital PDFs; Tesseract OCR pre-pass on scans) | searchable `work/ocr.pdf`, `work/ocr_prepass.json` (`raw/paper.pdf` untouched) |
-| 2 | `prepare_tex.py <paper_dir>` | `raw/src`, `build/` | `work/body.tex`, `work/manifest.json` |
+| 2 | `prepare_tex.py <paper_dir>` (`units.py` writes out siunitx, `acronyms.py` acronyms) | `raw/src`, `build/` | `work/body.tex`, `work/manifest.json` |
 | 3 | `latex_tables.py <paper_dir>` | manifest, `agent/table_overrides.json` | `out/tables/` (rebuilt from scratch) |
 | 4 | `chart_points.py --paper <paper_dir>` (or `<fig.pdf> --out f.json`) | vector figure PDFs listed in the manifest | `work/charts/`: axis fit, markers, paths, text blocks (`text` as stored; `text_marked` with scripts marked, `10^{−8}` for a stored "108" and a drawn minus), `panels` (one axis pair each) |
 | 4b | `raster_chart.py --paper <paper_dir>` (or `<paper_dir> <fig id> [--color '#rrggbb']`) | raster figures (PNG/JPEG sources, or the image on the PDF page) | `work/charts/<id>_raster.json` + overlay `<id>_raster.png`, only for figures whose axes it read |

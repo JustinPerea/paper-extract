@@ -1350,6 +1350,7 @@ for _i, (_, _label, key, _from) in enumerate(_heads):
     body = re.sub(r"\\BibitemShut\s*\{NoStop\}", ".", re.sub(r"\\BibitemOpen(?![A-Za-z])|\\BibitemShut\s*\{Stop\}|\\bibitem(?:No)?Stop(?![A-Za-z])|\\EOS(?![A-Za-z])", "", body))
     body = re.sub(r"\\(?:Eprint|eprint|href@noop|Doi)\s*(\{[^{}]*\})\s*(?=\{)", r"\\href\1", body)
     body = re.sub(r"\\burlalt\s*\{([^}]*)\}\s*\{[^}]*\}", r"\1", body)
+    body = re.sub(r"\\(?:newline|linebreak)(?![A-Za-z])\s*", " ", body)
     body = re.sub(r"\\urlprefix\b\s*", "URL ", body)
     body = re.sub(r"\\etalchar\s*\{([^{}]*)\}", r"\1", body)
     body = re.sub(r"\\url\{([^}]*)\}", r"\1", body)
