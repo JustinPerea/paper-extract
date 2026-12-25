@@ -136,17 +136,20 @@ def test_chart_crash_keeps_the_text(td):
     assert [e["stage"] for e in json.loads((P / "work/stage_errors.json").read_text())] == ["4b raster charts"]
 
 
-def latex_paper(td, main, files=(), name="paper"):
+def latex_paper(td, main, files=(), name="paper", published=None):
     """A paper of our own with LaTeX source, converted by a plain run: (summary, paper.md, report). Its published PDF is what pdfLaTeX makes of it."""
     if not can_run(shutil.which("pdflatex") and shutil.which("pandoc"), "papers of our own with LaTeX source", "needs LaTeX and pandoc"):
         raise Skip("LaTeX or pandoc is not installed")
     P, B = td / name, td / f"{name}_pdf"
     (P / "raw/src").mkdir(parents=True), B.mkdir()
+    data = lambda t: t if isinstance(t, bytes) else t.encode()
     for rel, text in (("main.tex", main), *files):
-        (P / "raw/src" / rel).write_text(text), (B / rel).write_text(text)
-    for cmd in (["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],) * 3:
-        cp = subprocess.run(cmd, cwd=B, capture_output=True, text=True, errors="replace")
-        assert cp.returncode == 0, cp.stdout[-1500:]
+        (P / "raw/src" / rel).write_bytes(data(text)), (B / rel).write_bytes(data(text))
+    (B / "main.tex").write_bytes(data(published or main))         # `published`: the source as arXiv's own TeX, with other classes installed, set it
+    for _ in range(3):
+        cp = subprocess.run(["pdflatex", "-interaction=nonstopmode", "main.tex"], cwd=B, capture_output=True, text=True, errors="replace")
+        assert (B / "main.pdf").exists(), cp.stdout[-1500:]
+    main = main if isinstance(main, str) else main.decode("latin-1")
     shutil.copy2(B / "main.pdf", P / "raw/paper.pdf")
     title = re.search(r"\\title\{([^{}]*)", main)
     (P / "raw/metadata.json").write_text(json.dumps({"id": name, "title": title[1] if title else name, "authors": ["Ada Example"], "published": "", "updated": "", "abstract": "",
@@ -364,6 +367,96 @@ def test_report_in_plain_words(td):
     subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
     report = (P / "out/validation_report.md").read_text()
     assert report.index("**Verdict: FAIL**") < report.index("## In plain words") < report.index("## 1. Text accounting") and 'a word, "evening' in report, report[:2500]
+
+
+def test_old_and_faulty_latex(td):
+    """A paper with an error in its LaTeX, letters in Latin-1, parts that are switched off, plain TeX definitions and boxes, and commands of the physics package."""
+    main = r"""\documentclass{article}\usepackage[latin1]{inputenc}\usepackage{amsmath,amssymb,ifthen}\usepackage{natbib}
+\def\norm#1{\Vert #1\Vert}\def\sqr{\vbox{\hrule\hbox{\vrule\kern3pt\vbox{\kern6pt}\kern3pt\vrule}\hrule}}
+\newcommand{\rate}[1]{\ifthenelse{\equal{#1}{}}{R}{R_{#1}}}
+\title{Boats of Jos\'e}\author{Jos\xe9 Example}
+\begin{document}\maketitle
+\section{Counting}\undefinedcommand
+FILLER The café opens at seven. \iffalse This part was never printed. \ifx a b no \else maybe \fi Nor was this. \fi FILLER
+\if0
+A whole draft that nobody sees.
+\fi
+We use $\norm{x+y} \le \norm{x}$, $\rate{}$ and $\rate{3}$, and $\overline{ABC}$. \sqr\ FILLER As \cite%
+{one} and \citet*{one} say, it rains. \vskip 0.2 cm FILLER
+
+\emph{The rules hold for
+\begin{itemize}\item[(a)] every boat, and \item[(b)] every harbour.\end{itemize}
+as before.}
+\begin{thebibliography}{1}
+\bibitem[Moor et~al.(1999)Moor, Quay, and Pier]{one} A. Moor, B. Quay, and C. Pier. Rain on boats. 1999.
+\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER).replace("\\xe9", "é").encode("latin-1")
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "The café opens", "‖ x+y‖", "(ABC)̅", "R_3", "Moor, Quay, and Pier (1999)", "(a) every boat")
+    assert not re.search(r"never printed|nobody sees|Nor was this|0\.2|\bcm\b", md) and "undefinedcommand" in report, md[:3000]
+
+
+def test_numbers_as_printed(td):
+    """Theorems that share a counter, numbers with a colour, IEEE's section numbers, lists numbered (i), and algorithms without end lines."""
+    main = r"""\documentclass[journal]{IEEEtran}\usepackage{amsmath,amsthm,xcolor,enumerate,algorithm,cite}\usepackage[noend]{algorithmic}\usepackage{hyperref}
+\newtheorem{theorem}{Theorem}[section]\newtheorem{remark}[theorem]{Remark}
+\renewcommand{\theequation}{\textcolor{red}{\arabic{equation}}}
+\title{Rules for Boats}\author{Ada Example}
+\begin{document}\maketitle
+\begin{abstract}Rules for boats are few and simple, and this short paper lists all of them for the harbour.\end{abstract}
+\section{The First Rule}FILLER
+\begin{theorem}Every boat that leaves the harbour in the morning returns to it.\end{theorem}
+\begin{remark}[Moor {[7]}]Nobody has proved this for the boats of the other harbour.\end{remark}
+FILLER
+\begin{equation}\label{e}a+b=c\end{equation}
+By \eqref{e} we are done. FILLER
+\subsection{Lists of Boats}FILLER
+\begin{enumerate}[(i)]\item the long boats, \item the short boats.\end{enumerate}
+\begin{algorithm}\caption{Count}\begin{algorithmic}[1]\STATE start at zero\FOR{each boat}\STATE add one\ENDFOR\STATE stop here\end{algorithmic}\end{algorithm}
+\section{The Second Rule}FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "I The First Rule", "II The Second Rule", "A Lists of Boats", "**Theorem I.1.**", "**Remark I.2 (Moor", "By (1) we", "(ii) the short boats", "4: stop here")
+
+
+def test_class_that_no_tex_has(td):
+    """A journal class that this computer lacks gets a stand-in: the paper keeps the LaTeX route, and the report names the class."""
+    body = r"""\usepackage{amsmath}\title{Boats in Print}\author{Ada Example}
+\begin{document}\maketitle
+\section{Counting}\label{s} FILLER In Section~\ref{s} we count, as \cite{one} did. FILLER
+\begin{equation}a+b=c\end{equation}
+\begin{thebibliography}{1}\bibitem{one} A. Moor. Rain on boats. 1999.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, r"\documentclass{ownharbourjournal}" + body, published=r"\documentclass{article}" + body)
+    passes(res, md, report, "In Section 1 we count, as [1] did", "a+b=c")
+    assert "ownharbourjournal.cls" in report, report[:1500]
+
+
+def test_fonts_without_characters(td):
+    """A PDF whose fonts do not say which characters they draw is read from its pages, like a scan."""
+    import ocr_pdf
+    if not can_run(ocr_pdf.find_tesseract(), "a PDF with fonts without characters", "needs tesseract"):
+        raise Skip("tesseract is not installed")
+    P = td / "paper"
+    (P / "raw").mkdir(parents=True)
+    doc = pymupdf.open()
+    page, font, writer = doc.new_page(), pymupdf.Font("helv"), None
+    writer = pymupdf.TextWriter(page.rect)
+    for x, y, text in _paragraph(100, FILLER.split(), 8):
+        writer.append((x, y), text, font=font, fontsize=12)
+    writer.write_text(page)
+    for xref in {f[0] for f in page.get_fonts()}:
+        cmap = int(doc.xref_get_key(xref, "ToUnicode")[1].split()[0])
+        table, size = glyphs.parse_cmap(doc.xref_stream(cmap))
+        doc.update_stream(cmap, glyphs.write_cmap({c: chr(0xE001 + c % 8) for c in table}, size))
+    doc.save(P / "raw/paper.pdf")
+    assert "boat" not in pymupdf.open(P / "raw/paper.pdf")[0].get_text()
+    with contextlib.redirect_stdout(io.StringIO()):
+        info = ocr_pdf.ocr_paper(P)
+    assert info["ran"] and "every boat" in " ".join(pymupdf.open(P / "work/ocr.pdf")[0].get_text().split()), info
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

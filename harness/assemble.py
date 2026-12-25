@@ -7,7 +7,7 @@ sidecar files: references.json, equations.json, source_comments.md, figures/*.pn
 usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys
-from texmath import small_script, tex_to_text
+from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
 from views import Views, auto_header, count_tokens
 
@@ -25,9 +25,42 @@ man = json.loads((W / "manifest.json").read_text())
 meta = json.loads((P / "raw/metadata.json").read_text())
 tables = latex_tables.main(P)
 
-# --sandbox: body.tex is untrusted; pandoc may read only the files named on this command line
-subprocess.run(["pandoc", "--sandbox", str(W / "body.tex"), "-f", "latex", "-t", "gfm", "--wrap=none",
-                "--shift-heading-level-by=1", "-o", str(W / "pandoc.md")], check=True)
+
+
+def pandoc(tex):
+    """(Markdown, or None when pandoc cannot read it; its message). --sandbox: the text is untrusted; pandoc may read only what it is given."""
+    cp = subprocess.run(["pandoc", "--sandbox", "-f", "latex", "-t", "gfm", "--wrap=none", "--shift-heading-level-by=1"], input=tex, capture_output=True, text=True)
+    return (cp.stdout, "") if cp.returncode == 0 else (None, cp.stderr.strip())
+
+
+def paragraphs(tex):
+    """The text cut at blank lines that stand outside every group and environment."""
+    out, cur, depth = [], [], 0
+    for par in re.split(r"(\n\s*\n)", tex):
+        depth += len(re.findall(r"(?<!\\)\{|\\begin\s*\{", par)) - len(re.findall(r"(?<!\\)\}|\\end\s*\{", par))
+        cur.append(par)
+        if depth <= 0 and par.strip():
+            out.append("".join(cur))
+            cur, depth = [], 0
+    return out + (["".join(cur)] if cur else [])
+
+
+_body = (W / "body.tex").read_text()
+_md, _said = pandoc(_body)
+unread = []             # paragraphs that pandoc cannot read: their words are kept by our own reader, without lists and notes
+if _md is None:
+    _parts = []
+    for _par in paragraphs(_body):
+        _one, _why = pandoc(_par)
+        if _one is None:
+            unread.append(_why.splitlines()[1] if len(_why.splitlines()) > 1 else _why[:200])
+            _one = cell_to_text(re.sub(r"\\(?:section|subsection|subsubsection)\*?\s*\{", r"{", _par))
+        # every piece numbers its notes from 1
+        _n = len(re.findall(r"(?m)^\[\^\d+\]:", "\n".join(_parts)))
+        _parts.append(re.sub(r"\[\^(\d+)\]", lambda m: f"[^{int(m.group(1)) + _n}]", _one.strip("\n")))
+    _md = "\n\n".join(_parts) + "\n"
+    print(f"WARNING: pandoc could not read {len(unread)} paragraph(s): {'; '.join(unread[:3])}")
+(W / "pandoc.md").write_text(_md)
 md = (W / "pandoc.md").read_text()
 md = re.sub(r"\$`(.+?)`\$", lambda m: tex_to_text(m.group(1).replace("\n", " ")), md, flags=re.S)
 md = re.sub(r"(?m)^ZZBULLETZZ ", "- ", md)
@@ -51,6 +84,7 @@ def unescape_prose(text):
         s = s.replace("<!-- -->", "")      # pandoc's separator between adjacent inline pieces ("3×<!-- -->3")
         s = re.sub(r"(?<=[A-Za-z0-9])\\_(?=[A-Za-z0-9])", "_", s)   # intraword _ cannot start emphasis
         s = re.sub(r"\\\[([^\[\]\n]*?)\\\](?![(\[:])", lambda m: "[" + m.group(1) + "]" if not m.group(1).startswith("^") else m.group(0), s)
+        s = re.sub(r"\\\((\w{1,5})\\\)", r"(\1)", s)               # \(ii\): no list of Markdown has such labels
         s = re.sub(r"(?m)(?<=\S)\\#", "#", s)
         return re.sub(r"(?<= )\\\*(?= )", "*", s)
     parts = re.split(r"(```.*?```|`[^`\n]+`)", text, flags=re.S)
@@ -268,6 +302,8 @@ def refs_block(_):
                                         " · data: `references.json`")
 
 
+# a block inside a list stands at the margin: only its first line would be indented, and tools look for it at the start of a line
+md = re.sub(r"(?m)^[ \t]+(?=ZZ(?:FIGURE|TABLE|EQUATION|PROMPT)\w+ZZ)", "", md)
 md = re.sub(r"ZZFIGURE(\w+)ZZ", fig_block, md)
 md = re.sub(r"ZZTABLE(\w+)ZZ", table_block, md)
 md = re.sub(r"ZZEQUATION(\d+)ZZ", eq_block, md)

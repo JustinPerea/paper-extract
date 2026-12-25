@@ -105,7 +105,7 @@ DROP_NOARG = {"small", "tiny", "scriptsize", "footnotesize", "normalsize", "larg
               "slshape", "scshape", "upshape", "rmfamily", "sffamily", "ttfamily", "normalfont", "boldmath", "smaller", "larger",
               "leavevmode", "indent", "hfil", "break", "nolinebreak", "newpage", "clearpage", "ignorespaces", "unskip"}
 DROP_ARGS = {"tag": 1, "vspace": 1, "hspace": 1, "vskip": 0, "label": 1, "fontsize": 2, "phantom": 1, "hphantom": 1,
-             "vphantom": 1, "rule": 2, "color": 1}
+             "vphantom": 1, "rule": 2}
 
 
 # Commands that print nothing, by the arguments they take ("[]" may be missing), and boxes and links that print only the argument after those.
@@ -120,12 +120,13 @@ NO_PRINT = {"addlinespace": "[]", "setcounter": "{}{}", "addtocounter": "{}{}", 
             "filbreak": "", "nocite": "{}", "balance": "", "looseness": "", "linespread": "{}", "bibliographystyle": "{}", "vspace": "*{}", "enlargethispage": "*{}",
             "expandafter": "", "ignorespacesafterend": "", "nobreakdash": "", "hyphenation": "{}", "markboth": "{}{}", "markright": "{}", "selectlanguage": "{}",
             "normalcolor": "", "leftline": "", "rightline": "", "centerline": "", "hline": "", "toprule": "[]", "midrule": "[]", "bottomrule": "[]", "cline": "{}",
-            "cmidrule": "[](){}", "rowcolor": "[]{}[][]", "cellcolor": "[]{}", "columncolor": "[]{}[][]", "rowcolors": "[]{}{}{}", "arrayrulecolor": "[]{}", "urlstyle": "{}", "footnotesep": "", "rmdefault": "", "textfloatsep": "", "href@noop": "{}"}
-PRINTS_LAST = {"raisebox": "{}[][]", "rlap": "", "llap": "", "clap": "", "smash": "[]", "mathrlap": "", "mathllap": "", "mathclap": "", "textcolor": "[]{}", "colorbox": "[]{}",
+            "cmidrule": "[](){}", "rowcolor": "[]{}[][]", "cellcolor": "[]{}", "columncolor": "[]{}[][]", "rowcolors": "[]{}{}{}", "arrayrulecolor": "[]{}", "sethlcolor": "{}", "setulcolor": "{}", "setstcolor": "{}", "soulregister": "{}{}", "setul": "{}{}", "thanksref": "{}",
+            "corref": "{}", "fnref": "{}", "tnoteref": "{}", "footnotesize": "", "color": "[]{}", "pagecolor": "[]{}", "hfuzz": "", "vfuzz": "", "DeclareGraphicsExtensions": "{}", "urlstyle": "{}", "footnotesep": "", "rmdefault": "", "textfloatsep": "", "href@noop": "{}"}
+PRINTS_LAST = {"raisebox": "{}[][]", "rlap": "", "llap": "", "clap": "", "smash": "[]", "mathrlap": "", "bibnamefont": "", "bibfnamefont": "", "citenamefont": "", "bibinfo": "{}", "bibfield": "{}", "eprint": "", "Eprint": "{}", "enquote": "", "mathllap": "", "mathclap": "", "textcolor": "[]{}", "colorbox": "[]{}",
                "fcolorbox": "[]{}[]{}", "scalebox": "{}[]", "resizebox": "*{}{}", "rotatebox": "[]{}", "parbox": "[][][]{}", "makebox": "[][]", "framebox": "[][]", "href": "[]{}",
                "hyperref": "[]", "hyperlink": "{}", "adjustbox": "{}", "foreignlanguage": "{}", "IEEEauthorblockN": "", "IEEEauthorblockA": "",
                "IEEEmembership": "", "nohyphens": "", "uppercase": "", "lowercase": "", "MakeLowercase": "", "url": "", "path": "", "protect": "", "boxed": "",
-               "underline": "", "uline": "", "ul": "", "hl": "", "fbox": "", "textls": "[]", "email": "", "ead": "[]", "orcidlink": "", "textlf": "", "textln": "", "textmdf": "",
+               "underline": "", "uline": "", "ul": "", "hl": "", "st": "", "so": "", "caps": "", "fbox": "", "textls": "[]", "orcidlink": "", "textlf": "", "textln": "", "textmdf": "",
                "textsl": "", "textscale": "{}", "textulc": "", "scalerel": "*"}
 SPACES = {"enskip", "enspace", "thinspace", "medspace", "thickspace", "nobreakspace", "space", "quad", "qquad", "textvisiblespace", "hfill", "hfil"}
 
@@ -193,10 +194,13 @@ def _read_arg(s, i):
     if i >= len(s):
         return "", i
     if s[i] == "{":
-        return find_group(s, i)
+        try:
+            return find_group(s, i)
+        except ValueError:              # a brace that is never closed: the rest is its group, as far as there is one
+            return s[i + 1:], len(s)
     if s[i] == "\\":
-        m = re.match(r"\\([A-Za-z]+|.)", s[i:])
-        return m.group(0), i + len(m.group(0))
+        m = re.match(r"\\([A-Za-z]+|.)", s[i:], re.S)
+        return (m.group(0), i + len(m.group(0))) if m else ("", i + 1)
     return s[i], i + 1
 
 
@@ -209,6 +213,58 @@ def _wrap_script(text):
     if len(t) == 1:
         return t
     return "{" + t + "}"
+
+
+PHYSICS = {"dd", "dv", "pdv", "fdv", "qty", "pqty", "bqty", "Bqty", "vqty", "abs", "norm", "order", "comm", "acomm", "anticommutator", "commutator", "bra", "ket", "braket", "ip", "ketbra", "dyad",
+           "expval", "ev", "mel", "matrixel", "vb", "va", "vu", "vectorbold", "eval", "grad", "curl", "laplacian", "cross", "vdot", "tr", "Tr", "rank", "erf", "Res",
+           "Bra", "Ket", "Braket", "set", "Set", "SI", "si", "qty", "unit", "num"}
+_AROUND = {"abs": "||", "vqty": "||", "norm": "‖‖", "pqty": "()", "bqty": "[]", "Bqty": "{}", "set": "{}", "Set": "{}", "comm": "[]", "commutator": "[]", "acomm": "{}", "anticommutator": "{}",
+           "bra": "⟨|", "Bra": "⟨|", "ket": "|⟩", "Ket": "|⟩", "Braket": "⟨⟩"}
+
+
+def _physics(name, s, i):
+    """The physics, braket and siunitx packages: (text, place after the arguments), or None when the command is not used in one of their ways."""
+    star = s.startswith("*", i)
+    i, args, power = i + star, [], ""
+    want = {"dv": 2, "pdv": 3, "fdv": 2, "comm": 2, "commutator": 2, "acomm": 2, "anticommutator": 2, "braket": 2, "ip": 2, "ketbra": 2, "dyad": 2, "expval": 2, "ev": 2, "mel": 3,
+            "matrixel": 3, "SI": 2, "eval": 1}.get(name, 1)
+    if (j := _skip_ws(s, i)) < len(s) and s[j] == "[" and name in ("dv", "pdv", "fdv", "SI", "si", "num", "unit", "qty"):
+        end = skip_args(s, j, "[]")
+        power, i = s[j + 1:end - 1] if name in ("dv", "pdv", "fdv") else "", end
+    while len(args) < want and (j := _skip_ws(s, i)) < len(s) and s[j] == "{":
+        a, i = find_group(s, j)
+        args.append(tex_to_text(a).strip())
+    if name in ("dv", "pdv", "fdv") and args:
+        d = {"dv": "d", "pdv": "∂", "fdv": "δ"}[name]
+        up = "^" + _wrap_script(tex_to_text(power)) if power else ""
+        over, under = ("", args[0]) if len(args) == 1 else (args[0], args[1])
+        if len(args) == 3:
+            return f"{d}^2{over}/({d}{under} {d}{args[2]})", i
+        return f"{d}{up}{over}/{d}{under}{up}", i
+    if name == "dd":
+        return "d" + (args[0] if args else ""), i
+    if name in ("vb", "vectorbold", "va", "vu") and args:
+        return "".join(BOLD_MAP.get(c, c) for c in args[0]) + {"va": "\u20d7", "vu": "\u0302"}.get(name, ""), i
+    if name in _AROUND and args:
+        a = _AROUND[name]
+        return a[0] + ", ".join(args) + a[1], i
+    if name == "order" and args:
+        return f"𝒪({args[0]})", i
+    if name in ("braket", "ip") and args:
+        return f"⟨{'|'.join(args)}⟩", i
+    if name in ("ketbra", "dyad") and args:
+        return f"|{args[0]}⟩⟨{args[-1]}|", i
+    if name in ("expval", "ev") and args:
+        return f"⟨{args[0]}⟩" if len(args) == 1 else f"⟨{args[1]}|{args[0]}|{args[1]}⟩", i
+    if name in ("mel", "matrixel") and len(args) == 3:
+        return f"⟨{args[0]}|{args[1]}|{args[2]}⟩", i
+    if name in ("grad", "curl", "laplacian", "cross", "vdot"):
+        return {"grad": "∇", "curl": "∇×", "laplacian": "∇²", "cross": "×", "vdot": "·"}[name] + (args[0] if args else ""), i
+    if name in ("tr", "Tr", "rank", "erf", "Res"):
+        return {"tr": "tr", "Tr": "Tr"}.get(name, name) + (args[0] if args else " "), i
+    if name in ("SI", "si", "num", "unit") or name == "qty" and len(args) == 1:
+        return " ".join(args), i
+    return ("(" + args[0] + ")", i) if name == "qty" and args else None
 
 
 def tex_to_text(s):
@@ -295,7 +351,8 @@ def tex_to_text(s):
                 # (an already accented letter, \tilde{\bar\beta}, is one letter too: its marks stay with it)
                 one = re.fullmatch(r"\w[\u0300-\u036f\u20d0-\u20ff]*(?:[_^](?:\{[^{}]*\}|\w)(?:[_^](?:\{[^{}]*\}|\w))?)?", t)
                 k = len(re.match(r"\w[\u0300-\u036f\u20d0-\u20ff]*", t).group(0)) if one else 0
-                out.append(t[:k] + ACCENT[name] + t[k:] if one else f"{name}({t})")
+                # over more than one letter the accent stands after the brackets: \\overline{AB} is (AB)̅, \\widehat{f+g} is (f+g)̂
+                out.append(t[:k] + ACCENT[name] + t[k:] if one else f"({t.strip()}){ACCENT[name]}")
             elif name == "operatorname":
                 a, i = _read_arg(s, i + s.startswith("*", i))
                 if out and re.search(r"\w$", out[-1]):
@@ -348,6 +405,9 @@ def tex_to_text(s):
                     while i < len(s) and s[i] == "[":
                         i = s.index("]", i) + 1
                     _, i = _read_arg(s, i)  # column spec
+            elif name in PHYSICS and (made := _physics(name, s, i)):
+                t, i = made
+                out.append(t)
             elif name in PRINTS_LAST:
                 a, i = _read_arg(s, skip_args(s, i, PRINTS_LAST[name]))
                 out.append(tex_to_text(a))
@@ -392,7 +452,7 @@ def tex_to_text(s):
             t = tex_to_text(a).strip()
             out.append(t if c == "^" and t in ("†", "★", "⋆", "∗", "*", "′") else c + _wrap_script(t))
         elif c == "{":
-            a, i = find_group(s, i)
+            a, i = _read_arg(s, i)
             out.append(tex_to_text(a))
         elif c == "}":
             i += 1
