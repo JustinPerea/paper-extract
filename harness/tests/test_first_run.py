@@ -203,6 +203,10 @@ def latex_paper(td, main, files=(), name="paper", published=None):
     for _ in range(3):
         cp = subprocess.run(["pdflatex", "-interaction=nonstopmode", "main.tex"], cwd=B, capture_output=True, text=True, errors="replace")
         assert (B / "main.pdf").exists(), cp.stdout[-1500:]
+        if (B / "main.bcf").exists() and not (B / "main.bbl").exists() and shutil.which("biber"):         # biblatex; arXiv's sources bring the .bbl
+            subprocess.run(["biber", "main"], cwd=B, capture_output=True)
+            if (B / "main.bbl").exists():
+                shutil.copy2(B / "main.bbl", P / "raw/src/main.bbl")
     main = main if isinstance(main, str) else main.decode("latin-1")
     shutil.copy2(B / "main.pdf", P / "raw/paper.pdf")
     title = re.search(r"\\title\{([^{}]*)", main)
@@ -407,6 +411,39 @@ def test_bounds_that_the_layout_mixes(td):
     assert [s["text"] for s in space["unstack"](mixed)] == ["0.46", "+0.036", "−0.035", "which"]
     plain = [span("x", 50, size=10), span("2", 60), span("and", 70, size=10), span("y", 90, size=10), span("3", 99, True)]
     assert space["unstack"](plain) == plain
+
+
+def test_rows_that_hold_one_block(td):
+    """A row of align that holds only an aligned block has a number too: the numbers after it were one too low. And S1, S2 at the foot of a supplement are page numbers."""
+    main = r"""\documentclass{article}\usepackage{amsmath}\numberwithin{equation}{section}\title{Rows of Boats}\author{Ada Example}\date{}
+\renewcommand{\thepage}{S\arabic{page}}\begin{document}\maketitle
+\section{Counting}FILLER
+\begin{align}\begin{aligned}a &= b + c\\ &+ d\end{aligned}\\ \begin{aligned}&= e + f\\ &+ g\end{aligned}\end{align}
+FILLER
+\begin{equation}k = m + n\end{equation}
+FILLER\newpage FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "k = m + n (1.3)")
+
+
+def test_reference_list_of_biblatex(td):
+    """biblatex writes the list from data, and the style decides what is printed: the entries are those of the page, with its initials and its et al."""
+    if subprocess.run(["biber", "--version"], capture_output=True).returncode if shutil.which("biber") else True:
+        raise Skip("biber is not installed or does not start")
+    bib = r"""@article{quay, author={Quayside, Anna Berta and Harbour, Carl and Ropemaker, Dora and Mast, Emil}, title={Rain on the boats}, journal={Annals of Rope}, volume={7}, pages={11--19}, year={2003}}
+@article{lock, author={Lock, Hans-Peter}, title={Fog over the locks}, journal={Annals of Rope}, volume={8}, pages={21--29}, year={2005}}
+"""
+    main = r"""\documentclass{article}\usepackage[backend=biber,style=numeric,sorting=none,giveninits=true,maxnames=2,minnames=1]{biblatex}\addbibresource{boats.bib}
+\title{Lists of Boats}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER It is known \cite{quay,lock}. FILLER
+\printbibliography
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("boats.bib", bib)])
+    assert "bibnamedelim" not in md and "UNRESOLVED" not in md and "Berta" not in md, md[-600:]
+    passes(res, md, report, "A. B. Quayside et al.", "H.-P. Lock")
 
 
 def test_marks_of_a_large_collaboration(td):

@@ -235,10 +235,10 @@ def page_numbers(doc):
                  if abs(l.get("dir", (1, 0))[1]) < 0.1]
         lines = sorted(x for x in lines if x[3])
         for y, bi, li, t in lines[:1] + lines[-1:] if len(lines) > 1 else []:
-            if re.fullmatch(r"[-–—]?\s*\d{1,4}\s*[-–—]?|(?:[Pp]age\s+)?\d{1,4}\s*(?:/|of)\s*\d{1,4}", t):          # 7, – 7 –, 7/40, page 7 of 40
-                found[(pno, bi, li)] = int(re.search(r"\d+", t).group()) - pno
+            if re.fullmatch(r"[-–—]?\s*\d{1,4}\s*[-–—]?|(?:[Pp]age\s+)?\d{1,4}\s*(?:/|of)\s*\d{1,4}|[A-Z][-.]?\d{1,3}", t):          # 7, – 7 –, 7/40, page 7 of 40, S7 of a supplement
+                found[(pno, bi, li)] = (t[:1] if t[:1].isupper() and t[1:2] != "a" else "", int(re.search(r"\d+", t).group()) - pno)
     often = Counter(found.values())
-    return {k for k, shift in found.items() if often[shift] >= 2 or len(doc) == 1 and shift == 1}
+    return {k for k, shift in found.items() if often[shift] >= 2 or len(doc) == 1 and shift == ("", 1)}
 
 
 PAGE_NUMBERS = page_numbers(_doc)

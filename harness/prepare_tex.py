@@ -855,6 +855,9 @@ def cite_text(keys, cmd, notes):
 
 # If biblatex was used, .aux has \abx@aux@cite instead of \bibcite; pre-populate cites from biblatex .bbl entries
 _bbl_pre = _from_build(f"{stem}.bbl")
+if "\\entry{" in _bbl_pre:           # biblatex's own spaces and signs in names and pages
+    _bbl_pre = re.sub(r"\\bib(?:namedelim[a-z]|initdelim)(?![A-Za-z])\s*", " ", _bbl_pre)
+    _bbl_pre = re.sub(r"\\bibinitperiod(?![A-Za-z])\s*", ".", re.sub(r"\\bib(?:range|daterange)dash(?![A-Za-z])\s*", "–", re.sub(r"\\bibinithyphendelim(?![A-Za-z])\s*", ".-", _bbl_pre)))
 _biblatex_entries = []
 if not cites and "\\entry{" in _bbl_pre:
     _is_num_bl = bool(re.search(r"\\usepackage\[[^\]]*style=(?:numeric|ieee|nature|science)", tex))
@@ -1245,8 +1248,48 @@ for _i, (_, _label, key, _from) in enumerate(_heads):
                 "authors": blocks[0].rstrip("."), "title": blocks[1].rstrip(".") if len(blocks) > 1 else "",
                 "venue": " ".join(blocks[2:]), "urls": [u.rstrip(".,") for u in urls],
                 "printed": printed})
+
+
+def as_the_page_prints(entries):
+    """biblatex writes the reference list from data: the style decides about initials, "et al." and the order. With numbers before the entries, each entry is
+    taken from the PDF when the page has its title there; the others stay as they are composed from the data."""
+    if not entries or not all(e["label"].isdigit() for e in entries):
+        return entries
+    starts = [k for k, l in enumerate(_page_lines) if re.fullmatch(r"(?i)(?:\d+\.?\s+)?(?:references|bibliography|literature cited|works cited)", l)]
+    if not starts:
+        return entries
+    lines, at, found = _page_lines[starts[-1] + 1:], [], 0
+    for k, l in enumerate(lines):
+        if re.match(rf"(?:\[{found + 1}\]|{found + 1}\.)(?:\s|$)", l):
+            at.append(k)
+            found += 1
+    words = {w.lower() for e in entries for t in e["printed"] for w in re.findall(r"[^\W\d_]+", t)}
+    for n, e in enumerate(entries[:found]):
+        end = at[n + 1] if n + 1 < found else min(len(lines), at[n] + 12)
+        text = re.sub(r"^(?:\[\d+\]|\d+\.)\s*", "", "\n".join(l for l in lines[at[n]:end] if not re.fullmatch(r"\d{1,3}", l)))
+        text = re.sub(r"(\w+)-\n([a-z]+)", lambda m: m.group(1) + m.group(2) if (m.group(1) + m.group(2)).lower() in words or f"{m.group(1)}{m.group(2)}".isalpha() and m.group(1).lower() not in words else f"{m.group(1)}-{m.group(2)}", text)
+        text = unicodedata.normalize("NFC", re.sub(r"([\u2013/])\n", r"\1", text)).replace("\ufb01", "fi").replace("\ufb02", "fl").replace("\ufb00", "ff").replace("\ufb03", "ffi").replace("\ufb04", "ffl")
+        text = " ".join(text.split())
+        said = re.search(r"\W+".join(re.escape(w) for w in re.findall(r"\w+", e["title"])), text, re.I) if e["title"] else None
+        family = re.split(r"[\s,]+", e["authors"].split(",")[0].strip())[-1]
+        year = re.search(r"\d{4}", e["venue"])
+        if not said and not (family and year and family in text and year.group(0) in text and n + 1 < found):          # some styles leave the title of a chapter out
+            continue
+        if not said:
+            e["printed"] = [text]
+            continue
+        if n + 1 == found:            # nothing marks the end of the last one: it ends with what its data ends with
+            last = max((m.end() for t in re.findall(r"\w+", e["venue"]) for m in re.finditer(rf"\b{re.escape(t)}\b[).]*", text)), default=0)
+            if last <= said.end():
+                continue
+            text = text[:last]
+        stop = said.end() + len(re.match(r"[.,?!”\"]*", text[said.end():]).group(0))
+        e["printed"] = [x for x in (text[:said.start()].strip(), text[said.start():stop], text[stop:].strip()) if x] if said.start() else [text]
+    return entries
+
+
 if not bib and _biblatex_entries:
-    bib = _biblatex_entries
+    bib = as_the_page_prints(_biblatex_entries)
 
 # ---------- document body ----------
 def conditions(d):
@@ -2226,7 +2269,7 @@ def eq_handler(env, body):
     elif base in ("equation", "multline"):
         rows_numbered = [True]
     else:  # align, gather, eqnarray, flalign: one number per row unless \nonumber / \notag
-        flat = re.sub(NESTED_MATH, "", body, flags=re.S)
+        flat = re.sub(NESTED_MATH, "x", body, flags=re.S)          # a row that holds only an aligned block is a row
         rows = [r for r in re.split(r"\\\\(?:\[[^\]]*\])?", flat) if r.strip()]
         rows_numbered = [not re.search(r"\\(nonumber|notag)\b", r) for r in rows]
     nums = []
