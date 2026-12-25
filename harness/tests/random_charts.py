@@ -119,7 +119,7 @@ def judge(row, t, tol):
                             why = "x of a bar with a category"
                             continue
                     elif s["X"] and s["X"][k] is not None and X is not None:
-                        if abs(s["X"][k] - X) > tol:
+                        if abs((t.x(s["group"][k]) if s.get("group") else s["X"][k]) - X) > tol:
                             why = "wrong x of a bar"
                             continue
                     elif cat is not None and s["X"] and s["X"][k] is not None:

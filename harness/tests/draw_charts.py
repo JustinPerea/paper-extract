@@ -194,7 +194,7 @@ def draw_panel(c, ax, kind, log=("", ""), limits=None, lone=True):
                 err = np.abs(v) * .1 if r.random() < .3 else None
                 p = at - width / 2 + w * (j + .5)
                 ax.bar(p, v, w, color=colours[4 + j], label=names[j], yerr=err, capsize=r.choice([0, 2]), **({"edgecolor": "black"} if r.random() < .3 else {}), **(hatch if j % 2 == 0 else {}))
-                add(names[j], "bar", p if numeric else None, v, colours[4 + j], base=[0] * n, cats=None if numeric else cats, left=(p - w / 2).tolist(),
+                add(names[j], "bar", p if numeric else None, v, colours[4 + j], base=[0] * n, cats=None if numeric else cats, left=(p - w / 2).tolist(), **({"group": at.tolist()} if numeric else {}),
                     **({"lo": (v - err).tolist(), "hi": (v + err).tolist()} if err is not None else {}))
         if how == "horizontal":
             ax.set_yticks(at, cats)
