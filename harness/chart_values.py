@@ -80,6 +80,7 @@ def _clean(series):
 
 
 NO_X = "the scale of its x axis could not be read"
+PIXEL_NOTE = "measured in the pixels of an image: compare it with the figure before use"
 CUT = "the line is cut at the edge of the plot here: this is the limit of the axis, not a value"
 
 
@@ -115,12 +116,12 @@ def _drawn_series(p):
     out = []
     said = lambda *ns: "; ".join(dict.fromkeys(n for n in ns if n)) or None
     for l in p.get("lines") or []:
-        cut, bars = set(l.get("clipped_vertices") or []), {e["at"]: e for e in l.get("error_bars") or []}
+        cut, bars = set(l.get("clipped_vertices") or []), {e.get("at", (e["x"], e["y"])): e for e in l.get("error_bars") or []}
         per = {int(k): n for k, n in (l.get("point_notes") or {}).items()}
         right = l.get("points_y2") or []
         pts = []
         for k, (x, y) in enumerate(l["points"]):
-            e = bars.get(k) or {}
+            e = bars.get(k) or bars.get((x, y)) or {}
             pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"),
                         "y_right_axis": right[k][1] if k < len(right) else None,
                         "note": said(CUT if k in cut else None, per.get(k), e.get("note"), l.get("note"))})
@@ -186,41 +187,60 @@ def _from_drawing(P, rel, source):
 
 
 def _pixel_series(p):
-    out = []
+    """(series, {what was seen and is left out: how many}). Left out is what is wrong more often than right in charts whose data is known
+    (harness/tests/random_charts.py --form png): the dots of dotted lines, the edges of bands, straight lines across the plot, short pieces of lines, and
+    lines beside bars, which are mostly the outlines of the bars."""
+    out, gone = [], {}
+    drop = lambda what, n: gone.update({what: gone.get(what, 0) + n}) if n else None
+    width = p["plot_box_px"][2] - p["plot_box_px"][0] if p.get("plot_box_px") else 0
+    # bars of one plot have one width, and none of them is a square; a lone rectangle on the axis can be anything
+    wide = sorted(b["px"][2] - b["px"][0] for s in p.get("series") or [] for b in s.get("bars") or [] if b.get("px"))
+    common = wide[len(wide) // 2] if wide else 0
+    is_bar = lambda b: not b.get("px") or abs(b["px"][2] - b["px"][0] - common) <= max(2, 0.12 * common)
+    has_bars = not wide and any(s.get("bars") for s in p.get("series") or []) or len(wide) >= 2 and sum(abs(w - common) <= max(2, 0.12 * common) for w in wide) >= max(2, 0.6 * len(wide))
     for s in p.get("series") or []:
         c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
         said = lambda **at: next((u["note"] for u in s.get("unsure") or [] if all(u.get(k) == v for k, v in at.items())), None)
-        out.append(_series(None, c, "bar", [{"category": b.get("category"), "x": b.get("x"), "y": b["top"]} for b in s.get("bars") or []], **more))
-        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or []], **more))
-        out.append(_series(None, c, "dot of a dotted line", [{"x": m.get("x"), "y": m["y"]} for m in s.get("dotted_line_dots") or []], **more))
+        out.append(_series(None, c, "bar", [{"category": b.get("category"), "x": b.get("x"), "y": b["top"]} for b in s.get("bars") or [] if has_bars and is_bar(b)], **more))
+        drop("rectangle that may be no bar", sum(not (has_bars and is_bar(b)) for b in s.get("bars") or []))
+        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or [] if not has_bars], **more))
+        drop("mark beside bars", len(s.get("markers") or []) if has_bars else 0)
+        drop("dot of a dotted line", len(s.get("dotted_line_dots") or []))
+        dots, X = len(s.get("markers") or []), p.get("x_axis")
         for t in s.get("curves") or []:
+            reach = abs(t[-1][0] - t[0][0]) / (X["units_per_pixel"] if X else 1) if t else 0
+            if has_bars or len(t) < 8 or reach < (0.5 if dots >= 5 else 0.2) * width:
+                drop("short piece of a line" if not has_bars else "line beside bars", 1)
+                continue
             note = said(x=[t[0][0], t[-1][0]]) if t else None
             out.append(_series(None, c, "line", [{"x": x, "y": y, "note": note} for x, y in t], **more))
-        out.append(_series(None, c, "reference line", [{"y": y, "note": said(line_y=y)} for y in s.get("horizontal_lines_y") or []]
-                           + [{"x": x} for x in s.get("vertical_lines_x") or [] if p.get("x_axis")], **more))
-    for b in p.get("bands") or []:
-        for edge in ("upper", "lower"):
-            out.append(_series(None, b.get("color"), f"{edge} edge of a band", [{"x": x, "y": y} for x, y in b.get(edge) or []]))
-    return out
+        drop("straight line across the plot", len(s.get("horizontal_lines_y") or []) + len(s.get("vertical_lines_x") or []))
+    drop("band", len(p.get("bands") or []))
+    for s in out:
+        for q in s["points"]:
+            q["note"] = "; ".join(n for n in (q.get("note"), PIXEL_NOTE) if n)
+    return out, gone
 
 
 def _from_pixels(P, rel, source, labels):
     """The panels of one raster_chart.py file."""
     ch = json.loads((P / rel).read_text())
     for p in ch.get("panels") or []:
-        k, axes = p["panel"], {}
+        k, axes, trouble = p["panel"], {}, p.get("scale_trouble") or {}
         for a in ("x", "y"):
-            A = p.get(f"{a}_axis")
+            A = p.get(f"{a}_axis") if a not in trouble else None
             axes[a] = _axis(labels.get((k, a)), "linear" if A else None, [t[0] for t in A["ticks"]] if A else [],
                             **({"one_pixel": A["units_per_pixel"], "largest_tick_label_error": A["max_tick_residual"], "error_given": "in units of the axis"} if A else {}),
                             **({"label_read_by": "a model"} if labels.get((k, a)) else {}))
-        series, left = (_clean(_pixel_series(p)) if axes["y"]["calibrated"] else []), 0
+        found, gone = _pixel_series({**p, "x_axis": p.get("x_axis") if "x" not in trouble else None})
+        series, left = (_clean(found) if axes["y"]["calibrated"] and not p.get("heat_map") else []), 0
         if not axes["x"]["calibrated"]:       # without a scale raster_chart.py gives a line's place as a column of the image, which is no value
             series, left = _needs_x(series)
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
                "exactness": "about one pixel (one_pixel, in units of the axis), more where lines touch or the image is blurred",
-               **({"why": "the scale of its y axis could not be read" if not axes["y"]["calibrated"] else NO_X if left else "no bars, markers or lines were found in its plot area"}
-                  if not series else {})}
+               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()),
+               **({"why": trouble.get("y") or ("the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "it looks like a heat map or a photo" if p.get("heat_map")
+                                               else trouble.get("x") or NO_X if left else "no bars, markers or lines were found in its plot area")} if not series else {})}
 
 
 def _reading_labels(P, name, k):
@@ -432,6 +452,8 @@ def report(P, O, man):
             lines.append(f"- {name(v)}, {where}: no values {q['reason']}" if "panel" in q else f"- {name(v)}, {where}: no values; {q['reason']}")
         for q in v["values_left_out"]:
             lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f": {q['values']} value{'s' * (q['values'] != 1)} of lines or dots left out, {q['reason']}")
+        for q in v["drawn_but_not_measured"]:
+            lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f": drawn but not measured: {q['what']}")
     rest = [name({"number": f.get("number"), "figure": f["id"]}) for f in man["figures"] if f["id"] not in figs]
     if rest:
         lines.append(f"- no scale was found in {', '.join(rest)}: a diagram, a picture, or a chart whose axes could not be read")
@@ -482,6 +504,7 @@ def text(fig, csv_path, json_path):
     for q in fig["panels_without_values"]:
         out += ["", f"No values for {'panel ' + str(q['panel']) if 'panel' in q else q['source']}" + (f" ({q['name']})" if q.get("name") else "") + f": {q['reason']}"]
     out += [f"\nPanel {q['panel']}: {q['values']} value{'s' * (q['values'] != 1)} of lines or dots left out, {q['reason']}" for q in fig["values_left_out"]]
+    out += [f"\nPanel {q['panel']}: drawn but not measured: {q['what']}" for q in fig.get("drawn_but_not_measured") or []]
     if shown < total:
         out += ["", f"{shown} of {total} rows are printed here. The rest: {csv_path}"]
     return "\n".join(out)

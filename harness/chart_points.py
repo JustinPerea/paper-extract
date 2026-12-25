@@ -1000,7 +1000,7 @@ def analyse(path):
         if fit is None:
             return None
         v = fit["slope"] * p + fit["intercept"]
-        return 10.0 ** v if fit.get("scale") == "log10" else v
+        return 10.0 ** min(v, 300) if fit.get("scale") == "log10" else v
     tx = lambda px: to_data(xfit, px)
     ty = lambda py: to_data(yfit, py)
     covered = set().union(*covers.values())

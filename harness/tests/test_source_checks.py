@@ -2186,7 +2186,7 @@ def _measured_paper(P):
         {"panel": 1, "letter": "a", "x_axis": axis([0, 5, 10]), "y_axis": axis([0, 50, 100]), "series": [
             ink(markers=[{"x": 1.25, "y": 40.123456789, "px": [1, 1]}], curves=[[[2.5, 41.5], [3.5, 42.5]]])]},
         {"panel": 2, "letter": "b", "x_axis": None, "y_axis": axis([0, 1]), "series": [
-            ink(bars=[{"x": None, "category": "Stock", "top": 0.75, "px": [0, 0, 1, 1]}], curves=[[[133, 0.5]]])]},
+            ink(bars=[{"x": None, "category": "Stock", "top": 0.75, "px": [0, 0, 10, 40]}, {"x": None, "category": "Bond", "top": 0.5, "px": [30, 0, 40, 30]}], curves=[[[133, 0.5]]])]},
         {"panel": 3, "x_axis": axis([0, 5]), "y_axis": None, "series": [ink(markers=[{"x": 3.0, "y": 777.0, "px": [1, 1]}])]}]}
     point = lambda x, y, status, **k: {"x": x, "y": y, "runs": [y, y], "status": status, **k}
     reading = {"figure": "fig2", "name": "fig2", "panels": [
@@ -2212,12 +2212,12 @@ def test_chart_values_say_how_they_were_obtained(td):
     rows = _chart_rows(td, "fig2")
     got = [(r["panel"], r["panel_name"], r["series"], r["category"], r["x"], r["y"], r["how_obtained"], r["agreement"]) for r in rows]
     assert got == [
-        ("1", "a", "", "", "1.25", "40.123456789", "from pixels", ""), ("1", "a", "", "", "2.5", "41.5", "from pixels", ""),
-        ("1", "a", "", "", "3.5", "42.5", "from pixels", ""),
+        ("1", "a", "", "", "1.25", "40.123456789", "from pixels", ""),
         ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
-        ("2", "b", "", "Stock", "", "0.75", "from pixels", ""),
+        ("2", "b", "", "Stock", "", "0.75", "from pixels", ""), ("2", "b", "", "Bond", "", "0.5", "from pixels", ""),
         ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
-    assert "runs differ" in rows[4]["note"], rows
+    assert "runs differ" in rows[2]["note"], rows
+    assert all(("measured in the pixels" in r["note"]) == (r["how_obtained"] == "from pixels") for r in rows), "every value from pixels says so"
     data = json.loads((td / "out/charts/fig2.json").read_text())
     pixels, model = data["panels"][0]["measurements"]
     assert (pixels["axes"]["x"]["label"], pixels["axes"]["x"]["unit"], pixels["axes"]["x"]["one_pixel"]) == ("Time (s)", "s", 0.25), pixels["axes"]
@@ -2226,8 +2226,8 @@ def test_chart_values_say_how_they_were_obtained(td):
     assert "777" not in json.dumps(data["panels"]), "a value from a panel whose y axis was not read"
     report, failures = chart_values.report(td, td / "out", man)
     said = "\n".join(report)
-    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 3 panels; 4 from pixels, 3 read by a model" in said, said
-    assert "- Figure 2, panel 2 (b): 1 value of lines or dots left out, from pixels: the scale of its x axis could not be read" in said, said
+    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 3 panels; 3 from pixels, 3 read by a model" in said, said
+    assert "- Figure 2, panel 2 (b): drawn but not measured: 1 line beside bars" in said and "panel 1 (a): drawn but not measured: 1 short piece of a line" in said, said
     assert "- Figure 2, panel 3: no values from pixels: the scale of its y axis could not be read" in said and "found in Figure 1:" in said, said
 
     # someone compared the image with the bar and found the measurement wrong: the value stays, marked
@@ -2260,7 +2260,7 @@ def test_chart_values_of_files_with_one_name(td):
 
 
 def test_chart_values_need_a_scale(td):
-    """A line without a scale on its x axis is left out, bars are kept, scales without a plot area are used, and a file without any is named."""
+    """A line without a scale on its x axis is left out, bars are kept, scales without a plot area give nothing, and a file without any is named."""
     fit = lambda scale=None: {"slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 1.0, "pos": 0}, {"value": 9.0, "pos": 9}], **({"scale": scale} if scale else {})}
     line = {"stroke": [0, 0, 0], "series": None, "points": [[None, 2.0], [None, 3.0]]}
     bar = {"category_word": "Elbe", "series": None, "fill": [0, 0, 1], "value": 4.0, "baseline_value": 0.0}
@@ -2276,7 +2276,7 @@ def test_chart_values_need_a_scale(td):
                       {"id": "fig3", "number": "3", "sources": ["diagram.pdf"]}]}
     (td / "work/manifest.json").write_text(json.dumps(man))
     chart_values.main(td)
-    assert [(r["panel_name"], r["category"], r["x"], r["y"]) for r in _chart_rows(td, "fig1")] == [("both", "Elbe", "", "4.0"), ("whole", "", "0.01", "5.0"), ("whole", "", "0.1", "6.0")]
+    assert [(r["panel_name"], r["category"], r["x"], r["y"]) for r in _chart_rows(td, "fig1")] == [("both", "Elbe", "", "4.0")]
     said = "\n".join(chart_values.report(td, td / "out", man)[0])
     assert "panel 1 (lines): no values from the drawing: the scale of its x axis could not be read" in said and "found in Figure 2, Figure 3:" in said, said
     assert "panel 2 (both): 2 values of lines or dots left out" in said and "- Figure 1, `photo.pdf`: no values; no scale was found in it" in said, said
@@ -2360,7 +2360,7 @@ def test_legend_symbols_are_no_points(td):
     named = [("Trout", red), ("Pike", blue), ("Perch", green)]
     p, _ = _only_panel(_plot(td / "named.pdf", lambda page, X, Y: (_legend(page, X(6), Y(50), named, box=False), dots(page, X, Y, red, up), dots(page, X, Y, blue, down))))
     assert len(p["markers"]) == 9 and "legend_symbols" not in p, p["markers"]
-    assert sum("may be the symbol of a legend" in m.get("note", "") for m in p["markers"]) == 2, "in doubt it stays, and says so"
+    assert sum("may be the symbol of a legend" in m.get("note", "") for m in p["markers"]) == 3, "in doubt it stays, and says so"
 
     # lines that end in a mark with the name of the line beside it, in a box or not
     def ends(page, X, Y):
@@ -2483,13 +2483,31 @@ def test_read_prints_chart_values(td):
     (td / "out/parts/fig2.md").write_text("The note about fish.\n")
     read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True)
     out = read("2").stdout
-    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 505 values (502 from pixels, 3 read by a model) ---"), out[:600]
+    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 506 values (503 from pixels, 3 read by a model) ---"), out[:600]
     assert str(td / "out/charts/fig2.csv") in out and str(td / "out/charts/fig2.json") in out
     assert "How, read by a model: crop_read.py" in out and "How exact, from pixels" in out, out
-    assert "| Stock | 0.75 |" in out and "(12 of 500 rows, evenly spaced)" in out and "17 of 505 rows are printed here" in out, out
+    assert "| Stock | 0.75 | measured in the pixels" in out and "(12 of 500 rows, evenly spaced)" in out and "18 of 506 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
-    assert "505 values" in read("unnumbered1").stdout and read("7").returncode != 0
+    assert "506 values" in read("unnumbered1").stdout and read("7").returncode != 0
+
+
+def test_scaled_pictures_give_their_memory_back(td):
+    """Every picture of a paper is enlarged for the OCR. PyMuPDF's own call kept each enlarged copy until the program ended."""
+    import numpy as np
+    import raster_chart
+    status = pathlib.Path("/proc/self/statm")
+    a = (np.arange(900 * 1200 * 3) % 251).astype(np.uint8)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, 1200, 900, a.tobytes(), 0)
+    assert raster_chart.scaled(pix, 600, 450).samples == pymupdf.Pixmap(pix, 600, 450, None).samples, "the same pixels as before"
+    if not status.exists():
+        return                       # only Linux tells a program its size this way
+    size = lambda: int(status.read_text().split()[1]) * 4096 / 1e6
+    raster_chart.scaled(pix, 1800, 1350)
+    was = size()
+    for _ in range(40):
+        raster_chart.scaled(pix, 1800, 1350)
+    assert size() - was < 60, f"{size() - was:.0f} MB left behind by 40 pictures of 7 MB"
 
 
 def test_requests_to_openrouter_name_nobody(td):

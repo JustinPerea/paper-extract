@@ -84,6 +84,16 @@ def figure_image(doc, page, bbox):
     return arr.astype(np.uint8), xref, place
 
 
+def scaled(pix, w, h):
+    """A pixmap at another size. PyMuPDF's own Pixmap(pix, w, h, None) never gives its memory back (seen in 2.2): a paper with a hundred pictures
+    took gigabytes. The function it wraps does the same work and frees it."""
+    try:
+        ll = pymupdf.mupdf.ll_fz_scale_pixmap(pix.this.m_internal, 0, 0, w, h, None)
+        return pymupdf.Pixmap("raw", pymupdf.mupdf.FzPixmap(ll))
+    except (AttributeError, TypeError, ValueError):          # another version of PyMuPDF
+        return pymupdf.Pixmap(pix, w, h, None)
+
+
 OCR_SECONDS = 90       # a chart takes a few seconds; the texture of a large heat map can take Tesseract many minutes
 OCR_SLOW_IN_ALL = 240  # and a paper can have dozens of them: this much time for all the slow ones together
 _slow = 0.0            # seconds spent in calls of more than 20 seconds
@@ -97,7 +107,7 @@ def ocr_words(arr, scale=2):
     # 8000 px on a side and 40 Mpx in all; word boxes are divided by the scale actually used
     scale = min(scale, 8000 / max(w, h), (40e6 / (w * h)) ** 0.5)
     pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, np.ascontiguousarray(arr).tobytes(), 0)
-    pix = pymupdf.Pixmap(pix, max(1, round(w * scale)), max(1, round(h * scale)), None)
+    pix = scaled(pix, max(1, round(w * scale)), max(1, round(h * scale)))
     with tempfile.TemporaryDirectory() as d:
         f = os.path.realpath(f"{d}/chart.png")     # Leptonica cannot open some symlinked paths (/tmp on macOS)
         pix.save(f)
@@ -230,7 +240,7 @@ def read_tick(arr, box, want=None):
     with tempfile.TemporaryDirectory() as d:
         for psm, scale in ((7, 3), (6, 3), (7, 2), (7, 4)):
             f = os.path.realpath(f"{d}/tick{psm}{scale}.png")
-            pymupdf.Pixmap(base, cw * scale, ch * scale, None).save(f)
+            scaled(base, cw * scale, ch * scale).save(f)
             out = subprocess.run([TESS, f, "stdout", "--psm", str(psm), "-c", "tessedit_char_whitelist=0123456789.+-−%"],
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
             out = re.sub(r"(?<=[\d.])\s+(?=[\d.])", "", out)   # one label read as "201 5"
@@ -1290,7 +1300,7 @@ def panel_letters(arr, words, plot_boxes):
         with tempfile.TemporaryDirectory() as d:
             for psm, scale in ((10, 3), (10, 2), (8, 3), (10, 4)):
                 f = os.path.realpath(f"{d}/letter{psm}{scale}.png")
-                pymupdf.Pixmap(pix, crop.shape[1] * scale, crop.shape[0] * scale, None).save(f)
+                scaled(pix, crop.shape[1] * scale, crop.shape[0] * scale).save(f)
                 out = subprocess.run([TESS, f, "stdout", "--psm", str(psm), "-c",
                                       "tessedit_char_whitelist=abcdefghABCDEFGH()"],
                                      capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
@@ -1346,6 +1356,56 @@ def letter_regions(arr, letters, plot_boxes):
             out.append({"letter": q["letter"], "box": reg, "read": any(
                 reg[0] <= (b[0] + b[2]) / 2 <= reg[2] and reg[1] <= (b[1] + b[3]) / 2 <= reg[3] for b in plot_boxes)})
     return out
+
+
+_FACTOR = re.compile(r"[^\w]*(?:[1lI|][eE][-−–+]?\d+|[x×*·]?\s?1[0oO]\^?[-−–]?\d{1,2}|[x×*·]\s?1[0oO].{0,3})[^\w]*")
+
+
+def scale_trouble(arr, words, p):
+    """{"x" or "y": why the scale of a panel must not be used}: a factor (1e6, ×10^3) printed at the end of the axis is small and easily missed by the OCR, and
+    powers of ten lose their raised digits (10^2 is read as 102)."""
+    l, t, r, b = p["box"]
+    out = {}
+    for a in ("x", "y"):
+        A = p[a]
+        if not A:
+            continue
+        v, lh = [n["v"] for n in A["labels"]], float(np.median([n["y1"] - n["y0"] for n in A["labels"]]))
+        if all(100 <= q <= 109 and q == int(q) for q in v) or all(q in (10, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109) for q in v):
+            out[a] = "its labels may be powers of ten whose raised digits were not read as such"
+            continue
+        if a == "y":
+            x0, x1, y0, y1 = min(n["x0"] for n in A["labels"]) - 2, l + 5 * lh, t - 2.4 * lh, min(t - 2, min(n["y0"] for n in A["labels"]) - 1)
+        else:
+            y0 = max(n["y1"] for n in A["labels"]) + 1
+            x0, x1, y1 = r - 4.5 * lh, r + 3 * lh, y0 + 1.7 * lh
+        x0, x1, y0, y1 = (int(max(0, q)) for q in (x0, x1, y0, y1))
+        zone = arr[y0:y1, x0:x1]
+        if zone.shape[0] < 3 or zone.shape[1] < 3:
+            continue
+        ink = zone.min(2) < 140
+        for w in words:
+            if w["x0"] < x1 and w["x1"] > x0 and w["y0"] < y1 and w["y1"] > y0:
+                if _FACTOR.fullmatch(w["t"]):
+                    out[a] = f"a factor ({w['t']}) is printed at the end of its {a} axis"
+                elif w["conf"] >= 50 and re.search(r"[A-Za-z]{3}|^\W*[a-z]\W*$", w["t"]):
+                    ink[max(0, int(w["y0"]) - y0 - 2):max(0, int(w["y1"]) - y0 + 3), max(0, int(w["x0"]) - x0 - 2):max(0, int(w["x1"]) - x0 + 3)] = False
+        if a not in out:
+            rows, cols = np.nonzero(ink.any(1))[0], np.nonzero(ink.any(0))[0]
+            if len(rows) and ink.sum() > 12 and np.ptp(rows) >= 0.4 * lh and np.ptp(cols) >= 0.8 * lh:
+                out[a] = f"something printed at the end of its {a} axis, perhaps a factor such as 1e6, could not be read"
+    return out
+
+
+def looks_like_heat_map(area):
+    """Whether most of a plot area is filled with colours that change from place to place."""
+    sub = area[::max(1, area.shape[0] // 160), ::max(1, area.shape[1] // 160)].astype(int)
+    light = sub.min(2) > 235
+    if light.mean() > 0.35:
+        return False
+    keys = (sub // 24).reshape(-1, 3)
+    _, n = np.unique(keys[~light.reshape(-1)], axis=0, return_counts=True)
+    return bool((n > 0.01 * n.sum()).sum() >= 6 and n.max() < 0.6 * n.sum())
 
 
 def analyse(arr, tol, want=()):
@@ -1404,6 +1464,10 @@ def analyse(arr, tol, want=()):
         entry = {"panel": k, "plot_box_px": p["box"], "x_axis": ax(p["x"]), "y_axis": ax(p["y"]), "series": series}
         if not want and (bands := band_fills(arr, p)):
             entry["bands"] = bands
+        if trouble := scale_trouble(arr, words, p):
+            entry["scale_trouble"] = trouble
+        if looks_like_heat_map(arr[t:b, l:r]):
+            entry["heat_map"] = True
         if p.get("shared"):   # axes printed only on a neighbouring panel of the grid
             entry["axes_shared_with"] = {a: ps.index(q) + 1 for a, q in p["shared"].items() if q is not None}
         out["panels"].append(entry)

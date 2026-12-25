@@ -78,7 +78,7 @@ def save_png(arr, path):
     pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, np.ascontiguousarray(arr).tobytes(), 0)
     scale = max(1.0, LONG_SIDE / max(w, h))
     if scale > 1:
-        pix = pymupdf.Pixmap(pix, round(w * scale), round(h * scale), None)
+        pix = raster_chart.scaled(pix, round(w * scale), round(h * scale))
     pix.save(str(path))
 
 

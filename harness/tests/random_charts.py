@@ -216,6 +216,8 @@ def compare(truth, fig, boxes, image):
         for r in rows:
             why, fits = judge(r, t, tol)
             seen[id(t)].append(r)
+            for what in (f"chart: {t.p['kind']}", f"mark: {'marker' if r['mark'].startswith('marker') else r['mark']}"):
+                c[(what, ("wrong" if why else "right") + (", with a note" if r["note"] else ""))] += 1
             if why:
                 c["wrong, with a note" if r["note"] else "wrong"] += 1
                 if not r["note"]:
@@ -257,6 +259,8 @@ def compare(truth, fig, boxes, image):
             else:
                 continue
             c["marks drawn"] += len(want)
+            c[(f"chart: {t.p['kind']}", "drawn")] += len(want)
+            c[(f"chart: {t.p['kind']}", "missing, named" if named or not fig else "missing")] += miss
             c["missing, named" if named or not fig else "missing"] += miss
             if miss and not named and fig:
                 bad.append((f"missing without a word: {s['mark']}", {"name": s["name"], "colour": s.get("colour"), "missing": miss, "of": len(want), "kind": t.p["kind"]}))
@@ -352,10 +356,14 @@ def main():
             why[w] += what["missing"] if w.startswith("missing") else 1
             if len(charts[w]) < 6 and name not in charts[w]:
                 charts[w].append(name)
-    (D / "result.json").write_text(json.dumps([(n, dict(c), bad) for n, _, c, bad in res], default=str)) if o.folder else None
+    (D / "result.json").write_text(json.dumps([(n, {str(k): v for k, v in c.items()}, bad) for n, _, c, bad in res], default=str)) if o.folder else None
     for kind, c in [*by.items(), ("ALL", total)]:
         n = c["charts with values"] + c["charts without values"] + c["stopped"]
         print(f"{kind}: {n} charts; " + ", ".join(f"{k} {c[k]}" for k in ORDER if c[k]))
+    print()
+    for what in sorted({k[0] for k in total if isinstance(k, tuple)}):
+        n = {k: total[(what, k)] for k in ("right", "right, with a note", "wrong, with a note", "wrong", "drawn", "missing, named", "missing")}
+        print(f"  {what:34}" + ", ".join(f"{k} {v}" for k, v in n.items() if v))
     print()
     for w, n in why.most_common(o.show):
         print(f"{n:6}  {w}: {' '.join(charts[w])}")

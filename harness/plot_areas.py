@@ -233,7 +233,7 @@ def _inside(a, b, tol=2.0):
 
 def plot_boxes(ss, H, V, page):
     """Rectangles that can be a plot area: [(x0, y0, x1, y1)], the most trustworthy form of each first."""
-    big = lambda r: r[2] - r[0] >= 20 and r[3] - r[1] >= 15 and (r[2] - r[0]) * (r[3] - r[1]) < 0.93 * page.rect.get_area() and r[0] > 0.5
+    big = lambda r: r[2] - r[0] >= 12 and r[3] - r[1] >= 12 and (r[2] - r[0]) * (r[3] - r[1]) < 0.93 * page.rect.get_area() and r[0] > 0.5
     holds = collections.Counter(c for s in ss for c in s.clips)
     clip = [c for s in ss for k, c in enumerate(s.clips) if big(c) and (k == 0 or holds[c] > 1)]
     pale = lambda s: s.fill is None or min(s.fill) > 0.8                    # a coloured rectangle is a bar
@@ -528,7 +528,7 @@ def value(fit, p):
 def symbol(s):
     """(shape, x, y, size, certain) of a drawing that is one mark, or None."""
     w, h = s.w, s.h
-    if max(w, h) > SMALL or max(w, h) < 0.25:
+    if max(w, h) > SMALL or max(w, h) < 0.08:
         return None
     if s.round and s.subs:
         if all(s.closed) or all(math.dist(p[0], p[-1]) < 0.1 * w for p in s.subs):
@@ -742,14 +742,22 @@ def legends(ss, marks, rest, words, boxes):
             full = ["right"]
         return [e for e in es if e.side == full[0]] if full else []
 
+    corners = collections.defaultdict(list)                     # the points of the lines
+    for s in rest:
+        if s.kind == "s" and s.ink is not None and (s.w > 65 or s.h > 20):
+            for p in (p for q in s.subs if len(q) >= 3 for p in q):
+                corners[(round(p[0]), round(p[1]))].append((*p, s.ink))
+    plotted = lambda e: e.mark and any(c == e.mark.look[1] and math.dist((x, y), (e.mark.x, e.mark.y)) < 0.4 for i in (-1, 0, 1) for j in (-1, 0, 1)
+                                       for x, y, c in corners.get((round(e.mark.x) + i, round(e.mark.y) + j), ()))
     for f in sorted(frames, key=lambda f: (f[2] - f[0]) * (f[3] - f[1])):
         inside = [e for e in entries if id(e) not in used and f[0] - 0.5 <= min(e.x0, text(e)[0]) and max(e.x1, text(e)[1]) <= f[2] + 0.5 and f[1] - 0.5 <= e.y <= f[3] + 0.5]
-        cols = {round(e.x0) for e in inside}
+        mid = lambda e: (e.x0 + e.x1) / 2
+        cols = {round(mid(e)) for e in inside}
         # marks of the data behind the frame have a text beside them by chance: entries stand under each other
         if len(cols) > 1:
-            count = collections.Counter(round(e.x0) for e in inside)
+            count = collections.Counter(round(mid(e)) for e in inside)
             left = min(c for c in cols if count[c] == max(count.values()))
-            inside = [e for e in inside if any(abs(e.x0 - o.x0) < 1.2 and o is not e and abs(o.y - e.y) > 3 for o in inside) or abs(e.x0 - left) < 1.2 or len(count) == len(inside)]
+            inside = [e for e in inside if any(abs(mid(e) - mid(o)) < 0.8 and o is not e and abs(o.y - e.y) > 3 for o in inside) or abs(mid(e) - left) < 1.2 or len(count) == len(inside)]
         inside = one_side(inside) or [e for e in inside if e.side == "right"]
         if not inside:
             continue
@@ -757,6 +765,8 @@ def legends(ss, marks, rest, words, boxes):
         words_in = [w for w in words if f[0] <= (w[0] + w[2]) / 2 <= f[2] and f[1] <= (w[1] + w[3]) / 2 <= f[3]]
         said = {id(w) for e in inside for w in e.words}
         tight = f[3] - f[1] <= (rows + 1.6) * 2.4 * max(e.h for e in inside)
+        if any(e.mark and not e.line and plotted(e) for e in inside):
+            continue                                            # the last points of lines, with their names beside them
         if tight and len({look(e) for e in inside}) == len(inside) == len({id(e.words[0]) for e in inside}) and sum(id(w) not in said for w in words_in) <= 0.34 * len(words_in):
             out.append([True, inside, f])
             used |= {id(e) for e in entries if any(e.x0 == o.x0 and e.y == o.y for o in inside)}
@@ -767,7 +777,7 @@ def legends(ss, marks, rest, words, boxes):
     rest_ = [e for e in entries if id(e) not in used and not (e.home and house[id(e)] in free)]
     while rest_:
         a = rest_[0]
-        col = [e for e in rest_ if e.side == a.side and house[id(e)] == house[id(a)] and abs(e.x0 - a.x0) < 1.2 and abs(e.x1 - a.x1) < 1.2 + 0.5 * (a.line is None)
+        col = [e for e in rest_ if e.side == a.side and house[id(e)] == house[id(a)] and abs(e.x0 + e.x1 - a.x0 - a.x1) < 1 and (e.mark and not e.line and a.mark and not a.line or abs(e.x0 - a.x0) < 1.2)
                and (abs(text(e)[0] - text(a)[0]) < 1.5 if a.side == "right" else abs(text(e)[1] - text(a)[1]) < 1.5)]
         col.sort(key=lambda e: e.y)
         rest_ = [e for e in rest_ if not any(e is o for o in col)]
@@ -781,7 +791,7 @@ def legends(ss, marks, rest, words, boxes):
                 and (all(e.line and not e.mark for e in col) or any(m.s.home == home for m in marks))
         if home is None:
             sure = different and (len(col) == 1 or even)
-        out.append([sure, col, None])
+        out.append([sure and not any(e.mark and not e.line and plotted(e) for e in col), col, None])
     sides = collections.defaultdict(list)                       # a text on both sides of a sample: neither is its name for certain
     for g in out:
         for e in g[1]:
@@ -986,6 +996,11 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     # a bar or a shaded part of a plot stands on the axis of the plot it is in
     boxes = [b for b in boxes if is_clip(b) or not any(o is not b and _inside(b, o) and (abs(b[3] - o[3]) <= 2 or abs(b[0] - o[0]) <= 2 or abs(b[1] - o[1]) <= 2 or abs(b[2] - o[2]) <= 2) for o in labelled)]
     boxes = [b for b in boxes if any(got[id(b)]) or is_clip(b) or len(_edge_ticks(b, H, V, "left")[0]) >= 2 and len(_edge_ticks(b, H, V, "below")[0]) >= 2]
+    # an axis line of one plot and the base line of the next make a corner that is no plot
+    cross = lambda a, b: min(a[2], b[2]) - max(a[0], b[0]) > 4 and min(a[3], b[3]) - max(a[1], b[1]) > 4 and not _inside(a, b) and not _inside(b, a)
+    size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+    whole = [b for b in boxes if is_clip(b) or any(_same(b, q) for s in ss for q in s.rects)]
+    boxes = [b for b in boxes if any(b is o for o in whole) or not any(o is not b and (cross(b, o) or _inside(o, b) and size(b) > 1.5 * size(o) and len(got[id(b)][0]) < 2) for o in whole)]
     mine = lambda b, k: {id(w) for _, w in got[id(b)][k]}
     left = {b: mine(b, 0) for b in boxes}
     below = {b: mine(b, 1) for b in boxes}
@@ -1064,11 +1079,13 @@ def find_areas(page, runs, swords, nums, ss, H, V):
         areas.append(a)
     for a in areas:
         a.ticks = {k: _edge_ticks(a.b, H, V, side) for k, side in (("x", "below"), ("y", "left"))}
+    # the box of a whole figure, placed on a page, holds the plot areas and is none
+    areas = [a for a in areas if a.labels["x"] or a.labels["y"] or not any(o is not a and _inside(o.b, a.b) and (o.labels["x"] or o.labels["y"]) for o in areas)]
+    for s in ss:
+        s.home = min((a.b for a in areas for c in s.clips if _same(c, a.b, 1.5)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None)
+        s.away = s.home is None and any(not any(_inside(a.b, c, 1.5) for a in areas) for c in s.clips)          # cut to something that is no plot area here
     borrow(areas, runs)
     unread_factor(areas, runs)
-    for s in ss:
-        s.home = next((a.b for a in areas for c in s.clips if _same(c, a.b, 1.5)), None)
-        s.away = s.home is None and any(not any(_inside(a.b, c, 1.5) for a in areas) for c in s.clips)          # cut to something that is no plot area here
     keep = [a for a in areas if a.fit["x"] or a.fit["y"] or a.why or is_clip(a.b)]
     for a in keep:
         a.holes = [o.b for o in keep if o is not a and _inside(o.b, a.b) and not _same(o.b, a.b)]
@@ -1119,7 +1136,10 @@ def _joined(ss):
 
 
 def _collinear_back(a, b):
+    """Two strokes that are no line together: the second runs back over the first, or an upright and a level one make a corner (two axes)."""
     (x0, y0), (x1, y1), (x2, y2) = a[0], a[1], b[1]
+    if min(abs(x1 - x0), abs(y1 - y0)) < 0.02 and min(abs(x2 - x1), abs(y2 - y1)) < 0.02 and (abs(x1 - x0) < 0.02) != (abs(x2 - x1) < 0.02):
+        return True
     return (x1 - x0) * (x2 - x1) + (y1 - y0) * (y2 - y1) < 0
 
 
@@ -1280,6 +1300,7 @@ class Contents:
             if id(s) in self.rect_shapes or white(s.fill) or s.rects and len(s.rects) == len(s.subs):
                 continue
             if s.w < 1.3 or s.h < 1.3:
+                self.left["speck or thin filled shape"] += 1
                 continue
             why = "filled shape"
             if len(s.subs) == 1 and not s.curved[0]:
@@ -1438,6 +1459,8 @@ class Contents:
         long = lambda q, r: abs(q[1] - r[1]) >= 0.9 * (b[3] - b[1]) or abs(q[0] - r[0]) >= 0.9 * (b[2] - b[0])
         if len(legs) <= 4 and not all(long(q, r) for q, r in zip(p, p[1:])):
             return False
+        if self.frames:
+            return False                                      # the frame is drawn already
         pale = lambda o: o.width < 0.9 * s.width and sum(o.ink) > sum(s.ink) + 0.3
         for o, q, _, _ in pieces:
             if o is s or pale(o):
