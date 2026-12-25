@@ -1033,9 +1033,9 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
     # the drawn axes: a grey or black line from end to end at the edge of the plot box, or beyond the last tick label. A flat line there can be data (a
     # value of 0), so it counts as an axis only when the same ink draws an upright axis too; otherwise it stays, with a note
     runs_of = lambda idx: np.split(np.array(idx), np.where(np.diff(idx) > 1)[0] + 1) if idx else []
-    ticks_x, ticks_y = [n["v"] for n in X["labels"]] if X else [], [n["v"] for n in Y["labels"]]
     frames, unsure = [], []
     if band:
+        ticks_x, ticks_y = [n["v"] for n in X["labels"]] if X else [], [n["v"] for n in Y["labels"]]
         side = lambda at, size: at <= max(4, 0.01 * size) or at >= size - 1 - max(4, 0.01 * size)
         beyond = lambda v, tk, u: bool(tk) and (v < min(tk) - 2 * u or v > max(tk) + 2 * u)
         upright = [g for g in runs_of(vlines) if side(g.mean(), w) or X and beyond(fx(g.mean() + l), ticks_x, ux)]
