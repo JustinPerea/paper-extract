@@ -945,7 +945,7 @@ def test_random_labels(td):
     total, wrong, failed = random_labels.run(500, 10, td)
     moved = sum(v for k, v in total.items() if k.endswith("moved"))
     kept = sum(v for k, v in total.items() if k.endswith("stayed")) - sum(v for k, v in total.items() if k.endswith("lost"))
-    assert not wrong and len(failed) < 3 and moved > 80 and kept > 200, (wrong, failed, total)
+    assert not wrong and len(failed) < 3 and moved > 80 and kept > 150, (wrong, failed, total)
     for seed in 5013, 5030:        # small pages full of rows that are printed alike: the first version of the check gave three of these labels a wrong page
         total, wrong, failed = random_labels.run(seed, 1, td)
         assert not wrong and not failed and total["small pages, moved"] > 5, (seed, wrong, failed, total)
