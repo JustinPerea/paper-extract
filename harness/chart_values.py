@@ -25,7 +25,8 @@ DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "mark", "category", "x", "y", "y_low", "y_high", "baseline",
            "how_obtained", "agreement", "note", "x_label", "y_label"]
 METHODS = {
-    DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels",
+    DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
+             "The symbols of a legend are measured like data: a marker that stands alone, off its line, is probably one",
     PIXELS: "raster_chart.py: positions in the image, converted with a scale fitted to the printed tick labels, which were read with OCR",
     MODEL: "crop_read.py: a model looked at a crop of the image and estimated each value; with several runs the value is their median. "
            "agreement: confirmed = the runs and the pixel measurement agree; runs agree = no pixel measurement at that x; one run = only "
@@ -298,7 +299,7 @@ def figure_values(P, man, f):
         for m in q["measurements"]:
             counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"])
     return {"figure": fid, "number": f.get("number"), "caption": f.get("caption"), "page": f.get("page"),
-            "about": "Values measured in the figure during extraction. The paper does not state them as text; how_obtained and exactness say how far to trust each one.",
+            "about": "Values measured in the figure during extraction, not statements of the paper. how_obtained and exactness say how far to trust each one.",
             "csv": f"charts/{fid}.csv", "values": counts, "methods": {h: METHODS[h] for h in counts},
             "panels": with_values, "panels_without_values": without + missing,
             "values_left_out": [{"panel": q["panel"], "name": q["name"], "values": m["left_out"], "reason": f"{m['how_obtained']}: {NO_X}"}
@@ -412,8 +413,9 @@ def text(fig, csv_path, json_path):
     total = sum(fig["values"].values())
     out = [f"--- chart values of {fig['figure']}: {len(fig['panels'])} panel{'s' * (len(fig['panels']) != 1)}, {total} values "
            f"({', '.join(f'{n} {h}' for h, n in fig['values'].items())}) ---",
-           "Measured in the figure during extraction; the paper does not state them as text.",
+           "Measured in the figure during extraction; not statements of the paper.",
            f"All values: {csv_path}", f"With axes and exactness: {json_path}"]
+    out += [f"How, {h}: {t}." for h, t in fig["methods"].items()]
     out += [f"How exact, {h}: {t}." for h, t in {m["how_obtained"]: m["exactness"] for q in fig["panels"] for m in q["measurements"]}.items()]
 
     def axis(a, A):

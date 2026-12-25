@@ -1733,6 +1733,7 @@ def test_chart_values_are_published(td):
         assert {r["how_obtained"] for r in rows} == {"from the drawing"} and all(r["panel"] for r in rows)
         data = json.loads((paper / "out/charts/fig1.json").read_text())
         assert sum(len(s["points"]) for q in data["panels"] for m in q["measurements"] for s in m["series"]) == len(rows)
+        assert "symbols of a legend are measured like data" in data["methods"]["from the drawing"]
         y = data["panels"][0]["measurements"][0]["axes"]["y"]
         assert y["scale"] == "linear" and y["calibrated"] and y["printed_ticks"] and y["largest_tick_label_error"] is not None, y
     assert {q["name"].split(":")[0] for q in json.loads((P / "out/charts/fig1.json").read_text())["panels"]} == {"left", "right"}
@@ -1881,6 +1882,7 @@ def test_read_prints_chart_values(td):
     out = read("2").stdout
     assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 3 panels, 505 values (502 from pixels, 3 read by a model) ---"), out[:600]
     assert str(td / "out/charts/fig2.csv") in out and str(td / "out/charts/fig2.json") in out
+    assert "How, read by a model: crop_read.py" in out and "How exact, from pixels" in out, out
     assert "| Stock | 0.75 |" in out and "(12 of 500 rows, evenly spaced)" in out and "17 of 505 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
