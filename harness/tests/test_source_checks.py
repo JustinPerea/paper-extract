@@ -1341,7 +1341,7 @@ def _build(P, files, main="main.tex", env=None):
     """Compile a paper made of `files` ({name: text}) without an OS sandbox. (finished process, text of the PDF or None)"""
     for name, text in files.items():
         (P / "raw/src" / name).parent.mkdir(parents=True, exist_ok=True)
-        (P / "raw/src" / name).write_text(text)
+        (P / "raw/src" / name).write_bytes(text if isinstance(text, bytes) else text.encode())
     cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P), "--force"], capture_output=True, text=True,
                         env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none", **(env or {})})
     pdf = P / "build" / (pathlib.Path(main).stem + ".pdf")
@@ -1528,6 +1528,32 @@ def test_drawing_in_raw_postscript(td):
             (work / "main.tex").write_text(main % ("", code))
             subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
             assert build_tex.raw_postscript(work, "main") == expected, code
+
+
+def test_results_that_the_paper_ships(td):
+    """Files of the paper with the names of our own results do not count as such: its main.pdf and main.aux when LaTeX stops, a paper_extract.json that says that all is done, an
+    .aux in a folder. Its .bbl is kept, and so is the .aux of another paper that \\externaldocument reads."""
+    made = {"version": build_tex.BUILD_VERSION, "missing_figures": [], "pages_built": 1, "pages_arxiv": 1}
+    forged = "\\relax\n\\newlabel{fig:boat}{{99}{99}}\n"
+    shipped = {"main.aux": forged, "MAIN.OUT": "x", "main.log": "x", "main.bcf": "x", "l1.log": "x", "x.log": "Interpreting PS code failed", "error.txt": "x", "paper_extract.json": json.dumps(made),
+               "part/one.aux": "% paper-extract figure: boat-eps-converted-to.pdf\n"}
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "somebody's own copy")
+    P = td / "stops"
+    cp, _ = _build(P, {"main.tex": "\\documentclass{article}\n\\begin{document}\n\\end{document}\n", **shipped, "main.pdf": doc.tobytes()})
+    for again in (1, 2):
+        assert cp.returncode and not any((P / "build" / n).exists() for n in ("main.pdf", "paper_extract.json")) and "newlabel" not in (
+            (P / "build/main.aux").read_text() if (P / "build/main.aux").exists() else ""), (again, cp.stdout[-300:])
+        cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True, env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
+    P = td / "runs"
+    cp, _ = _build(P, {"main.tex": "\\documentclass{article}\\usepackage{xr}\\externaldocument{other}\n\\begin{document}\nSee \\ref{fig:boat} and \\cite{ada}.\\include{part/one}\n"
+                       "\\bibliography{lost}\n\\end{document}\n", "part/one.tex": "A river.\n", **shipped, "other.aux": forged,
+                       "main.bbl": "\\begin{thebibliography}{1}\\bibitem{ada} Ada Example, Boats.\\end{thebibliography}\n"})
+    text = pymupdf.open(P / "build/main.pdf")[0].get_text()
+    assert cp.returncode == 0 and "See 99 and [1]" in text and json.loads((P / "build/paper_extract.json").read_text())["missing_figures"] == [], text
+    (P / "build/paper_extract.json").write_text("[broken")
+    cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True, env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
+    assert cp.returncode == 0 and json.loads((P / "build/paper_extract.json").read_text())["version"] == build_tex.BUILD_VERSION, cp.stderr[-300:]
 
 
 def test_eps_time_limit(td):

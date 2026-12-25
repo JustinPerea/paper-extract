@@ -462,10 +462,28 @@ def main(paper_dir, force=False):
     stem = main_rel.stem
 
     record = BUILD / "paper_extract.json"
-    made = json.loads(record.read_text()) if record.is_file() else {}
+    try:
+        made = json.loads(record.read_text()) if record.is_file() and not record.is_symlink() else {}
+    except (OSError, ValueError):
+        made = {}
+    made = made if isinstance(made, dict) else {}
     current = made.get("version") == BUILD_VERSION and not made.get("missing_from_tex")      # it may have been installed since
     if (BUILD / f"{stem}.aux").exists() and current and not force:
         print(f"build exists ({BUILD}); use --force to rebuild")
+def drop_names_of_ours(build, stem):
+    """Remove files of the paper that have the name of something this build makes. A run that stops would leave them, and they would count as its result: the authors' own main.pdf
+    and main.aux, or a paper_extract.json that says that all is done. Names are compared without case, because a Mac's disk does not tell A from a. A .bbl stays: the
+    references of many papers are only there. An .aux that \\externaldocument reads stays too, unless it is that of the paper itself."""
+    ours = {f"{stem}{x}".lower() for x in (".pdf", ".aux", ".out", ".log", ".bcf", ".run.xml", ".blg", ".xdv")}
+    ours |= {"paper_extract.json", "error.txt", "l1.log", "l2.log", "l3.log", "b.log", "bv.log", "x.log"}
+    read = {pathlib.PurePath(m.group(1).strip()).name.lower() + ".aux" for f in build.rglob("*.tex") if f.is_file()
+            for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", f.read_text(errors="ignore"))}
+    for p in sorted(build.rglob("*"), key=lambda p: -len(p.parts)):
+        name = p.name.lower()
+        if p.parent == build and name in ours or name.endswith(".aux") and name not in read:
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()
+
+
         return 0
     if BUILD.exists():
         shutil.rmtree(BUILD)
@@ -504,6 +522,7 @@ def main(paper_dir, force=False):
                 cmd_env = _tex_env(openin_mode="r", tmp_dir=tex_tmp, texmf_var=texmf_var)
             elif sb_backend == "none" and cmd[0] == "biber":
                 return 125, "refusing biber without an active OS sandbox (it runs Perl code that a paper can supply)\n"
+    drop_names_of_ours(BUILD, stem)
             else:
                 cmd_env = env or _tex_env(openin_mode="p", tmp_dir=tex_tmp)
             wrapped, _ = sb_mod.wrap_command(
