@@ -1700,6 +1700,7 @@ class Contents:
                        abs(p[0] - q[0]) < 0.05 and x0 < p[0] < x1 and abs(min(p[1], q[1]) - y0) < 1 and abs(max(p[1], q[1]) - y1) < 1)
         inner = {m.look for m in self.every if any(h[0] < m.x < h[2] and h[1] < m.y < h[3] for h in self.a.holes)}
         cut_here = any(s.home for s in own)
+        total = collections.Counter(m.look for m in self.every)
         for m in points:
             if m.look[0] == "square" and m.size > 5 and boxed(m):
                 self.left["box of a box plot"] += 1
@@ -1726,6 +1727,8 @@ class Contents:
                 continue
             if m.s.home is None and m.look in inner and cut_here:
                 m.note.append("this mark is not cut to the plot area as the rest is, and looks like those of the inset: it may belong to that")
+            if m.s.home is None and count[m.look] <= 2 and total[m.look] >= 10 + count[m.look] and not on_line(m):
+                m.note.append("the other marks of this look stand in another plot, so it may belong to that")
             m.turn = on_line(m)
             self.marks.append(m)
         if aside:
