@@ -342,6 +342,30 @@ def test_scan_with_old_text(td):
     assert all("every boat" in t for t in text) and not any("rcader" in t for t in text), text
 
 
+def test_report_in_plain_words(td):
+    """The top of the report and the end of a run say what is missing, where, how much it is, whether the rest can be used, and what to do; the verdict stays."""
+    import plain_words
+    say = lambda *a, **k: "\n".join(plain_words.explain(*a, "papers/x", **k))
+    small = say("FAIL", ["unaccounted text"], 10000, [(17, ["example", "org", "lists"], "https://example.org/lists", "read the")], [], [], [], [])
+    assert all(t in small for t in ("3 of the 10,000 words", "0.03%", "page 17: a web address, \"https://example.org/lists\", after \"read the\"", "**Can you use it?** Yes.",
+                                    "decompose papers/x", "nothing is wrong on your side")), small
+    large = say("FAIL", ["unaccounted text", "table rows differ from the page"], 100, [(1, ["a"] * 9, "a a a", "")], [], [], [], ["table01.csv row 2: other numbers"])
+    assert "Not as it is: 9% of the words" in large and "table01.csv row 2" in large and "--route pdf" in large, large
+    only = say("FAIL", ["missing numbers"], 100, [], [], [], [("10.7935", 9)], [])
+    assert "Every word that the PDF prints was found" in only and "10.7935 (page 9)" in only, only
+    fine = say("PASS", [], 100, [], [], [], [], [], no_figure_notes=2)
+    assert "You can use it." in fine and "2 figures have no description" in fine, fine
+    assert "tlmgr install own" in say("FAIL", ["unaccounted text"], 100, [(1, ["x"], "x", "")], [], [], [], [], install="LaTeX lacks own.sty: tlmgr install own.")
+    # a real run that fails: a word of the paper is taken out of the published text
+    pages = [[(72, 80, "Boats in the Harbour", 18), *_paragraph(120, FILLER.split())]]
+    P, res, md, report = pdf_paper(td, pages)
+    assert res["verdict"] == "PASS" and "You can use it" in res["in_plain_words"], res["in_plain_words"]
+    (P / "out/paper.md").write_text(md.replace("evening", "", 1))
+    subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+    report = (P / "out/validation_report.md").read_text()
+    assert report.index("**Verdict: FAIL**") < report.index("## In plain words") < report.index("## 1. Text accounting") and 'a word, "evening' in report, report[:2500]
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

@@ -45,11 +45,18 @@ There is no sandbox on Linux yet, so convert only papers you trust. Papers that 
 .venv/bin/paper-extract run 1706.03762
 ```
 
-The last line sums up the run:
+The end sums up the run, first for programs and then in plain words:
 
 ```text
 Summary: PASS | accounted=100.0% exact=97.71% | route=tex | missing_agent_files=12 | bundle=.../papers/1706.03762/out/paper.slim.md
+
+Every word and number that the PDF prints was found in paper.md. You can use it.
+
+Next step: 5 figures have no description yet, only the words printed in them. paper-extract decompose ... lets an AI agent write what they show.
+Leave it out if you only need the text and the tables.
 ```
+
+When a check fails, these lines say what is missing, on which page, how much of the paper that is, and whether you can use the rest.
 
 `PASS` means every check that can fail the run passed. `accounted=100.0%` means every word of the PDF was found in the output.
 `missing_agent_files=12` counts the notes nobody has written yet: five figures, five equations, the header and the overview.

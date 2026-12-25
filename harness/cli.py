@@ -37,6 +37,7 @@ sys.path.insert(0, str(HARNESS))
 import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
+import plain_words  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -322,6 +323,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         "fallback_from_tex": fallback_from_tex,
         "exit_code": val_rc,
         "stopped_in": stopped,
+        "in_plain_words": plain_words.from_report(rep_file.read_text()) if (rep_file := P / "out/validation_report.md").exists() else "",
         **rep,
         "tokens": tokens,
         "bundle": {
@@ -1073,6 +1075,8 @@ def cmd_run(args):
             f"route={res['route']} | missing_agent_files={len(res['missing_agent_files'])} | "
             f"bundle={res['bundle']['paper_slim']}"
         )
+        if res["in_plain_words"]:
+            print(f"\n{res['in_plain_words']}\n\nThe whole report: {res['bundle']['validation_report']}")
     return 0 if res["verdict"] in NO_FAILURE and res["exit_code"] == 0 else 1
 
 

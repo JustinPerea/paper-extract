@@ -22,6 +22,7 @@ import pymupdf
 import agentnums
 import chart_values
 import meaning
+import plain_words
 import raster_chart
 import scan
 import tablecheck
@@ -1809,6 +1810,31 @@ head = [f"**Verdict: {VERDICT}**" + {
     "SCAN": " (the text was read by OCR from page images. Every check below that can fail the run passed, but they compare "
             "paper.md with the OCR text, not with the printed page, so this is not a PASS)",
     "PASS": " (every check below that can fail the run passed)"}[VERDICT], ""]
+_page_of = lambda n: next((p for p, t in enumerate(pages, 1) if re.search(rf"(?<![\d.]){re.escape(n)}(?![\d.])", unicodedata.normalize("NFKC", t))), None)
+
+
+def _lost(p, run, left, before):
+    """(page, its missing words in order, the stretch from the first to the last of them as printed, the words before that stretch)."""
+    toks, need = run.split(), Counter(left)
+    at = []
+    for k, w in enumerate(toks):
+        if need[w] > 0:
+            need[w] -= 1
+            at.append(k)
+    a, b = (at[0], at[-1] + 1) if at else (0, len(toks))
+    return p, [toks[k] for k in at], plain_words.as_printed(toks[a:b], pages[p - 1]), plain_words.as_printed((before.split() + toks[:a])[-6:], pages[p - 1])
+
+
+_fb = json.loads((P / "work/tex_fallback.json").read_text()) if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists() else {}
+_fb_error = str(_fb.get("error") or "")
+head += plain_words.explain(
+    VERDICT, failures, tot, [_lost(p, run, left, before) for p, run, left, before, _, _ in unaccounted],
+    [(k, w if isinstance(next(iter(w.values()), None), int) else ["a", "paragraph"]) for k, w, _ in inserted_runs],
+    [(k, name) for k, name, _ in (_leaks if (P / "raw/src").is_dir() else [])] + [(md[:m.start()].count("\n") + 1, m.group()) for m in _latex_cmd_matches],
+    [(n, _page_of(n)) for n in miss + miss_neg], [l.strip()[2:] for l in _tbl_lines if l.startswith("  - ")] + _tbl_mult_bad, str(P),
+    no_figure_notes=sum(1 for f in (json.loads(mf.read_text()) if mf.exists() else []) if f.startswith("figures/")),
+    install=man.get("missing_from_tex") or (_fb_error if "tlmgr" in _fb_error or "install" in _fb_error.lower() else None),
+    fell_back=_fb_error or (f"stage {_fb['stage']} failed" if _fb else None), route=man.get("route") or "tex", unknown=published.count("⍰"))
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
