@@ -1274,6 +1274,13 @@ def test_objects_that_differ_a_little(td):
         (ours, a), (theirs, b) = (random_labels.build(td / f"{kind}{len(letters)}", document(size, "".join(map(set_as, letters))), passes=1) for letters in ("XYZUVWRSTB", "XZUVWRSTB"))
         moved = {k for k in b if a[k]["page"] != b[k]["page"]}
         assert moved and moved <= set(labelpages.labels_not_there(ours, theirs, a)), (kind, moved)
+    # breqn sets the number of a wide formula below it, away from the label, so the text after the formula stands for it, and the formula before that has to be there
+    # from its first letter
+    display = lambda letter: f"\\begin{{dmath}}[label={{{letter}}}]{letter}=" + "+".join(f"a_{{{k}}}" for k in range(40)) + "\\end{dmath}\n\n"
+    ours, theirs = ("\\documentclass{article}\\usepackage{amsmath,breqn}\\pagestyle{empty}\\begin{document}\n" + body + around[1] + "\n\n" + display("Z") + "The end.\n\\end{document}\n"
+                    for body in (around[0] + "\n\n" + display("X") + "\\newpage\n" + display("Y"), around[0] + "\n\n" + display("Y") + "\\newpage\n"))
+    (ours, a), (theirs, b) = (random_labels.build(td / f"breqn{k}", source, passes=1) for k, source in enumerate((ours, theirs)))
+    assert (a["Y"]["page"], b["Y"]["page"]) == (2, 1) and "Y" in labelpages.labels_not_there(ours, theirs, a)
     # a caption without any text is proven when no other figure has one
     bare = lambda second, start: document("", start + figure("Net", "", "x"), figure("Net", second, "y"))
     (ours, a), (theirs, _) = (random_labels.build(td / f"bare{k}", bare("Loads of the river.", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
