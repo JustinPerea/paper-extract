@@ -384,15 +384,13 @@ def _caption(text, caption):
             after = k + len(title + number)
             if text.text.startswith(title + number, k):
                 end = next((m for m in range(k, last) if abs(text.at[m][2] - text.at[k][2]) > BASELINE), last)
-                found.append((k, end, bool(caption["words"]) and text.text.startswith(caption["words"][:12], after), after))
+                found.append((k, end, bool(caption["words"]) and text.text.startswith(caption["words"][:12], after)))
                 break
     found = [line for line in found if line[2]] or [line for line in found if between(line[0])]
     if len(found) != 1:
         return None
     start, end = found[0][:2]
-    # to its end, which is where a label right after it is; otherwise as far as its lines follow each other closely
-    if len(ends) > 1 and ends[1][3] == "h" and ends[1][0] is not None and (line := text.row(page, ends[1][:3])) and found[0][3] < line[2] <= last:
-        return start, line[2]
+    # to its end: as far as lines follow each other closely
     while end < last and text.at[end][4] == text.at[start][4] and abs(text.at[end][2] - text.at[end - 1][2]) < 1.6 * text.at[start][3] and text.at[end][3] <= text.at[start][3] + SIZE:
         end += 1
     return start, end

@@ -1215,7 +1215,8 @@ def test_pages_that_only_seem_to_look_the_same(td):
     drawing = lambda how: figure(f"\\tikz\\draw[{how}] (0,0) rectangle (3,1);")
     pairs = {"sign": (formula("A\\cup B"), formula("A\\cap B")), "order": (formula("a \\le b"), formula("a \\ge b")), "plus": (formula("a+b"), formula("a-b")), "prime": (formula("x'"), formula("x")),
              "font": (formula("\\mathbf{A}"), formula("\\mathsf{A}")), "ink": (formula("\\color{black}A"), formula("\\color[rgb]{0,0,.3}A")), "photo": (photo("red"), photo("blue")),
-             "pale photo": (photo("pale"), photo("paler")), "fill": (drawing("fill=red"), drawing("fill=blue")), "line": (drawing(""), drawing("dashed"))}
+             "pale photo": (photo("pale"), photo("paler")), "fill": (drawing("fill=red"), drawing("fill=blue")), "line": (drawing(""), drawing("dashed")),
+             "slope": (figure("\\tikz\\draw (0,0) -- (2mm,2mm);"), figure("\\tikz\\draw (0,2mm) -- (2mm,0);"))}
     source = lambda first, second: ("\\documentclass{article}\\usepackage{amsmath,tikz}\\begin{document}\nThe river carries sand from the hills to the sea.\n\n" + first % "a" + "\n\nSnow melts late in the north."
                                     "\\newpage\nThe gauge stands on the left bank.\n\n" + second % "b" + "\n\nGrain settles where the slope is low.\n\\end{document}\n")
 
@@ -1268,7 +1269,7 @@ def test_objects_that_differ_a_little(td):
             assert not lost or name in ("equal captions", "formula in a caption"), (name, "a label that did not move lost its page", lost)       # their letters are equal
     # one formula less: the same number and the same end of a formula, but another formula
     for kind in ("equation", "dmath"):
-        set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\n{around[1]}\n\n{around[0]}\n\n"
+        set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\nReach {letter * 9} is wide.\n\n{around[0]}\n\n"
         size = "\\textheight=300pt"
         (ours, a), (theirs, b) = (random_labels.build(td / f"{kind}{len(letters)}", document(size, "".join(map(set_as, letters))), passes=1) for letters in ("XYZUVWRSTB", "XZUVWRSTB"))
         moved = {k for k in b if a[k]["page"] != b[k]["page"]}
