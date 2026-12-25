@@ -24,7 +24,7 @@ import csv, io, json, pathlib, posixpath, re, shutil, sys
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
-COLUMNS = ["panel", "panel_name", "series", "colour", "mark", "category", "x", "y", "y_low", "y_high", "baseline",
+COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "category", "x", "y", "y_low", "y_high", "baseline",
            "how_obtained", "agreement", "note", "x_label", "y_label"]
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
@@ -46,6 +46,12 @@ def unit_of(label):
     """The unit an axis label prints in its last brackets, "Time (ms)" or "Flux [erg/s]"; None when what stands there is no unit."""
     m = re.search(r"[(\[]([^()\[\]]+)[)\]]\s*$", label or "")
     return m.group(1).strip() if m and _UNIT.fullmatch(m.group(1).strip()) else None
+
+
+def _what(items):
+    """A list of what a stage saw in a plot and did not measure, as words: "3 filled shapes, 1 curve"."""
+    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area)\b", r"\1\2s", w, count=1)
+    return ", ".join(f"{q['count']} {plural(q['what'], q['count'])}" for q in items)
 
 
 def _hex(c):
@@ -74,11 +80,12 @@ def _clean(series):
 
 
 NO_X = "the scale of its x axis could not be read"
+CUT = "the line is cut at the edge of the plot here: this is the limit of the axis, not a value"
 
 
 def _needs_x(series):
     """(what can be used without a scale on the x axis, how many values cannot): a bar has a category and a marker its height."""
-    keep = [s for s in series if s["mark"] in ("bar", "reference line") or s["mark"].startswith("marker")]
+    keep = [s for s in series if s["mark"] == "bar" or s["mark"] == "reference line" and "y" in s["points"][0] or s["mark"].startswith("marker")]
     for s in keep:
         for p in s["points"] if s["mark"].startswith("marker") else []:
             p["note"] = "; ".join(n for n in (p.get("note"), NO_X.replace("its", "the")) if n)
@@ -95,29 +102,45 @@ def _drawn_axis(fit, label):
                  largest_tick_label_error=fit.get("max_residual"), error_given=err)
 
 
+def _dash(d):
+    """The dashes of a line in a word, with the pattern: "solid", "dotted [1 2]", "dashed [6 3]"."""
+    n = [float(v) for v in re.findall(r"\d*\.?\d+", (d or "").split("]")[0])]
+    if not n or not any(n):
+        return "solid"
+    n = n[:2] if len(n) > 2 and all(abs(v - n[k % 2]) < 0.02 for k, v in enumerate(n)) else n
+    return ("dash-dotted" if len(n) > 2 else "dotted" if n[0] <= n[-1] * 0.7 and n[0] < 3 else "dashed") + " [" + " ".join(f"{v:g}" for v in n) + "]"
+
+
 def _drawn_series(p):
     out = []
+    said = lambda *ns: "; ".join(dict.fromkeys(n for n in ns if n)) or None
     for l in p.get("lines") or []:
-        cut, bars = set(l.get("clipped_vertices") or []), {(e["x"], e["y"]): e for e in l.get("error_bars") or []}
+        cut, bars = set(l.get("clipped_vertices") or []), {e["at"]: e for e in l.get("error_bars") or []}
+        per = {int(k): n for k, n in (l.get("point_notes") or {}).items()}
         right = l.get("points_y2") or []
         pts = []
         for k, (x, y) in enumerate(l["points"]):
-            e = bars.get((x, y)) or {}
+            e = bars.get(k) or {}
             pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"),
                         "y_right_axis": right[k][1] if k < len(right) else None,
-                        "note": "the line is cut at the edge of the plot here: this is the limit of the axis, not a value" if k in cut else l.get("note")})
-        out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dashes=l.get("dashes") if l.get("dashes") != "[] 0" else None))
+                        "note": said(CUT if k in cut else None, per.get(k), e.get("note"), l.get("note"))})
+        out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dash=_dash(l.get("dashes")), line_width=l.get("width"), drawn_as=l.get("kind")))
     by = {}
     for m in p.get("markers") or []:
-        by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape")), []).append({"x": m.get("x"), "y": m.get("y"), "note": m.get("note")})
+        by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape")), []).append(
+            {"x": m.get("x"), "y": m.get("y"), "y_low": m.get("lo"), "y_high": m.get("hi"), "note": m.get("note")})
     out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (name, colour, shape), pts in by.items()]
     by = {}
     for b in p.get("bars") or []:
-        by.setdefault((b.get("series"), _hex(b.get("fill"))), []).append(
-            {"category": b.get("category_word"), "y": b.get("value"), "baseline": b.get("baseline_value")})
-    out += [_series(name, colour, "bar", pts) for (name, colour), pts in by.items()]
+        level = bool(b.get("level"))
+        by.setdefault((b.get("series"), _hex(b.get("fill")), level), []).append(
+            {"category": b.get("category_word"), "x": b.get("value") if level else b.get("at"), "y": b.get("at") if level else b.get("value"),
+             "y_low": b.get("lo"), "y_high": b.get("hi"), "baseline": b.get("baseline_value"), "note": b.get("note")})
+    out += [_series(name, colour, "horizontal bar" if level else "bar", pts) for (name, colour, level), pts in by.items()]
     for b in p.get("bands") or []:
-        out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"]} for q in b["points"]]))
+        out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"], "note": said(q.get("note"), b.get("note"))} for q in b["points"]]))
+    for l in p.get("reference_lines") or []:
+        out.append(_series(None, _hex(l.get("stroke")), "reference line", [{"x": l.get("x"), "y": l.get("y"), "note": l.get("note")}], dash=_dash(l.get("dashes"))))
     if p.get("point_cloud"):
         out.append(_series(None, None, "dot", [{"x": x, "y": y} for x, y in p["point_cloud"]["points"]]))
     for h in p.get("header_bars") or []:
@@ -129,28 +152,36 @@ def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
     outlined, panels = ch.get("axis_calibration") == "ocr_vector", ch.get("panels") or []
-    if not panels and ch.get("x_axis") and ch.get("y_axis"):      # both scales, but no plot area: the marks of the whole file
-        lines = [{"stroke": q.get("stroke"), "dashes": q.get("dashes"), "points": q["points_data"]} for q in ch.get("paths") or [] if q.get("points_data")]
-        panels = [{"x_axis": ch.get("x_axis"), "y_axis": ch.get("y_axis"), "lines": lines, "markers": ch.get("markers"), "whole_file": True}]
+    if not panels and ch.get("x_axis") and ch.get("y_axis"):      # rows and columns of numbers, but no plot area they belong to
+        panels = [{"x_axis": ch.get("x_axis"), "y_axis": ch.get("y_axis"), "no_area": True}]
     for k, p in enumerate(panels):
         axes = {"x": _drawn_axis(p.get("x_axis"), p.get("x_label")), "y": _drawn_axis(p.get("y_axis"), p.get("y_label"))}
         if p.get("y2_axis"):
             axes["y_right"] = _drawn_axis(p["y2_axis"], None)
         why = None
-        if not axes["y"]["calibrated"]:
-            why = "the scale of its y axis could not be read"
+        level = any(b.get("level") for b in p.get("bars") or [])
+        if p.get("no_area"):
+            why = "no plot area was found around its numbers"
+        elif not axes["y"]["calibrated"] and not level:
+            why = (p.get("why") or {}).get("y") or "the scale of its y axis could not be read"
         elif p.get("image_only"):
             why = "its data is an image inside the drawing"
         series, left = ([] if why else _clean(_drawn_series(p))), 0
-        if series and not axes["x"]["calibrated"]:
+        if level and not axes["y"]["calibrated"]:
+            left = sum(len(s["points"]) for s in series if s["mark"] != "horizontal bar")
+            series = [s for s in series if s["mark"] == "horizontal bar"]
+        elif series and not axes["x"]["calibrated"]:
             series, left = _needs_x(series)
-            why = NO_X if left and not series else None
+            why = (p.get("why") or {}).get("x") or NO_X if left and not series else None
+        more = p.get("not_measured") or []
+        if not series and not why and more:
+            why = "nothing in its plot area could be read as data: " + _what(more)
         yield {"name": p.get("title"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
+               "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or [])],
                "exactness": "the positions are exact to the rounding in the PDF (dots under 2 points wide: to 5 digits); what is uncertain is the scale: largest_tick_label_error is "
                             "the most by which it misses a printed tick label"
                             + (". The tick labels are drawn as shapes and were read with OCR" if outlined else "")
-                            + (". No plot area was found, so only dashed lines and markers were converted, and nothing marks where a line is cut at the "
-                               "edge of the plot" if p.get("whole_file") else ""),
+                            ,
                **({"why": why or "no marks were found in its plot area"} if not series else {})}
 
 
@@ -295,7 +326,7 @@ def figure_values(P, man, f):
                     p["note"] = "; ".join(t for t in (p.get("note"), "disputed: someone compared it with the image and found it wrong") if t)
         q["measurements"].append({"how_obtained": m["how"], "measured_in": m["file"], "panel_there": m["index"], "axes": m["axes"],
                                   "exactness": m["exactness"], "series": m["series"], **({"why": m["why"]} if m.get("why") else {}),
-                                  **({"left_out": m["left_out"]} if m.get("left_out") else {})})
+                                  **{k: m[k] for k in ("remarks", "not_measured", "left_out") if m.get(k)}})
     without = [{"panel": q["panel"], "name": q["name"], "reason": f"{m['how_obtained']}: {m['why']}"} for q in panels.values() for m in q["measurements"] if m.get("why")]
     with_values = [{**q, "measurements": [m for m in q["measurements"] if m["series"]]} for q in panels.values()]
     with_values = [q for q in with_values if q["measurements"]]
@@ -308,7 +339,8 @@ def figure_values(P, man, f):
             "csv": f"charts/{fid}.csv", "values": counts, "methods": {h: METHODS[h] for h in counts},
             "panels": with_values, "panels_without_values": without + missing,
             "values_left_out": [{"panel": q["panel"], "name": q["name"], "values": m["left_out"], "reason": f"{m['how_obtained']}: {NO_X}"}
-                                for q in with_values for m in q["measurements"] if m.get("left_out")]}
+                                for q in with_values for m in q["measurements"] if m.get("left_out")],
+            "drawn_but_not_measured": [{"panel": q["panel"], "name": q["name"], "what": _what(m["not_measured"])} for q in with_values for m in q["measurements"] if m.get("not_measured")]}
 
 
 def _disputed(P, fid):
@@ -324,7 +356,8 @@ def rows(fig):
                 for p in s["points"]:
                     note = [p.get("note"), f"right-hand y axis: {p['y_right_axis']}" if "y_right_axis" in p else None,
                             f"reaches to x = {p['x_end']}" if "x_end" in p else None]
-                    yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "mark": s["mark"],
+                    yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
+                           "line_width": s.get("line_width"), "mark": s["mark"],
                            **{k: p.get(k) for k in ("category", "x", "y", "y_low", "y_high", "baseline")},
                            "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
