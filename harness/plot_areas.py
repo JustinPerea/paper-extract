@@ -1196,6 +1196,14 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 over = _one_to_one([c for _, c, _ in sorted(ls, key=lambda l: l[1])], grid) if fit and fit["snapped_to_lines"] and len(ls) >= 3 else None
                 if over and abs(over[1] - float(np.median([c - min((t["pos"] for t in fit["ticks"]), key=lambda p: abs(p - c)) for _, c, _ in ls]))) > 1:
                     fit, doubts = None, [f"the numbers of its {along} axis stand between its grid lines and its tick marks, and which of them they belong to is not certain"]
+                # ... or at the gaps between the marks of a finer step, where their own marks are not drawn
+                marks = np.array(sorted({round(t, 1) for t in short}))
+                steps = np.diff(marks) if len(marks) > 6 else np.array([0.0])
+                gap = steps > 1.8 * np.median(steps)
+                if fit and fit["snapped_to_lines"] and gap.sum() >= max(2, len(ls) - 2) and np.all(np.abs(steps[gap] - 2 * np.median(steps)) < 0.3):
+                    middle = marks[:-1][gap] + np.median(steps)
+                    if min(abs(t["pos"] - m) for t in fit["ticks"] for m in middle) > 0.5:
+                        fit, doubts = None, [f"the long tick marks of its {along} axis are not drawn, and the numbers stand beside the places where they would be"]
                 if along == "x" and side == "below" and (fit is None or any(v <= 0 for v, _, p in ls) and any(p for _, _, p in ls)):
                     s = _fit_script_log_x(swords, pymupdf.Rect(b[0], b[1] - 2, b[2] + 2, b[3] + 2), [(x, y0, y1) for x, y0, y1, _ in V])
                     if s and s["scale"] == "symlog":
@@ -1341,6 +1349,14 @@ class Contents:
         self.cut = any(s.home for s in own if s.kind == "s")                                    # the lines of this plot are cut at its edge
         self.cut_marks = any(m.s.home or m.s.away for m in marks)
         here = [g for g in groups if any(inside((e.x0 + e.x1) / 2, e.y) for e in g[1])]
+        # a legend with more colours of an inset than of the plot around it is that of the inset
+        def inner(g):
+            want, inks = {(e.line or e.patch or e.mark.look)[1] for e in g[1]}, ({c for s in ss_ for c in (s.ink, s.fill)} for ss_ in (
+                [s for s in own + [m.s for m in points]], [s for s in rest + [m.s for m in marks] if any(h[0] < s.x < h[2] and h[1] < s.y < h[3] for h in area.holes)]))
+            around, within = (len(want & c) for c in inks)
+            return within >= around and within >= 2
+        if area.holes:
+            here = [g for g in here if not inner(g)]
         # a sample that only may belong to the legend still says that its look has another name
         column = [w for g in here if g[0] for e in g[1] if e.side == "right" for w in e.words]
         unsure = [[False, es, None] for g in here if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
@@ -1352,7 +1368,7 @@ class Contents:
         for k in [k for k in self.names if k[0] == "line"]:
             if k[2] is not None and max(k[1]) - min(k[1]) < 0.1 and any(d == k[2] and ink != k[1] and ("line", ink, d) not in {q[:3] for q in self.looks if q[0] == "line"} for ink, d in drawn):
                 self.names = {q: v for q, v in self.names.items() if q != k and k not in q}
-        sure = [e for g in groups if g[0] for e in g[1]]
+        sure = self.samples = [e for g in groups if g[0] for e in g[1]]
         maybe = [e for g in groups if not g[0] for e in g[1]]
         self._marks(points, sure, own, groups)
         strokes, fills = [], []
@@ -1395,6 +1411,7 @@ class Contents:
                 continue
             near = next((g for g in groups if g[0] and self._beside_legend(m, g)), None)
             if near and near[2] and m.s.home is None:
+                self.left["mark in the column of symbols in a legend"] += 1
                 self.symbols.append({"label": None, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
             if near and not on_line(m):
@@ -1612,7 +1629,9 @@ class Contents:
                 elif flat and n == 2 and any(x0 + 0.5 < m.x < x1 - 0.5 and abs(m.y - pos) < 0.4 for m in self.marks):
                     self.left["level error bar"] += 1
                     level_bars.append((x0, x1, pos))
-                elif flat and n == 2 and span < 0.3 * full and not is_named:
+                elif flat and n == 2 and span < 0.3 * full and (not is_named or any(o.ink == s.ink and len(q) >= 3 and any(
+                        min(u[0], v[0]) - 0.3 <= x <= max(u[0], v[0]) + 0.3 and u[0] != v[0] and abs(u[1] + (v[1] - u[1]) * (x - u[0]) / (v[0] - u[0]) - pos) < 0.3
+                        for x in (x0, x1) for u, v in zip(q, q[1:])) for o, q, _, _ in pieces)):
                     self.left["short level stroke"] += 1                                        # a line that leads to a label, a median, a bracket
                 else:
                     self._line(s, p, None if self.cut or is_named else "this is one straight stroke, and nothing shows whether it is data")
@@ -1840,9 +1859,11 @@ class Contents:
                 pts = {(round(q[0], 1), round(q[1], 1)) for l in lines for q in l["pts"]}
                 if spots[look] <= pts:
                     got[look] = lines[0]["series"]
+        # a legend shows a mark in its own size: one more than twice as large or as small belongs to another series
         for look, name in got.items():
+            sizes = [e.mark.size for e in self.samples if e.mark and e.mark.look == look]
             for m in by[look]:
-                m.series = name
+                m.series = name if not sizes or any(0.45 * m.size <= v <= 2.2 * m.size for v in sizes) else None
         for q in self.bars:
             q["series"] = self.names.get(("patch", q["s"].fill, q["s"].alpha[1])) if q["s"].fill else None
         for q in self.bands:
