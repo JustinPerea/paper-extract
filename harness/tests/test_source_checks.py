@@ -2071,6 +2071,14 @@ def test_chart_values_are_published(td):
         assert y["scale"] == "linear" and y["calibrated"] and y["printed_ticks"] and y["largest_tick_label_error"] is not None, y
     assert {q["name"].split(":")[0] for q in json.loads((P / "out/charts/fig1.json").read_text())["panels"]} == {"left", "right"}
 
+    # the words of the link do not stand in for words of the paper
+    unlinked = td / "unlinked"
+    shutil.copytree(P, unlinked)
+    for f in ("paper.md", "paper.slim.md"):
+        replace_once(unlinked / "out" / f, " Measured values: `charts/fig1.csv`.", "")
+    words = lambda report: re.search(r"used as evidence: (\d+)", report).group(1)
+    assert words(validate(P)[2]) == words(validate(unlinked)[2])
+
     # with a note right under that line, the line stands in parts/ too, and the shorter view points to the image and the values
     (P / "agent/figures").mkdir(parents=True)
     (P / "agent/figures/fig1.md").write_text("Type: seven small charts, given twice. Labels were read off the image.\n")

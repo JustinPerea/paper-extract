@@ -28,7 +28,7 @@ import tablecheck
 from labelpages import labels_said
 from pdftext import MATHFONT, footnote_marks, text_dict
 from texmath import tex_to_text
-from views import without_explanations
+from views import VALUES_LINK, without_explanations
 from collections import Counter, defaultdict
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -148,7 +148,7 @@ _h = evidence.find("\n## ")
 evidence = re.sub(r"(?<=\w)[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[¹²³⁴⁵⁶⁷⁸⁹⁰]+(?=\w)", "", evidence[:_h]) + evidence[_h:]
 # labelled explanations and extraction notes are not paper text either: a note that quotes a footnote must not stand
 # in for the footnote
-evidence = without_explanations(evidence)
+evidence = VALUES_LINK.sub("", without_explanations(evidence))
 md_lines = evidence.split("\n")
 mw, ml = [], []          # paper.md tokens and the line each comes from
 for _k, _line in enumerate(md_lines):

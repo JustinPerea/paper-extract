@@ -152,6 +152,10 @@ class Views:
         return full, slim
 
 
+# what link_line adds; no word of it is evidence that the paper's text is there
+VALUES_LINK = re.compile(r" Measured values: `charts/\w+\.csv`\.|; measured values: `charts/\w+\.csv`")
+
+
 def link_line(line, fid, csv):
     """The line under a figure's caption that names its image, with the path of its measured values."""
     if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line:
