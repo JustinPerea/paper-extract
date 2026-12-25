@@ -10,7 +10,7 @@ import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places
-from texmath import SYMBOLS as SYMBOL_NAMES, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
+from texmath import infix_fractions, SYMBOLS as SYMBOL_NAMES, CLASS_THEOREMS, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
 SRC, BUILD, WORK = P / "raw/src", P / "build", P / "work"
@@ -135,6 +135,9 @@ tex = left_out(re.sub(r"\\protect(?![A-Za-z])[ \t]*", "", load(main_name)))
 # some editors break the line between a command and its argument: \\cite%<newline>{key}
 tex = re.sub(r"(\\[A-Za-z]+\*?)[ \t]*\n[ \t]*(?=[\[{])", r"\1", tex)
 tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|autoref|[Cc]ref|label|begin|end)\*?)[ \t]+(?=[\[{])", r"\1", tex)
+
+
+tex = infix_fractions(tex)
 
 
 def _group(text, i):
@@ -391,9 +394,14 @@ AUTOREF_WORDS = {m.group(1): m.group(2).strip() for m in re.finditer(
     r"\\(?:newcommand|renewcommand|providecommand|def)\*?\s*\{?\\([A-Za-z@]+)autorefname\}?\s*\{([^{}]*)\}", tex)}
 theorems, theorem_count = {}, {}       # name -> printed word; name -> (counter it steps, section or chapter its numbers start with, or None; unnumbered: None)
 for m in re.finditer(r"\\newtheorem(\*?)\s*\{([\w*-]+)\}\s*(?:\[([\w*-]+)\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*(?:\[(\w+)\])?", tex):
-    theorems[m.group(2)] = m.group(4)
+    # LyX writes the word as \\protect\\theoremname, which its babel or the paper defines
+    theorems[m.group(2)] = re.sub(r"\\([A-Za-z]+)name(?![A-Za-z])", lambda n: macros[n.group(1) + "name"][1] if macros.get(n.group(1) + "name", (1,))[0] == 0 else n.group(1).capitalize(), m.group(4)).strip()
     shared = theorem_count.get(m.group(3) or "", None)
     theorem_count[m.group(2)] = None if m.group(1) else shared or (m.group(3) or m.group(2), m.group(5))
+# those of the class itself: the page says which number each one carries
+for _env in set(re.findall(r"\\begin\s*\{(\w+)\}", tex)) & set(CLASS_THEOREMS):
+    if _env not in theorems and not re.search(r"\\(?:re)?newenvironment\*?\s*\{" + _env + r"\}", tex) and re.search(CLASS_THEOREMS[_env] + r"\s+[A-Z]?\.?\d", printed_text(), re.I):
+        theorems[_env], theorem_count[_env] = CLASS_THEOREMS[_env], ("thm" if "thm" in tex and re.search(r"\\begin\s*\{thm\}", tex) else _env, None)
 tex = remove_definitions(tex)
 
 
@@ -605,6 +613,21 @@ if style == "author-year" and len(cites) >= 3:
             c["style"] = "numeric"
         if _CLASS.startswith("revtex"):
             sort_cites = compress_cites = True
+
+
+def ranges_printed():
+    """Whether a list of three or more numbers in a row is printed as a range, [2-5], or in full, [2,3,4,5]; None when the page has neither."""
+    page, votes = re.sub(r"\s+", "", printed_text()).replace("−", "-").replace("–", "-"), [0, 0]
+    for keys in re.findall(r"\\cite[a-z]*\*?\s*(?:\[[^\]]*\])*\{([^{}]*,[^{}]*,[^{}]*)\}", tex):
+        nums = sorted(int(cites[k.strip()]["n"]) for k in keys.split(",") if str(cites.get(k.strip(), {}).get("n", "")).isdigit())
+        if len(nums) >= 3 and nums == list(range(nums[0], nums[-1] + 1)):
+            votes[0] += f"{nums[0]}-{nums[-1]}" in page
+            votes[1] += ",".join(map(str, nums)) in page
+    return votes[0] > votes[1] if votes[0] != votes[1] else None
+
+
+if style == "numeric" and (_ranges := ranges_printed()) is not None:
+    compress_cites, sort_cites = _ranges, sort_cites or _ranges
 
 
 def tex_label(c):
@@ -823,7 +846,7 @@ def cref_type(lab):
 
 def ref_sub(m):
     cmd = m.group(1)
-    keys = [k.strip() for k in m.group(2).split(",")]
+    keys = [k.strip() for k in m.group(2).split(",")] if m.group(2).strip() not in labels else [m.group(2).strip()]     # a comma can be part of the name
     if cmd in ("cref", "Cref"):
         table = CREF_UPPER if cmd == "Cref" else CREF_LOWER
         groups = {}
@@ -1071,6 +1094,8 @@ def title_block(t):
         if m:
             raw_v = re.sub(r"\\and\b", ";", find_group(t, m.end() - 1)[0])
             raw_v = re.sub(r"\\\\(?:\[[^\]]*\])?", "; ", raw_v)
+            if cmd == "institute" and (_said := re.search(r"(?mi)^\W*(e-?mail:)", printed_text())):       # Springer's \\email prints its label
+                raw_v = re.sub(r"\\email\s*(?=\{)", _said.group(1) + " ", raw_v)
             val = cell_to_text(_title_tex(raw_v), bold_markdown=False).strip(" ;,")
             key_out = "institute" if cmd == "affiliations" else cmd
             if val and not out.get(key_out):
@@ -1718,6 +1743,10 @@ def float_tabular_text(body):
         if m.group(1) in ("tabularx", "tabular*") and t.lstrip().startswith("{"):
             _, k = find_group(t, t.index("{"))
             t = t[k:]
+        # of a drawing typed in a cell, the words of its nodes; styles and settings print nothing
+        t = re.sub(r"\\begin\{tikzpicture\}.*?\\end\{tikzpicture\}", lambda p: " ".join(
+            re.findall(r"\bnode\s*(?:\[[^\]]*\]\s*|\([^)]*\)\s*|at\s*\([^)]*\)\s*)*\{((?:[^{}]|\{[^{}]*\})*)\}", p.group(0))), t, flags=re.S)
+        t = re.sub(r"\\tikzstyle\s*\{[^{}]*\}\s*[=+]+\s*\[[^\]]*\]|\\(?:lstset|tikzset)\s*\{(?:[^{}]|\{[^{}]*\})*\}", " ", t)
         t = re.sub(r"^\s*(?:\[[^\]]*\])?\s*", "", t)
         if t.startswith("{"):
             _, k = find_group(t, 0)                      # column spec
@@ -1983,7 +2012,9 @@ def theorem_handler(env, body):
         head = opt or "Proof"
         return f"\n\n\\textit{{{head}.}} {body.strip()} ∎\n\n"
     opt, body = optional(body)
-    lab = re.search(r"\\label\{([^}]*)\}", body)
+    # the label of the theorem, not that of an equation or a list item in it
+    outside = re.sub(r"\\begin\{((?:equation|align|alignat|gather|multline|eqnarray|flalign|subequations|enumerate|figure|table)\*?)\}.*?\\end\{\1\}", " ", body, flags=re.S)
+    lab = next((m for m in re.finditer(r"\\label\{([^}]*)\}", outside) if labels.get(m.group(1), {}).get("kind") not in ("equation", "enumi", "Item")), None)
     name = f" ({opt})" if opt else ""
     if theorem_count.get(env) is None:          # \\newtheorem*
         return f"\n\n\\textbf{{{theorems[env]}{name}.}} {body.strip()}\n\n"

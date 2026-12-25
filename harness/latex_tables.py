@@ -46,7 +46,7 @@ def parse_cell(c):
         span = int(m.group(1))
         c, _ = find_group(c, m.end() - 1)
         c = c.strip()
-    m = re.match(r"\\multirow\{(\d+)\}\{[^}]*\}\{", c)
+    m = re.match(r"\\multirow\s*(?:\[[^\]]*\])?\s*\{\s*(\d+)\s*\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}\s*(?:\[[^\]]*\])?\s*\{", c)
     if m:
         rows = int(m.group(1))
         c, _ = find_group(c, m.end() - 1)

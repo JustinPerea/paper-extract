@@ -419,6 +419,28 @@ as before.}
     assert not re.search(r"never printed|nobody sees|Nor was this|0\.2|\bcm\b", md) and "undefinedcommand" in report, md[:3000]
 
 
+def test_error_in_the_second_pass(td):
+    """An error that shows only when LaTeX reads the files of its first pass leaves no numbers behind; the build goes on after it too."""
+    main = r"""\documentclass{article}\title{Boats Again}\author{Ada Example}\begin{document}\IfFileExists{\jobname.toc}{\undefinedlater}{}\maketitle
+\tableofcontents\section{Counting}\label{s}FILLER
+\section{Sailing}In Section~\ref{s} we counted boats. FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "In Section 1 we counted")
+    assert "undefinedlater" in report, report[:1500]
+
+
+def test_numbers_of_captions(td):
+    """PDF without LaTeX: "Table 1.A" of an appendix is not Table 1, and two tables with one number keep a file each."""
+    table = lambda y, cap, rows: [(72, y, cap)] + [(72 + 130 * c, y + 24 + 15 * r, v) for r, row in enumerate(rows) for c, v in enumerate(row)]
+    pages = [[(72, 80, "Boats in the Harbour", 18), *_paragraph(120, FILLER.split()), *table(260, "Table 1: Boats of the first year", [["Harbour", "Boats", "Bells"], ["North", "17", "3"], ["South", "29", "5"]])],
+             [*_paragraph(120, FILLER.split()), *table(260, "Table 1.A: Boats of the last year", [["Harbour", "Boats", "Bells"], ["North", "43", "7"], ["South", "61", "11"]])]]
+    P, res, md, report = pdf_paper(td, pages)
+    first, last = md.index("Boats of the first year"), md.index("Boats of the last year")
+    assert "**Table 1.A.** Boats of the last" in md and first < md.index("17", first) < last < md.index("43", last), md
+    assert res["verdict"] == "PASS", report[:2500]
+
+
 def test_numbers_as_printed(td):
     """Theorems that share a counter, numbers with a colour, IEEE's section numbers, lists numbered (i), and algorithms without end lines."""
     main = r"""\documentclass[journal]{IEEEtran}\usepackage{amsmath,amsthm,xcolor,enumerate,algorithm,cite}\usepackage[noend]{algorithmic}\usepackage{hyperref}
@@ -467,17 +489,71 @@ def test_definitions_of_other_files(td):
     assert "head:" not in md and "(Abstract:)" not in md, md[:2000]
 
 
+def test_plain_tex_fractions_and_lyx(td):
+    """{a \\over b}, LyX's names of theorems, a comma in a label, an equation's label inside a theorem, numbers of citations in full, and a cell over two rows."""
+    main = r"""\documentclass{article}\usepackage{amsmath,amsthm,multirow,titlesec,pbox}
+\theoremstyle{plain}\newtheorem{thm}{\protect\theoremname}[section]\newtheorem{assumption}[thm]{\protect\assumptionname}
+\providecommand{\assumptionname}{Assumption}\providecommand{\theoremname}{Theorem}
+\title{Shares of Boats}\author{Ada Example}\begin{document}\maketitle
+\titleformat{\section}{\bfseries}{\arabic{section}}{0.3em}{}
+\section{Counting}FILLER The share is $x={a+1\over 4b}$ and $y^{1\over 2}$ of ${n\choose k}$ boats. FILLER
+\begin{thm}\label{big,small}Every boat that leaves the harbour returns to it before the bell rings.\end{thm}
+\begin{assumption}The bell rings when all boats are back in the harbour, so that\begin{equation}\label{bell}a=b.\end{equation}\end{assumption}
+\begin{thm}\label{third}No boat sails when the wind is too strong for its sails and ropes.\end{thm}
+By Theorem~\ref{big,small}, Theorem~\ref{third} and (\ref{bell}) it is so, as others say \cite{a,b,c,d}. FILLER
+\begin{table}[h]\caption{Boats that came back}\begin{tabular}{lrr}\hline \multirow{ 2}{*}{harbour} & big & \pbox{2cm}{small\\ or old}\\ & 17 & 23\\ \hline\end{tabular}\end{table}
+\begin{thebibliography}{4}\bibitem{a} A. Moor. Rain. 1999.\bibitem{b} B. Quay. Wind. 2001.\bibitem{c} C. Pier. Snow. 2003.\bibitem{d} D. Lock. Fog. 2005.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "x=(a+1)/4b and y^{1/2} of C(n, k) boats", "**Theorem 1.1.** Every", "**Assumption 1.2.** The bell", "**Theorem 1.3.** No boat", "By Theorem 1.1, Theorem 1.3 and (1)", "[1, 2, 3, 4]", "| harbour |")
+    assert not re.search(r"multirow|titleformat|\bover\b|pbox|name\b", md), md[:3000]
+
+
+def test_parts_of_a_figure(td):
+    """The words drawn in part (b) of a figure are compared with part (b), "Fig. 1" in print is "Figure 1", and -2^53 has its minus sign; a word or a sign that is gone is found."""
+    def drawing(words):
+        d = pymupdf.open()
+        page = d.new_page(width=170, height=120)
+        for k, w in enumerate(words.split()):
+            page.insert_text((15 + 50 * (k % 3), 30 + 25 * (k // 3)), w, fontsize=9)
+        return d.tobytes()
+    main = r"""\documentclass{article}\usepackage{graphicx,subfig}\renewcommand{\figurename}{Fig.}
+\title{Parts of Boats}\author{Ada Example}\begin{document}\maketitle
+\section{Counting}FILLER The numbers lie in $[-2^{53},2^{53}]$ on both sides. FILLER
+
+\begin{figure}[h]\subfloat[Small boats]{\includegraphics{one}}\subfloat[Large boats]{\includegraphics{two}}
+\caption{Names that people in the harbour give to the parts of their boats.}\end{figure}
+
+FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("one.pdf", drawing("masts sails ropes rudder keel bow")), ("two.pdf", drawing("tiller anchor deck cabin wheel stern"))])
+    passes(res, md, report, "(b) Large boats", "-2^53")
+    P = td / "paper"
+    for was, now, said in (("tiller", "", "tiller"), ("Large boats", "boats", "large"), ("-2^53", "2^53", "-253")):
+        assert was in md, was
+        (P / "out/paper.md").write_text(md.replace(was, now))
+        subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+        report = (P / "out/validation_report.md").read_text()
+        assert "**Verdict: FAIL**" in report and said in report, (was, report[:1500])
+
+
 def test_class_that_no_tex_has(td):
     """A journal class that this computer lacks gets a stand-in: the paper keeps the LaTeX route, and the report names the class."""
     body = r"""\usepackage{amsmath}\title{Boats in Print}\author{Ada Example}
 \begin{document}\maketitle
 \section{Counting}\label{s} FILLER In Section~\ref{s} we count, as \cite{one} did. FILLER
 \begin{equation}a+b=c\end{equation}
+\begin{lem}\label{first}Every boat that sails out comes back to a harbour.\end{lem}
+\begin{thm}Every harbour that has boats has a bell and a light.\end{thm}
+By Lemma~\ref{first} and Rule~\ref{own} we wait. \begin{own}\label{own}Nobody sails out alone at night.\end{own}
 \begin{thebibliography}{1}\bibitem{one} A. Moor. Rain on boats. 1999.\end{thebibliography}
 \end{document}
 """.replace("FILLER", FILLER)
-    res, md, report = latex_paper(td, r"\documentclass{ownharbourjournal}" + body, published=r"\documentclass{article}" + body)
-    passes(res, md, report, "In Section 1 we count, as [1] did", "a+b=c")
+    # what the journal's class would define itself
+    theorems, own = r"\newtheorem{thm}{Theorem}\newtheorem{lem}[thm]{Lemma}", r"\newtheorem{own}[thm]{Rule}"
+    res, md, report = latex_paper(td, r"\documentclass{ownharbourjournal}" + own + body, published=r"\documentclass{article}" + theorems + own + body)
+    passes(res, md, report, "In Section 1 we count, as [1] did", "a+b=c", "**Lemma 1.** Every boat", "**Theorem 2.** Every harbour", "By Lemma 1 and Rule 3 we wait", "**Rule 3.** Nobody")
     assert "ownharbourjournal.cls" in report, report[:1500]
 
 
