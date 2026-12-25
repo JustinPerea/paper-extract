@@ -42,7 +42,9 @@ published = (O / "paper.md").read_text()
 _ocr_md = P / "work/paper_ocr.md"
 md = _ocr_md.read_text() if man.get("scan") and _ocr_md.exists() else published
 PDF = P / man.get("text_pdf", "raw/paper.pdf")   # PDF route on a scan: the OCRed copy
-EXCLUDE = [("arXiv identifier stamp in the page margin", r"arXiv:(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})v\d+\s*\[[^\]\n]+\]\s*\d{1,2}\s+\w{3}\s+\d{4}")]
+# the stamp of papers before 2007 has no subject class; arXiv's own TeX adds the notice about figures that it could not place
+EXCLUDE = [("arXiv identifier stamp in the page margin", r"arXiv:(?:\d{4}\.\d{4,5}v\d+\s*\[[^\]\n]+\]|[a-z-]+(?:\.[A-Z]{2})?/\d{7}v\d+(?:\s*\[[^\]\n]+\])?)\s*\d{1,2}\s+\w{3}\s+\d{4}"),
+           ("arXiv's notice about a figure", r"This figure \"[^\"\n]+\" is available in \"\w+\"\s+format from:\s+https?://arxiv\.org/ps/\S+")]
 # a glyph the PDF maps to no character prints as ⍰ (glyphs.py); the word it touches cannot be checked, so word pieces
 # joined to one are taken out on both sides and counted
 UNKNOWN_WORD = re.compile(r"[\w⍰]*⍰[\w⍰]*")
@@ -171,6 +173,8 @@ word_count.update(mw)
 md_flat = " ".join(re.sub(r"[^\w\s-]", " ", plain(evidence)).lower().split())
 hyphen_count.update(f"{a}-{b}".lower() for a, b in re.findall(r"(\w+)-(\w+)", plain(evidence)))
 
+compounds = {f"{a}-{b}".lower() for a, b in re.findall(r"(?<!\w)(?=(\w+)-(\w+))", plain(evidence))}         # both of difference-in-difference
+
 
 def join_split_words(page_blocks):
     """A word hyphenated at the end of a text block whose rest starts a later block: a column or page
@@ -188,6 +192,8 @@ def join_split_words(page_blocks):
                 break
             first = page_blocks[p2][b2][0].lstrip() if page_blocks[p2][b2] else ""
             y = re.match(r"[a-z]+", first)
+            if y and k == 0 and f"{m.group(1)}-{y.group(0)}".lower() in compounds:       # difference-in-|difference goes on right there, and is no word cut in two
+                break
             if y and should_join(plain(m.group(1)), y.group(0)):
                 if k > 0:  # the next block itself is handled by the line-end rule in norm()
                     lines[-1] = lines[-1].rstrip()[:m.start()] + m.group(1) + y.group(0)
@@ -317,7 +323,7 @@ for pno, blocks in enumerate(page_blocks, 1):
     for m in UNKNOWN_WORD.finditer(t):
         excluded[UNKNOWN_RULE] += len(norm(m.group(0)))
     t = UNKNOWN_WORD.sub(" ", t)
-    for name, rx in EXCLUDE if pno == 1 else []:        # a reference can quote a stamp
+    for name, rx in EXCLUDE if pno == 1 else EXCLUDE[1:]:        # a reference can quote a stamp
         for m in re.finditer(rx, t):
             excluded[name] += len(re.findall(r"[a-z0-9]+", m.group(0).lower()))
         t = re.sub(rx, " ", t)
@@ -816,7 +822,7 @@ def split_alnum(t):
 _titles_seen = Counter()
 for f in man["figures"]:
     src = Counter()
-    drawn = [f"{f['id']}.pdf"] if f.get("drawn_in_tex") and f.get("id") and not f.get("sources") else []
+    drawn = [f"{f['id']}.pdf"] if f.get("id") and not f.get("sources") else []
     for s in (f.get("sources") or ([f["source_file"]] if f.get("source_file") else [])) + drawn:
         cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
         if cj.exists():
@@ -847,6 +853,19 @@ for _s in range(len(mw) - N + 1):
             md_cov[_k] = True
 
 
+def left_over(tokens, on):
+    """The words among these tokens of paper.md that do not account for a word of the given PDF pages already: of two copies (a caption that says "Short Run" and
+    a header cell that does) that match one place of the PDF, one is left over."""
+    taken, out = set(), Counter()
+    for k in tokens:
+        places = {p + k - s for s in range(max(0, k - N + 1), k + 1) for p in pdf_gram_pos.get(tuple(mw[s:s + N]), ())} if md_cov[k] else ()
+        if free := {x for x in places if pg[x] in on} - taken:
+            taken.add(min(free))
+        elif not md_cov[k] or places and any(pg[x] in on for x in places):
+            out[mw[k]] += 1
+    return out
+
+
 def section_tokens(start, stops):
     """The paper.md tokens of the section that section() returns, as indices into mw."""
     a = next((k for k, l in enumerate(md_lines) if l.startswith(start)), None)
@@ -862,10 +881,12 @@ for t in man["tables"]:
     title = (f"Table {t['number']}" + (f", part {t['part']}" if t.get("part") else "")) if t["number"] else "Table (unnumbered)"
     # paper.md's own table, not the CSV (a row deleted from paper.md is still in the CSV), and only its words that no
     # exact 8-gram covers, each credited once: the copy of a number in the next row cannot stand in for a deleted cell
-    out = Counter(mw[k] for k in section_tokens(f"**{title}.**", ["## ", "**Figure ", "**Table ", "*Data:"]) if not md_cov[k])
+    here = section_tokens(f"**{title}.**", ["## ", "**Figure ", "**Table ", "*Data:"])
     src = (tex_tokens(t.get("tabular", "")) + tex_tokens(f"{title}: " + t.get("caption", ""))
            + Counter(norm(t.get("source_text", ""))))
-    for tpg in ([int(p) for p in t["pages"]] if t.get("pages") else [float_page(t, src)]):   # PDF route: continued tables
+    on = [int(p) for p in t["pages"]] if t.get("pages") else [float_page(t, src)]            # PDF route: continued tables
+    out = left_over(here, set(on))
+    for tpg in on:
         objects[tpg].append(("table", title, src, out))
 eq_blocks = re.findall(r"```text\n(.*?)```", md, re.S)
 header = md[:md.find("\n## ")]
@@ -1183,7 +1204,7 @@ if unaccounted:
 _BOILER_RE = re.compile(
     r"^(?:\*?(?:Images?|Data|Printed label|Crop of the printed display|Automatic rendering|Merged cells|Code|Source)(?:\s*\([^)]*\))?:|"
     r"\*?The transcription below was written during extraction|"
-    r"\*?Data points copied exactly from the figure's pgfplots source|"
+    r"\*?Data points copied exactly from the figure's pgfplots source|(?:title: .* · )?x-axis: .* · y-axis: |title: .* · [xy]-axis: |"
     r"Text printed inside the figure, machine-extracted|"
     r"\*?\(verbatim from the paper\)|"
     r"\*?Table printed with the figure|"
@@ -1369,6 +1390,10 @@ if (P / "raw/src").is_dir():
                   for f in [*(P / "raw/src").rglob(ext), *(f for f in (P / "build").glob(ext) if f.is_file() and f.stat().st_nlink == 1)]
                   if f.is_file() and f.resolve().is_relative_to(P.resolve())
                   for n in re.findall(r"\\([A-Za-z]{3,})", f.read_text(errors="ignore"))} - {"caption", "footnote"} - FUNC_NAMES       # \\lim prints "lim"
+    # \\DeclareMathOperator{\\fav}{fav} prints its own name
+    _tex_names -= {m.group(1) for f in (P / "raw/src").rglob("*") if f.suffix in (".tex", ".sty") and f.is_file() and f.resolve().is_relative_to(P.resolve())
+                   for m in re.finditer(r"\{?\\([A-Za-z]{3,})\}?\s*\{\s*(?:\\(?:operatorname\*?|mathrm|text|textrm|textsf|mathsf|textsc|texttt|mathtt|mathop|mathbf|textbf|textit|mathit|ensuremath)\s*\{\s*)*\1\s*\}",
+                                        f.read_text(errors="ignore"))}
     _pdf_flat = unicodedata.normalize("NFKC", pdf)
     _pdf_letters = {w.lower() for w in re.findall(r"[A-Za-z]+", _pdf_flat)}
     _leaks, _code = [], False
@@ -1393,7 +1418,7 @@ pdf_n = unicodedata.normalize("NFKC", pdf)
 pdf_nums = Counter(re.findall(r"\d+(?:\.\d+)?", pdf_n))
 out_n = unicodedata.normalize("NFKC", md + sidecars)     # both sides: superscript digits (10⁻¹³⁵) are digits
 _joined = re.sub(r"(\d)\^\{?(\d+)", r"\1\2", out_n)        # 10^{18} prints as 1018
-md_nums = set(re.findall(r"\d+(?:\.\d+)?", out_n)) | set(re.findall(r"\d+", out_n)) | set(re.findall(r"\d+", _joined))
+md_nums = set(re.findall(r"\d+(?:\.\d+)?", out_n)) | set(re.findall(r"\d+", out_n)) | set(re.findall(r"\d+(?:\.\d+)?|\d+", _joined)) | set(re.findall(r"\d+", _joined))     # 0.94^{31} (a note) too
 # a range whose dash the PDF does not store: 17–39 extracts as 1739
 md_nums |= {a + b for a, b in re.findall(r"(\d+)[–—](\d+)", out_n)}
 miss = sorted((n for n in pdf_nums if n not in md_nums), key=lambda s: (len(s), s))
@@ -1435,8 +1460,8 @@ if (O / "tables").is_dir() and (O / "parts").is_dir():
         _pnorm = unicodedata.normalize("NFKC", _tpart.read_text(errors="ignore")).replace("−", "-")
         _c_nums = Counter(re.findall(r"\d+(?:\.\d+)?", _cnorm))
         _p_nums = Counter(re.findall(r"\d+(?:\.\d+)?", _pnorm))
-        _c_negs = Counter(re.findall(r"-\d+(?:\.\d+)?", re.sub(r"-\s+(\d)", r"-\1", _cnorm)))
-        _p_negs = Counter(re.findall(r"-\d+(?:\.\d+)?", re.sub(r"-\s+(\d)", r"-\1", _pnorm)))
+        _c_negs = Counter(re.findall(r"-\d+(?:\.\d+)?", re.sub(r"-[ \t]+(\d)", r"-\1", _cnorm)))
+        _p_negs = Counter(re.findall(r"-\d+(?:\.\d+)?", re.sub(r"-[ \t]+(\d)", r"-\1", _pnorm)))
         _miss_cnt = {k: v - _p_nums[k] for k, v in _c_nums.items() if _p_nums[k] < v}
         _miss_ncnt = {k: v - _p_negs[k] for k, v in _c_negs.items() if _p_negs[k] < v}
         if _miss_cnt or _miss_ncnt:
