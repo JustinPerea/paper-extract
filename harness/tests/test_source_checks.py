@@ -1714,6 +1714,31 @@ def test_command_names_from_a_linked_bbl_file(td):
     assert not named()
 
 
+def test_docker_command(td):
+    """In a container the command itself starts, not the image's own program, as the user who runs this, with the TeX settings and no other variable."""
+    sb = build_tex.sb_mod
+    which, key = shutil.which, os.environ.get("OPENROUTER_API_KEY")
+    try:
+        sb.shutil.which = lambda name, *a, **k: "/usr/bin/docker" if name == "docker" else which(name, *a, **k)
+        os.environ["OPENROUTER_API_KEY"] = "[BOX.TEST]"
+        env = {**build_tex._tex_env(openin_mode="p", tmp_dir=td), "OPENROUTER_API_KEY": "[BOX.TEST]"}
+        tex, backend = sb.wrap_command(["pdflatex", "main.tex"], mode="tex", requested="docker", build_dir=td, tmp_dir=td, allow_network=False, env=env)
+        reader, _ = sb.wrap_command(["claude"], mode="reader", requested="docker", packet_dir=td, tmp_dir=td, env=env)
+    finally:
+        sb.shutil.which = which
+        os.environ.pop("OPENROUTER_API_KEY") if key is None else os.environ.update(OPENROUTER_API_KEY=key)
+    image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
+    options, command = tex[:tex.index(image)], tex[tex.index(image) + 1:]
+    assert backend == "docker" and command == ["pdflatex", "main.tex"] and "--network=none" in options
+    given = dict(options[i + 1].split("=", 1) for i, part in enumerate(options) if part == "-e")
+    host = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TEXMFHOME", "TEXMFCONFIG", "OPENROUTER_API_KEY")
+    assert given == {**{k: v for k, v in env.items() if k not in host}, "HOME": "/tmp"}, given
+    assert given["openin_any"] == given["openout_any"] == "p" and given["shell_escape"] == "f" and given["MKTEXPK"] == "0" and "SYSVAR" in given["TEXFORMATS"]
+    assert options[options.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    for made in (tex, reader):
+        assert made[made.index("--entrypoint") + 1] == "" and made.index("--entrypoint") < made.index(image) and not [part for part in made if "BOX.TEST" in part], made
+
+
 def test_link_in_a_closed_folder(td):
     """A folder without permissions hides no link: it is opened first. Pipes and other special files go too."""
     build = td / "build"

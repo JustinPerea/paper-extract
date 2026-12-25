@@ -247,16 +247,27 @@ def build_profile_for_mode(
     raise ValueError(f"unknown sandbox profile mode: {mode!r}")
 
 
-def _wrap_docker(cmd: list[str], *, mode: str, cwd: pathlib.Path, rw_dirs, ro_dirs, allow_network: bool) -> list[str]:
+# What build_tex.py sets for the TeX tools. A container does not have the environment of this process, so exactly these go in by name; anything
+# else, such as an API key, stays out.
+TEX_VARIABLES = ("openin_any", "openout_any", "shell_escape", "shell_escape_commands", "MKTEXPK", "MKTEXTFM", "MKTEXMF", "MKTEXFMT", "MKTEXTEX",
+                 "MKOCP", "MKOFM", "TEXFORMATS", "TEXMFVAR", "TEXMFCACHE", "TMPDIR")
+
+
+def _wrap_docker(cmd: list[str], *, mode: str, cwd: pathlib.Path, rw_dirs, ro_dirs, allow_network: bool, variables: dict | None = None) -> list[str]:
     image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
     docker_cmd = [
         "docker", "run", "--rm", "-i",
+        "--entrypoint", "",       # our image starts paper-extract, which would take the command for an argument
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "-w", str(cwd.resolve()),
     ]
     if not allow_network:
         docker_cmd += ["--network=none"]
+    if mode == "tex":
+        # the files belong to the user who runs this, not to the user of the image; a home folder that every user may write to
+        docker_cmd += ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
+        docker_cmd += [part for name in TEX_VARIABLES if name in (variables or {}) for part in ("-e", f"{name}={variables[name]}")]
     mounted = set()
     for d in _resolve_unique(rw_dirs):
         docker_cmd += ["-v", f"{d}:{d}:rw"]
@@ -281,8 +292,10 @@ def wrap_command(
     tmp_dir: pathlib.Path | None = None,
     cli_name: str | None = None,
     allow_network: bool | None = None,
+    env: dict | None = None,
 ) -> tuple[list[str], str]:
-    """Return `(wrapped_cmd, active_backend)` for running `cmd` under the resolved OS sandbox."""
+    """Return `(wrapped_cmd, active_backend)` for running `cmd` under the resolved OS sandbox. `env` is the environment of a TeX tool: a container gets
+    the TeX settings in it by name."""
     backend = resolve_backend(requested)
     if backend == "none":
         return list(cmd), "none"
@@ -315,7 +328,7 @@ def wrap_command(
             rw = [P / "agent"] + ([tmp_dir] if tmp_dir else [])
             ro = [P / "raw", P / "work", P / "out", HARNESS_DIR]
             net = (os.environ.get("PAPER_EXTRACT_WORKER_NO_NET") != "1") if allow_network is None else allow_network
-        return _wrap_docker(cmd, mode=mode, cwd=cwd, rw_dirs=rw, ro_dirs=ro, allow_network=net), "docker"
+        return _wrap_docker(cmd, mode=mode, cwd=cwd, rw_dirs=rw, ro_dirs=ro, allow_network=net, variables=env), "docker"
     return list(cmd), "none"
 
 

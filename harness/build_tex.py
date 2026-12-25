@@ -277,7 +277,7 @@ def convert_eps(folder, backend):
         with tempfile.TemporaryDirectory(prefix="pe_eps_") as td:
             tmp = pathlib.Path(td).resolve()
             shutil.copyfile(eps, tmp / "in.eps")
-            cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False)
+            cmd, _ = sb_mod.wrap_command(EPS_COMMAND, mode="tex", requested=backend, build_dir=tmp, tmp_dir=tmp, allow_network=False, env=_tex_env(tmp_dir=tmp))
             try:
                 r = subprocess.run(cmd, cwd=tmp, env=_tex_env(tmp_dir=tmp), capture_output=True, text=True, errors="replace",
                                    stdin=subprocess.DEVNULL, timeout=min(EPS_TIMEOUT, left))
@@ -449,6 +449,7 @@ def main(paper_dir, force=False):
                 build_dir=BUILD,
                 tmp_dir=tex_tmp,
                 allow_network=False,
+                env=cmd_env,
             )
             try:
                 r = subprocess.run(wrapped, cwd=BUILD, env=cmd_env, capture_output=True, text=True,
