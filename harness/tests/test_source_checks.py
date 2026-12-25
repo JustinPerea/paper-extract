@@ -1862,6 +1862,9 @@ def test_extract_treats_chart_values_as_measurements(td):
     got = extract_table.verify_quote(O, row, "charts/fig2.csv", "40.123456789")
     assert (got["verified"], got["source_kind"], got["matched_file"]) == (True, "chart_measurement", "charts/fig2.csv"), got
     assert extract_table.verify_quote(O, "The trout weighed 41.5 grams", "paper.md", "41.5")["source_kind"] == "paper_verbatim"
+    # a quote that differs in its spaces is looked for in a chart file only when it names that file
+    spaced = row.replace("from pixels", "from  pixels")
+    assert extract_table.verify_quote(O, spaced, "charts/fig2.csv", "40.123456789")["verified"] and extract_table.verify_quote(O, spaced, "paper.md", "40.123456789")["status"] == "unverified"
 
 
 def test_read_prints_chart_values(td):

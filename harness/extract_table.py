@@ -482,6 +482,8 @@ def verify_quote(
     norm_q, _ = _normalize_with_map(q)
     if len(norm_q) >= 6:
         for rel in ordered:
+            if rel.startswith("charts/") and rel != ordered[0]:
+                continue          # megabytes of rows: a quote from one names its file, and an exact copy was looked for above
             raw = (out_dir / rel).read_text(encoding="utf-8", errors="replace")
             norm_raw, idx_map = _normalize_with_map(raw)
             pos = norm_raw.find(norm_q)
