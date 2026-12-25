@@ -1,10 +1,25 @@
 """PDF text-layer helpers shared by validate.py and the PDF route (assemble_pdf.py)."""
 import re
-from collections import Counter
+import unicodedata
+from collections import Counter, defaultdict
 
 # Math fonts: TeX (Computer/Latin Modern, AMS, txfonts) and Word/OpenType math (Cambria Math, STIX, XITS).
 MATHFONT = re.compile(r"^(CMMI|CMSY|CMEX|MSAM|MSBM|CMBSY|LMMathItalic|LMMathSymbols|rsfs|eufm|stmary|txsy|txmi"
                       r"|CambriaMath|Cambria-Math|STIXMath|STIXTwoMath|XITSMath|LatinModernMath)", re.I)
+
+
+_ACCENTS = {"\u00b4": "\u0301", "\u00a8": "\u0308", "\u02c6": "\u0302", "\u02dc": "\u0303", "\u00af": "\u0304", "\u02d8": "\u0306", "\u02c7": "\u030c", "\u00b8": "\u0327",
+            "\u02da": "\u030a", "\u02d9": "\u0307", "\u02dd": "\u030b", "\u02db": "\u0328", "`": "\u0300"}
+
+
+def compose_accents(text):
+    """Letters with their accents: TeX's older fonts draw the accent as a character of its own before the letter (J¨org, Ili´c, Beno\u02c6\u0131t)."""
+    def one(m):
+        letter = {"\u0131": "i", "\u0237": "j"}.get(m.group(2), m.group(2))
+        c = unicodedata.normalize("NFC", letter + _ACCENTS[m.group(1)])
+        return c if len(c) == 1 else m.group(0)
+    text = re.sub(r"([\u00b4\u00a8\u02c6\u02dc\u00af\u02d8\u02c7\u00b8\u02da\u02d9\u02dd\u02db]) ?([A-Za-z\u0131\u0237])", one, text)
+    return re.sub(r"(?<=[A-Za-z])(`)([aeiouAEIOU\u0131])", one, text)
 
 
 def footnote_marks(doc):
@@ -47,7 +62,8 @@ def footnote_marks(doc):
                                      or (k == 0 and nxt is not None and (s["bbox"][1] > 0.5 * page.rect.height or pno in affil))):
                             marks.setdefault(pno, set()).add((bi, li, k))
                         continue
-                    if (not re.fullmatch(r"[\d∗*†‡§¶,]{1,5}", s["text"].strip()) or s["size"] >= 0.85 * body
+                    # one mark, or an author's list of them: 81,35,64
+                    if (not re.fullmatch(r"[\d∗*†‡§¶,]{1,5}|\d{1,3}(?:,\s?(?:\d{1,3}|[∗*†‡§¶]))+,?", s["text"].strip()) or s["size"] >= 0.85 * body
                             or MATHFONT.match(s["font"])):
                         continue
                     # R² = 0.94: a raised digit between a one-letter variable and a relation is an exponent
@@ -216,3 +232,33 @@ def script_words(page):
         k = n[w["key"]] = n.get(w["key"], -1) + 1
         out.append((*w["bbox"], t, w["key"][0], w["key"][1], k))
     return out
+
+
+def running_heads(doc):
+    """Lines in the top or bottom page margin whose text (digits ignored) recurs on several pages: the class's
+    running heads and feet ("Field notes, page 5 of 19", "Harbor survey, draft B"). A margin line on
+    page 1 next to a line that shares three words with one of them is the first-page banner of the same class."""
+    words = lambda t: re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKC", t).lower())
+    cand = {}
+    for pno, page in enumerate(doc):
+        H = page.rect.height
+        for bi, b in enumerate(text_dict(page)["blocks"]):
+            for li, l in enumerate(b.get("lines", [])):
+                y0, y1 = l["bbox"][1], l["bbox"][3]
+                if y1 < 0.1 * H or y0 > 0.9 * H:
+                    t = " ".join("".join(s["text"] for s in l["spans"]).split())
+                    if re.search(r"[A-Za-z]{2}", t):
+                        cand[(pno, bi, li)] = (t, y0)
+    key = lambda t: re.sub(r"\d+", "#", t.lower())
+    pages_of = defaultdict(set)
+    for (pno, _, _), (t, _) in cand.items():
+        pages_of[key(t)].add(pno)
+    need = max(3, len(doc) // 4)
+    heads = {k for k, v in cand.items() if len(pages_of[key(v[0])]) >= need}
+    grams = {tuple(g) for k in heads for w in [words(cand[k][0])] for g in zip(w, w[1:], w[2:])}
+    banner = [k for k, (t, y) in cand.items() if k[0] == 0 and k not in heads
+              and any(g in grams for w in [words(t)] for g in zip(w, w[1:], w[2:]))]
+    for k in banner:
+        y = cand[k][1]
+        heads |= {k2 for k2, (t2, y2) in cand.items() if k2[0] == 0 and abs(y2 - y) < 15}
+    return {k: cand[k][0] for k in heads}

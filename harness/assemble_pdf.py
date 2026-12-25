@@ -18,7 +18,7 @@ from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
 import scan
 from ocr_pdf import ocr_paper
-from pdftext import footnote_marks, mark_boxes, script_words, text_dict
+from pdftext import footnote_marks, running_heads, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
 from eqlayout import CMEX_CODES, layout as eq_layout, layout_marked as eq_layout_marked
@@ -297,11 +297,45 @@ def merge_scripts(t):
     return t
 
 
+# Lines that the page prints in its margin on several pages (the journal's name, the authors, a banner) are no text of the paper. The layout model
+# reads some of them as text, or as part of the paragraph next to them.
+_heads = {}
+for (_p, _, _), _t in running_heads(doc).items():
+    _heads.setdefault(_p, set()).add(re.sub(r"\s", "", _t))
+moved_heads = []
+for pg in layout.pages:
+    _known, _H = _heads.get(pg.page_number - 1, set()), doc[pg.page_number - 1].rect.height
+    for b in pg.boxes if _known else []:
+        if b.boxclass in ("page-header", "page-footer") or not b.textlines:
+            continue
+        _said = lambda l: re.sub(r"\s", "", "".join(s["text"] for s in l["spans"]))
+        _in = [l for l in b.textlines if _said(l) in _known and (l["bbox"][3] < 0.1 * _H or l["bbox"][1] > 0.9 * _H)]
+        if len(_in) == len(b.textlines):
+            b.boxclass = "page-header" if _in[0]["bbox"][3] < 0.1 * _H else "page-footer"
+        elif _in:
+            moved_heads += [{"page": pg.page_number, "kind": "page-header" if l["bbox"][3] < 0.1 * _H else "page-footer",
+                             "text": " ".join("".join(s["text"] for s in l["spans"]).split())} for l in _in]
+            b.textlines = [l for l in b.textlines if l not in _in]
+
 all_words = Counter()
 for pg in layout.pages:
     for b in pg.boxes:
         for l in b.textlines or []:
             all_words.update(w.lower() for w in re.findall(r"[A-Za-z0-9]+", " ".join(s["text"] for s in l["spans"])))
+
+
+_addresses = {re.sub(r"^https?://", "", l["uri"]) for page in doc for l in page.get_links() if l.get("uri", "").startswith("http")}
+
+
+def same_address(text, ln):
+    """Whether an address at the end of text goes on in the next line: the two parts together are a link of the PDF, or the next line starts with a
+    character that only goes on (10 | .7935/ABC)."""
+    tail = re.search(r"(?:https?://|doi\.org/|arxiv\.org/|\bwww\.|\b10\.\d{4,9}/)\S*$", text)
+    if not tail:
+        return False
+    nxt = re.match(r"\S+", ln)
+    both = re.sub(r"^https?://", "", tail.group(0) + nxt.group(0).rstrip(".,;)]")) if nxt else ""
+    return bool(re.match(r"[./?=&_%#]\w", ln)) or len(both) > 8 and any(both in a for a in _addresses)
 
 
 def join_lines(lines):
@@ -313,7 +347,7 @@ def join_lines(lines):
         if m and n and all_words[(m.group(1) + n.group(1)).lower()] > 0 and (
                 n.group(1).islower() or m.group(1).isupper() or re.search(r"[a-z][A-Z]|[A-Za-z]\d", m.group(1) + n.group(1))):
             text = text[:-1] + ln
-        elif text.endswith("-") or text.endswith("/") or not text \
+        elif text.endswith("-") or text.endswith("/") or not text or same_address(text, ln) \
                 or re.search(r"(?:https?://|doi\.org/|arxiv\.org/)\S*[.\d]$", text) and re.match(r"[\w/]", ln):
             text += ln      # a URL broken at the line end (…/abs/2501. | 13956) has no space in it
         else:
@@ -366,7 +400,7 @@ def apply_layout_overrides():
 
 
 reclassed = apply_layout_overrides()
-items, furniture, front, title_lines = [], [], [], []
+items, furniture, front, title_lines = [], list(moved_heads), [], []
 seen_heading = False
 # the layout model often classes the title as a section heading; a page-1 block before the abstract whose words are
 # the arXiv title's words is the title (some papers print it twice, in capitals and in sentence case)

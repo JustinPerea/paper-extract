@@ -5,6 +5,8 @@ header built from arXiv metadata. Both routes write the same formats, so validat
 """
 import json, re, shutil, subprocess
 
+from texmath import cell_to_text
+
 try:
     import tiktoken
     _enc = tiktoken.get_encoding("o200k_base")
@@ -261,14 +263,16 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     # the title as the paper prints it; arXiv's metadata title is typed separately and can differ from it
     printed = re.sub(r"[∗†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)", "", tb.get("title") or "").strip()
     key = lambda t: re.sub(r"[\W_]+", "", t.lower())
-    title = printed if man.get("route") != "pdf" and printed else meta["title"]
+    # arXiv's titles are LaTeX: "$\\sim 3.4 M_{\\odot}$" is ~ 3.4 M_⊙
+    arxiv_title = cell_to_text(meta["title"], bold_markdown=False) if re.search(r"[\\$]", meta["title"]) else meta["title"]
+    title = printed if man.get("route") != "pdf" and printed else arxiv_title
     src_hdr = "**Source:**" if is_non_arxiv else "**arXiv:**"
     lines = [f"# {title}", ""]
     if meta.get("authors") or not is_non_arxiv:
         lines.append(f"**Authors:** {', '.join(meta.get('authors', []))}")
     lines.append(f"{src_hdr} {' · '.join(facts)}")
-    if title != meta["title"] and key(title) != key(meta["title"]):
-        lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {meta['title']}"]
+    if title != arxiv_title and key(title) != key(arxiv_title):
+        lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {arxiv_title}"]
     if tb.get("author"):
         lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {l}  " for l in tb["author"]]
         lines[-1] = lines[-1].rstrip()
