@@ -128,6 +128,7 @@ class _CFFFont:
         cff = CFFFontSet()
         cff.decompile(io.BytesIO(buf), None)
         s.top = cff[cff.fontNames[0]]
+        s.top.rawDict.setdefault("charset", 0)      # the format's default, which fontTools does not fill in: Adobe's standard glyph order
         fm = getattr(s.top, "FontMatrix", None) or [0.001]
         s.upm = round(1 / fm[0]) if fm[0] else 1000
 
@@ -219,10 +220,10 @@ def _misleading_cff(doc, xref, base):
         return None
     try:
         font = _CFFFont(doc.extract_font(xref)[3])
-    except Exception:
+        gs = font.getGlyphSet()
+        order = font.getGlyphOrder()
+    except Exception:       # a font program that cannot be read gives no evidence against its map
         return None
-    gs = font.getGlyphSet()
-    order = font.getGlyphOrder()
     names = {}
     enc = doc.xref_get_key(xref, "Encoding")
     enc_obj = doc.xref_object(int(enc[1].split()[0])) if enc[0] == "xref" else enc[1]
@@ -247,7 +248,10 @@ def _misleading_cff(doc, xref, base):
     for code, g in names.items():
         if g not in gs:
             continue
-        bm = _bitmap(gs, g)
+        try:
+            bm = _bitmap(gs, g)
+        except Exception:       # one damaged outline says nothing about the others
+            continue
         t = tu.get(code) or agl.toUnicode(g)
         # math alphanumerics (𝐺, 𝛼) are drawn as their base letters by the reference fonts
         rbs = (_char_bitmaps(t) or _char_bitmaps(unicodedata.normalize("NFKC", t))) if usable(t) else []

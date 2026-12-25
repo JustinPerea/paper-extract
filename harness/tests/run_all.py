@@ -1689,6 +1689,12 @@ def test_source_checks():
     checks.main()
 
 
+def test_first_run():
+    section("4k-3. What a new paper meets on its first run (test_first_run.py)")
+    import test_first_run as checks
+    checks.main()
+
+
 def test_converter_sandbox():
     section("Prose converter stays inside the paper")
     fixture = TESTS_DIR / "fixtures/include_canary.txt"
@@ -2035,7 +2041,7 @@ def test_round38_track4_telemetry_and_hardening():
 SECTIONS = (test_chart_panels, test_fetch_resolve, test_crop_read_tiebreaker, test_meaning_figure_extrema, test_round28_fixes,
             test_round28_6_fixes, test_round28_7_gaps, test_round28_8_remaining_gaps, test_track_a_hardening,
             test_round32_general_fixes, test_round34_crop_fallback_and_cli_guards, test_round34b_scanned_pdf_fixes,
-            test_round36_independent_audit_passes, test_round36_extract_table, test_source_checks, test_converter_sandbox,
+            test_round36_independent_audit_passes, test_round36_extract_table, test_source_checks, test_first_run, test_converter_sandbox,
             test_round37_security_sandboxing, test_round38_track4_telemetry_and_hardening, test_local_pdf_e2e, test_mutations)
 CORPUS_SECTIONS = (test_all_papers, test_saved_text_is_current)
 
