@@ -549,10 +549,15 @@ def _axes(page, ycols, xrows, H, V):
     return found
 
 
+def _hollow(d):
+    """A white mark with a coloured outline: the outline is its colour."""
+    return d["type"] == "fs" and d.get("color") is not None and d.get("fill") is not None and min(d["fill"]) > 0.97 and min(d["color"]) <= 0.97
+
+
 def _mark_style(d):
     """What a mark looks like, so that a symbol of the legend can be compared with the marks in the plot: outline or filled, shape, colour."""
     kinds = "".join(it[0] for it in d["items"])
-    return ("s" if d["type"] == "s" else "f", kinds, tuple(round(v, 2) for v in (d.get("color") if d["type"] == "s" else d.get("fill")) or []))
+    return ("s" if d["type"] == "s" else "f", kinds, tuple(round(v, 2) for v in (d.get("color") if d["type"] == "s" or _hollow(d) else d.get("fill")) or []))
 
 
 def _text_right_of(words, x, y, first):
@@ -722,7 +727,7 @@ def _data_marks(markers, lines_, legend_boxes, drawings, region, regions):
         if e is None or on_line(m):
             keep.append(m)
             continue
-        symbols.append({"label": e["label"], "shape": m["shape"], "colour": m.get("fill") or m.get("stroke"), "center_pt": m["center_pt"]})
+        symbols.append({"label": e["label"], "shape": m["shape"], "colour": m.get("stroke") or m.get("fill"), "center_pt": m["center_pt"]})
         if e["label"]:
             names.setdefault(m["_style"], set()).add(e["label"])
     for style in {m["_style"] for m in keep}:
@@ -858,7 +863,7 @@ def panels(page, words, H, V):
                     cx, cy = (sum(it[1].x for it in d["items"]) / 3, sum(it[1].y for it in d["items"]) / 3)
                 markers.append({"shape": "circle" if set(kinds) == {"c"} else {"llll": "diamond_or_square", "qu": "square",
                                 "lll": "triangle"}[kinds], "size_pt": round(r.width, 2), "x": tx(cx), "y": ty(cy),
-                                "center_pt": [round(cx, 1), round(cy, 1)], "fill": d.get("fill"), "_style": _mark_style(d), "_at": (cx, cy),
+                                "center_pt": [round(cx, 1), round(cy, 1)], "fill": d.get("fill"), **({"stroke": d["color"]} if _hollow(d) else {}), "_style": _mark_style(d), "_at": (cx, cy),
                                 **({"_outline": [((it[1].x - cx) / r.width, (it[1].y - cy) / r.width) for it in d["items"]]} if kinds == "lll" else {})})
             elif d["type"] in ("f", "fs") and d.get("fill") is not None and r.width >= 15 and len(d["items"]) >= 5 \
                     and set(kinds) <= {"l", "c"} and not all(c > 0.95 for c in d["fill"]):
@@ -1011,7 +1016,7 @@ def panels(page, words, H, V):
                 del b["_x"]
         for m in markers:                       # marks without a legend entry of their own, all of them on one named line of their colour
             m.pop("_outline", None)
-            m["_lines"] = {l["series"] for l in lines_ if l["series"] and key(l["stroke"]) == key(m.get("fill") or m.get("stroke"))
+            m["_lines"] = {l["series"] for l in lines_ if l["series"] and key(l["stroke"]) == key(m.get("stroke") or m.get("fill"))
                            and m.get("center_pt") in l["_at"]}
         for style in {m.get("_style") for m in markers}:
             mine_ = [m for m in markers if m.get("_style") == style]

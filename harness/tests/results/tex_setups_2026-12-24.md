@@ -29,8 +29,8 @@ pandoc 3.7.0.2, poppler 25.08.0, Tesseract 5.5.1, Python packages from `constrai
   2612.07908.
 - **The two failures among the other eight** have nothing to do with TeX. 1602.03837 loses three words until its agent files are there. `hubble-1929` needs `--ocr force`; with it the
   verdict is `SCAN`.
-- **A missing BibTeX style is not named.** Without `econ-bst`, 2611.34234 builds, loses its reference list and fails with 94% of its words. The report does not say that a style is missing; only
-  `build/b.log` does.
+- **A missing BibTeX style** does not stop the build. Without `econ-bst`, 2611.34234 builds, loses its reference list and fails with 94% of its words. When this was measured only
+  `build/b.log` said why; since then the report names the style, and how to find its package.
 - **The list fits these 12 papers.** It was found by building them, reading which file was missing, and adding its package until nothing was missing. Another paper can need another
   package, and then it is read from its PDF, with a warning. XeLaTeX and biber are not in it, because none of the 12 needs them.
 

@@ -2388,7 +2388,14 @@ def test_arrowheads_are_no_points(td):
         arrow(page, (X(5), Y(70) + 12), (X(8) - 4, Y(20) - 18))
         for x, y in circles:
             page.draw_circle((X(x), Y(y)), 12, color=(0, 0.4, 0.6), width=2)
-    p, _ = _only_panel(_plot(td / "arrows.pdf", draw))
+        page.draw_circle((X(9), Y(90)), 5, color=(0.8, 0, 0), fill=(1, 1, 1), width=2)       # white inside: the outline is its colour
+    whole = _only_panel(_plot(td / "arrows.pdf", draw))[1]
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/charts/fig1.json").write_text(json.dumps({**whole, "file": "work/figsrc/fig1.pdf"}, default=list))
+    fig = chart_values.build(td, {"figures": [{"id": "fig1", "number": "1", "drawn_in_tex": True}]})["fig1"]
+    assert sorted({r["colour"] for r in chart_values.rows(fig)}) == ["#006699", "#cc0000"], list(chart_values.rows(fig))
+    p = whole["panels"][0]
+    p["markers"] = [m for m in p["markers"] if m["size_pt"] > 11]
     assert sorted((round(m["x"]), round(m["y"])) for m in p["markers"]) == circles and len(p["arrowheads"]) == 2, p
 
     def triangles(page, X, Y):

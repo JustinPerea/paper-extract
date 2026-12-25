@@ -109,7 +109,7 @@ def _drawn_series(p):
         out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dashes=l.get("dashes") if l.get("dashes") != "[] 0" else None))
     by = {}
     for m in p.get("markers") or []:
-        by.setdefault((m.get("series"), _hex(m.get("fill") or m.get("stroke")), m.get("shape")), []).append({"x": m.get("x"), "y": m.get("y"), "note": m.get("note")})
+        by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape")), []).append({"x": m.get("x"), "y": m.get("y"), "note": m.get("note")})
     out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (name, colour, shape), pts in by.items()]
     by = {}
     for b in p.get("bars") or []:

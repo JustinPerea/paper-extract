@@ -317,6 +317,12 @@ command that it does not know. Nothing that the page does not print is added thi
   Figure 2 (all 16 bars match the values the paper prints in Supplementary Tables 1–2 within 0.0005, and its
   10 open circles match the correlations printed on the maps), Figure S4 and 1512.03385's CIFAR curves. Horizontal bars, stacked bars and pies are not read; check every value
   against the figure.
+- **What is drawn in a plot area and is no data** is kept apart in the panel: `legend_symbols`, `axis_frames` and `arrowheads`. A legend is certain only when
+  several entries of different looks stand in a box that fits them, or exactly under each other with a line sample among them; a frame only when no other
+  stroke draws the axis; arrowheads only when filled triangles end strokes in different directions. Anything less certain stays a value with a `note`.
+  A certain legend gives the marks that look like one of its symbols their `series`. A flat line drawn from point to point is data, also at 0 or at the maximum;
+  one drawn from end to end with two points is a grid line unless the legend has its look. On the 20 test papers 58 legend symbols, 10 arrowheads and 1 frame
+  were left out of the drawings, and all 69 were compared with the figure: none was data.
 - **Log axes.** Labels printed as powers (`10^{6}`, `3 × 10^{6}`, `2^{10}`) make the axis `scale: "log10"` even with two
   labels, and may run either way. The text layer stores them as "106", so before Round 40 they were read as a straight
   axis from 103 to 109. Three or more plain labels (0.01, 0.1, 1, or 2 to 7) give a log axis when they fit one and no
@@ -352,7 +358,9 @@ command that it does not know. Nothing that the page does not print is added thi
   has no pixel value instead of a wrong one. Tick labels: a second OCR pass at 4x, a leading "+", and axes found
   from a drawn spine's tick marks when OCR misses the labels (2611.31536 Figure 3c); unlabelled plots in a grid take the
   axes of the panels they line up with (`axes_shared_with`). Panel letters are read glyph by glyph; a lettered
-  part with no measured panel is listed in `unread_regions` and still gets a reading packet. Stacked bars give
+  part with no measured panel is listed in `unread_regions` and still gets a reading packet. The drawn axes (`axis_frames`) and the line samples and symbols of a legend
+  (`legend_lines`, `legend_swatches`) are no data; a legend needs a second row whose text and symbol line up. What only may be one of these is listed under `unsure` or has a
+  `note`. Stacked bars give
   only the bottom segment; log axes, horizontal bars and pies are not measured. Images too large for Tesseract are read at a smaller scale (at most 8000 px a side, 40 Mpx). An x-label
   row that runs under two side-by-side panels is split where another panel's y axis stands between two of its
   labels and no spine runs across the gap; where every label has one tick mark on the panel's spine, the axis is
