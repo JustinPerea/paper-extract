@@ -573,7 +573,7 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=None):
     return True
 
 
-def _no_other(ours, theirs, text, size, spot, caption):
+def _no_other(ours, theirs, text, size, spot, caption, item=False):
     """Whether the texts that differ from this one in numbers alone are the same in both PDFs, in the same order, with this one among them. Of captions there must
     be no other: figures with equal captions differ in what they show, and only their numbers tell them apart. The same goes for theorems
     whose first lines are equal. A caption of a number alone is like the start of
@@ -587,7 +587,7 @@ def _no_other(ours, theirs, text, size, spot, caption):
     others = [x for x in here if re.match(name + r"[^\W_]{1,6}?" + rest, x)]          # equal but for their own number
     if caption and not rest:
         others = [x for x in here if re.fullmatch(name + (r"\d+" if text[spot[0]:].isdigit() else r"[^\W_]{1,4}"), x)]
-    named = 0 < spot[0] and spot[1] < len(text)                   # Theorem 3 ..., not an item 3 or a formula (3)
+    named = 0 < spot[0] and spot[1] < len(text) and not item          # Theorem 3 ..., not an item 3 or a formula (3)
     return any(x.startswith(text) for x in here) and not ((caption or named) and spot[1] and len(others) > 1)
 
 
@@ -632,7 +632,7 @@ def labels_not_there(ours, theirs, labels):
                 look = (a, b, lab["mode"] not in ("m", "hi")) if a < b else (end - len(number), end, None)         # None: a formula without letters, left of its number
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
-                    (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"]) for spot in _spots(what[0], number))) or (
+                    (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"], "marker" in lab) for spot in _spots(what[0], number))) or (
                     not any(_same_letters(ours, theirs, fonts, start, end, k, on, look) for _, _, k in there)):
                 own = []
                 break
