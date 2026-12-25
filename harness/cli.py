@@ -215,6 +215,41 @@ def _stopped_report(P, label, rc, out, route, had_paper):
     print(f"\nThe run stopped in stage {label}: {error}\n{state}\n" + "\n".join(todo), file=sys.stderr)
 
 
+ENOUGH_TEXT = 98.0          # below this share of the printed words, a conversion from the LaTeX is compared with one from the PDF
+LATEX_LOST_TEXT = "LaTeX route"
+
+
+def _pdf_is_better(P, stages, env, before, quiet):
+    """Convert the PDF's own text too, and keep that result when it passes or loses less than half as many words; else put the first one back."""
+    aside, parts = P / ".latex_route", ("out", "work")
+    if aside.exists():
+        return False
+    aside.mkdir()
+    for d in parts:
+        (P / d).rename(aside / d)
+    (P / "work").mkdir()
+    (P / "work/tex_fallback.json").write_text(json.dumps({"stage": LATEX_LOST_TEXT, "error": f"the LaTeX gave only {before['accounted']}% of the words that the PDF prints"}, indent=1))
+    better = False
+    try:
+        for label, cmd in stages:
+            if not quiet:
+                print(f"== {label}")
+            rc, _ = _run_stage(cmd, HARNESS, env, quiet=quiet)
+            if rc and label not in CHART_STAGES and label != "6 validate":
+                break
+        after = _parse_report(P)
+        better = after["verdict"] in NO_FAILURE or after["accounted"] is not None and 100 - after["accounted"] < (100 - before["accounted"]) / 2
+    finally:
+        for d in parts:
+            if better:
+                shutil.rmtree(aside / d)
+            else:
+                shutil.rmtree(P / d, ignore_errors=True)
+                (aside / d).rename(P / d)
+        aside.rmdir()
+    return better
+
+
 def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False):
     """Run all deterministic stages for <spec> (arXiv ID, URL, local PDF, or existing paper dir)."""
     spec_path = pathlib.Path(spec).expanduser()
@@ -267,8 +302,11 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         ("6 validate", [PY, str(HARNESS / "validate.py"), str(P)]),
     ]
 
-    use_pdf_route = (not (P / "raw/src").exists()) or (env.get("PAPER_ROUTE") == "pdf")
     fb_file, err_file = P / "work/tex_fallback.json", P / "work/stage_errors.json"
+    agent_files = any(f.is_file() for f in (P / "agent").rglob("*")) if (P / "agent").is_dir() else False
+    # agent files written for the PDF's text do not fit the LaTeX: the choice of the run before them stays
+    chosen = route == "auto" and agent_files and fb_file.exists() and json.loads(fb_file.read_text()).get("stage") == LATEX_LOST_TEXT
+    use_pdf_route = (not (P / "raw/src").exists()) or (env.get("PAPER_ROUTE") == "pdf") or chosen
     if not use_pdf_route:
         fb_file.unlink(missing_ok=True)
     err_file.unlink(missing_ok=True)
@@ -312,6 +350,13 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         break
 
     rep = _parse_report(P)
+    if route == "auto" and not use_pdf_route and not stopped and not agent_files and rep["verdict"] == "FAIL" and rep["accounted"] is not None and rep["accounted"] < ENOUGH_TEXT:
+        if not quiet:
+            print(f"== The LaTeX gave only {rep['accounted']}% of the printed words; trying the PDF")
+        if _pdf_is_better(P, pdf_stages, env, rep, quiet):
+            use_pdf_route = fallback_from_tex = True
+            rep = _parse_report(P)
+            val_rc = 0 if rep["verdict"] in NO_FAILURE else 1
     idx_path = P / "out/index.json"
     tokens = {}
     if idx_path.exists():

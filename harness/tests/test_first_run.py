@@ -128,6 +128,28 @@ def test_late_latex_crash_falls_back(td):
         assert "ZeroDivisionError" in json.loads((P / "work/tex_fallback.json").read_text())["error"]
 
 
+def test_latex_that_lost_text_is_compared_with_the_pdf(td):
+    """When the LaTeX gives far fewer words than the page prints, the PDF is converted too; the better result stays, and agent files never change the route."""
+    report = ("import pathlib, sys\nP = pathlib.Path(sys.argv[1]); (P / 'out').mkdir(exist_ok=True); (P / 'work').mkdir(exist_ok=True)\n"
+              "pdf = (P / 'work/from_pdf').exists()\nshare = PDF_SHARE if pdf else 91.5\n"
+              "(P / 'out/paper.md').write_text('from the ' + ('PDF' if pdf else 'LaTeX'))\n"
+              "(P / 'out/validation_report.md').write_text(f'**Verdict: FAIL** (failures: unaccounted text)\\nAccounted for: **{share}%**\\n')\nsys.exit(1)\n")
+    for share, agent, want in ((99.7, False, "PDF"), (93.0, False, "LaTeX"), (99.7, True, "LaTeX")):
+        P, H = _stub_pipeline(td / f"{share}{agent}", {"validate": report.replace("PDF_SHARE", str(share)),
+                                                       "assemble_pdf": "import pathlib, sys\n(pathlib.Path(sys.argv[1]) / 'work/from_pdf').write_text('')\n"}, tex=True)
+        if agent:
+            (P / "agent").mkdir()
+            (P / "agent/header.md").write_text("x")
+        res, _ = _run_stubs(P, H)
+        assert (P / "out/paper.md").read_text() == f"from the {want}" and res["accounted"] == (share if want == "PDF" else 91.5) and res["verdict"] == "FAIL", res
+        assert res["route"] == ("pdf" if want == "PDF" else "tex") and not (P / ".latex_route").exists(), res
+        if want == "PDF":           # agent files that were then written for the PDF's text keep it
+            assert "91.5%" in (P / "work/tex_fallback.json").read_text()
+            (P / "agent").mkdir()
+            (P / "agent/header.md").write_text("x")
+            assert _run_stubs(P, H)[0]["route"] == "pdf"
+
+
 def test_chart_crash_keeps_the_text(td):
     """A crash while measuring charts does not lose the text: the run goes on to the checks, which then fail by name."""
     P, H = _stub_pipeline(td, {"raster_chart": "1 / 0\n", "validate": REPORT})
