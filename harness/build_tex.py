@@ -35,8 +35,9 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
+from texmath import CLASS_THEOREMS  # noqa: E402
 
-BUILD_VERSION = 6       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 7       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -385,9 +386,15 @@ STAND_IN_CLASS = STAND_IN + r"""\LoadClass{article}
 \pe@one\authorrunning \pe@one\journalname \pe@one\abstracts \pe@one\subtitle \pe@one\offprints \pe@one\shorttitle \pe@one\shortauthors \pe@one\pacs \pe@one\altaffiltext
 \providecommand{\newauthor}{\par}\providecommand{\and}{, }\providecommand{\acknowledgements}{}\providecommand{\endacknowledgements}{}
 \newenvironment{peacknowledge}{\par}{\par}
+% theorems of the class, on one counter; the paper may define any of them anew
+\let\pe@newtheorem\newtheorem
+\def\pe@clear#1{\expandafter\let\csname #1\endcsname\relax\expandafter\let\csname end#1\endcsname\relax}
+\def\newtheorem{\@ifstar{\pe@theorem}{\pe@theorem}}
+\def\pe@theorem#1{\pe@clear{#1}\pe@newtheorem{#1}}
+PE_THEOREMS
 \@ifundefined{acknowledgement}{\newenvironment{acknowledgement}{\par}{\par}}{}
 \makeatother
-"""
+""".replace("PE_THEOREMS", "\n".join(f"\\newtheorem{{{env}}}" + ("" if env == "thm" else "[thm]") + f"{{{word}}}" for env, word in CLASS_THEOREMS.items()))
 
 
 def stand_ins(build, asked):
@@ -556,6 +563,8 @@ def main(paper_dir, force=False):
         go_on, first_error, missed, stood_in = False, "", [], []
 
         def compile_paper(log):
+            if go_on:           # the bookmarks of the pass before: nobody needs them, and an old class can fail on each one until TeX gives up
+                (BUILD / f"{stem}.out").unlink(missing_ok=True)
             return until_no_font_is_missing(lambda: tex_command(engine, main_name, has_eps, borrowed, go_on), log)
 
         eps_failed = convert_eps(BUILD, sb_backend)
@@ -577,11 +586,14 @@ def main(paper_dir, force=False):
                 codes = [compile_paper("l1.log")]
         # Many published papers have an error in their LaTeX (a wrong command in a formula, a letter in an old encoding). arXiv's own build goes on
         # after it, and so does this one; what the error costs is in the published PDF too, and every later check compares with that
+        def said(log):
+            text = (BUILD / log).read_text(errors="replace")
+            error = " ".join((re.findall(r"(?m)^! (.+(?:\n(?!l\.\d|\n).+)?)", text) or ["an error"])[0].split())[:200]
+            at = re.search(r"(?m)^l\.(\d+) (.*)", text)
+            return error + (f" (line {at.group(1)}: {at.group(2).strip()[-80:]})" if at else "")
+
         if codes[0] not in (0, 124):
-            first_error = " ".join((re.findall(r"(?m)^! (.+(?:\n(?!l\.\d|\n).+)?)", (BUILD / "l1.log").read_text(errors="replace")) or ["an error"])[0].split())[:200]
-            if at := re.search(r"(?m)^l\.(\d+) (.*)", (BUILD / "l1.log").read_text(errors="replace")):
-                first_error += f" (line {at.group(1)}: {at.group(2).strip()[-80:]})"
-            go_on = True
+            first_error, go_on = said("l1.log"), True
             codes = [compile_paper("l1.log")]
             for _ in range(25):             # LaTeX stops at the first file it does not find
                 missed += [x for x in missing_from_tex(BUILD) if x not in missed]
@@ -619,7 +631,11 @@ def main(paper_dir, force=False):
             codes.append(run(["bibtex", stem], "b.log"))
             bib_mode = "bibtex"
 
-        codes += [compile_paper("l2.log"), compile_paper("l3.log")]
+        for log in ("l2.log", "l3.log"):
+            codes.append(compile_paper(log))
+            if codes[-1] not in (0, 124) and not go_on:         # an error that only shows once LaTeX reads the files of the pass before it
+                first_error, go_on = said(log), True
+                codes[-1:] = [compile_paper("l1.log"), compile_paper(log)]          # that pass left an empty .aux
         driver_said = pstricks = ""
         if codes[-1] == 124:        # stopped while it wrote: what is there is not the whole paper
             driver_said = f"; {engine} was stopped after {TEX_TIMEOUT} seconds"

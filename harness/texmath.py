@@ -121,14 +121,67 @@ NO_PRINT = {"addlinespace": "[]", "setcounter": "{}{}", "addtocounter": "{}{}", 
             "expandafter": "", "ignorespacesafterend": "", "nobreakdash": "", "hyphenation": "{}", "markboth": "{}{}", "markright": "{}", "selectlanguage": "{}",
             "normalcolor": "", "leftline": "", "rightline": "", "centerline": "", "hline": "", "toprule": "[]", "midrule": "[]", "bottomrule": "[]", "cline": "{}",
             "cmidrule": "[](){}", "rowcolor": "[]{}[][]", "cellcolor": "[]{}", "columncolor": "[]{}[][]", "rowcolors": "[]{}{}{}", "arrayrulecolor": "[]{}", "sethlcolor": "{}", "setulcolor": "{}", "setstcolor": "{}", "soulregister": "{}{}", "setul": "{}{}", "thanksref": "{}",
-            "corref": "{}", "fnref": "{}", "tnoteref": "{}", "footnotesize": "", "color": "[]{}", "pagecolor": "[]{}", "hfuzz": "", "vfuzz": "", "DeclareGraphicsExtensions": "{}", "urlstyle": "{}", "footnotesep": "", "rmdefault": "", "textfloatsep": "", "href@noop": "{}"}
+            "corref": "{}", "fnref": "{}", "tnoteref": "{}", "footnotesize": "", "color": "[]{}", "pagecolor": "[]{}", "hfuzz": "", "vfuzz": "", "DeclareGraphicsExtensions": "{}", "urlstyle": "{}", "titleformat": "*{}[]{}{}{}{}[]", "titlespacing": "*{}{}{}{}[]", "titlelabel": "{}", "setlist": "[]{}", "captionsetup": "[]{}", "footnotesep": "", "rmdefault": "", "textfloatsep": "", "href@noop": "{}"}
 PRINTS_LAST = {"raisebox": "{}[][]", "rlap": "", "llap": "", "clap": "", "smash": "[]", "mathrlap": "", "bibnamefont": "", "bibfnamefont": "", "citenamefont": "", "bibinfo": "{}", "bibfield": "{}", "eprint": "", "Eprint": "{}", "enquote": "", "mathllap": "", "mathclap": "", "textcolor": "[]{}", "colorbox": "[]{}",
                "fcolorbox": "[]{}[]{}", "scalebox": "{}[]", "resizebox": "*{}{}", "rotatebox": "[]{}", "parbox": "[][][]{}", "makebox": "[][]", "framebox": "[][]", "href": "[]{}",
-               "hyperref": "[]", "hyperlink": "{}", "adjustbox": "{}", "foreignlanguage": "{}", "IEEEauthorblockN": "", "IEEEauthorblockA": "",
+               "hyperref": "[]", "hyperlink": "{}", "adjustbox": "{}", "pbox": "[]{}", "foreignlanguage": "{}", "IEEEauthorblockN": "", "IEEEauthorblockA": "",
                "IEEEmembership": "", "nohyphens": "", "uppercase": "", "lowercase": "", "MakeLowercase": "", "url": "", "path": "", "protect": "", "boxed": "",
                "underline": "", "uline": "", "ul": "", "hl": "", "st": "", "so": "", "caps": "", "fbox": "", "textls": "[]", "orcidlink": "", "textlf": "", "textln": "", "textmdf": "",
                "textsl": "", "textscale": "{}", "textulc": "", "scalerel": "*"}
 SPACES = {"enskip", "enspace", "thinspace", "medspace", "thickspace", "nobreakspace", "space", "quad", "qquad", "textvisiblespace", "hfill", "hfil"}
+
+
+INFIX = {"over": "\\frac{%s}{%s}", "choose": "\\binom{%s}{%s}", "atop": "\\substack{%s\\\\ %s}"}
+
+
+def infix_fractions(t):
+    """Plain TeX's {a \\over b}, {n \\choose k} and {a \\atop b} as \\frac{a}{b}, \\binom{n}{k} and \\substack{a\\\\ b}. Each half runs to the brace, the \\left or
+    \\right, the cell or the formula that encloses the command."""
+    stop = r"\\left(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)|\\right(?![A-Za-z])|\\begin\s*\{[^{}]*\}(?:\{[^{}]*\})?|\\end\s*\{|\\\\|\\cr(?![A-Za-z])|\\label\s*\{[^{}]*\}|\\[\[\]()]|\\.|[{}$&]"
+    pos = 0
+    while (m := re.compile(r"\\(over|choose|atop)(?![A-Za-z])").search(t, pos)):
+        depth, a, b = 0, None, None
+        before = list(re.finditer(stop, t[max(0, m.start() - 3000):m.start()], re.S))
+        for x in reversed(before):
+            s = x.group(0)
+            if s == "}" or s.startswith("\\right"):
+                depth += 1
+            elif s == "{" or s.startswith("\\left"):
+                if not depth:
+                    a = x.end()
+                    break
+                depth -= 1
+            elif not depth and (s in ("$", "&", "\\\\", "\\[", "\\(") or s.startswith(("\\begin", "\\cr", "\\label"))):
+                a = x.end()
+                break
+        depth = 0
+        for x in re.compile(stop, re.S).finditer(t, m.end(), min(len(t), m.end() + 3000)):
+            s = x.group(0)
+            if s == "{" or s.startswith("\\left"):
+                depth += 1
+            elif s == "}" or s.startswith("\\right"):
+                if not depth:
+                    b = x.start()
+                    break
+                depth -= 1
+            elif not depth and (s in ("$", "&", "\\\\", "\\]", "\\)") or s.startswith(("\\end", "\\cr", "\\label"))):
+                b = x.start()
+                break
+        if a is None or b is None:
+            pos = m.end()
+            continue
+        a += max(0, m.start() - 3000)
+        t = t[:a] + INFIX[m.group(1)] % (t[a:m.start()].strip(), t[m.end():b].strip()) + t[b:]
+        pos = a
+    return t
+
+
+# theorems that a journal class defines itself, by the names those classes use
+CLASS_THEOREMS = {"thm": "Theorem", "theorem": "Theorem", "cor": "Corollary", "corollary": "Corollary", "lem": "Lemma", "lemma": "Lemma", "claim": "Claim", "axiom": "Axiom",
+                  "conj": "Conjecture", "conjecture": "Conjecture", "fact": "Fact", "hypo": "Hypothesis", "hypothesis": "Hypothesis", "assum": "Assumption", "assumption": "Assumption",
+                  "prop": "Proposition", "proposition": "Proposition", "crit": "Criterion", "defn": "Definition", "definition": "Definition", "exmp": "Example", "example": "Example",
+                  "rem": "Remark", "remark": "Remark", "prob": "Problem", "problem": "Problem", "prin": "Principle", "question": "Question", "exercise": "Exercise",
+                  "property": "Property", "observation": "Observation", "note": "Note", "case": "Case", "solution": "Solution"}
 
 
 def _skip_ws(s, i):
