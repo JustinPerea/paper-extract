@@ -38,7 +38,7 @@ Writes work/charts/<fig>_raster.json and an overlay <fig>_raster.png (plot boxes
 usage: raster_chart.py <paper_dir> <figure id> [--color '#rrggbb' ...]
        raster_chart.py --paper <paper_dir>   (every raster figure; writes only those whose axes it could read)
 """
-import json, os, pathlib, re, shutil, subprocess, sys, tempfile
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 import numpy as np
 import pymupdf
 
@@ -84,7 +84,9 @@ def figure_image(doc, page, bbox):
     return arr.astype(np.uint8), xref, place
 
 
-OCR_SECONDS = 120      # a chart takes a few seconds; the texture of a large heat map can take Tesseract many minutes
+OCR_SECONDS = 90       # a chart takes a few seconds; the texture of a large heat map can take Tesseract many minutes
+OCR_SLOW_IN_ALL = 240  # and a paper can have dozens of them: this much time for all the slow ones together
+_slow = 0.0            # seconds spent in calls of more than 20 seconds
 
 
 def ocr_words(arr, scale=2):
@@ -99,11 +101,17 @@ def ocr_words(arr, scale=2):
     with tempfile.TemporaryDirectory() as d:
         f = os.path.realpath(f"{d}/chart.png")     # Leptonica cannot open some symlinked paths (/tmp on macOS)
         pix.save(f)
+        global _slow
+        if _slow >= OCR_SLOW_IN_ALL:
+            raise RuntimeError("the labels in this paper's pictures take too long to read, so no values are measured in it; the picture itself is kept")
+        start = time.monotonic()
         try:
             r = subprocess.run([TESS, f, "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
                                stdin=subprocess.DEVNULL, timeout=OCR_SECONDS)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"its labels were not read within {OCR_SECONDS} seconds, so no values are measured in it; the picture itself is kept") from None
+        finally:
+            _slow += took if (took := time.monotonic() - start) > min(20, OCR_SECONDS / 2) else 0
         if r.returncode != 0:
             print(f"raster_chart: tesseract failed (exit {r.returncode}): {r.stderr.strip()[:160]}", file=sys.stderr)
         out = r.stdout

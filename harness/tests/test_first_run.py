@@ -505,10 +505,12 @@ def test_picture_that_takes_too_long_to_read(td):
     slow = td / "slow-tesseract"
     slow.write_text("#!/bin/sh\nexec sleep 30\n")
     slow.chmod(0o755)
-    code = f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import numpy as np, raster_chart as r; r.TESS = {str(slow)!r}; r.OCR_SECONDS = 1; r.ocr_words(np.full((50, 50, 3), 255, np.uint8))"
+    code = f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import numpy as np, raster_chart as r; r.TESS = {str(slow)!r}; r.OCR_SECONDS = 1; r.OCR_SLOW_IN_ALL = 2\n" \
+        "for k in range(9):\n    try: r.ocr_words(np.full((50, 50, 3), 255, np.uint8))\n    except RuntimeError as e: print(e)"
     start = time.time()
     res = subprocess.run([PY, "-c", code], capture_output=True, text=True)
-    assert time.time() - start < 20 and "not read within 1 seconds" in res.stderr and "picture itself is kept" in res.stderr, res.stderr
+    said = res.stdout.splitlines()
+    assert time.time() - start < 20 and len(said) == 9 and "not read within 1 seconds" in said[0] and "take too long to read" in said[-1] and all("picture itself is kept" in t for t in said), res
 
 
 def test_scan_with_old_text(td):
