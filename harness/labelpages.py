@@ -18,7 +18,9 @@ number from our build holds for the published PDF only when the object is found 
    a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
    that our Theorem 3 is its Theorem 4. The same goes for the numbers of citations and lines. So all texts that differ from this one in their numbers
    alone must be the same in both PDFs.
-   The signs in the object's text have to be the same too (x' is not x, a - b is not a + b), a formula counts from its first letter, and a caption to its end.
+   There both PDFs have to print the same from that text on: every sign in the same font, size and height, for up to 800 letters or until a page or column of one of
+   them ends, and the line of the label has to look the same. So a theorem counts to its end, a table with its rows and x' is not x. A formula counts from its first
+   letter, and a caption to its end.
    Of captions that are equal but for their number none is proven.
    What is printed right before the label has to pass the same way: LaTeX can break the page at the label and leave the label on either side.
 3. An object without text of its own, such as a figure without a caption, or with text that is printed on several pages, is proven only when
@@ -28,6 +30,7 @@ number from our build holds for the published PDF only when the object is found 
 
 A right page can be lost this way, and the report names each such label. A wrong one should not get through."""
 import collections
+import functools
 import re
 import unicodedata
 
@@ -42,6 +45,7 @@ LOOK = 3.0            # points between the places of the same thing in two PDFs 
 PIXEL = 130           # of 255: so much a pixel can differ from all pixels around the same place. In pages of the test papers that are the same it is up to 114, because a letter
                       # is drawn at quarters of a pixel; between two signs such as + and - it is 153 and more
 BLOCK = 10            # of 255: and so much the mean of 16 x 16 pixels (up to 7 there), for pale colours
+ON = 800              # letters: so far the text from a label on is compared, sign by sign
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
 
 
@@ -58,6 +62,7 @@ class Printed:
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
         # points and brackets after it, its place in self.all, its font]
         self.text, self.at, self.pages, self.marks = "", [], [], None
+        self.found = {}            # what alike() found
         self.signs = []            # of each page: every character with its colour, not only letters
         self.all = []              # every character that is no space, as (character, page, where its line is); a hyphen at the end of a line is left out
         out = []
@@ -159,12 +164,12 @@ class Printed:
         return first
 
     def copies(self, text, size, step=None):
-        """[(its pages, all its signs)] of every copy of `text` whose first letter has this size; a copy that goes on over a page break counts for both pages.
+        """[(its pages, all its signs, its first letter)] of every copy of `text` whose first letter has this size; a copy that goes on over a page break counts for both pages.
         With `step`, its last letter has to stand so far from the one before."""
         out, k = [], self.text.find(text)
         while k >= 0:
             if abs(self.at[k][3] - size) <= SIZE and (step is None or _near(step, self.step(k + len(text) - 1))):
-                out.append(({self.at[k][0], self.at[k + len(text) - 1][0]}, self.whole(k, k + len(text))))
+                out.append(({self.at[k][0], self.at[k + len(text) - 1][0]}, self.whole(k, k + len(text)), k))
             k = self.text.find(text, k + 1)
         return out
 
@@ -187,6 +192,11 @@ class Printed:
             last = end + (year and text[end].isalpha())
         pattern, out = pattern + re.escape(text[last:tail]), []
         at_start = spans and not spans[0][0]
+        # a long list asks the same for each of its items
+        asked = pattern, len(text) - tail, has_own, bool(at_start) and spans[0] == own, round(size, 1), caption
+        if asked in self.found:
+            return self.found[asked]
+        self.found[asked] = out
         for m in re.finditer(f"(?=({pattern}))", self.text):
             first, last_one = m.start(1), m.end(1)
             # the object's own number at the start or at the end is all that stands there on its line; of other numbers only the digits count, and the
@@ -217,8 +227,34 @@ class Printed:
         return p[0] == q[0] and p[4] == q[4] and abs(p[2] - q[2]) <= BASELINE and p[1] <= q[1]
 
     def captioned(self, number, words):
-        """The pages of all captions with this number and text. In a list of tables the number starts the line, without the name of the object."""
-        return [self.at[m.start()][0] for m in re.finditer(re.escape(number + words[:20]), self.text) if not self.at[m.start()][5]]
+        """The first letters of all captions with this number and text. In a list of tables the number starts the line, without the name of the object."""
+        return [m.start() for m in re.finditer(re.escape(number + words[:20]), self.text) if not self.at[m.start()][5]]
+
+    def edge(self, k):
+        """Whether the running text ends before letter k: a new page or column, something turned, or a float, a footnote or the foot of the page after a wide gap."""
+        if not 0 < k < len(self.at):
+            return True
+        p, q = self.at[k - 1], self.at[k]
+        low = 2 if self.pages[q[0]][1] - k <= 4 else 4.5             # what is left of the page is its number
+        return p[0] != q[0] or p[4] != q[4] or not -2 * p[3] < q[2] - p[2] < low * p[3]
+
+    def drawn(self, start, end):
+        """The picture of the letters start to end - 1, with room for accents, lines and frames around them, as pixels. The first letter always stands at the same
+        place of it. Nothing when they do not stand on one page from left to right."""
+        at = self.at[start:end]
+        if any(a[0] != at[0][0] or a[4] != (1, 0) for a in at):
+            return None
+        u, v = at[0][1], at[0][2]
+        box = min(a[1] for a in at) - 5, min(a[2] - 1.1 * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + .45 * a[3] for a in at)
+        return at[0][0], u, v, tuple(round(x) for x in (box[0] - u, box[1] - v, box[2] - u, box[3] - v))
+
+    def pixels(self, n, u, v, box):
+        z = 150 / 72
+        p = self.pdf[n].get_pixmap(matrix=pymupdf.Matrix(z, 0, 0, z, -u * z, -v * z), clip=pymupdf.Rect(u + box[0], v + box[1], u + box[2], v + box[3]), colorspace=pymupdf.csRGB, annots=False)
+        a = np.frombuffer(p.samples, np.uint8).reshape(p.h, p.w, 3).astype(np.int16)
+        if n == 0:
+            a[:, :max(0, round((50 - u - box[0]) * z))] = 0          # arXiv's stamp up the margin of the first page
+        return a
 
     def look(self, n):
         """What page n shows: its letters with their places, and the boxes of its pictures, lines and areas."""
@@ -291,11 +327,15 @@ def _same_picture(ours, theirs, n):
         if n == 0:
             a[:, :104] = 0                 # 50 points: arXiv's stamp up the margin of the first page
         drawn.append(a)
-    a, b = drawn
+    return _same_pixels(*drawn)
+
+
+def _same_pixels(a, b):
+    """Whether two pictures show the same, with room for a letter that stands a fraction of a pixel further."""
     if a.shape != b.shape:
         return False
-    h, w, _ = a.shape
-    if abs((a - b).reshape(h // 16, 16, w // 16, 16, 3).mean(axis=(1, 3))).max(initial=0) > BLOCK:
+    h, w = a.shape[0] // 16 * 16, a.shape[1] // 16 * 16
+    if abs((a - b)[:h, :w].reshape(h // 16, 16, w // 16, 16, 3).mean(axis=(1, 3))).max(initial=0) > BLOCK:
         return False
     if abs(a - b).max(initial=0) <= PIXEL:
         return True
@@ -443,6 +483,67 @@ def _same_look(ours, theirs, n):
         and _same_picture(ours, theirs, n)
 
 
+def _fonts(ours, theirs):
+    """{font of our PDF that the published one does not have: the font in which that prints the same text}, from samples that both print once. When two kinds of
+    our fonts become the same one there, only the more common kind has it, because the others cannot be told from that."""
+    known = {at[8] for at in theirs.at}
+    if known >= {at[8] for at in ours.at}:
+        return {}
+    seen = collections.defaultdict(collections.Counter)
+    for k in range(0, len(ours.text) - LONG, 150):
+        text = ours.text[k:k + LONG]
+        m = theirs.text.find(text)
+        if m >= 0 and ours.text.find(text) == k and theirs.text.find(text, m + 1) < 0 and ours.text.find(text, k + 1) < 0:
+            for i in range(LONG):
+                seen[ours.at[k + i][8]][theirs.at[m + i][8]] += 1
+    new = {font: found.most_common(1)[0] for font, found in seen.items() if font not in known}
+    kind, most = lambda font: re.sub(r"\d", "", font), collections.defaultdict(collections.Counter)
+    for font, (other, often) in new.items():
+        most[other][kind(font)] += often
+    return {font: other if most[other].most_common(1)[0][0] == kind(font) else "" for font, (other, _) in new.items()}
+
+
+def _same_drawing(ours, theirs, start, end, k, text):
+    """Whether both PDFs draw these letters alike, with their fonts, colours, accents and the lines around them. A line of running `text` can have wider spaces in
+    one of them; then it cannot be compared so."""
+    if text and any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 for i in range(1, min(end - start, len(theirs.at) - k))):
+        return True
+    a, b = ours.drawn(start, end), theirs.drawn(k, k + end - start)
+    if not a or not b or any(abs(x - y) > 2 for x, y in zip(a[3], b[3])):
+        return False
+    return _same_pixels(ours.pixels(*a), theirs.pixels(*b[:3], a[3]))
+
+
+def _same_letters(ours, theirs, fonts, start, end, k, on, look=None):
+    """Whether both PDFs print the same from our letter `start` and from letter k of the published one: letters, signs, fonts, sizes and heights, to our letter `end` and
+    then `on` letters more, `look`: what has to look the same as well, as (first letter, last letter, is it running text), as long as the running text goes on in both. Theorems, tables and formulas can start alike, or differ in an index alone."""
+    if look and not _same_drawing(ours, theirs, *look[:2], k + look[0] - start, look[2]):
+        return False
+    for i in range(end - start + on):
+        a, b = start + i, k + i
+        if i >= end - start and (ours.edge(a) or theirs.edge(b)):
+            return True
+        if b >= len(theirs.at) or ours.text[a] != theirs.text[b]:
+            return False
+        p, q = ours.at[a], theirs.at[b]
+        x, y = ours.all[p[7]][0], theirs.all[q[7]][0]
+        # one PDF can have a ligature for two letters, and call small capitals capitals; those have the font and width of the letters of the other
+        if x != y and len(letters(x)) == len(letters(y)) == 1 and not (p[8] == q[8] and x.casefold() == y.casefold() and abs(p[6] - p[1] - q[6] + q[1]) < 0.02 * p[3]):
+            return False
+        if fonts.get(p[8], p[8]) != q[8] or abs(p[3] - q[3]) > SIZE:
+            return False
+        if i and not ours.edge(a) and not theirs.edge(b):
+            (u, v), (s, t) = ours.step(a), theirs.step(b)
+            if u > -5 and s > -5 and abs(v) < 20 and abs(t) < 20 and abs(v - t) > 2:         # not at the end of a line
+                return False
+            between = ["".join(sign[0] for sign in text.all[text.at[m - 1][7] + 1:text.at[m][7]]) for text, m in ((ours, a), (theirs, b))]
+            if u < 0 or s < 0:                       # a hyphen at the end of a line is no sign of the text
+                between = [re.sub("[-\u00ad\u2010]$", "", signs) for signs in between]
+            if between[0] != between[1]:
+                return False
+    return True
+
+
 def _no_other(ours, theirs, text, size, spot, caption):
     """Whether the texts that differ from this one in numbers alone are the same in both PDFs, in the same order, with this one among them. Of captions there must
     be no other: figures with equal captions differ in what they show, and only their numbers tell them apart. A caption of a number alone is like the start of
@@ -463,9 +564,10 @@ def labels_not_there(ours, theirs, labels):
     """The labels whose object is not proven to be on their page of the published PDF. `labels` is what places() gives."""
     ours, theirs = Printed(ours), Printed(theirs)
     same = 0                    # so many pages from the first on look the same
-    while same < len(ours.pages) and _same_look(ours, theirs, same):
+    looks = functools.cache(lambda n: _same_look(ours, theirs, n))
+    while same < len(ours.pages) and looks(same):
         same += 1
-    missing = []
+    missing, fonts = [], _fonts(ours, theirs)
     for name, lab in labels.items():
         n = lab["page"] and lab["page"] - 1
         # LaTeX's number of the page is not that of the sheet when several of its pages are printed on one: the mark has to be on the page as well
@@ -474,7 +576,7 @@ def labels_not_there(ours, theirs, labels):
         if own is None:
             missing.append(name)
             continue
-        if same > n and _same_look(ours, theirs, n + 1):
+        if same > n and looks(n + 1):
             continue
         # a caption has its own number, which a label before it does not know, and an item its marker
         number = next((letters(c["number"] or "") for c in lab["captions"] if c["page"] == lab["page"]), lab.get("marker") or lab["number"])
@@ -486,15 +588,23 @@ def labels_not_there(ours, theirs, labels):
             step = ours.step(end - 1) if lab["mode"] in ("m", "hi") and not lab["float"] and end - start > 1 else None
             what = ours.text[start:end], ours.at[start][3]
             here, there = (pdf.copies(*what, step) for pdf in (ours, theirs))
-            case = str if lab["mode"] in ("m", "hi") and not lab["float"] else str.casefold           # small capitals are capitals in one PDF and small letters in another
-            if sorted(case(signs) for _, signs in here) != sorted(case(signs) for _, signs in there) or any(pages != {n} for pages, _ in there) or (
-                    (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"]) for spot in _spots(what[0], number))):
+            # The object's line has to look the same. The number of a formula can stand a little further away and is compared as text; when it is alone on its
+            # line, the formula before it counts
+            look = None
+            if (start, end) == line and not lab["float"] and (lab["mode"] in ("m", "hi") or not fonts):
+                a, b = start if line == own[0] else max(start, ours.formula(end - 1, 0)), end - len(number) * (len(number) < end - start and what[0].endswith(number))
+                look = (a, b, lab["mode"] not in ("m", "hi")) if a < b else None         # a formula without letters is compared by its signs
+            on = ON if (start, end) == own[0] and not lab["float"] else 0
+            if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
+                    (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"]) for spot in _spots(what[0], number))) or (
+                    not any(_same_letters(ours, theirs, fonts, start, end, k, on, look) for _, _, k in there)):
                 own = []
                 break
         # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
         if own and (caption := lab.get("long_table")):
             here, there = (pdf.captioned(*caption) for pdf in (ours, theirs))
-            if not caption[1] or not here or here != there or set(there) != {n}:
+            if not caption[1] or not here or [ours.at[k][0] for k in here] != [theirs.at[k][0] for k in there] or {theirs.at[k][0] for k in there} != {n} or not (
+                    _same_letters(ours, theirs, fonts, here[0], here[0] + 1, there[0], ON)):
                 own = []
         if not own:
             missing.append(name)

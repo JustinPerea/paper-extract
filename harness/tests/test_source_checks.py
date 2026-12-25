@@ -1118,7 +1118,7 @@ def test_page_check_rules(td):
     side = lambda left, right: f"\\noindent\\begin{{minipage}}[t]{{160pt}}{left}\\end{{minipage}}\\hspace{{12pt}}\\begin{{minipage}}[t]{{160pt}}{right}\\end{{minipage}}\n\n"
     mark = "\\noindent\\hbox to 160pt{Tag of the north\\hfil 7\\label{x}}"
     assert not kept(side(mark, gauge) + new + river, side("Another line of words.", gauge) + new + mark + river)
-    assert kept(river + side(mark, gauge) + new + river, "Another first line.\n\n" + river + side(mark, "Another line of words.") + new + river) == {"x"}
+    assert kept(river + side(mark, gauge) + new + river, "Another first line.\n\n" + river + side(mark, gauge) + new + river) == {"x"}
     # a formula whose number is alone on its line: the text above it and the number of the page at its foot are not that formula
     paged = "\\pagestyle{plain}\\setcounter{equation}{0}\\textheight=300pt\\footskip=20pt"
     formula = "\\begin{equation}+ = -\\label{x}\\end{equation}"
@@ -1243,7 +1243,7 @@ def test_objects_that_differ_a_little(td):
     import random_labels
     from concurrent.futures import ThreadPoolExecutor
     around = ("The river carries sand from the hills to the sea.", "Snow melts late in the north and feeds the lake.")
-    document = lambda preamble, *pages: ("\\documentclass{article}\\usepackage{amsmath,breqn,tikz}\\pagestyle{empty}" + preamble + "\\begin{document}\n" + "\n\\newpage\n".join(f"{around[0]}\n\n{page}\n\n{around[1]}" for page in pages)
+    document = lambda preamble, *pages: ("\\documentclass{article}\\usepackage{amsmath,longtable,breqn,tikz}\\newtheorem{thm}{Theorem}\\pagestyle{empty}" + preamble + "\\begin{document}\n" + "\n\\newpage\n".join(f"This is the {name} reach. {around[0]} Now the {name} result follows.\n\n{page}\n\nSo much for the {name} reach. {around[1]}" for name, page in zip(("first", "second"), pages))
                                          + "\n\\end{document}\n")
     formula = lambda text, name: f"\\begin{{equation}}\\label{{{name}}}{text}\\end{{equation}}"
     figure = lambda box, caption, name: f"\\begin{{figure}}[h]\\centering\\fbox{{{box}}}\\caption{{{caption}}}\\label{{{name}}}\\end{{figure}}"
@@ -1262,6 +1262,19 @@ def test_objects_that_differ_a_little(td):
         other, _ = random_labels.build(td / name.replace(" ", "_") / "other", sources[0].replace("The end", "").replace("\\end{document}", "\n\nOne line more.\\end{document}").replace("\\begin{document}", "\\begin{document}First of all, "), passes=1)
         wrong = {"a", "b"} - set(labelpages.labels_not_there(ours, theirs, labels))
         return name, wrong, {"a", "b"} & set(labelpages.labels_not_there(ours, other, labels))
+
+    # the whole of a theorem, a heading, a table or a formula: what differs is later, or an index, a font, an accent, a line, a colour
+    theorem = lambda text: f"\\begin{{thm}}\\label{{%s}}{text}\\end{{thm}}"
+    shared = "For every river the load is bounded by the slope of the bank and the depth of the channel at each gauge, and in all years "
+    row = lambda last: "\\begin{align}\\label{%s} a &= b \\\\ c &= " + last + " \\notag\\end{align}"
+    rows = lambda last: "\\begin{longtable}{ll}\\caption{Loads of the river.}\\label{%s}\\\\ sand & 1\\\\ gravel & 2\\\\ " + last + "\\end{longtable}"
+    heading = lambda text: f"\\subsection*{{{text}}}\\label{{%s}}"
+    pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "display in a theorem": [theorem(f"The river ends in the sea. \\[ x = {x} \\] It is so.") for x in "yz"],
+              "index": [formula(f"a+b+c=x{x}2", "%s") for x in "_^"], "script": [formula(f"{x}+b+c", "%s") for x in ("L", "\\mathcal{L}")], "arrow": [formula(f"{x}+b+c", "%s") for x in ("x", "\\vec{x}")],
+              "overline": [formula(f"\\{x}{{a+b}}+c", "%s") for x in ("overline", "underline")], "root": [formula(x, "%s") for x in ("\\sqrt{a+b}+c", "\\sqrt{a}+b+c")], "frame": [formula(x, "%s") for x in ("a+b+c", "\\boxed{a+b+c}")],
+              "fraction": [formula(x, "%s") for x in ("\\frac{a+b}{c}+dxyz", "\\frac{a+b}{c+dxyz}")], "colour": [formula(x, "%s") for x in ("a+b+c", "\\color{red}a+b+c")],
+              "other row": [row(x) for x in "de"], "last row of a table": [rows(x) for x in ("clay & 3", "mud & 4")],
+              "heading": [heading(x) for x in ("Upper bounds", "Upper Bounds")], "typewriter": [theorem(f"The {x} of the river is known.") for x in ("load", "\\texttt{load}")]}
 
     with ThreadPoolExecutor(4) as pool:
         for name, wrong, lost in pool.map(pair, pairs):
