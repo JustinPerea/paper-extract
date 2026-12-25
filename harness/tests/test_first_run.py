@@ -995,6 +995,29 @@ def test_printed_tags_from_a_pdf(td):
     assert split_row("| \\<EOS> | a \\| b | 3 < 4 |") == ["<EOS>", "a | b", "3 < 4"]
 
 
+def test_reading_order_of_two_columns(td):
+    """Two columns that have a gap at the same height are still read one after the other: the text of the left column does not come below the heading of the right one. A row of authors
+    above them stays on top, and a page whose file has another order is left as the layout model gives it."""
+    from columns import column_order, reading_order
+    #        title              authors left     authors right      left: text, heading, text                                        right: text, heading, text
+    boxes = [(50, 60, 560, 90), (90, 110, 230, 150), (380, 110, 540, 150), (36, 200, 290, 400), (36, 420, 160, 430), (324, 200, 578, 410), (324, 425, 460, 435), (36, 450, 290, 700), (324, 450, 578, 700)]
+    columns = [0, 1, 2, 3, 4, 7, 5, 6, 8]
+    inside = lambda b: ((b[0] + b[2]) / 2 - 5, (b[1] + b[3]) / 2 - 5, (b[0] + b[2]) / 2 + 5, (b[1] + b[3]) / 2 + 5)
+    assert reading_order(boxes, 612, [inside(boxes[k]) for k in columns]) == columns
+    assert reading_order(boxes, 612, [inside(b) for b in boxes]) == list(range(9))          # the file agrees with the given order
+    assert reading_order(boxes, 612, []) == list(range(9))          # no witness
+    assert column_order([(72, 100 * k, 540, 100 * k + 80) for k in range(6)], 612) is None
+    figure = [(36, 60, 290, 200), (324, 60, 578, 200), (60, 210, 550, 400), (36, 420, 290, 700), (324, 420, 578, 700), (36, 205, 290, 208), (324, 710, 578, 730)]
+    assert column_order(figure, 612) == [0, 5, 1, 2, 3, 4, 6]          # what goes over both columns cuts them
+    left, right = FILLER.split(), "Many a harbour has a tower whose light can be seen from far away at sea by those who come home late".split()
+    y1, y2 = _paragraph(120, left * 2, 6), _paragraph(120, right * 2, 6)
+    page = [(72, 60, "Two Harbours", 18), *[(x - 36, y, t, 9) for x, y, t in y1], (36, 330, "II. LEFT HARBOUR", 11), *[(36, y + 230, t, 9) for _, y, t in _paragraph(120, ["Boats", "in", "the", "left", "one."] * 8, 6)],
+            *[(330, y, t, 9) for _, y, t in y2], (330, 338, "III. RIGHT HARBOUR", 11), *[(330, y + 230, t, 9) for _, y, t in _paragraph(120, ["Ropes", "in", "the", "right", "one."] * 8, 6)]]
+    P, res, md, report = pdf_paper(td, [page])
+    places = [md.find(t) for t in ("The first reader", "LEFT HARBOUR", "Boats in the left", "Many a harbour", "RIGHT HARBOUR", "Ropes in the right")]
+    assert -1 not in places and places == sorted(places), (places, md[-2500:])
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf
