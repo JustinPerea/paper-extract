@@ -1290,7 +1290,7 @@ def test_objects_that_differ_a_little(td):
     pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "end of a long theorem": [theorem(shared * 10 + x) for x in ("the flow is stable.", "no lake has this property.")],
               "comma": [item(shared + x) for x in ("sand, and gravel is known.", "sand; and gravel is known.")], "end of an item": [item(shared + x) for x in ("the flow is stable.", "no lake has this property.")],
               "colour in a theorem": [theorem(x) for x in ("The load of the river is known.", "The \\colorbox{yellow}{load} of the river is known.")],
-              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "tall bar": [formula(f"f=a\\left{x}\\begin{{array}}{{c}}a\\\\b\\end{{array}}\\right.", "%s") for x in ".|"], "rule in a matrix": [formula(f"x=\\begin{{array}}{{{x}}}a & b\\\\ c & d\\end{{array}}", "%s") for x in ("cc", "c|c")],
+              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "tall bar": [formula(f"f=a\\left{x}\\begin{{array}}{{c}}a\\\\b\\end{{array}}\\right.", "%s") for x in ".|"], "colour in another row": [formula(f"\\begin{{split}}a &= b+c \\\\ &= {x}d+e \\\\ &= f+g+h\\end{{split}}", "%s") for x in ("", "\\color{red}")], "rule in a matrix": [formula(f"x=\\begin{{array}}{{{x}}}a & b\\\\ c & d\\end{{array}}", "%s") for x in ("cc", "c|c")],
               "rule elsewhere": [formula(f"x=\\begin{{array}}{{{x}}}a & b & c\\\\ d & e & f\\end{{array}}", "%s") for x in ("c|cc", "cc|c")],
               "sketch in a formula": [formula(f"Mxyz=\\vcenter{{\\hbox{{\\tikz\\draw (0,{x}) -- (1,{y});}}}}", "%s") for x, y in ((0, 1), (1, 0))],
               "one of two figures": ["\\begin{figure}[h]\\begin{minipage}{4cm}\\rule{%s}{1cm}\\caption{River.}\\label{%%s}\\end{minipage}\\hfill\\begin{minipage}{4cm}\\rule{2cm}{%s}\\caption{Sand.}\\end{minipage}\\end{figure}" % x
@@ -1387,6 +1387,35 @@ def test_label_inside_a_float(td):
             assert not lost or name == "row of a turned table" and lost == ["x"], (name, top, lost)
 
 
+def test_label_after_a_heading(td):
+    """The label of a heading stands before the text after it. The heading right before the label has to be the same one, letter by letter and with its lines: here the same
+    text follows another heading of the same number, and the label's own heading stands on the next page before other text."""
+    import labelpages
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    document = lambda body, preamble="", word="": "\\documentclass{article}" + preamble + "\\usepackage{color}\\begin{document}\n" + word + "Gravel fills the late channel and the south bank moves with every storm of the year.\n\n" + body + "\n\\end{document}\n"
+    snow = "Snow falls on the hills and stays there until May, and it feeds the river for some weeks after that."
+    sand = "Sand moves with every storm."
+    pairs = {"start": ("Case I", "Case II"), "line": ("Loads of $\\underline{ab}$", "Loads of $\\underline{a}b$"), "colour": ("Loads", "\\color{red}Loads"), "space": ("Snow in Ma bn", "Snow in Mabn"),
+             "sign": ("Loads of A+", "Loads of A-"), "stroke": ("Snow in M\\l{}n", "Snow in Mln")}
+
+    def pair(name):
+        (one, two), follow = pairs[name], "\\subsection{Setup} " + snow if name == "start" else snow
+        ours, labels = random_labels.build(td / name / "ours", document(f"\\section{{{one}}}\\label{{a}}{follow}\n\n\\newpage\\section{{{two}}}{sand}"), passes=1)
+        theirs, _ = random_labels.build(td / name / "theirs", document(f"\\section{{{two}}}{follow}\n\n\\newpage\\section{{{one}}}\\label{{a}}{sand}"), passes=1)
+        wide, _ = random_labels.build(td / name / "wide", document(f"\\spaceskip=.5em\\section{{{two}}}{follow}\n\n\\newpage\\section{{{one}}}\\label{{a}}{sand}"), passes=1)
+        assert labelpages.labels_not_there(ours, wide, labels) == ["a"], (name, "with wider spaces no line can be compared as a whole, and its letters are, one by one")
+        same, _ = random_labels.build(td / name / "same", document(f"\\section{{{one}}}\\label{{a}}{follow}\n\n\\newpage\\section{{{two}}}{sand}", word="A word. "), passes=1)
+        return name, labelpages.labels_not_there(ours, theirs, labels), labelpages.labels_not_there(ours, same, labels)
+    with ThreadPoolExecutor(4) as pool:
+        for name, moved, stayed in pool.map(pair, pairs):
+            assert (moved, stayed) == (["a"], []), (name, moved, stayed)
+    # another font has a letter of its own for l with a stroke, which the fonts of plain TeX print as two
+    (ours, labels), (theirs, _) = (random_labels.build(td / f"stroke{k}", document(body, how), passes=1) for k, (body, how) in enumerate((
+        (f"\\label{{a}}Snow in M\\l{{}}n is deep.\n\n\\newpage {sand}", ""), (f"Snow in Mln is deep.\n\n\\newpage\\label{{a}}Snow in M\\l{{}}n is deep.\n\n{sand}", "\\usepackage[T1]{fontenc}\\usepackage{lmodern}"))))
+    assert labelpages.labels_not_there(ours, theirs, labels) == ["a"]
+
+
 def test_label_beside_a_picture(td):
     """The captions stay, and two pictures change places with their labels: a panel with the same words under it, above it, or without a caption of its own. A wide
     panel puts its label far left of its caption."""
@@ -1458,9 +1487,7 @@ def test_page_check_places(td):
     text = pdf("wide.pdf", (60, 100, wide), (250, 100, "Stone"), (60, 130, wide))
     assert read(250, 130, starts=True) is None and read(252, 130) == labelpages.letters(wide), "a paragraph does not start inside a line"
     text = pdf("columns.pdf", (60, 100, left), (60, 130, "Water"), (end + 4, 100, right))
-    # rules for one text in two PDFs: the number at its place, the font, the case of small capitals, and as many copies on the page
-    far = pdf("far.pdf", (60, 100, "Sand"), (300, 100, "7"), (60, 130, "Sand"), (90, 130, "7"))
-    assert len(far.copies("sand7", 10)) == 2 and len(far.copies("sand7", 10, far.step(4))) == 1, "the number of a formula stands far from it, another one right after the same letters"
+    # rules for one text in two PDFs: the font, the case of small capitals, and as many copies on the page
     same = lambda a, b, fonts={}: labelpages._same_letters(a, b, fonts, 0, 4, 0, 0)
     (one, two) = (pdf(name, (60, 100, "Sand")) for name in ("one.pdf", "two.pdf"))
     assert same(one, two)
@@ -1474,6 +1501,15 @@ def test_page_check_places(td):
     assert not same(one, two), "a real capital is wider"
     twice = pdf("twice.pdf", (60, 100, "Sand"), (60, 130, "Sand"))
     assert labelpages._on_page_too(twice, twice, {}, 0, 4, 0, (60, 100)) and not labelpages._on_page_too(twice, one, {}, 0, 4, 0, (60, 100)), "one of the two rows is gone, and nothing tells which"
+    # the lines that belong to a formula: not a frame as wide as the page, and not what is at its number
+    page = pymupdf.open().new_page(width=600, height=800)
+    for x, word in (60, "abc"), (86, "7"):
+        page.insert_text((x, 100), word, fontsize=10)
+    for box in (40, 60, 560, 300), (60, 104, 76, 104.4), (84, 104, 92, 104.4):
+        page.draw_rect(box, width=.2)
+    page.parent.save(str(td / "lines.pdf"))
+    place, lines = labelpages.Printed(td / "lines.pdf").figure_of(0, 3)
+    assert place and len(lines) == 1 and lines[0][0] < 62, lines
     # every text with other numbers in the same places, in order
     numbers = pdf("numbers.pdf", (60, 100, "Table V: Sand"), (60, 120, "Table IV: Sand"), (60, 140, "Reach [3] here"), (60, 160, "Reach here"), (60, 180, "Reach [12] here"),
                   (60, 200, "q 18"), (60, 220, "1"), (60, 240, "b Mud"), (60, 260, "c Mud"), (60, 280, "between a Mud"), (90, 300, "Basalt"), (60, 300, "15"), (60, 320, "Basalt"), (60, 340, "Silt"),

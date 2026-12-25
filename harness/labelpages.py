@@ -82,8 +82,10 @@ class Printed:
                         self.all.pop()
                     for span in line["spans"]:
                         font = span["font"].split("+")[-1]
-                        for char in span["chars"]:
+                        for char, after in zip(span["chars"], [*span["chars"][1:], None]):
                             space = char["c"].isspace() and char["c"] >= " "           # a code below that is a sign: the piece of a tall | is a form feed in cmex10
+                            if space and after and c == 1 and after["origin"][0] - char["origin"][0] < .1 * span["size"] < char["bbox"][2] - char["bbox"][0]:
+                                space = False                      # the stroke of \\l, which has the code of a space in the fonts of plain TeX: the l is printed over it
                             if not space:
                                 self.signs[-1].append((char["c"], span["color"]))
                                 self.all.append((char["c"], n, char["origin"][1] * c - char["origin"][0] * s, char["bbox"][0], char["bbox"][2], span["size"]))
@@ -188,12 +190,11 @@ class Printed:
                 return k + 12
         return first
 
-    def copies(self, text, size, step=None):
-        """[(its pages, all its signs, its first letter)] of every copy of `text` whose first letter has this size; a copy that goes on over a page break counts for both pages.
-        With `step`, its last letter has to stand so far from the one before."""
+    def copies(self, text, size):
+        """[(its pages, all its signs, its first letter)] of every copy of `text` whose first letter has this size; a copy that goes on over a page break counts for both pages."""
         out, k = [], self.text.find(text)
         while k >= 0:
-            if abs(self.at[k][3] - size) <= SIZE and (step is None or _near(step, self.step(k + len(text) - 1))):
+            if abs(self.at[k][3] - size) <= SIZE:
                 out.append(({self.at[k][0], self.at[k + len(text) - 1][0]}, self.whole(k, k + len(text)), k))
             k = self.text.find(text, k + 1)
         return out
@@ -653,6 +654,9 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=()):
             return False
         if i and not ours.edge(a) and not theirs.edge(b):
             (u, v), (s, t) = ours.step(a), theirs.step(b)
+            gaps = [(step - pdf.at[m - 1][9]) / pdf.at[m][3] for step, pdf, m in ((u, ours, a), (s, theirs, b))]
+            if abs(v) < 1 and abs(t) < 1 and min(gaps) > -1 and min(gaps) < .05 and max(gaps) > .2 and ours.at[a][7] == ours.at[a - 1][7] + 1:     # one word there, two here
+                return False
             if u > -5 and s > -5 and abs(v) < 20 and abs(t) < 20 and abs(v - t) > 2:         # not at the end of a line
                 return False
             between = ours.signs_at(a), theirs.signs_at(b)
@@ -729,10 +733,8 @@ def labels_not_there(ours, theirs, labels):
         # alone on its line, the formula before it counts
         line = own and own[len(own) > 1 and ours.text[slice(*own[0])] == number]
         for start, end in own:
-            # a formula and its number stand on one line. Without this, a text and the page number below it would pass for a formula without letters
-            step = ours.step(end - 1) if lab["mode"] in ("m", "hi") and not lab["float"] and end - start > 1 else None
             what = ours.text[start:end], ours.at[start][3]
-            here, there = (pdf.copies(*what, step) for pdf in (ours, theirs))
+            here, there = (pdf.copies(*what) for pdf in (ours, theirs))
             # The object's line has to look the same. The number of a formula can stand a little further away and is compared as text; when it is alone on its
             # line, the formula before it counts
             look = []
@@ -745,9 +747,16 @@ def labels_not_there(ours, theirs, labels):
             if lab["mode"] in ("m", "hi") and not lab["float"] and (a := max(start, ours.formula(end - 1, 0))) < (b := end - len(number) * what[0].endswith(number)):
                 look.append((a, b, "each"))
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
-            if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
+            # what is printed right before the label's text, a heading or the end of a paragraph, has to be right before it there too, letter by letter
+            before = next((a for a, b in own if b == start), start) if (start, end) == own[0] and not lab["float"] else start
+            heading = [(row[0], start, True) for row in [ours.row(n, (ours.at[start - 1][1], ours.at[start - 1][2], 1))] if row and row[0] >= before] if before < start and lab["mode"] == "v" and (
+                lab["number"]) else []
+            if heading and ours.text[heading[0][0]:start].startswith(letters(lab["number"])):
+                look += heading
+            if len(here) != len(there) or any(pages != {n} for pages, _, _ in there) or (
                     (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"], "marker" in lab) for spot in _spots(what[0], number))) or (
-                    not any(_same_letters(ours, theirs, fonts, start, end, k, on, look) for _, _, k in there)):
+                    not any(_same_letters(ours, theirs, fonts, start, end, k, on, look) and (before == start or k >= start - before and _same_letters(
+                        ours, theirs, fonts, before, start, k - start + before, 1)) for _, _, k in there)):
                 own = []
                 break
         # In a float the caption is there. A label on a row, a line or a panel of it has a text of its own, which has to be there as well, as often as in ours
