@@ -946,9 +946,8 @@ def test_random_labels(td):
     moved = sum(v for k, v in total.items() if k.endswith("moved"))
     kept = sum(v for k, v in total.items() if k.endswith("stayed")) - sum(v for k, v in total.items() if k.endswith("lost"))
     assert not wrong and len(failed) < 3 and moved > 80 and kept > 150, (wrong, failed, total)
-    for seed in 5013, 5030:        # small pages full of rows that are printed alike: the first version of the check gave three of these labels a wrong page
-        total, wrong, failed = random_labels.run(seed, 1, td)
-        assert not wrong and not failed and total["small pages, moved"] > 5, (seed, wrong, failed, total)
+    total, wrong, failed = random_labels.run(9001, 1, td)        # small pages full of objects that are printed alike: the first version of the check gave a formula there a wrong page
+    assert not wrong and not failed and total["small pages, moved"] > 5, (wrong, failed, total)
 
 
 def test_label_number_elsewhere_on_the_page(td):
@@ -1042,7 +1041,7 @@ def test_page_check_rules(td):
     # Two objects that are printed alike. In our build something stands between the second one and the text before it: a page break with the number
     # of the page, a header, or the head of a table. In the published PDF that is so for the first one, which is on another page. Only the
     # object's own line tells that there are two
-    alike = {"formula": "\\begin{equation}q = w h\\tag{P}%s\\end{equation}", "row": "\\begin{center}\\begin{tabular}{ll}%ssand & 2\\end{tabular}\\end{center}",
+    alike = {"formula": "\\begin{equation}q = w h\\tag{P}%s\\end{equation}", "row": "\\begin{center}\\begin{tabular}{ll}%sbasalt & 2\\end{tabular}\\end{center}",
              "box": "\n\n\\noindent\\fbox{Sand and water%s}"}
     for name, thing in alike.items():
         first, second = thing % "\\label{x}", thing % ""
@@ -1062,6 +1061,23 @@ def test_page_check_rules(td):
     for thing, more in (theorem, "\\begin{thm}Sand.\\end{thm}"), (caption, "\\begin{figure}[h]\\caption{Sand.}\\end{figure}"), (formula, "\\begin{equation}a\\end{equation}"):
         assert not kept(river + thing("") + new + hill + thing("\\label{x}") + new + other, more + river + new + thing("") + new + hill + thing("") + other, thms), thing("")
         assert kept(river + "\n\n" + gauge + thing("\\label{x}") + new + hill, other + "\n\n" + gauge + thing("\\label{x}") + new + hill, thms) == {"x"}, thing("")
+
+    # a high formula, whose number is alone on its line
+    tall = lambda mark: "\\begin{equation}\\left(\\begin{array}{c}a\\\\+\\\\b\\end{array}\\right)%s\\end{equation}" % mark
+    assert not kept(river + tall("") + new + gauge + tall("\\label{x}") + new, river + "\\begin{equation}+\\end{equation}" + new + gauge + tall("") + new + gauge + tall(""), thms)
+    # the same with other numbers that tell two texts apart: the marker of an item, the number of a line, and a citation, here in another order
+    items = lambda *texts: "\\begin{enumerate}" + "".join(f"\\item {text}" for text in texts) + "\\end{enumerate}"
+    letter = "\\pagestyle{empty}\\renewcommand\\labelenumi{(\\alph{enumi})}"
+    assert kept(river + items("Basalt.", "\\label{x}Basalt."), other + "\n\n" + river + items("Basalt.", "Basalt."), letter) == {"x"}
+    lies = ["Basalt lies deep there."] * 5
+    assert not kept(river + items(*lies[1:], "\\label{x}" + lies[0]) + new, river + items("Snow.", *lies[1:], new + lies[0]), letter), "(e) is (f) there"
+    line = lambda number, mark="": f"\n\n\\noindent\\llap{{{number}\\quad}}{mark}Basalt lies here.\n\n{gauge}"
+    assert not kept(line(1) + line(2, "\\label{x}") + new, line(2) + new + line(3), "\\pagestyle{empty}"), "a line more"
+    # as lineno prints them: each fifth line has a number, after the line and left of it
+    fifth = lambda *numbers: "".join(f"\n\n\\noindent{'\\label{x}' if number == '5' else ''} Basalt.\\rlap{{\\kern-90pt {number}}}\n\n{gauge}" for number in numbers)
+    assert not kept(river + new + fifth("", "5", "") + new + gauge, fifth("", "") + new + fifth("5") + river, "\\pagestyle{empty}"), "one more line without a number"
+    cited = lambda number, mark="": f"\n\n{mark}Basalt lies here [{number}].\n\n{gauge}"
+    assert not kept(cited(1) + cited(2, "\\label{x}") + new, cited(2) + new + cited(1), "\\pagestyle{empty}"), "another order"
 
     # two columns: the label is at the right edge of the first one, and the line beside it in the second one is not its own
     side = lambda left, right: f"\\noindent\\begin{{minipage}}[t]{{160pt}}{left}\\end{{minipage}}\\hspace{{12pt}}\\begin{{minipage}}[t]{{160pt}}{right}\\end{{minipage}}\n\n"
@@ -1158,6 +1174,25 @@ def test_page_check_places(td):
     read = lambda x, y, **more: (row := text.row(0, *sp(x, y), **more)) and text.text[row[0]:row[1]]
     assert (read(end + 1, 100), read(end + 2.5, 100)) == ("sandofthenorth", "gravelofthesouth"), "the nearer one"
     assert read(end - .5, 100, starts=True) == "gravelofthesouth", "a paragraph does not start at the end of a line"
+    # a line of the left column that is too wide runs over the right one
+    wide = "A line of the left column runs over into the column on its right"
+    text = pdf("wide.pdf", (60, 100, wide), (250, 100, "Stone"), (60, 130, wide))
+    assert read(250, 100, starts=True) is None and read(252, 100) is None, "nothing tells which of the two lines is the label's"
+    assert read(250, 130, starts=True) is None and read(252, 130) == labelpages.letters(wide), "a paragraph does not start inside a line"
+    text = pdf("columns.pdf", (60, 100, left), (60, 130, "Water"), (end + 4, 100, right))
+    # every text with other numbers in the same places, in order
+    numbers = pdf("numbers.pdf", (60, 100, "Table V: Sand"), (60, 120, "Table IV: Sand"), (60, 140, "Reach [3] here"), (60, 160, "Reach here"), (60, 180, "Reach [12] here"),
+                  (60, 200, "q 18"), (60, 220, "1"), (60, 240, "b Mud"), (60, 260, "c Mud"), (60, 280, "between a Mud"), (90, 300, "Basalt"), (60, 300, "15"), (60, 320, "Basalt"), (60, 340, "Silt"),
+                  (60, 380, "7 Clay"), (60, 400, "of 9 Clay"), (60, 420, "Clay"), (60, 440, "Hill 2020a net"), (60, 460, "Hill 2020b net"))
+    assert numbers.alike("tableivsand", 10, (5, 7)) == ["tablevsand", "tableivsand"], "in the order of the document"
+    assert numbers.alike("reach3here", 10) == ["reach3here", "reachhere", "reach12here"], "citations; a number can be missing"
+    assert numbers.alike("q18", 10, (1, 3)) == ["q18"], "the number of the page below it is not a part of it"
+    assert numbers.alike("bmud", 10, (0, 1)) == ["bmud", "cmud"], "the number is all that stands before the text on its line"
+    assert numbers.alike("basalt15", 10) == ["basalt15", "basalt"], "the number of a line stands left of it"
+    assert numbers.alike("hill2020anet", 10) == ["hill2020anet", "hill2020bnet"], "the letter after a year"
+    assert labelpages._spots("theoremhsand", "h") == [(0, 0), (1, 2), (7, 8)] and labelpages._spots("sand", "") == labelpages._spots("b", "b") == [(0, 0)]
+    assert numbers.alike("7clay", 10) == ["7clay", "9clay", "clay"] and numbers.alike("mud", 10) == numbers.alike("15", 10, (0, 2)) == []
+    assert numbers.alike("tableivsand", 12, (5, 7)) == [], "letters of another size"
     assert read(30, 130, starts=True) == "water" and read(30, 130) is None and read(60, 115) is None, "an indented line; no line there"
     sideways = pdf("sideways.pdf", *((60 + 20 * i, 700, "The table runs up the page.") for i in range(3)), rotate=90)
     sideways.at[0][2], sideways.at[0][4] = 100, (1, 0)
