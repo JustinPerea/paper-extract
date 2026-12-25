@@ -1129,6 +1129,8 @@ def test_doctor_speaks_to_a_user(td):
     for name, detail in missing.items():
         assert re.search(r"install|part of|https://|sandbox", detail, re.I) and len(detail) > 40, (name, detail)
     assert not re.search(r"\bTrack\b|\bevals?\b|corpus|PATH$", cp.stdout), cp.stdout
+    # measured: harness/tests/results/tex_setups_2026-12-24.md
+    assert "Of 12 test papers, 4 then pass" in missing["pdflatex"] and "29% of the numbers in tables" in missing["pdflatex"], missing["pdflatex"]
 
 
 def test_figure_placed_with_epsfbox(td):
