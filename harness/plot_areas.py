@@ -1477,6 +1477,9 @@ class Contents:
         spots = {(round(x), round(y)) for q in self.bars for x in (q["rect"][0], q["rect"][2]) for y in (q["rect"][1], q["rect"][3])}
         near = lambda p: any((round(p[0]) + i, round(p[1]) + j) in spots for i in (-1, 0, 1) for j in (-1, 0, 1))
         if spots:
+            feet, inks = [q["from"] for q in self.bars if q["stands"]], {c for q in self.bars for c in (q["s"].fill, q["s"].ink)}
+            # what runs along the foot of the bars in their colour is the outline of empty ones
+            self.lines = [l for l in self.lines if not (feet and l["s"].ink in inks and all(abs(q[1] - feet[0]) < 0.6 for q in l["pts"]))]
             self.lines = [l for l in self.lines if sum(map(near, l["pts"])) < (0.9 if len(l["pts"]) > 9 else 1) * len(l["pts"]) or len({round(q[1], 1) for q in l["pts"]}) < 2]
         self._arrowheads(small)
         self.stems, self.caps = stems, caps
@@ -1546,7 +1549,12 @@ class Contents:
                 merged[-1] = (q[0], q[1], st[2], q[3])
             else:
                 merged.append(st)
-        stems, used = merged, set()
+        # a stroke that ends in two marks joins them ("before" and "after"): it is no error bar
+        spot = lambda x, y: any(abs(m.x - x) < 0.4 and abs(m.y - y) < 0.4 for m in self.marks)
+        joins = [st for st in merged if spot(st[0], st[1]) and spot(st[0], st[2])]
+        if joins:
+            self.left["stroke between two marks"] += len(joins)
+        stems, used = [st for st in merged if not any(st is j for j in joins)], set()
         series = [([(q[0], q[1]) for q in l["pts"]], l["s"].ink, l, "line") for l in self.lines if len(l["pts"]) >= 2]
         by = collections.defaultdict(list)
         for m in self.marks:

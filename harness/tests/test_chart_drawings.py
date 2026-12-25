@@ -108,6 +108,17 @@ def test_error_bars_are_strokes_of_their_own(td):
     assert not any(r["y_low"] for r in rows if r["colour"] == "#0000ff"), rows
 
 
+def test_a_stroke_between_two_marks(td):
+    """Two marks joined by an upright stroke are "before" and "after": the stroke is no error bar."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, a, b in ((1, 20, 40), (3, 30, 70), (5, 25, 45)):
+            page.draw_line((p.X(x), p.Y(a)), (p.X(x), p.Y(b)), color=RED, width=0.8)
+            p.dots([(x, a)]), p.dots([(x, b)], BLUE)
+    rows, fig = read(td, draw)
+    assert len(rows) == 6 and not any(r["y_low"] for r in rows) and "3 strokes between two marks" in json.dumps(fig["drawn_but_not_measured"]), (rows, fig["drawn_but_not_measured"])
+
+
 def test_every_plot_has_its_own_numbers(td):
     """The x axis of a plot is printed under it: the row of numbers of the plot beside it is another scale."""
     def draw(page):
