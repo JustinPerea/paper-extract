@@ -122,8 +122,8 @@ def shapes(page):
             s.clips = [c for c in s.clips if c[2] - c[0] > s.w + 12 or c[3] - c[1] > s.h + 12 or c[2] - c[0] > SMALL + 12]
         if s.subs:
             out.append(s)
-    if tiled(page):
-        out = _untiled(out)
+    pattern = tiled(page)
+    out = _untiled(_untiled(out, pattern), pattern)          # Ghostscript cuts the form of a bar into the cells of the pattern
     return [s for s in out if s.box[2] >= -2 and s.box[3] >= -2 and s.box[0] <= page.rect.width + 2 and s.box[1] <= page.rect.height + 2]
 
 
@@ -133,24 +133,26 @@ def tiled(page):
     return any("/PatternType 1" in doc.xref_object(x, compressed=True) for x in range(1, min(doc.xref_length(), 4000)))
 
 
-def _untiled(ss):
+def _untiled(ss, pattern):
     """A shape filled with a pattern (a hatched bar) comes as a clip in its form and the tiles of the pattern in it. In their place: the shape, with the colour
     of the ground of the tile."""
     out, k = [], 0
     while k < len(ss):
         s, c = ss[k], ss[k].clips[-1] if ss[k].clips else None
         run = [s]
-        while c and k + len(run) < len(ss) and ss[k + len(run)].clips == s.clips:
+        while c and len(run) < 60 and k + len(run) < len(ss) and c in ss[k + len(run)].clips:
             run.append(ss[k + len(run)])
+        area = lambda r: (r[2] - r[0]) * (r[3] - r[1])
+        parts = [o for o in run if len(o.rects) == 1 and o.fill is not None and o.fill == s.fill] if c and len(run) >= 2 and len(s.rects) == 1 else []
+        whole = len(parts) >= 2 and all(area(o.rects[0]) < 0.99 * area(c) and _inside(o.box, c, 0.1) for o in parts) and abs(sum(area(o.rects[0]) for o in parts) / area(c) - 1) < 0.02
         over = lambda o: sum((o.box[0] < c[0] - 1, o.box[1] < c[1] - 1, o.box[2] > c[2] + 1, o.box[3] > c[3] + 1))
-        if c and len(s.rects) == 1 and s.fill is not None and len(run) >= 2 and (over(s) >= 2 or not (s.box[0] < c[2] and s.box[2] > c[0] and s.box[1] < c[3] and s.box[3] > c[1])) \
+        if whole or pattern and c and len(s.rects) == 1 and s.fill is not None and len(run) >= 2 and (over(s) >= 2 or not (s.box[0] < c[2] and s.box[2] > c[0] and s.box[1] < c[3] and s.box[3] > c[1])) \
                 and abs(s.w - s.h) < 0.02 * s.w:
             corners = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])]
             s.subs, s.curved, s.closed, s.rects, s.box, s.clips = [corners], [False], [True], [tuple(c)], tuple(c), s.clips[:-1]
-            out.append(s)
-        else:
-            out += run
-        k += len(run)
+            k += len(run) - 1
+        out.append(s)
+        k += 1
     return out
 
 
@@ -919,7 +921,7 @@ def legend_entries(ss, marks, rest, words):
                 setattr(c, k, getattr(e, k))
             c.label, c.words, c.sure, c.h, c.side = w[7], [w], False, w[3] - w[1], side
             if re.search(r"\w", c.label):
-                c.label = c.label if alone else None
+                c.label = c.label if alone and not re.fullmatch(r"\(\w\)", c.label) else None
                 out.append(c)
     return out
 
@@ -1014,6 +1016,7 @@ def legends(ss, marks, rest, words, boxes):
     for g in out:
         for e in g[1] if g[0] else ():
             first = last = e.words[0]
+            whole = len(g[1]) >= 2 or g[2]           # a single text in no frame can have any other text under it
             for _ in range(2):
                 more = [w for w in words if id(w) not in taken and not w[6] and abs(w[0] - first[0]) < 0.8 and abs(size(w) - size(first)) < 0.15 * size(first) and 0.6 * size(first) < w[1] - last[1] < 1.35 * size(first)]
                 step = min((o.words[0][1] - last[1] for o in g[1] if o is not e and o.words[0][1] > last[1] + 1 and abs(o.words[0][0] - first[0]) < 3), default=1e9)
@@ -1022,7 +1025,7 @@ def legends(ss, marks, rest, words, boxes):
                 last = more[0]
                 taken.add(id(last))
                 if e.label:
-                    e.label = None if last[8] else f"{e.label} {last[7]}"
+                    e.label = None if last[8] or not whole or g[2] and last[3] > g[2][3] + 1 else f"{e.label} {last[7]}"
     # one text beside two samples names the one in the larger legend; and a legend has all its texts on one side of the samples
     users = collections.defaultdict(list)
     rows = collections.defaultdict(dict)                       # a legend in one row: every sample has a text on the one side, all but the outer one on the other too
@@ -1510,6 +1513,8 @@ class Contents:
         # a sample that only may belong to the legend still says that its look has another name
         column = [w for g in here if g[0] for e in g[1] if e.side == "right" for w in e.words]
         unsure = [[False, es, None] for g in here if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
+        # the row of a legend can go on beyond the edge of the plot
+        unsure += [[False, g[1], None] for g in groups if g[0] and not any(g is h for h in here) and any(abs(e.y - o.y) < 1 and abs(e.x0 - o.x0) < 0.8 * (b[2] - b[0]) for e in g[1] for h in here if h[0] for o in h[1])]
         self.names, self.looks = names([g for g in here if g[0]] + unsure)
         if not self.looks:
             self.names, self.looks = names(beside)
@@ -1834,7 +1839,7 @@ class Contents:
                 elif flat and n == 2 and any(x0 + 0.5 < m.x < x1 - 0.5 and abs(m.y - pos) < 0.4 for m in self.marks):
                     self.left["level error bar"] += 1
                     level_bars.append((x0, x1, pos))
-                elif flat and n == 2 and span < 0.3 * full and (not is_named or any(o.ink == s.ink and len(q) >= 3 and any(
+                elif flat and n == 2 and span < 0.6 * full and (span < 0.3 * full and not is_named or any(o.ink == s.ink and len(q) >= 3 and any(
                         min(u[0], v[0]) - 0.3 <= x <= max(u[0], v[0]) + 0.3 and u[0] != v[0] and abs(u[1] + (v[1] - u[1]) * (x - u[0]) / (v[0] - u[0]) - pos) < 0.3
                         for x in (x0, x1) for u, v in zip(q, q[1:])) for o, q, _, _ in pieces)):
                     self.left["short level stroke"] += 1                                        # a line that leads to a label, a median, a bracket
