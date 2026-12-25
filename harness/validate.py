@@ -1379,7 +1379,8 @@ if (P / "raw/src").is_dir():
         _ln = re.sub(r"https?://\S+|\S*/\S*\.\w+", " ", _printed_part(_li))
         for _m in re.finditer(r"(?<![A-Za-z\\])([A-Za-z]{3,}?)(?=[A-Z_^{\d]|(?![A-Za-z]))", _ln):
             _word = re.match(r"[A-Za-z]+", _ln[_m.start():]).group(0)
-            if _m.group(1) in _tex_names and (_m.group(1).lower() not in _pdf_letters or _word != _m.group(1) and _word not in _pdf_flat):
+            # a word that starts with a command's name (\\Ring, RingBell) is the paper's own when the page prints it whole
+            if _m.group(1) in _tex_names and (_word not in _pdf_flat if _word != _m.group(1) else _word.lower() not in _pdf_letters):
                 _leaks.append((_li + 1, _m.group(1), _ln[max(0, _m.start() - 30):_m.end() + 30].strip()))
     report.append(f"- LaTeX command names left in the text: {len(_leaks)}")
     report += [f"  - L{n}: `{name}` in `{near}`" for n, name, near in _leaks[:20]]
