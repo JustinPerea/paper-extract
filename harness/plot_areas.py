@@ -623,10 +623,10 @@ def _log_marks(v, p, ticks):
     want = np.array([k[0] * math.log10(m * 10.0 ** e) + k[1] for e in range(e0, e1) for m in range(1, 10)])
 
     def off(s):
-        inner = [t for t in ticks if lo + s - 0.5 < t < hi + s + 0.5]
+        inner = [t for t in ticks if lo + s - 0.5 < t < hi + s + 0.5 and min(abs(p + s - t)) > 0.3]           # the marks at the numbers say nothing
         return [float(np.abs(want + s - t).min()) for t in inner]
     now = off(0.0)
-    if len(now) < 3 * max(1, round(math.log10(v.max() / v.min()))) or sum(d > 0.5 for d in now) <= 0.3 * len(now):
+    if len(now) < 4 * max(1, round(math.log10(v.max() / v.min()))) or sum(d > 0.5 for d in now) <= 0.3 * len(now):
         return 0.0
     fits = [s for t in ticks if abs(s := t - p[0]) <= 9 and (o := off(s)) and all(d <= 0.4 for d in o) and all(min(abs(t2 - q - s) for t2 in ticks) < 0.4 for q in p)]
     return float(fits[0]) if len(fits) == 1 else None

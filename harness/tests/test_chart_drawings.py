@@ -965,6 +965,12 @@ def test_logarithmic_marks_say_where_the_numbers_stand(td):
     rows, _ = read(td, draw)
     assert [round(r["x"], 1) for r in rows] == [1, 10, 100, 1000] or not sure(rows), rows
 
+    def few(page):                                   # numbers that are no whole ones, each with its mark and nothing between
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [3, 4.5, 6, 7.5], ylog=True, ylim=(2.8, 8))
+        p.line([(1, 3.5), (3, 5), (6, 7)])
+    rows, _ = read(td, few)
+    assert [round(r["y"], 2) for r in sure(rows)] == [3.5, 5, 7], rows
+
 
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
