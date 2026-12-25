@@ -517,21 +517,29 @@ def _fonts(ours, theirs):
     return {font: other if most[other].most_common(1)[0][0] == _kind(font) else "" for font, (other, _) in new.items()}
 
 
+def _same_cells(ours, theirs, start, end, k, text=False):
+    """Whether both PDFs draw each of these letters alike, one by one, with what is drawn over and under its middle: an accent, an overline, the bar of a fraction."""
+    for i in range(end - start):
+        p, q = ours.at[start + i], theirs.at[k + i]
+        if not text and _kind(p[8]) != _kind(q[8]):
+            return False
+        if p[4] == q[4] == (1, 0) and abs(p[3] - q[3]) <= .1 and _kind(p[8]) == _kind(q[8]):
+            wide, up, down = p[9], *((.9, .3) if text else (1.1, .45))
+            box = round(.2 * wide, 1), -up * p[3], round(.8 * wide, 1), down * p[3]
+            # a letter of another width is part of a ligature in one of them
+            if wide > 2 and abs(wide - q[9]) < .1 and not _same_pixels(ours.pixels(p[0], p[1], p[2], box), theirs.pixels(q[0], q[1], q[2], box)):
+                return False
+    return True
+
+
 def _same_drawing(ours, theirs, start, end, k, text):
     """Whether both PDFs draw these letters alike, with their fonts, colours, accents and the lines around them. A line of running `text` can have wider spaces in
-    one of them, and a formula other ones with another version of a font; then the middle of each letter is compared, with what is drawn over and under it."""
+    one of them, and a formula other ones with another version of a font; then the letters are compared one by one. So are those of a whole formula ("each"), whose rows
+    can stand a little closer."""
+    if text == "each":
+        return _same_cells(ours, theirs, start, end, k)
     if any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 or abs(ours.at[start + i][3] - theirs.at[k + i][3]) > .1 for i in range(1, min(end - start, len(theirs.at) - k))):
-        for i in range(end - start):
-            p, q = ours.at[start + i], theirs.at[k + i]
-            if not text and _kind(p[8]) != _kind(q[8]):
-                return False
-            if p[4] == q[4] == (1, 0) and abs(p[3] - q[3]) <= .1 and _kind(p[8]) == _kind(q[8]):
-                wide, up, down = p[9], *((.9, .3) if text else (1.1, .45))
-                box = round(.2 * wide, 1), -up * p[3], round(.8 * wide, 1), down * p[3]
-                # a letter of another width is part of a ligature in one of them
-                if wide > 2 and abs(wide - q[9]) < .1 and not _same_pixels(ours.pixels(p[0], p[1], p[2], box), theirs.pixels(q[0], q[1], q[2], box)):
-                    return False
-        return True
+        return _same_cells(ours, theirs, start, end, k, text)
     a, b = ours.drawn(start, end, text), theirs.drawn(k, k + end - start, text)
     if not a or not b or any(abs(x - y) > 2 for x, y in zip(a[3], b[3])):
         return False
@@ -634,6 +642,8 @@ def labels_not_there(ours, theirs, labels):
                     look.append((a, b, lab["mode"] not in ("m", "hi")))
                 if ours.text[slice(*own[0])] == number:           # what is left of a number that is alone on its line, also when it has no letters
                     look.append((end - len(number), end, None))
+            if lab["mode"] in ("m", "hi") and not lab["float"] and (a := max(start, ours.formula(end - 1, 0))) < (b := end - len(number) * what[0].endswith(number)):
+                look.append((a, b, "each"))
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             if sorted(signs.casefold() for _, signs, _ in here) != sorted(signs.casefold() for _, signs, _ in there) or any(pages != {n} for pages, _, _ in there) or (
                     (start, end) == line and not all(_no_other(ours, theirs, *what, spot, lab["float"], "marker" in lab) for spot in _spots(what[0], number))) or (

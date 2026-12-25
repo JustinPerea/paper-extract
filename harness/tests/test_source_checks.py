@@ -1278,7 +1278,7 @@ def test_objects_that_differ_a_little(td):
               "a sign after a formula in the text": ["Then it is $O(xy)$." + formula(x, "%s") for x in ("=", "\\neq")],
               "display in a theorem": [theorem(f"The river ends in the sea. \\[ x = {x} \\] It is so.") for x in "yz"],
               "index": [formula(f"a+b+c=x{x}2", "%s") for x in "_^"], "script": [formula(f"{x}+b+c", "%s") for x in ("L", "\\mathcal{L}")], "arrow": [formula(f"{x}+b+c", "%s") for x in ("x", "\\vec{x}")],
-              "overline": [formula(f"\\{x}{{a+b}}+c", "%s") for x in ("overline", "underline")], "root": [formula(x, "%s") for x in ("\\sqrt{a+b}+c", "\\sqrt{a}+b+c")], "frame": [formula(x, "%s") for x in ("a+b+c", "\\boxed{a+b+c}")],
+              "overline": [formula(f"\\{x}{{a+b}}+c", "%s") for x in ("overline", "underline")], "root": [formula(x, "%s") for x in ("\\sqrt{a+b}+c", "\\sqrt{a}+b+c")], "bar": [formula(x, "%s") for x in ("\\frac{a}{b}+cxyz", "\\genfrac{}{}{0pt}{}{a}{b}+cxyz")], "frame": [formula(x, "%s") for x in ("a+b+c", "\\boxed{a+b+c}")],
               "fraction": [formula(x, "%s") for x in ("\\frac{a+b}{c}+dxyz", "\\frac{a+b}{c+dxyz}")], "colour": [formula(x, "%s") for x in ("a+b+c", "\\color{red}a+b+c")],
               "other row": [row(x) for x in "de"], "last row of a table": [rows(x) for x in ("clay & 3", "mud & 4")],
               "heading": [heading(x) for x in ("Upper bounds", "Upper Bounds")], "index later on": [item(shared + f"x{x}2 is known.".replace("x_2", "$x_2$").replace("x^2", "$x^2$")) for x in "_^"],
