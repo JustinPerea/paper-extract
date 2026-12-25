@@ -1247,7 +1247,7 @@ def test_objects_that_differ_a_little(td):
     import random_labels
     from concurrent.futures import ThreadPoolExecutor
     around = ("The river carries sand from the hills to the sea.", "Snow melts late in the north and feeds the lake.")
-    document = lambda preamble, *pages: ("\\documentclass{article}\\usepackage{amsmath,longtable,breqn,tikz}\\newtheorem{thm}{Theorem}\\pagestyle{empty}" + preamble + "\\begin{document}\n" + "\n\\newpage\n".join(f"This is the {name} reach. {around[0]} Now the {name} result follows.\n\n{page}\n\nSo much for the {name} reach. {around[1]}" for name, page in zip(("first", "second"), pages))
+    document = lambda preamble, *pages: ("\\documentclass{article}\\usepackage{amsmath,array,longtable,breqn,tikz}\\newtheorem{thm}{Theorem}\\pagestyle{empty}" + preamble + "\\begin{document}\n" + "\n\\newpage\n".join(f"This is the {name} reach. {around[0]} Now the {name} result follows.\n\n{page}\n\nSo much for the {name} reach. {around[1]}" for name, page in zip(("first", "second"), pages))
                                          + "\n\\end{document}\n")
     formula = lambda text, name: f"\\begin{{equation}}\\label{{{name}}}{text}\\end{{equation}}"
     figure = lambda box, caption, name: f"\\begin{{figure}}[h]\\centering\\fbox{{{box}}}\\caption{{{caption}}}\\label{{{name}}}\\end{{figure}}"
@@ -1278,7 +1278,11 @@ def test_objects_that_differ_a_little(td):
     pairs |= {"end of a theorem": [theorem(shared + x) for x in ("the flow is stable.", "no lake has this property.")], "end of a long theorem": [theorem(shared * 10 + x) for x in ("the flow is stable.", "no lake has this property.")],
               "comma": [item(shared + x) for x in ("sand, and gravel is known.", "sand; and gravel is known.")], "end of an item": [item(shared + x) for x in ("the flow is stable.", "no lake has this property.")],
               "colour in a theorem": [theorem(x) for x in ("The load of the river is known.", "The \\colorbox{yellow}{load} of the river is known.")],
-              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "grey sign": [formula(x, "%s") for x in ("=", "\\color{gray}=")],
+              "star": [formula(f"f{x}*=g", "%s") for x in "_^"], "only a sign": [formula(x, "%s") for x in ("=", "\\neq")], "rule in a matrix": [formula(f"x=\\begin{{array}}{{{x}}}a & b\\\\ c & d\\end{{array}}", "%s") for x in ("cc", "c|c")],
+              "sketch in a formula": [formula(f"Mxyz=\\vcenter{{\\hbox{{\\tikz\\draw (0,{x}) -- (1,{y});}}}}", "%s") for x, y in ((0, 1), (1, 0))],
+              "one of two figures": ["\\begin{figure}[h]\\begin{minipage}{4cm}\\rule{%s}{1cm}\\caption{River.}\\label{%%s}\\end{minipage}\\hfill\\begin{minipage}{4cm}\\rule{2cm}{%s}\\caption{Sand.}\\end{minipage}\\end{figure}" % x
+                                     for x in (("2cm", "1cm"), ("3cm", ".9cm"))],
+              "grey sign": [formula(x, "%s") for x in ("=", "\\color{gray}=")],
               "a sign after a formula in the text": ["Then it is $O(xy)$." + formula(x, "%s") for x in ("=", "\\neq")],
               "display in a theorem": [theorem(f"The river ends in the sea. \\[ x = {x} \\] It is so.") for x in "yz"],
               "index": [formula(f"a+b+c=x{x}2", "%s") for x in "_^"], "script": [formula(f"{x}+b+c", "%s") for x in ("L", "\\mathcal{L}")], "arrow": [formula(f"{x}+b+c", "%s") for x in ("x", "\\vec{x}")],
@@ -1292,8 +1296,12 @@ def test_objects_that_differ_a_little(td):
     with ThreadPoolExecutor(4) as pool:
         for name, wrong, lost in pool.map(pair, pairs):
             assert not wrong, (name, wrong)
-            assert not lost or name in ("equal captions", "formula in a caption", "end of a theorem", "end of a long theorem", "colour in a theorem", "display in a theorem", "typewriter", "only a sign", "grey sign", "a sign after a formula in the text", "last row of a table"), (
+            assert not lost or name in ("equal captions", "formula in a caption", "end of a theorem", "end of a long theorem", "colour in a theorem", "display in a theorem", "typewriter", "only a sign", "grey sign", "one of two figures", "a sign after a formula in the text", "last row of a table"), (
                 name, "a label that did not move lost its page", lost)       # their letters, or those of the first line, are equal
+    # one of two equal formulas is another one there, with the same letters: the label's own may be the one that is gone
+    two = lambda sign: "Sand is\n" + formula(f"xy{sign}ab", "a").replace("equation", "equation*") + "Gravel is\n" + formula("xy=ab", "b").replace("equation", "equation*")
+    (ours, a), (theirs, _) = (random_labels.build(td / f"gone{k}", document("", two(sign)), passes=1) for k, sign in enumerate(("=", "\\neq ")))
+    assert set(labelpages.labels_not_there(ours, ours, a)) == set() and set(labelpages.labels_not_there(ours, theirs, a)) == {"a", "b"}
     # another version of TeX or a font package: \cref prints another word further on, also in a caption, and an index is a little larger. No object moved
     text = "\\begin{thm}\\label{a}" + shared + "%s\\end{thm}" + figure("Net", wide + "all rivers of the north and of the south, as %s says.", "b") + "\n\nSo it goes on for all the other gauges of the valley.\n\n" + formula("a_b+c_d=x_{yz}", "c")
     (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
@@ -1314,9 +1322,9 @@ def test_objects_that_differ_a_little(td):
     assert not labelpages._same_drawing(here, there, k, k + 7, m, False)
     for letter in there.at[m:m + 7]:
         letter[9] += 3
-    assert labelpages._same_drawing(here, there, k, k + 7, m, False), "a letter that is a part of a ligature in one of them has another width there and cannot be compared"
+    assert labelpages._same_cells(here, there, k, k + 7, m), "a letter that is a part of a ligature in one of them has another width there and cannot be compared"
     there.at[m][8] = "Times"
-    assert not labelpages._same_drawing(here, there, k, k + 7, m, False), "in another font nothing can be compared, and no formula is proven"
+    assert not labelpages._same_cells(here, there, k, k + 7, m), "in another font nothing can be compared, and no formula is proven"
     # lines that end elsewhere: hyphens there are no signs of the text, and a bracket belongs to the letter after it
     broken = "\\label{a}Every gauge of the valley was read. " + "Measurements (every morning) and interpretations (every evening) of extraordinary sedimentation, transportation and cut-off, run-off, spin-off, drop-off, take-off follow. " * 5
     (ours, a), (theirs, _) = (random_labels.build(td / f"broken{k}", document(f"\\addtolength{{\\textwidth}}{{-{k * 9}pt}}", broken), passes=1) for k in (0, 1))
@@ -1392,6 +1400,22 @@ def test_page_check_places(td):
     text = pdf("wide.pdf", (60, 100, wide), (250, 100, "Stone"), (60, 130, wide))
     assert read(250, 130, starts=True) is None and read(252, 130) == labelpages.letters(wide), "a paragraph does not start inside a line"
     text = pdf("columns.pdf", (60, 100, left), (60, 130, "Water"), (end + 4, 100, right))
+    # rules for one text in two PDFs: the number at its place, the font, the case of small capitals, and as many copies on the page
+    far = pdf("far.pdf", (60, 100, "Sand"), (300, 100, "7"), (60, 130, "Sand"), (90, 130, "7"))
+    assert len(far.copies("sand7", 10)) == 2 and len(far.copies("sand7", 10, far.step(4))) == 1, "the number of a formula stands far from it, another one right after the same letters"
+    same = lambda a, b, fonts={}: labelpages._same_letters(a, b, fonts, 0, 4, 0, 0)
+    (one, two) = (pdf(name, (60, 100, "Sand")) for name in ("one.pdf", "two.pdf"))
+    assert same(one, two)
+    for letter in two.at:
+        letter[8] = "Courier"
+    assert not same(one, two) and same(one, two, {"Helvetica": "Courier"}), "another font, unless the whole published PDF has it in the place of ours"
+    (one, two) = (pdf(name, (60, 100, "Sand")) for name in ("one.pdf", "two.pdf"))
+    two.all[1] = ("A", *two.all[1][1:])
+    assert same(one, two), "small capitals can be called capitals: the font and the width are the same"
+    two.at[1][9] += 2
+    assert not same(one, two), "a real capital is wider"
+    twice = pdf("twice.pdf", (60, 100, "Sand"), (60, 130, "Sand"))
+    assert labelpages._on_page_too(twice, twice, {}, 0, 4, 0) and not labelpages._on_page_too(twice, one, {}, 0, 4, 0), "one of the two rows is gone, and nothing tells which"
     # every text with other numbers in the same places, in order
     numbers = pdf("numbers.pdf", (60, 100, "Table V: Sand"), (60, 120, "Table IV: Sand"), (60, 140, "Reach [3] here"), (60, 160, "Reach here"), (60, 180, "Reach [12] here"),
                   (60, 200, "q 18"), (60, 220, "1"), (60, 240, "b Mud"), (60, 260, "c Mud"), (60, 280, "between a Mud"), (90, 300, "Basalt"), (60, 300, "15"), (60, 320, "Basalt"), (60, 340, "Silt"),

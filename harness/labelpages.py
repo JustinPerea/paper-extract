@@ -46,6 +46,7 @@ PIXEL = 130           # of 255: so much a pixel can differ from all pixels aroun
                       # is drawn at quarters of a pixel; between two signs such as + and - it is 153 and more
 BLOCK = 10            # of 255: and so much the mean of 16 x 16 pixels (up to 7 there), for pale colours
 ON = 800              # letters: so far the text from a label on is compared, sign by sign
+SHIFT = 3             # points: so much further a line or drawing of a formula can stand, with other spaces or a larger index
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
 
 
@@ -62,10 +63,10 @@ class Printed:
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
         # points and brackets after it, its place in self.all, its font, its own width]
         self.text, self.at, self.pages, self.marks = "", [], [], None
-        self.lists = {}
+        self.lists, self.boxes = {}, {}
         self.found = {}            # what alike() found
         self.signs = []            # of each page: every character with its colour, not only letters
-        self.all = []              # every character that is no space, as (character, page, where its line is); a hyphen at the end of a line is left out
+        self.all = []              # every character that is no space, as (character, page, where its line is, its left and right end, its size); a hyphen at the end of a line is left out
         out = []
         for n, page in enumerate(self.pdf):
             first = len(out)
@@ -84,7 +85,7 @@ class Printed:
                         for char in span["chars"]:
                             if not char["c"].isspace():
                                 self.signs[-1].append((char["c"], span["color"]))
-                                self.all.append((char["c"], n, char["origin"][1] * c - char["origin"][0] * s))
+                                self.all.append((char["c"], n, char["origin"][1] * c - char["origin"][0] * s, char["bbox"][0], char["bbox"][2], span["size"]))
                             x, y = char["origin"]
                             edge = max(char["bbox"][0] * c + char["bbox"][1] * s, char["bbox"][2] * c + char["bbox"][3] * s)
                             for letter in letters(char["c"]):
@@ -271,11 +272,31 @@ class Printed:
         box = min(a[1] for a in at) - (5 if text is not None else 300), min(a[2] - up * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + down * a[3] for a in at)
         return at[0][0], u, v, tuple(round(x) for x in (box[0] - u, box[1] - v, box[2] - u, box[3] - v))
 
+    def figure_of(self, start, end):
+        """(like drawn(), the boxes of the lines and drawings in it) for all that hangs together with the letters start to end - 1: other rows of a formula, the rules of a matrix, a frame, a drawing. What is
+        nearer than a space in the text belongs to it, and letters above and below only where lines of text are never so close, but not the number to the right, which starts at letter `end`."""
+        if not (place := self.drawn(start, end)):
+            return None, []
+        n, u, line, _ = place
+        if n not in self.boxes:
+            self.boxes[n] = [(*box, 3) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind] + [(x0, v - .75 * size, x1, v + .2 * size, 1) for _, m, v, x0, x1, size in self.all if m == n]
+        letters_at = [a for a in self.at[start:end]]
+        area = min(a[1] for a in letters_at), line - .7 * letters_at[0][3], max(a[1] + a[9] for a in letters_at), line
+        right = self.at[end][1] - 6 if end < len(self.at) and self._one_line(end - 1, end) else 1e9
+        left, more = [box for box in self.boxes[n] if box[2] - box[0] < 400 and box[2] < right], True
+        while more:
+            more = [box for box in left if box[0] < area[2] + 9 and box[2] > area[0] - 9 and box[1] < area[3] + box[4] and box[3] > area[1] - box[4]]
+            left = [box for box in left if box not in more]
+            area = min([area[0], *(b[0] for b in more)]), min([area[1], *(b[1] for b in more)]), max([area[2], *(b[2] for b in more)]), max([area[3], *(b[3] for b in more)])
+        rest = set(left)
+        return (n, u, line, tuple(round(x) for x in (area[0] - u - 1, area[1] - line - 1, area[2] - u + 1, area[3] - line + 1))), [
+            box for box in self.boxes[n] if box[4] == 3 and box not in rest]
+
     def signs_at(self, k):
         """The signs between letter k and the one before it, each with its height over the letter whose line is nearer: f* has its star above, f_* below."""
         p, q = self.at[k - 1] if k else None, self.at[k] if k < len(self.at) else None
         out = []
-        for sign, n, v in self.all[p[7] + 1 if p else 0:q[7] if q else len(self.all)]:
+        for sign, n, v, *_ in self.all[p[7] + 1 if p else 0:q[7] if q else len(self.all)]:
             out.append((sign, min((v - x[2] for x in (p, q) if x and x[0] == n and abs(v - x[2]) < 20), key=abs, default=None)))
         return out
 
@@ -464,7 +485,13 @@ def _caption(text, caption):
         return None
     start, end = found[0][:2]
     # to its end: as far as lines follow each other closely
-    while end < last and text.at[end][4] == text.at[start][4] and abs(text.at[end][2] - text.at[end - 1][2]) < 1.6 * text.at[start][3] and text.at[end][3] <= text.at[start][3] + SIZE:
+
+    def beside_it(m):                        # the caption of the figure beside this one, on the same line or nearly
+        return text.at[m][1] - text.all[text.at[m][7] - 1][4] > 1.5 * text.at[start][3]
+
+    if stop := next((m for m in range(start + 1, end) if beside_it(m)), None):
+        return start, stop
+    while end < last and not beside_it(end) and text.at[end][4] == text.at[start][4] and abs(text.at[end][2] - text.at[end - 1][2]) < 1.6 * text.at[start][3] and text.at[end][3] <= text.at[start][3] + SIZE:
         end += 1
     return start, end
 
@@ -562,12 +589,30 @@ def _same_drawing(ours, theirs, start, end, k, text):
     can stand a little closer."""
     if text == "each":
         return _same_cells(ours, theirs, start, end, k)
+    if text is False and not _same_figure(ours, theirs, start, end, k):
+        return False
     if any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 or abs(ours.at[start + i][3] - theirs.at[k + i][3]) > .1 for i in range(1, min(end - start, len(theirs.at) - k))):
         return _same_cells(ours, theirs, start, end, k, text)
     a, b = ours.drawn(start, end, text), theirs.drawn(k, k + end - start, text)
     if not a or not b or any(abs(x - y) > 2 for x, y in zip(a[3], b[3])):
         return False
     return _same_pixels(ours.pixels(*a), theirs.pixels(*b[:3], a[3]))
+
+
+def _same_figure(ours, theirs, start, end, k):
+    """Whether all that hangs together with these letters of a formula looks the same in both PDFs, or at least each line and drawing in it, at the same place."""
+    (a, lines), (b, others) = ours.figure_of(start, end), theirs.figure_of(k, k + end - start)
+    if not a or not b or len(lines) != len(others):
+        return False
+    if all(abs(x - y) <= 2 for x, y in zip(a[3], b[3])) and _same_pixels(ours.pixels(*a), theirs.pixels(*b[:3], a[3])):
+        return True
+    for p, q in zip(lines, others):
+        if any(abs(x - y) > SHIFT for x, y in zip((p[0] - a[1], p[1] - a[2], p[2] - a[1], p[3] - a[2]), (q[0] - b[1], q[1] - b[2], q[2] - b[1], q[3] - b[2]))):
+            return False
+        box = -1, -1, round(p[2] - p[0]) + 1, round(p[3] - p[1]) + 1
+        if not _same_pixels(ours.pixels(a[0], p[0], p[1], box), theirs.pixels(b[0], q[0], q[1], box)):
+            return False
+    return True
 
 
 def _same_letters(ours, theirs, fonts, start, end, k, on, look=()):
