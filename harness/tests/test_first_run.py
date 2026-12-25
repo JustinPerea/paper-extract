@@ -428,6 +428,25 @@ FILLER\newpage FILLER
     passes(res, md, report, "k = m + n (1.3)")
 
 
+def test_page_two_of_three(td):
+    """The foot of the page says "2 of 3". It is left out once, as a page number, and takes no "of" from the text: an "of" that is gone there is found."""
+    main = r"""\documentclass{article}\usepackage{fancyhdr}\pagestyle{fancy}\fancyhf{}\fancyhead[L]{Counting boats}\fancyfoot[R]{\thepage\ of 3}\renewcommand{\headrulewidth}{0pt}
+\title{Feet of Pages}\author{Ada Example}\date{}\begin{document}\maketitle\thispagestyle{fancy}
+\section{Counting}FILLER\newpage FILLER The mouth of the river is wide.\newpage FILLER The end of the river is far.
+\end{document}
+""".replace("FILLER", FILLER)
+    latex_paper(td, main)
+    P = td / "pdf_only"
+    (P / "raw").mkdir(parents=True)
+    shutil.copy2(td / "paper/raw/paper.pdf", P / "raw/paper.pdf"), shutil.copy2(td / "paper/raw/metadata.json", P / "raw/metadata.json")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--route", "pdf"], capture_output=True)
+    md, verdict = (P / "out/paper.md").read_text(), lambda: re.search(r"\*\*Verdict: (\w+)", (P / "out/validation_report.md").read_text())[1]
+    assert verdict() == "PASS", (P / "out/validation_report.md").read_text()[:900]
+    (P / "out/paper.md").write_text(md.replace("The mouth of the river", "The mouth the river"))
+    subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
+    assert verdict() == "FAIL"
+
+
 def test_not_that_was_put_in(td):
     """A "not" that the page does not print is found although the PDF has other ones a few lines before and after it, and also beside a figure."""
     main = r"""\documentclass{article}\usepackage{graphicx}\title{Words That Turn a Sentence}\author{Ada Example}\date{}\begin{document}\maketitle

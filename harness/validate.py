@@ -312,7 +312,8 @@ for pno, blocks in enumerate(page_blocks, 1):
             trimmed = re.sub(r"^(?:\d{1,3}\s+)|(?:\s+\d{1,3})$", "", clean_fu.strip()).strip()
             if trimmed and trimmed != clean_fu.strip() and re.search(r"[A-Za-z]", trimmed):
                 rx2 = r"\s*".join(re.escape(w) for w in re.findall(r"\S", trimmed))
-                hits = list(re.finditer(r"(?<![A-Za-z0-9])" + rx2 + r"(?![A-Za-z0-9])", t))
+                # on a line of its own: "3 of 14" is gone as a page number, and its "of" is no word of the text
+                hits = list(re.finditer(r"(?m)^[ \t]*" + rx2 + r"[ \t]*$", t))
         hit = (hits[-1] if fu["kind"] == "page-footer" else hits[0]) if hits else None
         if hit:
             excluded[FURNITURE.get(fu["kind"], FURNITURE_DEFAULT)] += len(re.findall(r"[a-z0-9]+", hit.group(0).lower()))
