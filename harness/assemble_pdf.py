@@ -316,11 +316,11 @@ for pg in layout.pages:
         if b.boxclass in ("page-header", "page-footer") or not b.textlines:
             continue
         _said = lambda l: re.sub(r"\s", "", "".join(s["text"] for s in l["spans"]))
-        _in = [l for l in b.textlines if _said(l) in _known and (l["bbox"][3] < 0.1 * _H or l["bbox"][1] > 0.9 * _H)]
+        _in = [l for l in b.textlines if _said(l) in _known and (l["bbox"][3] < 0.2 * _H or l["bbox"][1] > 0.8 * _H)]
         if len(_in) == len(b.textlines):
-            b.boxclass = "page-header" if _in[0]["bbox"][3] < 0.1 * _H else "page-footer"
+            b.boxclass = "page-header" if _in[0]["bbox"][3] < 0.2 * _H else "page-footer"
         elif _in:
-            moved_heads += [{"page": pg.page_number, "kind": "page-header" if l["bbox"][3] < 0.1 * _H else "page-footer",
+            moved_heads += [{"page": pg.page_number, "kind": "page-header" if l["bbox"][3] < 0.2 * _H else "page-footer",
                              "text": " ".join("".join(s["text"] for s in l["spans"]).split())} for l in _in]
             b.textlines = [l for l in b.textlines if l not in _in]
 
