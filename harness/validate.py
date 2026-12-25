@@ -1396,8 +1396,10 @@ while _k < len(mw):
         _fa, _fb = bisect.bisect_right(_exact_flow, _k - N) - 1, bisect.bisect_left(_exact_flow, _j)
         if _fa >= 0 and _fb < len(_exact_flow):
             _fl, _fr = _exact_flow[_fa], _exact_flow[_fb]
-            windows += _between([x + N for x in pdf_gram_pos[tuple(mw[_fl:_fl + N])]], pdf_gram_pos[tuple(mw[_fr:_fr + N])],
-                                bisect.bisect_left(_flow, _fr) - bisect.bisect_left(_flow, _fl + N))
+            _fls, _frs = [x + N for x in pdf_gram_pos[tuple(mw[_fl:_fl + N])]], pdf_gram_pos[tuple(mw[_fr:_fr + N])]
+            _fgap = bisect.bisect_left(_flow, _fr) - bisect.bisect_left(_flow, _fl + N)
+            # a page of figures between the two in the PDF: right behind the words before them, or right before the words after them
+            windows += _between(_fls, _frs, _fgap) or ([(l, l + _fgap + 5) for l in _fls] + [(max(0, r - _fgap - 5), r) for r in _frs] if _fgap <= 40 else [])
     _near = 2 * _gap + 60       # a float or a page break between the two: look beside each instead
     windows = windows or [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs]
     if not windows:
