@@ -209,7 +209,7 @@ def compare(truth, fig, boxes, image):
             bad.append(("no such plot area", None))
             continue
         for a in "xy":
-            said, want = m["axes"][a]["label"], t.labels[a]
+            said, want = m["axes"][a]["label"], cand[0].labels[a]           # the second axis of a plot area is drawn after its own
             if said and want is not None and "".join(said.split()) != "".join(want.split()):
                 c["wrong axis label"] += 1
                 bad.append(("axis label", f"{a}: {said!r} for {want!r}"))
@@ -224,6 +224,8 @@ def compare(truth, fig, boxes, image):
                     bad.append((f"{why} [{r['mark']}]", {k: v for k, v in r.items() if v not in (None, "") and k not in ("how_obtained", "x_label", "y_label", "panel_name")}))
                 continue
             c["right" if not r["note"] else "right, with a note"] += 1
+            if r["series"] and None in (r["x"], r["y"]) and r["mark"].startswith("marker"):
+                continue                 # many points stand at one height
             if r["series"]:              # where two series cross, the row may be nearer to the other one
                 fits = fits + judge(r, t, 3 * tol)[1]
             if r["series"] and r["series"] not in {s["name"] for s in fits} | {s.get("of") for s in fits if s["mark"] == "band"}:

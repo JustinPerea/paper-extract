@@ -206,11 +206,14 @@ def text_runs(page, ss=()):
                 c, b = "−" + c, (bar[0], *b[1:])
             if not up and p is not None and c.isdigit() and dashes and (bar := minus(b, size)):
                 c, b = "−" + c, (bar[0], *b[1:])
-            if up == 2 and p is not None and p["up"] == 2 and seq == p["seq"] and math.dist(base, p["at"]) < 2.2 * size:
+            high = (base[0] - p["base"][0]) * dy - (base[1] - p["base"][1]) * dx if up == 2 and p is not None and p["up"] == 2 else 0      # above the writing line
+            script = size < 0.95 * p["size"] and 0.08 * size < abs(high) < 0.8 * p["size"] if p is not None else False
+            if up == 2 and p is not None and p["up"] == 2 and (seq == p["seq"] or script and 0 <= seq - p["seq"] <= 3) and math.dist(base, p["at"]) < 2.2 * p["size"]:
                 q = p["b"]
                 gap = math.dist(base, p["at"])
                 p["text"] += (" " if gap > 1.25 * size and not p["text"].endswith(" ") else "") + c
-                p["marks"].append((c, False))
+                p["marks"].append((c, script and high > 0))
+                p["seq"] = seq
                 p["b"], p["at"] = (min(q[0], b[0]), min(q[1], b[1]), max(q[2], b[2]), max(q[3], b[3])), base
                 p["open"] = p["open"] or strange
                 continue
@@ -454,6 +457,8 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=()):
     doubts, got = [], None
     for some in ticks.major() if isinstance(ticks, Ticks) else [sorted(ticks)]:
         now = _match_ticks([l[1] for l in labels], some, reach) if reach else None
+        if (now is None or None in now[0]) and len(some) < len(ticks) and (one := _one_to_one([l[1] for l in labels], some)):
+            now = one                                # the long marks fit one to one: the short ones between them would fit after any shift
         if now and (got is None or sum(p is not None for p in now[0]) > sum(p is not None for p in got[0])):
             got = now
         if got and None not in got[0]:
@@ -654,9 +659,9 @@ def symbol(s):
         return (open_ + "square", s.x, s.y, max(w, h), True) if ratio > 0.9 else None
     if n == 4 and ratio > 0.55 and all(min(abs(p[0] - s.x), abs(p[1] - s.y)) < 0.06 * max(w, h) for p in pts):
         return open_ + "diamond", s.x, s.y, max(w, h), True
-    if n in (5, 10) and ratio > 0.9:
+    if n in (5, 10) and ratio > 0.9 and all(np.ptp([math.dist(p, mean) for p in pts[k::n // 5]]) < 0.12 * max(w, h) for k in range(n // 5)):
         return open_ + ("pentagon" if n == 5 else "star"), *mean, max(w, h), True
-    if n in (6, 8, 12, 16) and ratio > 0.8 and max(abs(mean[0] - s.x), abs(mean[1] - s.y)) < 0.05 * max(w, h):
+    if n in (6, 8, 12, 16) and ratio > 0.8 and all(math.dist(p, (2 * s.x - q[0], 2 * s.y - q[1])) < 0.12 * max(w, h) for p, q in zip(pts, pts[n // 2:])) and max(abs(mean[0] - s.x), abs(mean[1] - s.y)) < 0.05 * max(w, h):
         return open_ + {6: "hexagon", 8: "octagon", 12: "cross", 16: "star"}[n], s.x, s.y, max(w, h), True
     return None
 
@@ -1123,6 +1128,14 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     boxes = [b for b in boxes if not ground(b)]
     got = {id(b): (side(b, "left"), _row(nums, b, boxes, "below"), side(b, "right"), _row(nums, b, boxes, "above")) for b in boxes}
     # numbers under one box and over the next, or between two boxes, belong to the first of each pair
+    # ... unless only the second has tick marks there
+    n_ticks = {(id(b), k): len(_edge_ticks(b, H, V, side)[0]) for b in boxes for k, side in enumerate(("left", "below", "right", "above")) if got[id(b)][k]}
+    for k in (0, 1):
+        for b in boxes:
+            mine = {id(w) for _, w in got[id(b)][k]}
+            rivals = [o for o in boxes if o is not b and mine & {id(w) for _, w in got[id(o)][k + 2]}]
+            if rivals and n_ticks[(id(b), k)] < 2 and any(n_ticks[(id(o), k + 2)] >= 2 and not _inside(o, b) and not _inside(b, o) for o in rivals):
+                got[id(b)] = tuple([] if j == k else q for j, q in enumerate(got[id(b)]))
     owned = {k: {id(w) for b in boxes for _, w in got[id(b)][k]} for k in (0, 1)}
     got = {k: (q[0], q[1], [] if {id(w) for _, w in q[2]} & owned[0] else q[2], [] if {id(w) for _, w in q[3]} & owned[1] else q[3]) for k, q in got.items()}
     labelled = [b for b in boxes if any(got[id(b)])]
@@ -1157,9 +1170,11 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 high = max(w[3] - w[1] for _, w in labels) if not labels[0][1][6] else max(w[2] - w[0] for _, w in labels)
                 reach = 0 if any(w[6] == 2 for _, w in labels) else 1.5 if along == "x" else 0.6 + 0.22 * high
                 fit, doubts = scale(ls, short, along, reach=reach, texts=[w[4] for _, w in labels])
-                if fit is None or fit["snapped_to_lines"] == 0:
+                # numbers can stand at grid lines whose tick marks are not drawn, between the marks of a finer step
+                far = lambda f: np.median([abs(c - min((t["pos"] for t in f["ticks"]), key=lambda p: abs(p - c))) for _, c, _ in ls]) if f and f["snapped_to_lines"] else 99
+                if fit is None or fit["snapped_to_lines"] == 0 or far(fit) > 1 and reach:
                     fit2, doubts2 = scale(ls, grid, along, short, reach=reach, texts=[w[4] for _, w in labels])
-                    if fit2 and (fit is None or fit2["snapped_to_lines"]):
+                    if fit2 and (fit is None or fit["snapped_to_lines"] == 0 and fit2["snapped_to_lines"] or far(fit2) < far(fit) - 0.5):
                         fit, doubts = fit2, doubts2
                 if along == "x" and side == "below" and (fit is None or any(v <= 0 for v, _, p in ls) and any(p for _, _, p in ls)):
                     s = _fit_script_log_x(swords, pymupdf.Rect(b[0], b[1] - 2, b[2] + 2, b[3] + 2), [(x, y0, y1) for x, y0, y1, _ in V])
@@ -1305,7 +1320,10 @@ class Contents:
         self.cut = any(s.home for s in own if s.kind == "s")                                    # the lines of this plot are cut at its edge
         self.cut_marks = any(m.s.home or m.s.away for m in marks)
         here = [g for g in groups if any(inside((e.x0 + e.x1) / 2, e.y) for e in g[1])]
-        self.names, self.looks = names([g for g in here if g[0]])
+        # a sample that only may belong to the legend still says that its look has another name
+        column = [w for g in here if g[0] for e in g[1] if e.side == "right" for w in e.words]
+        unsure = [[False, es, None] for g in here if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
+        self.names, self.looks = names([g for g in here if g[0]] + unsure)
         if not self.looks:
             self.names, self.looks = names(beside)
         sure = [e for g in groups if g[0] for e in g[1]]
@@ -1511,6 +1529,9 @@ class Contents:
                 if n >= 3 and flat and s.parts > 1 and min(abs(p[0][1] - b[1]), abs(p[0][1] - b[3])) < 1.2:
                     self.left["straight stroke"] += 1                                           # empty bars side by side look like this
                     continue
+                if n >= 3 and flat and x1 - x0 <= 65 and any(abs(e.y - p[0][1]) < 0.3 and abs(e.x0 - x0) < 0.3 for e in samples):
+                    self.left["short line with a text beside it"] += 1
+                    continue
                 if n >= 3 and flat and not closed and not aside:
                     self._line(s, p)
                     continue
@@ -1541,6 +1562,8 @@ class Contents:
                         self.left["straight line across the plot"] += 1
                     elif flat and is_named:
                         self._line(s, p)
+                    elif not flat and any(m.look[1] == s.ink and abs(m.x - pos) < 0.3 for m in self.marks):
+                        stems.append((pos, y0, y1, s))                                          # the stem of a mark
                     else:
                         self.levels.append({"s": s, "level": flat, "pos": pos})
                     continue
