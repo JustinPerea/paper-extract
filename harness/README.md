@@ -156,7 +156,7 @@ The build can also fail the run or warn:
   converted or was not placed, one placed with a PostScript command such as `\epsfbox`, or a drawing in PostScript code (`\special{" ...}`,
   `\special{ps: ...}`), when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
 - **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
-- **The page of a label is given only when it is proven** (`labelpages.py`). The build records where each label is, where the paragraph after it starts and which float it is
+- **The page of a label is given only when it is proven** (`labelpages.py`). The build marks in its own PDF, with marks that draw nothing, where each label is, where the paragraph after it starts and which float it is
   in. The object's own text (its caption, the first line of the item, theorem or paragraph, the row of the formula or table, the line with the label) and the text
   printed right before the label must each occur equally often in the whole of both PDFs, and in `raw/paper.pdf` only on the label's page. So a formula or a table
   row that is printed alike on two pages has no page, and neither has a formula whose number is alone on its line when that number is printed elsewhere. Texts that differ

@@ -943,6 +943,26 @@ def test_object_of_a_label_moved(td):
     assert pages["thm"] is None and "thm" in said, (a, pages)
 
 
+def test_label_in_a_scaled_box(td):
+    """A label in a scaled box is where the box prints it. TeX's own record of the place knew no scaling: it was on a line of the text above the box, which stays
+    on the page when the box moves to the next one."""
+    import labelpages
+    import random
+    import random_labels
+    r = random.Random(6)
+    lines = [" ".join(r.choice(random_labels.NOUNS) for _ in range(9)).capitalize() + "." for _ in range(24)]
+    box = ("\\resizebox{\\linewidth}{!}{\\begin{minipage}{1.4\\linewidth}\\begin{thm}\\label{t}Snow stays in the north. \\\\[%dpt]Snow melts late in the hills. \\\\[%dpt]Ice breaks in May."
+           "\\end{thm}\\end{minipage}}")
+    source = "\\documentclass{article}\\usepackage{graphicx}\\newtheorem{thm}{Theorem}\\begin{document}\n%s\n\n%s%s\n\nThe end.\\newpage Last.\n\\end{document}\n"
+    kept = []
+    for gap in range(0, 24, 2):
+        ours, theirs = (random_labels.build(td / f"{gap}{name}", source % (" ".join(lines), new, box % (gap, gap)), passes=1) for name, new in (("a", ""), ("b", "\\newpage ")))
+        assert (ours[1]["t"]["page"], theirs[1]["t"]["page"]) == (1, 2)
+        assert labelpages.labels_not_there(ours[0], theirs[0], ours[1]) == ["t"], gap
+        kept += [not labelpages.labels_not_there(ours[0], ours[0], ours[1])]
+    assert all(kept)
+
+
 def test_random_labels(td):
     """Random documents with other page breaks in the published PDF: no label that moved keeps its page. The seeds are fixed; random_labels.py runs more."""
     import random_labels
@@ -1132,8 +1152,8 @@ def test_page_check_rules(td):
     pdf, labels = built("\\documentclass{article}\\usepackage{wrapfig}\\begin{document}" + river + "\n\n\\begin{wrapfigure}{r}{3cm}\\rule{2cm}{1cm}\\caption{Sand}\\label{x}\\end{wrapfigure}\n"
                         + "\\label{y}\n\n" + gauge * 3 + "\\end{document}")
     text = labelpages.Printed(pdf)
-    beside = round((text.at[9][1] + 1) * labelpages.SP), round((text.pdf[0].cropbox.height - text.at[9][2]) * labelpages.SP)
-    assert labels["x"]["mode"] == "x" and text.row(0, *beside) and labelpages._own_text(text, {**labels["x"], "at": beside}) == [], labels
+    text.marks = {99: [(0, (1, 0, 0, -1, text.at[9][1] + 1, text.at[9][2]))]}
+    assert labels["x"]["mode"] == "x" and text.row(0, text.point(0, 99)) and labelpages._own_text(text, {**labels["x"], "at": 99}) == [], labels
     # a header is a paragraph of its own, which LaTeX sets between this label and its text
     head = "\\makeatletter\\def\\@oddhead{\\vbox{\\hsize=5cm\\noindent Page \\thepage\\ of the survey\\par}}\\makeatother"
     pdf, labels = built(f"\\documentclass{{article}}{head}\\begin{{document}}{river}\n\n\\label{{x}}\\newpage {gauge}\\end{{document}}")
@@ -1170,7 +1190,7 @@ def test_page_check_rules(td):
 
 
 def test_page_check_places(td):
-    """labelpages.py takes the line that LaTeX's point belongs to, and the caption between LaTeX's points."""
+    """labelpages.py takes the line that a mark belongs to, and the caption between two marks."""
     import labelpages
 
     def pdf(name, *lines, rotate=0):
@@ -1180,11 +1200,10 @@ def test_page_check_places(td):
         page.parent.save(str(td / name))
         return labelpages.Printed(td / name)
 
-    sp = lambda x, y: (round(x * labelpages.SP), round((800 - y) * labelpages.SP))
     left, right = "Sand of the north.", "Gravel of the south."
     end = 60 + pymupdf.get_text_length(left, fontsize=10)
     text = pdf("columns.pdf", (60, 100, left), (60, 130, "Water"), (end + 4, 100, right))
-    read = lambda x, y, **more: (row := text.row(0, *sp(x, y), **more)) and text.text[row[0]:row[1]]
+    read = lambda x, y, **more: (row := text.row(0, (x, y, 1), **more)) and text.text[row[0]:row[1]]
     assert (read(end + 1, 100), read(end + 2.5, 100)) == ("sandofthenorth", "gravelofthesouth"), "the nearer one"
     assert read(end - .5, 100, starts=True) == "gravelofthesouth", "a paragraph does not start at the end of a line"
     # a line of the left column that is too wide runs over the right one
@@ -1207,22 +1226,58 @@ def test_page_check_places(td):
     assert numbers.alike("7clay", 10) == ["7clay", "9clay", "clay"] and numbers.alike("mud", 10) == numbers.alike("15", 10, (0, 2)) == []
     assert numbers.alike("tableivsand", 12, (5, 7)) == [], "letters of another size"
     assert read(30, 130, starts=True) == "water" and read(30, 130) is None and read(60, 115) is None, "an indented line; no line there"
-    sideways = pdf("sideways.pdf", *((60 + 20 * i, 700, "The table runs up the page.") for i in range(3)), rotate=90)
-    sideways.at[0][2], sideways.at[0][4] = 100, (1, 0)
-    assert sideways.row(0, *sp(sideways.at[0][1], 100)) is None
+    assert text.row(0, None) is None
+    # text set at twice its size: the distances around a mark are twice as long
+    assert text.text[slice(*text.row(0, (10, 130, 2), starts=True)[:2])] == "water" and read(10, 130, starts=True) is None
 
     text = pdf("captions.pdf", (60, 80, "Figure 1 shows sand."), (320, 200, "Figure 1 shows gravel."), (60, 200, "Figure 1: Sand."), (60, 270, "Figure 1 is new."))
     line = lambda y: next(k for k, at in enumerate(text.at) if at[1] == 60 and abs(at[2] - y) < 1)
-    caption = lambda top, to=None, words="", x=60, mode="v", **more: labelpages._caption(text, {
-        "page": 1, "from": (*sp(x, top), mode), "to": to and (*sp(*to[:2]), to[2]), "width": 240, "names": ("Figure", "figure"), "number": "1", "words": words, **more})
+
+    def caption(top, to=None, words="", x=60, mode="v", turn=1, **more):
+        text.marks = {1: [(0, (turn, 0, 0, -1, x, top))], 2: [(0, (1, 0, 0, -1, *to[:2]))] if to else []}
+        return labelpages._caption(text, {"page": 1, "from": (1, mode), "to": to and (2, to[2]), "width": 240, "names": ("Figure", "figure"), "number": "1", "words": words, **more})
+
     found = (line(200), line(200) + len("figure1sand"))
     assert caption(190, (60, 205, "v")) == caption(190, (130, 200, "h")) == caption(190) == caption(190, x=290, mode="h") == found
     assert caption(190, (60, 280, "v")) is None and caption(100) is None and caption(10, (60, 205, "v")) is None, "two such lines, or none close by"
     assert caption(500, words="sand") == found and caption(190, number="2") is None and caption(190, number=None) is None
-    ways = [at[4] for at in text.at]
-    for at in text.at[len(found):]:
-        at[4] = (0, 1)
-    assert caption(190) is None and caption(500, words="sand") == found and ways, "on a page in landscape only the words count"
+    assert caption(190, turn=-1) is None and caption(500, words="sand", turn=-1) == found, "in a mirrored box only the words count"
+
+
+def test_marks(td):
+    """The marks of build_tex.py are where the text beside them is printed, whatever scales, turns or moves it, with every engine."""
+    import build_tex
+    import labelpages
+    words = {"plain": "%s", "resize": "\\resizebox{7cm}{!}{\\begin{minipage}{14cm}\\noindent %s and more words\\end{minipage}}", "scale": "\\scalebox{.5}{%s}", "flat": "\\scalebox{2}[.5]{%s}",
+             "mirror": "\\reflectbox{%s}", "turn": "\\rotatebox{90}{%s}", "raise": "\\raisebox{9pt}{%s}", "node": "\\tikz[scale=2]\\node[scale=.5,transform shape]{%s};",
+             "tilt": "\\tikz\\node[rotate=30]{%s};", "group": "\\tikz\\node[transparency group,opacity=.5,scale=.7]{%s};", "nested": "\\scalebox{.7}{\\tikz\\node[scale=1.5]{\\scalebox{.8}{%s}};}",
+             "saved": "\\savebox\\keep{%s}\\scalebox{.6}{\\usebox\\keep}", "margin": "\\marginpar{%s}", "top": "\\parbox[t][3cm][b]{4cm}{%s}", "cell": "\\begin{tabular}{l}%s\\end{tabular}",
+             "shrink": "\\adjustbox{max width=1cm}{%s and more}", "wide": "\\begin{landscape}%s\\end{landscape}", "string": "a (b \\textbackslash{}) ( q Q c %s"}
+    source = ("\\documentclass{article}\\usepackage{graphicx,tikz,adjustbox,pdflscape}\\newsavebox\\keep\\begin{document}\n"
+              + "\n\n".join(text % f"\\mbox{{\\label{{{name}}}W{name}}}" for name, text in words.items())
+              + "\n\n\\savebox\\keep{\\label{both}Both}\\usebox\\keep\\usebox\\keep\n\\end{document}\n")
+    for engine in ("pdflatex", "lualatex", "xelatex"):
+        if not shutil.which(engine):
+            continue
+        folder = td / engine
+        folder.mkdir()
+        (folder / "main.tex").write_text(source)
+        env = build_tex._tex_env("a", folder / "tmp")
+        subprocess.run(build_tex.tex_command(engine, "main.tex"), cwd=folder, capture_output=True, env=env)
+        if engine == "xelatex":
+            command, own = build_tex.driver_command("main", folder, env)
+            subprocess.run(command, cwd=folder, capture_output=True, env=own)
+        labels, text = labelpages.places((folder / "main.aux").read_text()), labelpages.Printed(folder / "main.pdf")
+        found = labelpages.marks(text.pdf)
+        for name in words:
+            (n, matrix), = found[labels[name]["at"]]
+            k = text.text.index("w" + name, text.pages[n][0])
+            long = (matrix[0] ** 2 + matrix[1] ** 2) ** .5
+            c, s = matrix[0] / long, matrix[1] / long
+            along = matrix[4] * c + matrix[5] * s, matrix[5] * c - matrix[4] * s
+            assert n == labels[name]["page"] - 1 and abs(along[0] - text.at[k][1]) < .1 and abs(along[1] - text.at[k][2]) < .1, (engine, name, matrix, text.at[k])
+            assert bool(text.point(n, labels[name]["at"])) == (name not in ("mirror", "turn", "tilt", "wide")), (engine, name)
+        assert len(found[labels["both"]["at"]]) == 2 and text.point(labels["both"]["page"] - 1, labels["both"]["at"]) is None, engine
 
 
 def test_recording_moves_nothing(td):

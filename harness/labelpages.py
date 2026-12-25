@@ -9,6 +9,8 @@ number from our build holds for the published PDF only when the object is found 
    - the first line of the paragraph after the label, for an item, a theorem, a heading or a label between paragraphs;
    - the row of the formula or table that the label stands in;
    - the line of a label in running text, and the words on both sides of it.
+   The place is a mark in our PDF that draws nothing (marks()), so it is where the text around it is, whatever scales or moves that text. A mark that is
+   not there, is printed twice or stands in something turned or mirrored gives no place.
    A label in a long table also needs the caption on its page. A label at the end of another object that goes on over a page break, such as a theorem of
    two paragraphs or a breakable box, has the page of that end, the same one that \\pageref prints.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
@@ -28,8 +30,8 @@ import unicodedata
 import pymupdf
 
 SP = 65781.76         # TeX's unit of length in one point of a PDF
-BASELINE = 1.0        # points: letters of one line stand on one line, and TeX's own record of it differs by rounding only
-ASIDE = 3.0           # points between the recorded point and the text it belongs to; the columns of a page are further apart
+BASELINE = 1.0        # points: letters of one line stand on one line, and the mark beside them differs by rounding only
+ASIDE = 3.0           # points between a mark and the text it belongs to; the columns of a page are further apart
 SIZE = 0.6            # points: the same text in letters of another size, such as a heading in the table of contents, is something else
 LOOK = 3.0            # points between the places of the same thing in two PDFs that look the same
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
@@ -47,7 +49,7 @@ class Printed:
         self.pdf = pymupdf.open(path)
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
         # points and brackets after it]
-        self.text, self.at, self.pages = "", [], []
+        self.text, self.at, self.pages, self.marks = "", [], [], None
         out = []
         for n, page in enumerate(self.pdf):
             first = len(out)
@@ -71,22 +73,25 @@ class Printed:
             self.pages.append((first, len(out)))
         self.text = "".join(out)
 
-    def point(self, n, x, y):
-        """LaTeX's point (x, y), from the lower left corner of page n, as (along the line, across it)."""
-        return x / SP, self.pdf[n].cropbox.height - y / SP
+    def point(self, n, mark):
+        """Where our build put a mark, as (along the line, across it, how many times larger than normal). None when nobody can say: it is not on page n, it is
+        printed more than once, as in a box that is used twice, or it stands in something turned or mirrored."""
+        if self.marks is None:
+            self.marks = marks(self.pdf)
+        found = self.marks.get(mark, ())
+        if len(found) != 1 or found[0][0] != n:
+            return None
+        a, b, c, d, u, v = found[0][1]
+        return (u, v, a) if a > 0 > d and abs(b) + abs(c) < 0.001 * a else None
 
-    def upright(self, n):
-        """Whether the text of page n runs from left to right. LaTeX does not follow rotated text, so its points mean nothing on a page in landscape."""
-        ways = [a[4] == (1, 0) for a in self.at[slice(*self.pages[n])]]
-        return 2 * sum(ways) > len(ways)
-
-    def row(self, n, x, y, starts=False):
+    def row(self, n, point, starts=False):
         """The letters printed in one go on the line at a point of page n: (the first, the one after the last, the first after the point), or None. With
         `starts`, a paragraph starts at the point: its text goes on right of it, and an indented line begins only there."""
-        if not self.upright(n):
+        if not point:
             return None
         first, last = self.pages[n]
-        u, v = self.point(n, x, y)
+        u, v, scale = point
+        aside, indent = ASIDE * scale, 40 * scale
         on = [k for k in range(first, last) if self.at[k][4] == (1, 0) and abs(self.at[k][2] - v) <= BASELINE]
         pieces = []
         for k in on:          # what stands between two letters of a line in print order is above or below them: an index, a fraction
@@ -97,8 +102,8 @@ class Printed:
         near = []
         for piece in pieces:
             left, right = min(self.at[k][1] for k in piece), max(self.at[k][6] for k in piece)
-            if left - (40 if starts else ASIDE) <= u <= right + (-1 if starts else ASIDE):
-                if starts and left < u - 40:           # a paragraph starts at the point: this is a line of the other column that runs into this one
+            if left - (indent if starts else aside) <= u <= right + (-1 if starts else aside):
+                if starts and left < u - indent:           # a paragraph starts at the point: this is a line of the other column that runs into this one
                     return None
                 near.append((max(left - u, u - right, 0), piece[0], piece[-1] + 1, next((k for k in piece if self.at[k][1] >= u - 0.5), piece[-1] + 1)))
         # two texts are printed over each other: a line or a table of the other column that is too wide. Nothing tells which one is the object's own
@@ -166,6 +171,40 @@ class Printed:
                 sorted((kind, *box) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind))
 
 
+_NUMBER = rb"[-+]?(?:\d+\.?\d*|\.\d+)"
+# What matters in the drawing commands of a page. Texts and pictures inside them are matched first, so that nothing in them passes for a command
+_COMMANDS = re.compile(rb"\((?:[^()\\]|\\.|\((?:[^()\\]|\\.|\([^()]*\))*\))*\)|<[0-9A-Fa-f\s]*>|%[^\r\n]*|(?<!\S)BI\s.*?\sID\s.*?\sEI(?!\S)"
+                       rb"|(?P<cm>(?:" + _NUMBER + rb"\s+){6})cm(?!\S)|(?<!\S)(?P<q>[qQ])(?!\S)|/(?P<form>[^\s/()<>\[\]{}%]+)\s+Do(?!\S)|/PE(?P<mark>\d+)\s+MP(?!\S)", re.S)
+
+
+def marks(pdf):
+    """{number: [(page, matrix)]} of the marks that build_tex.py had LaTeX put into our PDF. The matrix is the one that is in force there, after everything that
+    scales, turns or mirrors the text around the mark; its last two numbers are the place on the page."""
+    found = {}
+
+    def read(content, matrix, owner, n, depth):
+        saved = []
+        for m in _COMMANDS.finditer(content):
+            if m["cm"]:
+                matrix = pymupdf.Matrix(*map(float, m["cm"].split())) * matrix
+            elif m["q"] == b"q":
+                saved.append(matrix)
+            elif m["q"]:
+                matrix = saved.pop() if saved else matrix
+            elif m["mark"]:
+                found.setdefault(int(m["mark"]), []).append((n, tuple(matrix)))
+            elif m["form"] and depth < 12:         # a drawing kept apart, such as a transparent group: it can hold marks, and can be used more than once
+                form = pdf.xref_get_key(owner, "Resources/XObject/" + m["form"].decode("latin-1"))
+                form = int(form[1].split()[0]) if form[0] == "xref" else 0
+                if form and pdf.xref_get_key(form, "Subtype")[1] == "/Form":
+                    own = [float(x) for x in re.findall(r"[-+.\d]+", pdf.xref_get_key(form, "Matrix")[1])]
+                    read(pdf.xref_stream(form) or b"", (pymupdf.Matrix(*own) if len(own) == 6 else pymupdf.Matrix(1, 1)) * matrix, form, n, depth + 1)
+
+    for n, page in enumerate(pdf):
+        read(page.read_contents(), page.transformation_matrix, page.xref, n, 0)
+    return found
+
+
 def _spots(text, number):
     """Where the object's own number can be in its text: at the start, also after the name of the object, or at the end. A letter such as the H of
     Theorem H can be in its name as well, so every place counts. (0, 0) stands for none."""
@@ -185,26 +224,26 @@ def places(aux):
     for k, line in enumerate(lines):
         if m := re.match(r"% paper-extract (?:page: (\d+)|part$)", line):
             page = int(m.group(1)) if m.group(1) else None
-        elif m := re.match(r"% paper-extract text: (-?\d+) (-?\d+) (\d+)$", line):
-            starts[m.group(3)] = (page, int(m.group(1)), int(m.group(2)))
-        elif m := re.match(r"% paper-extract caption: (-?\d+) (-?\d+) ([hv]) (\d+) (\d+) (\w+) ?(.*)$", line):
-            open_caption = {"page": page, "from": (int(m.group(1)), int(m.group(2)), m.group(3)), "to": None, "width": int(m.group(4)) / SP,
-                            "float": m.group(5), "names": (m.group(7), m.group(6)), "number": None, "words": ""}
-            captions.setdefault(m.group(5), []).append(open_caption)
+        elif m := re.match(r"% paper-extract text: (\d+) (\d+)$", line):
+            starts[m.group(2)] = (page, int(m.group(1)))
+        elif m := re.match(r"% paper-extract caption: (\d+) ([hv]) (\d+) (\d+) (\w+) ?(.*)$", line):
+            open_caption = {"page": page, "from": (int(m.group(1)), m.group(2)), "to": None, "width": int(m.group(3)) / SP,
+                            "float": m.group(4), "names": (m.group(6), m.group(5)), "number": None, "words": ""}
+            captions.setdefault(m.group(4), []).append(open_caption)
         elif open_caption and not open_caption["number"] and (m := re.match(r"\\@writefile\{\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line)):
             # LaTeX's entry for the list of figures comes right after the caption, with its number and text
             open_caption["number"], open_caption["words"] = m.group(1), _plain(m.group(2))
         elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
             long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
-            at = k and re.match(r"% paper-extract at: (-?\d+) (-?\d+) (\w+) (\d+) (\d+)$", lines[k - 1])
+            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)$", lines[k - 1])
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
-            out[m.group(1)] = {"page": page, "at": at and (int(at.group(1)), int(at.group(2))), "mode": at and at.group(3), "next": at and at.group(4),
-                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(5) != "0" and at.group(5)}
+            out[m.group(1)] = {"page": page, "at": at and int(at.group(1)), "mode": at and at.group(2), "next": at and at.group(3),
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4)}
             if long_table and not out[m.group(1)]["float"] and out[m.group(1)]["number"] == long_table[0]:
                 out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
-                open_caption["to"] = (*out[m.group(1)]["at"], out[m.group(1)]["mode"][0])
+                open_caption["to"] = (out[m.group(1)]["at"], out[m.group(1)]["mode"][0])
                 if not open_caption["number"]:        # some classes write no such entry; the first label after the caption has its number
                     open_caption["number"] = number.group(1) if (number := re.match(r"\\newlabel\{[^}]*\}\{\{([^{}]*)\}", line)) else ""
                 open_caption = None
@@ -231,15 +270,18 @@ def _caption(text, caption):
     page, found = caption["page"] - 1, []
     first, last = text.pages[page]
 
-    def beside(k, point):         # a point in a line is at its end, any other one at the left edge of the column
-        u = text.point(page, *point[:2])[0]
-        return u - caption["width"] - ASIDE <= text.at[k][1] <= u + ASIDE if point[2] == "h" else u - ASIDE <= text.at[k][1] <= u + caption["width"] + ASIDE
+    ends = [(*(text.point(page, mark) or (None, None, None)), way) for mark, way in filter(None, (caption["from"], caption["to"]))]
+
+    def beside(k, u, v, scale, way):         # a point in a line is at its end, any other one at the left edge of the column
+        width = caption["width"] * scale
+        return u - width - ASIDE <= text.at[k][1] <= u + ASIDE if way == "h" else u - ASIDE <= text.at[k][1] <= u + width + ASIDE
 
     def between(k):
-        ends = [point for point in (caption["from"], caption["to"]) if point]
-        top = text.point(page, *caption["from"][:2])[1]
-        bottom = text.point(page, *caption["to"][:2])[1] + ASIDE if caption["to"] else top + 60
-        return top < text.at[k][2] <= bottom and all(beside(k, point) for point in ends)
+        if any(end[0] is None for end in ends):
+            return False
+        top = ends[0][1]
+        bottom = ends[1][1] + ASIDE if len(ends) > 1 else top + 60 * ends[0][2]
+        return top < text.at[k][2] <= bottom and all(beside(k, *end) for end in ends)
 
     for k in (k for k in range(first, last) if text.at[k][5] and number):
         for title in {letters(name) for name in caption["names"] if "\\" not in name}:
@@ -248,7 +290,7 @@ def _caption(text, caption):
                 end = next((m for m in range(k, last) if abs(text.at[m][2] - text.at[k][2]) > BASELINE), last)
                 found.append((k, end, bool(caption["words"]) and text.text.startswith(caption["words"][:12], after)))
                 break
-    found = [line for line in found if line[2]] or [line for line in found if text.upright(page) and between(line[0])]
+    found = [line for line in found if line[2]] or [line for line in found if between(line[0])]
     return found[0][:2] if len(found) == 1 else None
 
 
@@ -261,8 +303,10 @@ def _own_text(text, lab):
         return [_first(text, *spots[0])] if spots else []       # a float is never broken, so one of its captions is enough
     if not lab["mode"] or lab["mode"] == "x":                    # x: in a wrapped figure, whose caption LaTeX does not tell us
         return []
+    if not (at := text.point(page, lab["at"])):
+        return []
     first, last = text.pages[page]
-    line = lab["mode"] != "v" and text.row(page, *lab["at"])
+    line = lab["mode"] != "v" and text.row(page, at)
     # The line of the label has to pass by itself. More of the text around it has to pass as well, but that proves nothing alone: a page break or a
     # running header changes it at one copy of the line, and then another copy looks like the only one
     whole = []
@@ -276,10 +320,10 @@ def _own_text(text, lab):
     elif lab["start"][0] != lab["page"]:
         return None
     else:                                                        # between two paragraphs, or in a box such as a tcolorbox
-        line = text.row(page, *lab["start"][1:], starts=True)
+        line = text.row(page, text.point(page, lab["start"][1]), starts=True)
         if not line:
             return []
-        here, own, v = line[0], _first(text, *line[:2]), text.point(page, *lab["at"])[1]
+        here, own, v = line[0], _first(text, *line[:2]), at[1]
         if here == first or text.at[here - 1][2] > v + 5:        # something else is printed between the label and its paragraph
             return []
     # LaTeX can break a line or a page at the label and leave the label on either side. So what is printed before the label has to be on the page too
