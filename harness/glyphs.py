@@ -18,7 +18,7 @@ work/text.pdf is the PDF with those characters added to its ToUnicode maps; glyp
 "⍰" (U+2370), never as a wrong character. Everything downstream (layout, equations, validate.py) reads it.
 usage: glyphs.py <paper_dir>    (assemble_pdf.py calls repair() itself)
 """
-import glob, io, json, os, pathlib, re, sys
+import glob, hashlib, io, json, os, pathlib, re, sys
 import unicodedata
 from collections import Counter
 import pymupdf
@@ -112,6 +112,23 @@ def outline_key(gs, gname):
     pen = DecomposingRecordingPen(gs)
     gs[gname].draw(pen)
     return repr([(op, tuple((round(x), round(y)) for x, y in pts)) for op, pts in pen.value])
+
+
+KNOWN = pathlib.Path(__file__).with_name("known_glyphs.json")
+_known = None
+
+
+def known_glyphs(name):
+    """{outline hash: character} for a journal's symbol font that hides its characters. The outlines were compared with the printed page once
+    (known_glyphs.json holds hashes and characters, no font data); the same drawing in another paper is the same character."""
+    global _known
+    if _known is None:
+        _known = json.loads(KNOWN.read_text())["fonts"] if KNOWN.exists() else {}
+    return _known.get(re.sub(r"^[A-Z]{6}\+", "", name), {})
+
+
+def outline_hash(gs, gname):
+    return hashlib.sha256(outline_key(gs, gname).encode()).hexdigest()[:16]
 
 
 # ---------- Type1C (CFF) fonts whose character map contradicts the shapes ----------
@@ -244,9 +261,12 @@ def _misleading_cff(doc, xref, base):
     names.update(_differences(doc, xref))
     tu_xref = _ref(doc, xref, "ToUnicode")
     tu = parse_cmap(doc.xref_stream(tu_xref))[0] if tu_xref else {}
-    own, contradicted = {}, 0
+    own, contradicted, known, wrong = {}, 0, known_glyphs(base), False
     for code, g in names.items():
         if g not in gs:
+            continue
+        if known and (char := known.get(outline_hash(gs, g))) and char != (tu.get(code) or agl.toUnicode(g)):
+            own[code], wrong = 0.0, True      # the drawing is known, and it is not what the map says
             continue
         try:
             bm = _bitmap(gs, g)
@@ -261,7 +281,7 @@ def _misleading_cff(doc, xref, base):
         best = suggest(bm, [r for r in syms if r[0] != t])[1]
         if own[code] < 0.2 and best >= 0.35 and best - own[code] >= 0.15:
             contradicted += 1
-    if not contradicted:
+    if not contradicted and not wrong:
         return None
     gid = {g: i for i, g in enumerate(order)}
     codes_of_gid = {}
@@ -271,7 +291,7 @@ def _misleading_cff(doc, xref, base):
     return {"xref": xref, "base": base, "name": re.sub(r"^[A-Z]{6}\+", "", base), "cid": None, "nbytes": 1,
             "tu_xref": tu_xref, "tu": tu, "font": font, "order": order,
             "codes_of_gid": codes_of_gid,
-            "suspect": {c for c, s in own.items() if s < 0.2}, "contradicted": contradicted}
+            "suspect": {c for c, s in own.items() if s < 0.2}, "contradicted": contradicted, "known_wrong": wrong}
 
 def _candidates(doc):
     """Embedded TrueType fonts whose codes can reach extraction unmapped: simple fonts without an /Encoding
@@ -332,6 +352,7 @@ def _candidates(doc):
     # a font with a single contradicted code is misleading only beside one that is clearly so (same producer)
     if any(f["contradicted"] >= 2 for f in cff.values()):
         out.update({x: f for x, f in cff.items()})
+    out.update({x: f for x, f in cff.items() if f["known_wrong"]})
     return out
 
 
@@ -479,10 +500,12 @@ def _base_chars(tt):
 
 
 def exact_labels(f):
-    """{code: (character, source)} for unmapped glyphs whose outline matches a glyph of a full local copy."""
+    """{code: (character, source)} for unmapped glyphs whose outline matches a glyph of a full local copy, or one that known_glyphs.json lists."""
+    known, gs = known_glyphs(f["name"]), f["font"].getGlyphSet()
+    out = {c: (known[h], f"exact outline match in {KNOWN.name}") for c in f["unmapped"] if known and (h := outline_hash(gs, f["glyph_of"][c])) in known}
     ref = reference_font(f["name"])
     if not ref:
-        return {}
+        return out
     path, rt = ref
     rgs = rt.getGlyphSet()
     chars = _base_chars(rt)
@@ -492,8 +515,6 @@ def exact_labels(f):
             index.setdefault(outline_key(rgs, g), g)
         except Exception:
             continue
-    gs = f["font"].getGlyphSet()
-    out = {}
     for c in f["unmapped"]:
         g = index.get(outline_key(gs, f["glyph_of"][c]))
         if g:

@@ -136,6 +136,212 @@ def test_chart_crash_keeps_the_text(td):
     assert [e["stage"] for e in json.loads((P / "work/stage_errors.json").read_text())] == ["4b raster charts"]
 
 
+def latex_paper(td, main, files=(), name="paper"):
+    """A paper of our own with LaTeX source, converted by a plain run: (summary, paper.md, report). Its published PDF is what pdfLaTeX makes of it."""
+    if not can_run(shutil.which("pdflatex") and shutil.which("pandoc"), "papers of our own with LaTeX source", "needs LaTeX and pandoc"):
+        raise Skip("LaTeX or pandoc is not installed")
+    P, B = td / name, td / f"{name}_pdf"
+    (P / "raw/src").mkdir(parents=True), B.mkdir()
+    for rel, text in (("main.tex", main), *files):
+        (P / "raw/src" / rel).write_text(text), (B / rel).write_text(text)
+    for cmd in (["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "main.tex"],) * 3:
+        cp = subprocess.run(cmd, cwd=B, capture_output=True, text=True, errors="replace")
+        assert cp.returncode == 0, cp.stdout[-1500:]
+    shutil.copy2(B / "main.pdf", P / "raw/paper.pdf")
+    title = re.search(r"\\title\{([^{}]*)", main)
+    (P / "raw/metadata.json").write_text(json.dumps({"id": name, "title": title[1] if title else name, "authors": ["Ada Example"], "published": "", "updated": "", "abstract": "",
+                                                     "categories": [], "links": {}}))
+    cp = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--json"], capture_output=True, text=True)
+    res = json.loads(cp.stdout[cp.stdout.index("{"):])
+    return res, (P / "out/paper.md").read_text(), (P / "out/validation_report.md").read_text()
+
+
+def passes(res, md, report, *said):
+    assert res["route"] == "tex" and res["verdict"] == "PASS", "\n".join(l for l in report.splitlines() if re.match(r"\*\*Verdict|- p\d+: |  - |.*(?:FAIL|MISMATCH)", l))
+    lost = [t for t in said if t not in md]
+    assert not lost, (lost, md[:3000])
+
+
+FILLER = ("The first reader counts every boat that leaves the harbour before noon. The second reader writes down which of them return in the evening, and "
+          "in what order they come. Both lists are compared at the end of the week by a third person. ")
+CONFERENCE = r"""\\NeedsTeXFormat{LaTeX2e}\\ProvidesPackage{ownconf}
+\\newcommand{\\startlist}{\\begin{tabular}[t]{c}}
+\\newcommand{\\authorcell}{\\hbox to\\z@\\bgroup\\hss\\startlist}
+\\newcommand{\\finishcell}{\\end{tabular}\\hss\\egroup}
+\\newcommand{\\authorrow}{\\hbox to\\linewidth\\bgroup\\hfil\\authorcell}
+\\newcommand{\\finishrow}{\\finishcell\\hfil\\egroup}
+\\def\\And{\\finishcell\\hskip 1in plus 2fil\\relax\\authorcell}
+\\def\\AND{\\finishrow\\vskip .2in plus 1fil minus .1in\\relax\\authorrow}
+\\newcommand{\\newterm}[1]{{\\em #1}}
+\\renewcommand{\\maketitle}{\\begin{center}{\\Large\\bf\\csname @title\\endcsname\\par}\\vskip 1em
+\\authorrow\\csname @author\\endcsname\\finishrow\\end{center}\\vskip 1em}
+\\newenvironment{keywords}{\\par\\noindent{\\bf Keywords:} }{\\par}
+""".replace("\\\\", "\\")
+
+
+def test_title_block_and_notes(td):
+    """Author blocks of conference styles, spacing commands, keywords, short notes with an address, and notes in an abstract."""
+    main = r"""\documentclass{article}\usepackage{ownconf,url,hyperref,booktabs}
+\title{Counting Boats \enspace in a Harbour}
+\author{Ada Example$^{a}$\enskip Bo Sample$^{b}$ \\ \addlinespace[0.3em] Harbour Lab \And Cy Specimen \\ Tide Office}
+\begin{document}\maketitle
+\begin{abstract}\looseness=-1 We count boats and compare two lists of them.\footnote{The lists are at \url{example.org/lists}.} The lists agree on most days of the year and in most weather.\end{abstract}
+\begin{keywords}boats, harbours\end{keywords}
+\section{Counting}
+FILLER The boats are listed.\footnote{\url{https://example.org/boats_a}} FILLER The code is public.\footnote{\href{https://example.org/a/very/long/way}{example.org/code}} FILLER
+
+A \newterm{tide table} gives CO\textsubscript{2} and the 1\textsuperscript{st} hour.\footnotemark{} FILLER
+\footnotetext{The hour is local time.}
+
+\hypersetup{colorlinks=true}\raisebox{1pt}{The raised words stay.} FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("ownconf.sty", CONFERENCE)])
+    passes(res, md, report, "# Counting Boats in a Harbour", "Ada Example", "Cy Specimen", "Harbour Lab", "Keywords:", "CO₂", "1^{st}", "The hour is local time.", "The raised words stay.",
+           "](https://example.org/a/very/long/way)")
+    assert not re.search(r"enskip|egroup|looseness|addlinespace", md), md[:3000]
+
+
+def test_citations_references_and_tables(td):
+    """Two years of one author, cleveref's names and ranges, a caption for each subtable, {\\bf10.2} in a cell, and an unresolved reference that the page prints."""
+    row = lambda n, cap: "\\begin{table}[t]\\centering\\caption{" + cap + "}\\label{t" + str(n) + "}\\begin{tabular}{lr}\\toprule Day & Boats\\\\\\midrule Monday & {\\bf10." + str(n) + "}\\\\ Tuesday & " + str(20 + n) + "\\\\\\bottomrule\\end{tabular}\\end{table}\n"
+    main = r"""\documentclass{article}\usepackage{natbib,booktabs,subcaption}\usepackage[capitalize]{cleveref}
+\title{Lists of Boats}\author{Ada Example}
+\begin{document}\maketitle
+\section{Lists}\label{s}
+FILLER Others counted boats before us \citep{one,two}, and \citet{one,two} explain how. FILLER The results are in \cref{t1,t2,t3}, the method in \Cref{app}, and more in \ref{nowhere}. FILLER
+TABLES
+\begin{table}[t]\caption{Two harbours in one week.}\label{t4}
+\begin{subtable}{0.45\textwidth}\centering\begin{tabular}{lr}\toprule Quay & Ships\\\midrule North & 31\\ South & 32\\\bottomrule\end{tabular}\caption{The old harbour}\end{subtable}
+\begin{subtable}{0.45\textwidth}\centering\begin{tabular}{lr}\toprule Pier & Sails\\\midrule East & 41\\ West & 42\\\bottomrule\end{tabular}\caption{The new harbour}\end{subtable}
+\end{table}
+\begin{thebibliography}{2}
+\bibitem[Moor et~al.(2023a)Moor, Quay, and Pier]{one} A. Moor, B. Quay, and C. Pier. First list of boats. 2023a.
+\bibitem[Moor et~al.(2023b)Moor, Quay, and Pier]{two} A. Moor, B. Quay, and C. Pier. Second list of boats. 2023b.
+\end{thebibliography}
+\appendix\section{Method}\label{app} FILLER
+\end{document}
+""".replace("FILLER", FILLER).replace("TABLES", "".join(row(n, f"Boats in week {n}.") for n in (1, 2, 3)))
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "(Moor et al., 2023a,b)", "Moor et al. (2023a,b)", "Tables 1 to 3", "(a) The old harbour", "(b) The new harbour", "| 10.1 |")
+    assert re.search(r"(?:Appendix|Section) A, and more in \?\?", md) and "## Abstract" not in md and "> Lists" not in md, md[:3000]
+
+
+def test_listings_and_symbols(td):
+    """Code keeps its % signs and its **, its printed line numbers are no missing numbers, and symbols of AMS and mathtools have their characters."""
+    main = r"""\documentclass{article}\usepackage{listings,amsmath,amssymb}
+\lstset{numbers=left,basicstyle=\ttfamily,columns=fixed,escapeinside={(|}{|)}}
+\title{Code for Boats}\author{Ada Example}
+\begin{document}\maketitle
+\section{Code}
+FILLER The function below counts them.
+\begin{lstlisting}
+def boats(n, share):
+    left = n % 7
+    area = share**2 - 4*left
+    if area > 0:
+        return math.sqrt(area)
+
+    return (|\textbf{left}|)
+\end{lstlisting}
+FILLER We write $a \triangleq b \mp c$ and $D \not\subset E$ with $\ddot{x}\div 2 2 = \mathtt{rate}$. FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "left = n % 7", "share**2", "return left", "a ≜ b ∓ c", "D ⊄ E", "÷ 22 = rate")
+
+
+def test_known_outlines(td):
+    """A symbol font without a usable map: a glyph whose outline known_glyphs.json lists gets its character, and one that it does not list stays unknown."""
+    class Glyph:
+        def __init__(self, x):
+            self.x = x
+
+        def draw(self, pen):
+            pen.moveTo((0, 0)); pen.lineTo((self.x, 0)); pen.lineTo((self.x, 700)); pen.closePath()
+    glyph_set = {"a": Glyph(100), "b": Glyph(300)}
+    font = type("Font", (), {"getGlyphSet": lambda self: glyph_set})()
+    was, glyphs._known = glyphs._known, {"OwnPi": {glyphs.outline_hash(glyph_set, "a"): "±"}}
+    try:
+        got = glyphs.exact_labels({"name": "OwnPi", "font": font, "unmapped": [1, 2], "glyph_of": {1: "a", 2: "b"}})
+    finally:
+        glyphs._known = was
+    assert {c: x[0] for c, x in got.items()} == {1: "±"} and got[1][1].startswith("exact"), got
+    assert {"=", "±", "⊙"} <= {c for font in json.loads(glyphs.KNOWN.read_text())["fonts"].values() for c in font.values()}
+
+
+def pdf_paper(td, pages, name="paper", **meta):
+    """A PDF of our own without LaTeX source: pages of [(x, y, text)] lines. (folder, summary, paper.md, report) of a plain run."""
+    P = td / name
+    (P / "raw").mkdir(parents=True)
+    doc = pymupdf.open()
+    for lines in pages:
+        page = doc.new_page()
+        for x, y, text, *size in lines:
+            page.insert_text((x, y), text, fontsize=(size or [10])[0])
+    doc.save(P / "raw/paper.pdf")
+    (P / "raw/no_tex_source").write_text("own test\n")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": name, "title": "Boats in the Harbour", "authors": ["Ada Example"], "published": "", "updated": "", "abstract": "",
+                                                     "categories": [], "links": {}, **meta}))
+    cp = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--json"], capture_output=True, text=True)
+    return P, json.loads(cp.stdout[cp.stdout.index("{"):]), (P / "out/paper.md").read_text(), (P / "out/validation_report.md").read_text()
+
+
+def _paragraph(y, words, n=11):
+    return [(72, y + 13 * k, " ".join(words[k * n:(k + 1) * n])) for k in range((len(words) + n - 1) // n)]
+
+
+def test_running_heads_and_broken_addresses(td):
+    """PDF without LaTeX: a line printed in every margin is no text of the paper, and an address cut at a dot at the end of a line is one address."""
+    pages = []
+    for n in range(4):
+        words = [w.replace("boat", f"boat{n}{k % 7}") for k, w in enumerate((FILLER + FILLER).split())]
+        body = _paragraph(120, words)
+        y = body[-1][1] + 26
+        pages.append([(72, 40, "The Journal of Harbours, 12:3, 2020", 8), *([(72, 80, "Boats in the Harbour", 18)] if not n else []), *body,
+                      (72, y, f"The lists of part {n} can be read by everybody who asks for them at https://doi.org/10"), (72, y + 13, f".5555/BOATS{n}7 and nowhere else.")])
+    P, res, md, report = pdf_paper(td, pages)
+    assert res["verdict"] == "PASS" and "Journal of Harbours" not in md and all(f"doi.org/10.5555/BOATS{n}7" in md for n in range(1, 4)), (report[:300], md[:3000])
+
+
+def test_title_with_latex(td):
+    """arXiv writes titles in LaTeX; the header of a paper without LaTeX source gives them as text."""
+    from views import auto_header
+    (td / "raw").mkdir()
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(td / "raw/paper.pdf")
+    head = auto_header(td, {"id": "x", "title": r"Boats of $\sim 3.4 M_{\odot}$", "authors": []}, {"route": "pdf"}, venue=False)
+    assert head.startswith("# Boats of ~ 3.4 M_⊙"), head
+
+
+def test_scan_with_old_text(td):
+    """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
+    import ocr_pdf
+    if not can_run(ocr_pdf.find_tesseract(), "a scan with an older OCR text", "needs tesseract"):
+        raise Skip("tesseract is not installed")
+    P = td / "paper"
+    (P / "raw").mkdir(parents=True)
+    doc = pymupdf.open()
+    for n in range(3):
+        print_ = pymupdf.open()
+        page = print_.new_page()
+        for x, y, text in _paragraph(100, FILLER.split(), 8):
+            page.insert_text((x, y), text, fontsize=12)
+        if n == 2:              # a page added by the archive, not scanned
+            doc.insert_pdf(print_)
+            continue
+        scan_ = doc.new_page()
+        scan_.insert_text((72, 100), "Thc fjrst rcader countz evcry b0at that leavcs thc harb0ur bef0re n00n and wr1tes it d0wn in a b00k at 0nce", render_mode=3)
+        scan_.insert_image(scan_.rect, pixmap=page.get_pixmap(dpi=200))
+    doc.save(P / "raw/paper.pdf")
+    with contextlib.redirect_stdout(io.StringIO()):
+        info = ocr_pdf.ocr_paper(P)
+    assert info["ran"] and info["pages_ocred"] == 2, info
+    text = [p.get_text() for p in pymupdf.open(P / "work/ocr.pdf")]
+    assert all("every boat" in t for t in text) and not any("rcader" in t for t in text), text
+
+
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
 
 

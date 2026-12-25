@@ -1,0 +1,48 @@
+{
+ "_": "Symbol fonts of journals whose character maps are missing or wrong: {font: {hash of the glyph's outline: the character the page prints}}. Read by glyphs.py.",
+ "fonts": {
+  "AdvP4C4E46": {
+   "d8ea8dce7886fbc5": " ",
+   "b0a5c3aeec89a95d": "√"
+  },
+  "AdvP4C4E74": {
+   "6a57c4966188f4b9": "(",
+   "42412fd504944455": ")",
+   "0ca7778c5956a08f": "+",
+   "12a0dcdcc6b95615": "=",
+   "168067ed8012f928": "[",
+   "6244b2d90a2e420c": "]",
+   "27842a07c3942d1a": "{",
+   "bc78ed0dd51ab859": "|",
+   "64ddcd79be4985da": "}",
+   "a569d699c0b820f4": "±",
+   "a89f819f9176e66a": "·",
+   "ec11e2991ddb23c4": "‖",
+   "3318381f278cc01e": "⟨",
+   "dcff870cf4d5b214": "⟩"
+  },
+  "AdvTT4ba24336.B": {
+   "cd384967feec6229": "⊙"
+  },
+  "AdvTTd0b5fdba.I": {
+   "d07b067c8e3cc714": ",",
+   "e1aa7c58a9a097d2": "/"
+  },
+  "EuclidExtra": {
+   "e1960727e363aba8": "⊙"
+  },
+  "EuclidMathOne": {
+   "d9a3f62c62761244": "ℛ",
+   "7438ac16436dd5e8": "ℳ"
+  },
+  "EuclidMathTwo": {
+   "50fc01040c639a0c": "≲",
+   "25916ebfab199212": "≳",
+   "b5d5d0a5bc1430a3": "⩽",
+   "32c7e4248a1c759b": "⩾"
+  },
+  "EuclidSymbol": {
+   "71110a9cb93ede8d": "±"
+  }
+ }
+}
