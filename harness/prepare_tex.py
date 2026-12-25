@@ -143,6 +143,9 @@ tex = re.sub(r"\\textsuperscript\s*\{\s*\\(texttrademark|textregistered|textcopy
 # the appendix package's environment, and IEEE's \\appendices, start the appendix as \\appendix does
 tex = re.sub(r"\\begin\s*\{(?:appendices|appendix)\}(?:\s*\[[^\]]*\])?|\\appendices(?![A-Za-z])", r"\\appendix ", tex)
 tex = re.sub(r"\\end\s*\{(?:appendices|appendix)\}", "", tex)
+tex = re.sub(r"\\(begin|end)\s*\{pf(\*?)\}", r"\\\1{proof}", tex) if not re.search(r"\\new(?:environment|theorem)\*?\s*\{pf\*?\}", tex) else tex          # Elsevier's name for a proof
+# a large first letter: \\IEEEPARstart{D}{evelopment} is one word
+tex = re.sub(r"\\(?:IEEEPARstart|PARstart|lettrine|dropcap|drop)\s*(?:\[[^\]]*\])?\s*\{([^{}]{1,3})\}\s*\{([^{}]*)\}", r"\1\2", tex)
 # IOP's class has its own reference lists: \\numrefs{1} \\item ... \\endnumrefs, and \\refs without numbers
 tex = re.sub(r"\\numrefs\s*(?:\{\d+\})?(.*?)\\endnumrefs", lambda m: "\\begin{thebibliography}{99}" + "".join(
     f"\n\\bibitem{{iop{k}}} {t.strip()}\n" for k, t in enumerate(re.split(r"\\item(?![A-Za-z])", m.group(1))[1:], 1)) + "\\end{thebibliography}", tex, flags=re.S)
@@ -246,6 +249,10 @@ for _cmd, _word in (("facility", "Facilit(?:y|ies)"), ("facilities", "Facilit(?:
     if (m := re.search(r"\\" + _cmd + r"\s*(?=\{)", tex)) and (_said := re.search(rf"(?m)^\s*({_word}):", printed_text())):
         _t, _end = _group(tex, m.end())
         tex = f"{tex[:m.start()]}\n\n\\textit{{{_said.group(1)}:}} {_t}\n\n{tex[_end:]}"
+# Elsevier's old class: \\ack, and an environment of that name
+if re.search(r"\\begin\{ack\}|\\ack(?![A-Za-z])", tex):
+    _said = re.search(r"(?im)^\s*(?:\d+\.?\s*)?(acknowledge?ments?)\b", printed_text())
+    tex = re.sub(r"\\begin\{ack\}|\\ack(?![A-Za-z])", lambda m: f"\\section*{{{_said.group(1)}}}\n" if _said else "", tex).replace("\\end{ack}", "")
 _CLASS_AA = bool(re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{aa\}", tex))
 # A&A's acknowledgements environment is a run-in paragraph; acmart's acks is an unnumbered section
 _head = re.search(r"(?im)^\s*(?:[IVX]+\.\s*)?(acknowledge?ments?)\s*$", printed_text())
@@ -410,7 +417,7 @@ def split_redefinitions(text):
 tex = split_redefinitions(tex)
 _tex_as_read = tex
 macros = {}
-for sty in SRC.glob("*.sty"):
+for sty in sorted(SRC.rglob("*.sty"), key=lambda f: (len(f.parts), f.name))[:60]:         # \\usepackage{macros/species} too
     if not (_safe_under(SRC_ROOT, sty) and sty.is_file()):
         continue
     macros.update(collect_macros(strip_comments(read_tex(sty))[0], package=True))
@@ -648,8 +655,12 @@ for m in re.finditer(r"\\newlabel\{([^}]*)@cref\}\{\{\[([^\]]+)\]", aux):
         labels[m.group(1)]["cref_type"] = m.group(2)
 cites = {}
 for m in re.finditer(r"\\bibcite\{([^}]*)\}\{", aux):
-    key = m.group(1)
+    key = m.group(1).removesuffix(":anon")            # the rmaa class writes each key twice
     raw, _ = find_group(aux, m.end() - 1)
+    # the styles of ACL conferences before 2020: \\bibcite{key}{\\protect \\citename {Coecke et al., }2010}
+    if acl := re.search(r"\\citename\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*(\d{4}[a-z]?)", raw):
+        cites[key] = {"n": len(cites) + 1, "year": acl.group(2), "label": cell_to_text(acl.group(1).replace("~", " "), bold_markdown=False).strip(" ,"), "style": "author-year"}
+        continue
     # natbib author-year format: {{num}{year}{{short_author}}{{long_author}}}
     if raw.startswith("{"):
         p = 0
@@ -821,6 +832,9 @@ def cite_text(keys, cmd, notes):
             else:
                 parts.append(f"{tex_label(c)}{NAME_YEAR_SEP}{c['year']}")
     body = ("; " if cmd != "author" else ", ").join(parts)
+    if cmd == "t" and (pre or post) and body.endswith(")"):           # Lee (2009, page 7), Lee (see 2009)
+        at = body.rindex("(") + 1
+        body = body[:at] + (f"{pre} " if pre else "") + body[at:-1] + (f", {post}" if post else "") + ")"
     if cmd in ("t", "author", "year", "alp"):
         return body + (f", {post}" if post and cmd == "alp" else "")
     return "(" + (f"{pre} " if pre else "") + body + (f", {post}" if post else "") + ")"
@@ -880,7 +894,7 @@ def cite_sub(m):
     else:
         cmd = {"": "p" if m.group(4) or pre_cmd else PLAIN_CITE, "p": "p", "t": "t", "author": "author", "year": "year", "alp": "alp", "alt": "t",
                "yearpar": "yearpar", "num": "num", "N": "t", "A": "t", "NP": "alp", "year*": "year"}.get(post_cmd, "p")
-    notes = [n for n in re.findall(r"\[([^\]]*)\]", m.group(4) or "")]
+    notes = [_CITE.sub(cite_sub, n) for n in re.findall(r"\[([^\]]*)\]", m.group(4) or "")]           # a note can cite another paper
     keys = [k.strip() for k in m.group(5).split(",")]
     # \\citet* prints all authors, and so does the first citation of a paper with natbib's longnamesfirst
     full = [k for k in keys if cites.get(k, {}).get("long") and ("*" in m.group(0)[:m.start(4) - m.start()] or "longnamesfirst" in natbib_opts and k not in _cited)]
@@ -914,6 +928,8 @@ def plain_cite():
     return "t" if votes["t"] > votes["p"] else "p"
 
 
+if "\\citename" in aux:          # ACL's \\newcite{x} is Coecke et al. (2010), and its \\shortcite{x} is (2010)
+    tex = re.sub(r"\\newcite(?![A-Za-z])", r"\\citet", re.sub(r"\\shortcite(?![A-Za-z])", r"\\citeyearpar", tex))
 PLAIN_CITE = plain_cite() if style != "numeric" else "p"
 tex = _CITE.sub(cite_sub, tex)
 KIND_NAMES = {"section": "Section", "subsection": "Section", "subsubsection": "Section", "appendix": "Appendix",
@@ -1077,9 +1093,14 @@ def labels_from_page():
 
 
 labels_from_page()
-tex = re.sub(r"\\(c|C)refrange\*?\{([^}]*)\}\{([^}]*)\}", crefrange_sub, tex)
-tex = re.sub(r"\\labelcref\*?\{([^}]*)\}", lambda m: _join_and(_cref_numbers([labels.get(k.strip(), {}).get("number", "??") for k in m.group(1).split(",")])), tex)
-tex = re.sub(r"\\(ref|eqref|pageref|autoref|cref|Cref)\*?\{([^}]*)\}", ref_sub, tex)
+def references_resolved(t):
+    t = re.sub(r"\\(c|C)refrange\*?\{([^}]*)\}\{([^}]*)\}", crefrange_sub, t)
+    t = re.sub(r"\\labelcref\*?\{([^}]*)\}", lambda m: _join_and(_cref_numbers([labels.get(k.strip(), {}).get("number", "??") for k in m.group(1).split(",")])), t)
+    t = re.sub(r"\\(ref|eqref|pageref|autoref|cref|Cref)\*?\{([^}]*)\}", ref_sub, t)
+    return t
+
+
+tex = references_resolved(tex)
 
 # ---------- bibliography from .bbl (or an inline thebibliography) ----------
 def _expand_bbl_cmd(s, cmd, nargs=1, keep=1):
@@ -1344,6 +1365,8 @@ def title_block(t):
 
 doc = tex.split("\\begin{document}", 1)[1].split("\\end{document}", 1)[0]
 doc = conditions(expand_arg_macros(doc))
+# references and citations in the paper's own commands: \\newcommand{\\figref}[1]{Figure \\ref{#1}}
+doc = references_resolved(_CITE.sub(cite_sub, doc))
 
 
 def own_counters(t):
@@ -2440,8 +2463,10 @@ def _render_algorithmic(body):
     # Tokenize on algorithmic control keywords
     KW = re.compile(
         r"\\(REQUIRE|ENSURE|STATE|FORALL|FOR|ENDFOR|WHILE|ENDWHILE|ELSIF|ELSE|IF|ENDIF|REPEAT|UNTIL|RETURN|PRINT"
-        r"|Require|Ensure|State|ForAll|For|EndFor|While|EndWhile|ElsIf|Else|If|EndIf|Repeat|Until|Return|Print)\b"
+        r"|Require|Ensure|State|ForAll|For|EndFor|While|EndWhile|ElsIf|Else|If|EndIf|Repeat|Until|Return|Print|Function|EndFunction|Procedure|EndProcedure|Loop|EndLoop)\b"
     )
+    body = re.sub(r"\\Call\s*\{([^{}]*)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r"\1(\2)", body)
+    body = re.sub(r"\\Comment(?:x)?\s*\{((?:[^{}]|\{[^{}]*\})*)\}", r" ▷ \1", body)
     matches = list(KW.finditer(body))
     if not matches:
         return body.strip()
@@ -2496,6 +2521,20 @@ def _render_algorithmic(body):
             indent += 1
         elif kw == "ENDIF":
             txt = "\\textbf{end if}"
+        elif kw in ("FUNCTION", "PROCEDURE"):               # \\Function{Name}{arguments}
+            args = []
+            while seg.startswith("{") and len(args) < 2:
+                a, end_a = _group(seg, 0)
+                args.append(a)
+                seg = seg[end_a:].strip()
+            txt = f"\\textbf{{{kw.lower()}}} {args[0] if args else ''}" + (f"({args[1]})" if len(args) > 1 and args[1].strip() else "") + (f" {seg}" if seg else "")
+            indent += 1
+        elif kw in ("ENDFUNCTION", "ENDPROCEDURE", "ENDLOOP"):
+            txt = f"\\textbf{{end {kw[3:].lower()}}}"
+            indent = max(0, indent - 1)
+        elif kw == "LOOP":
+            txt = "\\textbf{loop}" + (f" {seg}" if seg else "")
+            indent += 1
         elif kw == "REPEAT":
             txt = "\\textbf{repeat}" + (f" {seg}" if seg else "")
             indent += 1

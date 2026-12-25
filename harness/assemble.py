@@ -6,7 +6,7 @@ transcriptions (agent/), verbatim prompts and the bibliography into out/paper.md
 sidecar files: references.json, equations.json, source_comments.md, figures/*.png.
 usage: assemble.py <paper_dir>
 """
-import json, pathlib, re, shutil, subprocess, sys
+import json, pathlib, re, shutil, subprocess, sys, unicodedata
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
 from views import Views, auto_header, count_tokens
@@ -75,6 +75,8 @@ if _md is None:
 md = (W / "pandoc.md").read_text()
 md = re.sub(r"\$`(.+?)`\$", lambda m: tex_to_text(m.group(1).replace("\n", " ")), md, flags=re.S)
 md = re.sub(r"(?m)^ZZBULLETZZ ", "- ", md)
+# \\'{\\i} in a word is the letter í, not a dotless i with an accent beside it: Rodríguez can be searched for
+md = re.sub("(?<=[^\\W\\d_])\u0131([\u0300-\u0308])|\u0131([\u0300-\u0308])(?=[^\\W\\d_])", lambda m: unicodedata.normalize("NFC", "i" + (m.group(1) or m.group(2))), md)
 md = re.sub(r"(?m)^<div class=\"[\w-]+\">\n\n?|^</div>\n?", "", md)  # wrappers pandoc keeps for unknown environments
 
 

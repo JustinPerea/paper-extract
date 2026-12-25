@@ -217,12 +217,37 @@ def line_spans(l, pno):
     return hit
 
 
+def unstack(spans):
+    """The two bounds of 0.46^{+0.036}_{-0.035} come from the layout sorted by their place from left to right: +0 -0 . . 036 035. Each bound is put together again."""
+    apart = lambda a, b: abs(a["bbox"][1] - b["bbox"][1]) + abs(a["bbox"][3] - b["bbox"][3]) > 1          # the boxes are those of the text line that each bound came in
+    big, out, i = max((s.get("size", 10) for s in spans), default=10), [], 0
+    while i < len(spans):
+        j = i
+        while j < len(spans) and spans[j].get("size", 10) < 0.85 * big:
+            j += 1
+        run = [s for s in spans[i:j] if s["text"].strip()]
+        levels = []
+        for s in run:
+            lv = next((v for v in levels if not apart(v[0], s)), None)
+            levels.append([s]) if lv is None else lv.append(s)
+        changes = sum(apart(a, b) for a, b in zip(run, run[1:]))
+        if len(levels) == 2 and changes >= 3:
+            for lv in sorted(levels, key=lambda v: v[0]["bbox"][3]):
+                box = [min(s["bbox"][0] for s in lv), min(s["bbox"][1] for s in lv), max(s["bbox"][2] for s in lv), max(s["bbox"][3] for s in lv)]
+                out.append({**lv[0], "text": "".join(s["text"].strip() for s in lv), "bbox": box})
+            i = j
+        else:
+            out += spans[i:max(j, i + 1)]
+            i = max(j, i + 1)
+    return out
+
+
 def box_lines(b, pno):
     if not b.textlines and b.boxclass not in ("picture", "table", "formula"):
         return clip_lines(doc[pno], rect(b))      # e.g. footers on an OCR text layer come without text lines
     out = []
     for l in b.textlines or []:
-        sp = line_spans(l, pno)
+        sp = unstack(line_spans(l, pno))
         parts = []
         for k, s in enumerate(sp):
             t = span_text(s, pno, k, sp)
