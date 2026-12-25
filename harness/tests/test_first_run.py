@@ -736,6 +736,44 @@ def test_a_paper_cannot_write_into_the_report(td):
     assert "FileNotFoundError" in said and not _live(said), said
 
 
+def test_a_paper_cannot_write_html_into_paper_md(td):
+    """What a paper prints as "<img ...>" or "[a](address)" is no HTML and no link in paper.md: in a subscript, in a table outside a float, in a paragraph that pandoc cannot read, in
+    a formula. "<EOS>" stays readable, and so do "<" in a formula and in the text, and code."""
+    main = r"""\documentclass{article}\usepackage{fixltx2e}\title{Signs}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The end is marked by \textless EOS\textgreater{} and H\textsubscript{\textless img src=x onerror=1\textgreater} is bad. We take 3 \textless{} 4 and $a < b$ and $i<j$ with $x<img>y$.
+
+\begin{tabular}{ll}\multicolumn{2}{c}{Boats \textless img src=x onerror=2\textgreater}\\ one & [boats](https://example.org/t) \\ 1 \textless{} 2 & two\end{tabular}
+
+FILLER \begin{tabular}{l} [boats](https://example.org/p) \textless img src=x onerror=3\textgreater{} and 5 \textless{} 6 \verb|a FILLER
+
+\begin{verbatim}
+if a <b> c
+\end{verbatim}
+FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    P = td / "paper"
+    latex_paper(td, main.replace("\\begin{tabular}{l} [", "[").replace("\\verb|a", ""))
+    md = (P / "out/paper.md").read_text()
+    body = md[md.index("Counting"):]
+    live = [t for t in _live(body, bare=False) if t.startswith(("<img", "<script")) or "example.org" in t]
+    assert not live and body.count("onerror") >= 2, (live, body)
+    for said in ("EOS", "3 \\< 4", "a < b", "i<j", "if a <b> c"):
+        assert said in body, (said, body)
+    assert "<EOS>" not in body.replace("\\<EOS>", "")
+    # the paragraph reader for what pandoc cannot read, and the reader of pandoc's HTML tables
+    import safetext
+    import texmath
+    own_text, unescape, _, _ = _functions("assemble.py", "own_text", "unescape_prose", "table_of", "plain_html", re=re, LT="\ue010", no_links=safetext.no_links, no_html=safetext.no_html,
+                                          cell_to_text=texmath.cell_to_text, small_script=texmath.small_script)
+    done = lambda t: safetext.no_html(unescape(t).replace("\ue010", "<"))
+    for t in (own_text(r"[a](https://example.org) \textless img src=x\textgreater{} and 5 \textless{} 6"), r"H<sub>\<img src=x\></sub> and x<sup>\[a\]\(https://example.org\)</sup>",
+              "<table><tr><td>&lt;img src=x&gt;</td><td>[a](https://example.org) 5 &lt; 6</td></tr></table>", '<a href="#t" data-reference="t">1</a> and \\<img src=x\\>'):
+        out = done(t)
+        assert not _live(out, bare=False) and "\\\\" not in out, (t, out)
+    assert "5 < 6" in done(own_text(r"5 \textless{} 6")) and done("CO<sub>2</sub> and 1<sup>st</sup>") == "CO₂ and 1^{st}"
+
+
 def _functions(script, *names, **space):
     """These functions of a script that runs as a whole, to be tested without a paper."""
     import ast
