@@ -26,7 +26,7 @@ import raster_chart
 import scan
 import tablecheck
 from labelpages import labels_said
-from pdftext import MATHFONT, footnote_marks, text_dict
+from pdftext import MATHFONT, footnote_marks, running_heads, text_dict
 from texmath import tex_to_text
 from views import VALUES_LINK, without_explanations
 from collections import Counter, defaultdict
@@ -57,9 +57,14 @@ sidecars = " ".join(p.read_text() for p in (O / "tables").glob("*.csv"))
 sidecars += " ".join(p.read_text() for p in (O / "figures").glob("*.json"))
 
 
+# letters that Unicode does not split into a letter and a mark; many PDFs draw them as a letter and a stroke
+_NO_PARTS = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ħ": "h", "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE"})
+
+
 def plain(t):
     """Drop accents, including the spacing accents PDF text uses (Guti´errez → Gutierrez)."""
     t = re.sub(r"[\u00b4\u00a8\u02c6\u02dc\u00af\u02d8\u02c7\u00b8\u02da\u02d9]|(?<=[A-Za-z])\u0060(?=[A-Za-z])", "", t).replace("ı", "i")
+    t = t.translate(_NO_PARTS)
     t = unicodedata.normalize("NFKD", t)
     return "".join(c for c in t if not unicodedata.combining(c))
 
@@ -149,10 +154,16 @@ evidence = re.sub(r"(?<=\w)[¹²³⁴⁵⁶⁷⁸⁹⁰]+|[¹²³⁴⁵⁶⁷⁸
 # labelled explanations and extraction notes are not paper text either: a note that quotes a footnote must not stand
 # in for the footnote
 evidence = VALUES_LINK.sub("", without_explanations(evidence))
+# the address behind a link's words is not printed: [our data](https://example.org) gives the words "our data"
+LINK_TARGET = re.compile(r"(?<=\])\((?:https?://|mailto:|www\.)[^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)")
+evidence = LINK_TARGET.sub("", evidence)
 md_lines = evidence.split("\n")
 mw, ml = [], []          # paper.md tokens and the line each comes from
+_fenced = False             # in a listing, b**2 is code and no bold text; blocks marked "text" hold equations and prompts
 for _k, _line in enumerate(md_lines):
-    _t = norm(strip_md(_line))
+    if _line.startswith("```"):
+        _fenced = not _fenced and _line.strip() not in ("```", "```text")
+    _t = norm(plain(_line) if _fenced or _line.startswith("    ") else strip_md(_line))
     mw += _t; ml += [_k] * len(_t)
 vocab = set(mw)
 word_count.update(mw)
@@ -185,36 +196,7 @@ def join_split_words(page_blocks):
     return joins
 
 
-def running_heads(doc):
-    """Lines in the top or bottom page margin whose text (digits ignored) recurs on several pages: the class's
-    running heads and feet ("Field notes, page 5 of 19", "Harbor survey, draft B"). A margin line on
-    page 1 next to a line that shares three words with one of them is the first-page banner of the same class."""
-    cand = {}
-    for pno, page in enumerate(doc):
-        H = page.rect.height
-        for bi, b in enumerate(text_dict(page)["blocks"]):
-            for li, l in enumerate(b.get("lines", [])):
-                y0, y1 = l["bbox"][1], l["bbox"][3]
-                if y1 < 0.1 * H or y0 > 0.9 * H:
-                    t = " ".join("".join(s["text"] for s in l["spans"]).split())
-                    if re.search(r"[A-Za-z]{2}", t):
-                        cand[(pno, bi, li)] = (t, y0)
-    key = lambda t: re.sub(r"\d+", "#", t.lower())
-    pages_of = defaultdict(set)
-    for (pno, _, _), (t, _) in cand.items():
-        pages_of[key(t)].add(pno)
-    need = max(3, len(doc) // 4)
-    heads = {k for k, v in cand.items() if len(pages_of[key(v[0])]) >= need}
-    grams = {tuple(g) for k in heads for w in [norm(cand[k][0])] for g in zip(w, w[1:], w[2:])}
-    banner = [k for k, (t, y) in cand.items() if k[0] == 0 and k not in heads
-              and any(g in grams for w in [norm(t)] for g in zip(w, w[1:], w[2:]))]
-    for k in banner:
-        y = cand[k][1]
-        heads |= {k2 for k2, (t2, y2) in cand.items() if k2[0] == 0 and abs(y2 - y) < 15}
-    return {k: cand[k][0] for k in heads}
-
-
-RUNNING = running_heads(_doc) if man.get("route") != "pdf" else {}
+RUNNING = running_heads(_doc)
 running_words = sum(len(re.findall(r"[a-z0-9]+", plain(t).lower())) for t in RUNNING.values())
 def join_spans(spans):
     """A line's spans, with a space where the gap between two spans is a word space the PDF stores no
@@ -233,6 +215,22 @@ def _in_margin(page, bbox, frac=0.14):
     return bbox[3] < frac * h or bbox[1] > (1 - frac) * h or bbox[2] < frac * w or bbox[0] > (1 - frac) * w
 
 
+def page_numbers(doc):
+    """{(page, block, line)} of the printed page numbers that stand outside the margin strip below: a number alone on the first or the last line of its
+    page that counts with the pages. LaTeX's article class prints it at 84% of an A4 page."""
+    found = {}
+    for pno, page in enumerate(doc):
+        lines = [(l["bbox"][1], bi, li, "".join(s["text"] for s in l["spans"]).strip()) for bi, b in enumerate(text_dict(page)["blocks"]) for li, l in enumerate(b.get("lines", []))
+                 if abs(l.get("dir", (1, 0))[1]) < 0.1]
+        lines = sorted(x for x in lines if x[3])
+        for y, bi, li, t in lines[:1] + lines[-1:] if len(lines) > 1 else []:
+            if re.fullmatch(r"[-–—]?\s*\d{1,4}\s*[-–—]?", t):
+                found[(pno, bi, li)] = int(re.search(r"\d+", t).group()) - pno
+    often = Counter(found.values())
+    return {k for k, shift in found.items() if often[shift] >= 2 or len(doc) == 1 and shift == 1}
+
+
+PAGE_NUMBERS = page_numbers(_doc)
 page_blocks = []
 margin_text = {}   # 1-based page -> text printed in page margins (for independent furniture verification)
 for pno, page in enumerate(_doc):
@@ -242,7 +240,7 @@ for pno, page in enumerate(_doc):
             continue
         lines_out = []
         for li, l in enumerate(b["lines"]):
-            if (pno, bi, li) in RUNNING:
+            if (pno, bi, li) in RUNNING or (pno, bi, li) in PAGE_NUMBERS:
                 continue
             txt = join_spans([s for k, s in enumerate(l["spans"]) if (bi, li, k) not in _marks.get(pno, ())])
             if _in_margin(page, l["bbox"], frac=0.14):
@@ -303,7 +301,9 @@ for pno, blocks in enumerate(page_blocks, 1):
         if hit:
             excluded[FURNITURE.get(fu["kind"], FURNITURE_DEFAULT)] += len(re.findall(r"[a-z0-9]+", hit.group(0).lower()))
             t = t[:hit.start()] + " " + t[hit.end():]
-        furniture_seen.append((pno, fu["kind"], fu["text"], bool(hit)))
+        # a repeated margin line is already gone from the page's text, as one of the running heads
+        gone = Counter(w for (p, _, _), x in RUNNING.items() if p + 1 == pno for w in re.findall(r"[a-z0-9]+", plain(x).lower()))
+        furniture_seen.append((pno, fu["kind"], fu["text"], bool(hit) or bool(fu_toks) and not Counter(w for w in fu_toks if not re.fullmatch(r"\d{1,3}", w)) - gone))
     # URLs and DOIs broken over several lines, including right after "https:" (each pass joins one more line)
     while (t2 := re.sub(r"(https?:(?://)?\S*|\b10\.\d{4,9}/\S*)\n(\S+)", _url_join, t)) != t:
         t = t2
@@ -315,10 +315,54 @@ for pno, blocks in enumerate(page_blocks, 1):
             excluded[name] += len(re.findall(r"[a-z0-9]+", m.group(0).lower()))
         t = re.sub(rx, " ", t)
     pages.append(t)
+# Code listings: the class prints a number before each line, and sets the letters of a word apart ("m a t h . s q r t") to keep columns. A number counts as
+# a line number only when it follows the one before it and the text after it is a line of a listing in paper.md; letters are joined only to a word of paper.md.
+_code_lines, _fence = set(), False
+for _l in md_lines:
+    _fence ^= _l.lstrip().startswith("```")
+    if _fence or _l.startswith("    "):
+        _code_lines |= {"".join(norm(_l)), re.sub(r"\s", "", _l)}
+_code_lines.discard("")
+
+
+def line_numbers_out(t):
+    lines, last, gone = t.split("\n"), 0, set()
+    for k, l in enumerate(lines):
+        m = re.fullmatch(r"\s*(\d{1,3})(?:\s+(\S.*))?\s*", l)
+        if not m or int(m.group(1)) not in (1, last + 1):
+            continue
+        n, rest = int(m.group(1)), ([m.group(2)] if m.group(2) else []) + lines[k + 1:k + 7]
+        # wide gaps cut a code line into pieces
+        after = ["".join(rest[:e]) for e in range(1, len(rest) + 1)]
+        if any({"".join(norm(a)), re.sub(r"\s", "", a)} & _code_lines for a in after) or n > 1 and rest and re.fullmatch(rf"\s*{n + 1}\s*", rest[0]):
+            gone.add((k, m.group(1)))
+            last = n
+    for k, n in gone:
+        lines[k] = lines[k].replace(n, "", 1)
+    return "\n".join(lines), len(gone)
+
+
+def spaced_letters_joined(toks):
+    out, k = [], 0
+    while k < len(toks):
+        j = k
+        while j < len(toks) and len(toks[j]) == 1 and toks[j].isalpha():
+            j += 1
+        end = next((e for e in range(j, k + 2, -1) if "".join(toks[k:e]) in vocab), None) if j - k >= 3 else None
+        out.append("".join(toks[k:end]) if end else toks[k])
+        k = end or k + 1
+    return out
+
+
+if _code_lines:
+    for p, t in enumerate(pages):
+        pages[p], _n = line_numbers_out(t)
+        if _n:
+            excluded["line numbers of code listings"] += _n
 pdf = "\n".join(pages)
 pw, pg = [], []
 for p, t in enumerate(pages, 1):
-    toks = norm(t, vocab)
+    toks = spaced_letters_joined(norm(t, vocab)) if _code_lines else norm(t, vocab)
     pw += toks; pg += [p] * len(toks)
 # The head and foot of a longtable are printed again on every page it runs over. paper.md gives the head once, in front
 # of the first row: a later copy in front of any other row is one of the repeats.
@@ -382,6 +426,41 @@ for g, ps in gram_pos.items():
 def free_bag(a, b, i, j):
     return Counter(mw[k] for k in range(max(0, a), min(b, len(mw)))
                    if not md_src.get(k) or any(p + N > i - N and p < j + N for p in md_src[k]))
+
+# Footnotes stand at the foot of the page in the PDF and at the end of paper.md. A note shorter than an 8-gram (an address) cannot match exactly there,
+# and some classes print its number as plain text ("7. example.org/x"). The PDF's words are that note when all of the note's words follow each other, once for
+# each copy in paper.md; the number before them is its number when it is the one paper.md gives it, or is off by the same count as at least two others.
+_notes = [(m.group(1), t) for l in md_lines if (m := re.match(r"\[\^([^\]]+)\]:", l)) for t in [norm(strip_md(l))] if t]
+_notes += [("", t) for m in re.finditer(r"\[footnote: ([^\[\]]*)\]", evidence) for t in [norm(strip_md(m.group(1)))] if t]      # in captions and abstracts
+# a short heading that a float separates from its text, in the PDF or in paper.md, is found the same way: all of its words, in one place, once
+_notes += [("", t) for l in md_lines if (m := re.match(r"#{2,6} (.+)", l)) for t in [norm(strip_md(m.group(1)))] if 0 < len(t) < N]
+_pw_at = defaultdict(list)
+for i, w in enumerate(pw):
+    _pw_at[w].append(i)
+_note_at = []           # (paper.md number, the printed words before the note, place in the PDF, words that only this rule can account for)
+_note_taken = set()
+for _num, _t in _notes:
+    _hits = [i for i in _pw_at[_t[0]] if pw[i:i + min(len(_t), N)] == _t[:N] and i not in _note_taken]
+    _short = len(_t) < N
+    # of several places take the one that starts with the note's own number, then one that nothing else accounts for
+    _hits.sort(key=lambda i: (not (i and pw[i - 1] == _num), not (_short and any(s is None for s in status[i:i + len(_t)]))))
+    if _hits and (_num or any(s is None for s in status[_hits[0]:_hits[0] + len(_t)])):
+        _note_taken.add(_hits[0])
+        _note_at.append((_num, pw[_hits[0] - 1] if _hits[0] else "", _hits[0], len(_t) if _short else 0))
+_shift = Counter(int(b) - int(n) for n, b, _, _ in _note_at if n.isdigit() and b.isdigit() and len(b) < 4)
+for _num, _before, i, _n in _note_at:
+    for k in range(i, i + _n):
+        status[k] = status[k] or "break"
+    if i and status[i - 1] is None and _num.isdigit() and _before.isdigit() and len(_before) < 4 and (
+            _before == _num or _shift[int(_before) - int(_num)] >= 3):
+        status[i - 1] = "break"
+
+# a note's mark right after a digit reads as part of the number: "Model-2" with note 8 extracts as "28"
+_marked = {(w[-1], norm(m.group(2))[-1] + m.group(3)) for l in md_lines
+           for m in re.finditer(r"(\S*[^\W\d]\S*?)\W(\w*\d)\[\^(\d{1,3})\]", l) if norm(m.group(2)) and (w := norm(strip_md(m.group(1))))}
+for i in range(1, len(pw)):
+    if status[i] is None and (pw[i - 1], pw[i]) in _marked:
+        status[i] = "break"
 
 runs, i = [], 0
 while i < len(pw):
@@ -741,6 +820,8 @@ if man.get("route") == "pdf":
 else:
     tex_src = (P / "raw/src" / man.get("main_tex", "main.tex")).read_text()
     front_bag = tex_tokens(tex_src[tex_src.find("\\title"):tex_src.find("\\maketitle")])
+    front_bag |= Counter(norm(" ".join([man["title_block"].get("title") or "", *(man["title_block"].get("author") or [])])))    # the paper's own macros written out
+    front_bag |= Counter(norm(man["title_block"].get("source_text", "")))      # taken from the PDF, where the LaTeX block has other words
     if man["title_block"].get("keywords"):      # the class prints the label ("Key words." or "Keywords:")
         front_bag += Counter(norm("key words keywords"))
     if man["title_block"].get("correspondingauthor") or any(
@@ -827,18 +908,9 @@ def in_prose(i, j):
     t = prose_text.get(pg[i], "")
     return f" {' '.join(pw[max(0, i - 3):j])} " in t or f" {' '.join(pw[i:j + 3])} " in t
 
-# A footnote shorter than an 8-gram (a bare URL) cannot match exactly, and it sits at the end of paper.md, far from
-# its PDF neighbours: a run that is exactly one such footnote's words is that footnote, moved by the break.
-short_notes = Counter(tuple(t) for l in md_lines if re.match(r"\[\^[^\]]+\]:", l)
-                      for t in [norm(strip_md(l))] if 0 < len(t) < N)
 unaccounted = []
 for i, j in runs:
     need = Counter(pw[i:j])
-    if short_notes[tuple(pw[i:j])] > 0:
-        short_notes[tuple(pw[i:j])] -= 1
-        for k in range(i, j):
-            status[k] = "break"
-        continue
     win = local_window(i, j)
     if win is not None and not (need - win):
         for k in range(i, j):
@@ -1035,7 +1107,7 @@ _agent_md_lines = set()
 if (P / "agent").is_dir():
     for _af in (P / "agent").rglob("*.md"):
         for _al in _af.read_text(errors="ignore").splitlines():
-            _as = _al.strip()
+            _as = LINK_TARGET.sub("", _al).strip()          # as in the evidence
             if _as:
                 _agent_md_lines.add(_as)
 _prose_line, _paper_line, _ref_line, _listed_line = [], [], [], []
@@ -1140,7 +1212,14 @@ while _k < len(mw):
                 if w not in glued and w in _plain_words(ml[_k]) and w not in _added_words(ml[_k]) and len(w) >= 2}
         if extra is None or sum(left.values()) < sum(extra.values()):
             extra = left
-    if extra and not (_LABELLED_RE.match(md_lines[ml[_k]].strip()) and len(_run) >= 3 and f" {' '.join(_run)} " in _pw_text):
+    _said = _run
+    if (_m := _LABELLED_RE.match(md_lines[ml[_k]].strip())) and (_lab := re.match(r"\*\*[^*]+\*\*", md_lines[ml[_k]].strip())):
+        _lab = norm(strip_md(_lab.group(0)))            # "Table 8, part b." is the harness's own title for a part
+        _said = _run[len(_lab):] if _run[:len(_lab)] == _lab and ("part" in _lab or "unnumbered" in _lab) else _run
+    if "[footnote:" in md_lines[ml[_k]] and "footnote" in _said:       # our word for a note's place; the note itself is printed at the foot of the page
+        _said = [w for w in _said if w != "footnote"]
+        _m = True
+    if extra and not (_m and (len(_said) >= 3 or _said != _run) and (not _said or f" {' '.join(_said)} " in _pw_text)):
         inserted_runs.append((ml[_k] + 1, dict(extra), " ".join(_run)[:120]))
     _k = _j
 # Case 2: whole inserted/hallucinated prose paragraphs (vocab < 50%, or domain-vocab bigram overlap < 25%)
@@ -1375,7 +1454,8 @@ body_no_code = re.sub(r"```.*?```", lambda m: "\n" * m.group().count("\n"), md, 
 # Commands literally printed in the PDF (e.g., dataset excerpts quoting LaTeX or \n escapes) are content, not converter debris
 _latex_cmd_matches = [m for m in re.finditer(r"\\[A-Za-z]{2,}", body_no_code) if m.group() not in pdf]
 leftovers = {"placeholders": re.findall(r"ZZ[A-Z]+\d*ZZ", md), "latex commands": [m.group() for m in _latex_cmd_matches],
-             "unresolved refs": re.findall(r"\?\?|UNRESOLVED", md),
+             # a paper can print "??" itself; more of them than the PDF prints are ours
+             "unresolved refs": (lambda ours: ours if len(ours) > len(re.findall(r"\?\?+", pdf)) or "UNRESOLVED" in ours else [])(re.findall(r"\?\?+|UNRESOLVED", md)),
              # converter debris: pandoc's empty-group separator, symbol names left as words in superscripts
              "html comments": re.findall(r"<!--.*?-->", body_no_code, re.S),
              # (a letter drawn raised in a figure is listed as ^{S}, so those lists are left out)
