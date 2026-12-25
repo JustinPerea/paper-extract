@@ -1339,6 +1339,29 @@ def test_objects_that_differ_a_little(td):
     assert set(labelpages.labels_not_there(ours, theirs, a)) == {"x", "y"}
 
 
+def test_label_inside_a_float(td):
+    """A label on a row, an item or a panel of a float needs its own text on the page, not only the caption of the float: it can move to another float, or go."""
+    import labelpages
+    import random_labels
+    box = {"row": ("\\begin{tabular}{l}%s\\end{tabular}", ["Granite 5", "Basalt 7\\label{x}", "Marble 9"], "\\\\ "), "item": ("\\begin{itemize}%s\\end{itemize}", ["\\item Granite.", "\\item\\label{x} Basalt.", "\\item Marble."], ""),
+           "theorem": ("%s", ["\\begin{thm}Granite is hard.\\end{thm}", "\\begin{thm}\\label{x}Basalt is dark.\\end{thm}"], ""),
+           "panel": ("%s", [f"\\begin{{subfigure}}{{3cm}}\\rule{{2cm}}{{1cm}}\\caption{{{name}}}{label}\\end{{subfigure}}" for name, label in (("Granite", ""), ("Basalt", "\\label{x}"))], ""),
+           "row of a turned table": ("\\rotatebox{90}{\\begin{tabular}{l}%s\\end{tabular}}", ["Granite 5", "Basalt 7\\label{x}", "Marble 9"], "\\\\ ")}
+    for name, (frame, parts, between) in box.items():
+        table = lambda caption, rows, top=True: "\\begin{table}[h]\\centering" + f"\\caption{{{caption}}}\\label{{{caption[0]}}}" * top + frame % between.join(rows) + f"\\caption{{{caption}}}\\label{{{caption[0]}}}" * (not top) + "\\end{table}"
+        rest = [part for part in parts if "{x}" not in part]
+        for top in (True, False):
+            source = lambda first, second, word="": ("\\documentclass{article}\\usepackage{amsthm,graphicx,subcaption}\\newtheorem{thm}{Theorem}\\begin{document}\n" + word + "The river.\n" + table("Early loads", first, top)
+                                                     + "\n\\newpage The gauge.\n" + table("Late loads", second, top) + "\n\\end{document}\n")
+            other = ["Silt 2"] if "row" in name else ["\\item Silt."] if name == "item" else ["\\begin{thm}Silt is wet.\\end{thm}"] if name == "theorem" else ["\\begin{subfigure}{3cm}\\rule{2cm}{1cm}\\caption{Silt}\\end{subfigure}"]
+            moved = [part for part in parts if "{x}" in part]
+            ours, there, gone, same = (random_labels.build(td / f"{name}{top}{k}".replace(" ", "_"), source(*rows), passes=1) for k, rows in
+                                       enumerate(((parts, other), (rest, other + moved), (rest, other), (parts, other, "A word. "))))
+            assert "x" in labelpages.labels_not_there(ours[0], there[0], ours[1]) and "x" in labelpages.labels_not_there(ours[0], gone[0], ours[1]), (name, top)
+            lost = labelpages.labels_not_there(ours[0], same[0], ours[1])
+            assert not lost or name == "row of a turned table" and lost == ["x"], (name, top, lost)
+
+
 def test_page_check_places(td):
     """labelpages.py takes the line that a mark belongs to, and the caption between two marks."""
     import labelpages

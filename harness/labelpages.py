@@ -62,6 +62,7 @@ class Printed:
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
         # points and brackets after it, its place in self.all, its font, its own width]
         self.text, self.at, self.pages, self.marks = "", [], [], None
+        self.lists = {}
         self.found = {}            # what alike() found
         self.signs = []            # of each page: every character with its colour, not only letters
         self.all = []              # every character that is no space, as (character, page, where its line is); a hyphen at the end of a line is left out
@@ -111,6 +112,27 @@ class Printed:
             return None
         a, b, c, d, u, v = found[0][1]
         return (u, v, a) if a > 0 > d and abs(b) + abs(c) < 0.001 * a else None
+
+    def rows(self, n, point):
+        """The line at a point, or the closest ones above and below it, for a label between two lines."""
+        if on := self.row(n, point):
+            return [on]
+        u, v, scale = point
+        out = []
+        for low, high in ((v - 12 * scale, v), (v, v + 17 * scale)):          # the text before and after a float is further away
+            near = [k for k in range(*self.pages[n]) if self.at[k][4] == (1, 0) and low <= self.at[k][2] <= high and u - ASIDE <= self.at[k][1] <= u + 60 * scale]
+            if near:
+                k = min(near, key=lambda k: abs(self.at[k][2] - v))
+                out.append(self.row(n, (self.at[k][1], self.at[k][2], scale)))
+        return [row for row in out if row]
+
+    def right_after(self, k, mark):
+        """Whether a mark that stands in something turned is at the line of letter k or right below it: that of a caption that ends with this letter."""
+        for page, matrix in self.printed(mark):
+            c, s = self.at[k][4]
+            if page == self.at[k][0] and abs(matrix[5] * c - matrix[4] * s - self.at[k][2]) < 1.6 * self.at[k][3]:
+                return True
+        return False
 
     def row(self, n, point, starts=False):
         """The letters printed in one go on the line at a point of page n: (the first, the one after the last, the first after the point), or None. With
@@ -259,7 +281,9 @@ class Printed:
 
     def pixels(self, n, u, v, box):
         z = 300 / 72                       # a line is thinner than a pixel of 150 dpi
-        p = self.pdf[n].get_pixmap(matrix=pymupdf.Matrix(z, 0, 0, z, -u * z, -v * z), clip=pymupdf.Rect(u + box[0], v + box[1], u + box[2], v + box[3]), colorspace=pymupdf.csRGB, annots=False)
+        if n not in self.lists:            # what the page draws, read once
+            self.lists[n] = self.pdf[n].get_displaylist(annots=0)
+        p = self.lists[n].get_pixmap(matrix=pymupdf.Matrix(z, 0, 0, z, -u * z, -v * z), clip=pymupdf.Rect(u + box[0], v + box[1], u + box[2], v + box[3]), colorspace=pymupdf.csRGB)
         a = np.frombuffer(p.samples, np.uint8).reshape(p.h, p.w, 3).astype(np.int16)
         if n == 0:
             a[:, :max(0, round((50 - u - box[0]) * z))] = 0          # arXiv's stamp up the margin of the first page
@@ -582,6 +606,12 @@ def _same_letters(ours, theirs, fonts, start, end, k, on, look=()):
     return True
 
 
+def _on_page_too(ours, theirs, fonts, start, end, n):
+    """Whether page n of the published PDF prints these letters as often as ours, and somewhere just as here."""
+    here, there = ([k for pages, _, k in pdf.copies(ours.text[start:end], ours.at[start][3]) if pages == {n}] for pdf in (ours, theirs))
+    return len(here) == len(there) and any(_same_letters(ours, theirs, fonts, start, end, k, 0) for k in there)
+
+
 def _no_other(ours, theirs, text, size, spot, caption, item=False):
     """Whether the texts that differ from this one in numbers alone are the same in both PDFs, in the same order, with this one among them. Of captions there must
     be no other: figures with equal captions differ in what they show, and only their numbers tell them apart. The same goes for theorems
@@ -650,6 +680,12 @@ def labels_not_there(ours, theirs, labels):
                     not any(_same_letters(ours, theirs, fonts, start, end, k, on, look) for _, _, k in there)):
                 own = []
                 break
+        # In a float the caption is there. A label on a row, a line or a panel of it has a text of its own, which has to be there as well, as often as in ours
+        if own and lab["float"]:
+            at = ours.point(n, lab["at"])
+            rows = ours.rows(n, at) if at else ()
+            if not all(_on_page_too(ours, theirs, fonts, *row[:2], n) for row in rows) or not at and not ours.right_after(own[0][1] + rest - 1, lab["at"]):
+                own = []
         # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
         if own and (caption := lab.get("long_table")):
             here, there = (pdf.captioned(*caption) for pdf in (ours, theirs))
