@@ -1279,9 +1279,9 @@ def _other_marks_at_the_right(b, H, V):
     """Whether the tick marks at the right edge are even and stand at other heights than those at the left: they are of another scale."""
     left, right = _edge_ticks(b, H, V, "left")[0].major()[0], _edge_ticks(b, H, V, "right")[0].major()[0]
     steps = np.diff(right)
-    if len(right) < 3 or len(left) < 2 or np.ptp(steps) > 0.3 or steps.min() < 4:
+    if len(right) < 2 or len(left) < 2 or np.ptp(steps) > 0.3 or steps.min() < (4 if len(right) > 2 else 15):
         return False
-    return sum(any(abs(t - u) < 0.4 for u in left) for t in right) <= 0.5 * len(right)
+    return sum(any(abs(t - u) < 0.4 for u in left) for t in right) <= (0.5 * len(right) if len(right) > 2 else 0)
 
 
 def _written_at_the_right(b, runs, mine, boxes, H, V, ss):
@@ -1547,8 +1547,8 @@ class Contents:
             column = [w for g in mine if g[0] for e in g[1] if e.side == "right" for w in e.words]
             return [[False, es, None] for g in pool if not g[0] if (es := [e for e in g[1] if e.side == "right" and any(abs(e.words[0][0] - w[0]) < 1 and abs(e.words[0][1] - w[1]) > 3 for w in column)])]
         unsure = maybe_of(here, here)
-        # the row of a legend can go on beyond the edge of the plot
-        unsure += [[False, g[1], None] for g in groups if g[0] and not any(g is h for h in here) and any(abs(e.y - o.y) < 1 and abs(e.x0 - o.x0) < 0.8 * (b[2] - b[0]) for e in g[1] for h in here if h[0] for o in h[1])
+        # the row or the column of a legend can go on beyond the edge of the plot
+        unsure += [[False, g[1], None] for g in groups if g[0] and not any(g is h for h in here) and any(abs(e.y - o.y) < 1 and abs(e.x0 - o.x0) < 0.8 * (b[2] - b[0]) or abs(e.x0 - o.x0) < 1 and abs(e.y - o.y) < 4 * o.h for e in g[1] for h in here if h[0] for o in h[1])
                    and not any(o[0] < e.x0 < o[2] and o[1] < e.y < o[3] for e in g[1] for o in area.others)]
         self.names, self.looks = names([g for g in here if g[0]] + unsure + dropped)
         if not self.looks:
@@ -2021,7 +2021,7 @@ class Contents:
         b = self.a.b
         keep = [q for q in p if (b[0] - ON <= q[0] <= b[2] + ON and b[1] - ON <= q[1] <= b[3] + ON if s.home else self.inside(*q))]
         if len(keep) < 2:
-            if len(p) > 2 or keep:
+            if keep or min(q[0] for q in p) < b[2] and max(q[0] for q in p) > b[0] and min(q[1] for q in p) < b[3] and max(q[1] for q in p) > b[1]:
                 self.left["line with less than two points in the plot"] += 1
             return
         flat = all(abs(q[1] - keep[0][1]) < 0.02 for q in keep)
@@ -2085,6 +2085,8 @@ class Contents:
                         continue                                                                # it only touches the bar of another point
                     used.add(ks_[0])
                     note = "the error bar ends at the edge of the plot and may be cut there" if min(abs(y0 - b[1]), abs(y1 - b[3])) < 0.35 or y0 < b[1] or y1 > b[3] else None
+                    if min(abs(x - b[0]), abs(x - b[2])) < 0.4:
+                        note = "the error bar lies on the edge of the plot, where an axis line can hide a part of it"
                     if kind == "line":
                         obj["err"][i] = (y1, y0, note)
                     else:
