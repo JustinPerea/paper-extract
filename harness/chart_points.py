@@ -1678,11 +1678,11 @@ def analyse(path):
 
 
 def drawn_region(page, number):
-    """The area of a figure drawn in LaTeX (TikZ, pgfplots), found from its caption: the drawings and figure-sized
-    text lines above the "Figure N:" line, in the caption's column, up to the first line of body text or a gap."""
+    """The area of a figure drawn in LaTeX (TikZ, pgfplots, a table of symbols), found from its caption: the drawings and figure-sized
+    text lines above the "Figure N:" line, in the caption's column, up to the first line of body text or a gap; when there are none, those below it."""
     lines_ = [(l, b) for b in page.get_text("dict")["blocks"] if b["type"] == 0 for l in b["lines"]]
     txt = lambda l: "".join(s["text"] for s in l["spans"]).strip()
-    hit = next(((l, b) for l, b in lines_ if re.match(rf"Figure\s+{re.escape(str(number))}\s*[:.|]", txt(l))), None)
+    hit = next(((l, b) for l, b in lines_ if re.match(rf"(?:Figure|FIGURE|Fig\.|FIG\.)\s*{re.escape(str(number))}\s*(?:[:.|]|$)", txt(l))), None)
     if hit is None:
         return None
     cap, block = pymupdf.Rect(hit[0]["bbox"]), pymupdf.Rect(hit[1]["bbox"])
@@ -1693,18 +1693,29 @@ def drawn_region(page, number):
     body = sizes.most_common(1)[0][0]
     W = page.rect.width
     x0, x1 = (0, W) if block.width > 0.55 * W else (block.x0 - 15, block.x1 + 15)
-    inside = lambda r: x0 <= (r.x0 + r.x1) / 2 <= x1 and r.y1 <= cap.y0 + 1
+    # a caption can be shorter than its figure: the text column it stands in is as wide as the lines of the text there
+    mid = (block.x0 + block.x1) / 2
+    column = sorted((r.width, r.x0, r.x1) for l, _ in lines_ if (r := pymupdf.Rect(l["bbox"])).x0 <= mid <= r.x1 and r.width > 0.3 * W and max(s["size"] for s in l["spans"]) >= body - 0.3)
+    if column and x1 - x0 < W:
+        x0, x1 = min(x0, column[len(column) // 2][1] - 5), max(x1, column[len(column) // 2][2] + 5)
+    return _drawn_beside(page, lines_, cap, block, x0, x1, body, True) or _drawn_beside(page, lines_, cap, block, x0, x1, body, False)
+
+
+def _drawn_beside(page, lines_, cap, block, x0, x1, body, above):
+    """The drawings and small lines that follow each other from the caption upwards (or downwards)."""
+    inside = lambda r: x0 <= (r.x0 + r.x1) / 2 <= x1 and (r.y1 <= cap.y0 + 1 if above else r.y0 >= block.y1 - 1)
     items = [(d["rect"], False) for d in page.get_drawings() if inside(d["rect"]) and d["rect"].height < 0.8 * page.rect.height]
     for l, _ in lines_:
         r = pymupdf.Rect(l["bbox"])
         if inside(r) and r != cap:
             items.append((r, max(s["size"] for s in l["spans"]) >= body - 0.3 and r.width > 0.5 * block.width))
-    region, top = None, cap.y0
-    for r, body_line in sorted(items, key=lambda it: -it[0].y1):
-        if body_line or r.y1 < top - (14 if region is not None else 24):     # LaTeX's skip above a caption is wider
+    region, edge = None, cap.y0 if above else block.y1
+    for r, body_line in sorted(items, key=lambda it: -it[0].y1 if above else it[0].y0):
+        gap = edge - r.y1 if above else r.y0 - edge
+        if body_line or gap > (14 if above and region is not None else 24):     # LaTeX's skip above a caption is wider
             break
         region = pymupdf.Rect(r) if region is None else region | r
-        top = min(top, r.y0)
+        edge = min(edge, r.y0) if above else max(edge, r.y1)
     return region
 
 
@@ -1751,8 +1762,8 @@ def paper_mode(paper):
     # a figure drawn in the LaTeX itself (TikZ, pgfplots) has no figure file: its printed area is cropped from the PDF
     drawn = 0
     for f in man["figures"]:
-        if not f.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in f.get("sources") or []) or not f.get("number"):
-            continue
+        if f.get("sources") and (not f.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in f["sources"])) or not f.get("number") or f.get("parent"):
+            continue            # the words of a part (a) are in the area of its figure
         crop = P / "work/figsrc" / f"{f['id']}.pdf"
         try:
             where = crop_drawn(P, f, crop)
