@@ -63,7 +63,7 @@ class Printed:
         # at: [page, where it starts along the line, where the line is, size, direction, is it the first of a line, and where it ends, with the
         # points and brackets after it, its place in self.all, its font, its own width]
         self.text, self.at, self.pages, self.marks = "", [], [], None
-        self.lists, self.boxes = {}, {}
+        self.lists, self.boxes, self.pictures, self.logs = {}, {}, {}, {}
         self.found = {}            # what alike() found
         self.signs = []            # of each page: every character with its colour, not only letters
         self.all = []              # every character that is no space, as (character, page, where its line is, its left and right end, its size); a hyphen at the end of a line is left out
@@ -295,19 +295,34 @@ class Printed:
     def drawings(self, n):
         """The boxes of all that page n shows, each with the distance at which another one hangs together with it: 3 points for lines, drawings and pictures, 1 for letters."""
         if n not in self.boxes:
-            self.boxes[n] = [(*box, 3) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind] + [(x0, v - .75 * size, x1, v + .2 * size, 1) for _, m, v, x0, x1, size in self.all if m == n]
+            self.boxes[n] = [(*box, 3) for _, *box in self.log(n)] + [(x0, v - .75 * size, x1, v + .2 * size, 1) for _, m, v, x0, x1, size in self.all if m == n]
         return self.boxes[n]
+
+    def log(self, n):
+        """The kind and box of each picture, line and area that page n draws, in the order of the page."""
+        if n not in self.logs:
+            self.logs[n] = [(kind, *box) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind]
+        return self.logs[n]
 
     def picture(self, n, left, right, v):
         """The box of the pictures and drawings of page n within 100 points above or below the height v, between left and right, with all that touches them; None when there is none."""
-        rest, area = [box for box in self.drawings(n) if box[4] == 3 and box[2] - box[0] < 560 and box[3] - box[1] < 760], None
-        near = [box for box in rest if box[0] < right and box[2] > left and box[1] < v + 100 and box[3] > v - 100]
-        while near:
-            rest = [box for box in rest if box not in near]
-            near += [area] if area else []
-            area = min(b[0] for b in near), min(b[1] for b in near), max(b[2] for b in near), max(b[3] for b in near)
-            near = [box for box in rest if box[0] < area[2] + 6 and box[2] > area[0] - 6 and box[1] < area[3] + 6 and box[3] > area[1] - 6]
-        return area
+        if n not in self.pictures:                 # a scatter plot can have 100,000 of them
+            x = np.array([box for box in self.drawings(n) if box[4] == 3], float).reshape(-1, 5)
+            x = x[(x[:, 2] - x[:, 0] < 560) & (x[:, 3] - x[:, 1] < 760)]
+            self.pictures[n] = x, *np.unique(np.round(x[:, :4]), axis=0, return_inverse=True)      # points at the same place count once
+        every, x, which = self.pictures[n]
+        area = None
+        near = (x[:, 0] < right) & (x[:, 2] > left) & (x[:, 1] < v + 100) & (x[:, 3] > v - 100)
+        while near.any():
+            grown = *x[near, :2].min(axis=0), *x[near, 2:4].max(axis=0)
+            if grown == area:
+                break
+            area = grown
+            near |= (x[:, 0] < area[2] + 6) & (x[:, 2] > area[0] - 6) & (x[:, 1] < area[3] + 6) & (x[:, 3] > area[1] - 6)
+        if not area:
+            return None
+        every = every[near[which.reshape(-1)]]
+        return *map(float, every[:, :2].min(axis=0)), *map(float, every[:, 2:4].max(axis=0))
 
     def signs_at(self, k):
         """The signs between letter k and the one before it, each with its height over the letter whose line is nearer: f* has its star above, f_* below."""
@@ -331,7 +346,7 @@ class Printed:
         """What page n shows: the places of its letters, and the boxes of its pictures, lines and areas."""
         first, last = self.pages[n]
         return ([a[1:3] for a in self.at[first:last]],
-                sorted((kind, *box) for kind, box in self.pdf[n].get_bboxlog() if "text" not in kind))
+                sorted(self.log(n)))
 
 
 _NUMBER = rb"[-+]?(?:\d++\.?+\d*+|\.\d++)"
@@ -443,10 +458,10 @@ def places(aux):
         elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
             long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
-            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)$", lines[k - 1])
+            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?$", lines[k - 1])
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and int(at.group(1)), "mode": at and at.group(2), "next": at and at.group(3),
-                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4)}
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5)}
             if long_table and not out[m.group(1)]["float"] and out[m.group(1)]["number"] == long_table[0]:
                 out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
@@ -457,6 +472,9 @@ def places(aux):
     for lab in out.values():
         lab["start"] = starts.get(lab.pop("next"))
         lab["captions"] = captions.get(lab["float"], [])
+        if after := lab.pop("after"):               # the figure that ends right before the label, checked like a label in its caption
+            lab["figure"] = [{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": after, "start": None, "captions": [c]}
+                             for c in captions.get(after, [])]
     return out
 
 
@@ -548,7 +566,7 @@ def _own_text(text, lab):
     # LaTeX can break a line or a page at the label and leave the label on either side. So what is printed before the label has to be on the page too
     if lab["mode"] != "h" and 0 < line[2] - line[0] <= 6:        # the marker of an item, which can be another one than the number LaTeX refers to: (f), not 6
         lab["marker"] = text.text[line[0]:line[2]]
-    return whole + [part for part in (own, (max(min(here - 2 * LONG, text.formula(here, first)), first), here)) if part[0] < part[1]]
+    return whole + [part for part in (own, (max(here - 2 * LONG, first), here)) if part[0] < part[1]]
 
 
 def _same_look(ours, theirs, n):
@@ -711,17 +729,17 @@ def labels_not_there(ours, theirs, labels):
     looks = functools.cache(lambda n: _same_look(ours, theirs, n))
     while same < len(ours.pages) and looks(same):
         same += 1
-    missing, fonts = [], _fonts(ours, theirs)
-    for name, lab in labels.items():
+    fonts = _fonts(ours, theirs)
+
+    def proven(lab):
         n = lab["page"] and lab["page"] - 1
         # LaTeX's number of the page is not that of the sheet when several of its pages are printed on one: the mark has to be on the page as well
         there = lab["page"] and n < len(ours.pages) and (lab["at"] is None or any(page == n for page, _ in ours.printed(lab["at"])))
         own = _own_text(ours, lab) if there else None
         if own is None:
-            missing.append(name)
-            continue
+            return False
         if same > n and looks(n + 1):
-            continue
+            return True
         # The published PDF can print another word in a caption. Then its first line has to be there, and the rest as above
         rest = 0
         if lab["float"] and own and not theirs.copies(ours.text[slice(*own[0])], ours.at[own[0][0]][3]):
@@ -772,9 +790,11 @@ def labels_not_there(ours, theirs, labels):
             here, there = (pdf.captioned(*caption) for pdf in (ours, theirs))
             if not caption[1] or not here or [ours.at[k][0] for k in here] != [theirs.at[k][0] for k in there] or {theirs.at[k][0] for k in there} != {n}:
                 own = []
-        if not own:
-            missing.append(name)
-    return missing
+        return bool(own)
+
+    # a label right after a figure can be meant for it: the figure has to be on that page as well, in both PDFs
+    return [name for name, lab in labels.items() if not proven(lab) or "figure" in lab and not (
+        lab["figure"] and all(figure["captions"][0]["page"] == lab["page"] and proven(figure) for figure in lab["figure"]))]
 
 
 def labels_said(record):

@@ -1393,7 +1393,7 @@ def test_label_after_a_heading(td):
     import labelpages
     import random_labels
     from concurrent.futures import ThreadPoolExecutor
-    document = lambda body, preamble="", word="": "\\documentclass{article}" + preamble + "\\usepackage{color}\\begin{document}\n" + word + "Gravel fills the late channel and the south bank moves with every storm of the year.\n\n" + body + "\n\\end{document}\n"
+    document = lambda body, preamble="", word="": "\\documentclass{article}" + preamble + "\\usepackage{color,amsmath}\\begin{document}\n" + word + "Gravel fills the late channel and the south bank moves with every storm of the year.\n\n" + body + "\n\\end{document}\n"
     snow = "Snow falls on the hills and stays there until May, and it feeds the river for some weeks after that."
     sand = "Sand moves with every storm."
     pairs = {"start": ("Case I", "Case II"), "line": ("Loads of $\\underline{ab}$", "Loads of $\\underline{a}b$"), "colour": ("Loads", "\\color{red}Loads"), "space": ("Snow in Ma bn", "Snow in Mabn"),
@@ -1410,10 +1410,33 @@ def test_label_after_a_heading(td):
     with ThreadPoolExecutor(4) as pool:
         for name, moved, stayed in pool.map(pair, pairs):
             assert (moved, stayed) == (["a"], []), (name, moved, stayed)
+    # a label at the paragraph after a long formula: the whole formula before it counts, here its first letter
+    long = lambda x: f"\\begin{{equation*}}\\begin{{split}}{x} = {{}}& a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r \\\\ & +s+t+u+v+w+a+b+c+d+e+f+g+h+i+j+k+l \\\\ & +m+n+o+p+q+r+s+t+u+v+w+a+b+c+d+e+f\\end{{split}}\\end{{equation*}}"
+    for name, (first, second), lost in ("moved", "yx", ["a"]), ("stayed", "xy", []):
+        source = lambda one, two, a="", word="": document(long(one) + f"\n\n{a}{snow}\n\n\\newpage {word}" + long(two) + "\n\n" + "\\label{a}" * (not a) + sand)
+        (ours, labels), (theirs, _) = (random_labels.build(td / f"formula {name}{k}", text, passes=1) for k, text in enumerate((
+            source("x", "y", "\\label{a}"), source(first, second, "\\label{a}" * (not lost), "A word. "))))
+        assert labelpages.labels_not_there(ours, theirs, labels) == lost, name
     # another font has a letter of its own for l with a stroke, which the fonts of plain TeX print as two
     (ours, labels), (theirs, _) = (random_labels.build(td / f"stroke{k}", document(body, how), passes=1) for k, (body, how) in enumerate((
         (f"\\label{{a}}Snow in M\\l{{}}n is deep.\n\n\\newpage {sand}", ""), (f"Snow in Mln is deep.\n\n\\newpage\\label{{a}}Snow in M\\l{{}}n is deep.\n\n{sand}", "\\usepackage[T1]{fontenc}\\usepackage{lmodern}"))))
     assert labelpages.labels_not_there(ours, theirs, labels) == ["a"]
+
+
+def test_label_right_after_a_figure(td):
+    """Authors put the label of a figure behind \\end{figure} by mistake. It stays with the text when the figure floats to the next page, and LaTeX gives the page of the
+    text. Then the label has a page only when the figure is on it as well."""
+    import labelpages
+    import random_labels
+    river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
+    frost = "Late frost covers the bank of the lake while the wind turns, and the storm moves on to the delta in the north. "
+    source = ("\\documentclass{article}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + "Nobody knows how deep the old channel under the village once was.\n\n\\begin{figure}[t]\\centering\\rule{6cm}{6cm}\\caption{Samples of the river.}"
+              "\\end{figure}%s\\label{f}\n\nSnow lies on the northern hills until the first warm week of May. " + frost * 12 + "\n\\end{document}\n")
+    for name, between in ("blank", "\n"), ("same line", ""), ("a paragraph", "\n\nThe gauge stands on the left bank.\n\n"):
+        (ours, labels), (moved, there), (same, _) = (random_labels.build(td / f"{name}{height}", source % (height, between), passes=1) for height in (500, 330, 498))
+        assert labels["f"]["page"] == there["f"]["page"] == 1 and ["figure" in lab for lab in (labels["f"], there["f"])] == [name != "a paragraph"] * 2, name
+        assert "f" in labelpages.labels_not_there(ours, moved, labels) or name == "a paragraph", name
+        assert labelpages.labels_not_there(ours, same, labels) == [], name
 
 
 def test_label_beside_a_picture(td):
