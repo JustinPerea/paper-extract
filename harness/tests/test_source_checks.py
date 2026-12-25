@@ -1528,7 +1528,7 @@ def test_drawing_in_raw_postscript(td):
         for code, expected in ((simple, 1), ("ps: 0 0 moveto 50 50 rlineto stroke", 1), ("ps: /strokes 5 def", 0)):
             (work / "main.tex").write_text(main % ("", code))
             subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
-            assert build_tex.raw_postscript(work, "main") == expected, code
+            assert build_tex.raw_postscript(work, "main") == (expected, 0), code
 
 
 def test_drawing_that_the_log_cuts_off(td):

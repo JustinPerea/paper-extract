@@ -15,6 +15,7 @@ from unittest import mock
 HARNESS = pathlib.Path(__file__).resolve().parent.parent
 REPO = HARNESS.parent
 sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
+import build_tex  # noqa: E402
 import cli as cli_mod  # noqa: E402
 import sandbox  # noqa: E402
 from needs import FAILED, SKIPPED, Skip, attempt, can_run, summary  # noqa: E402, F401
@@ -103,6 +104,40 @@ def test_nul_byte_in_the_name_of_a_file(td):
     exec(src[src.index("def _safe_under"):src.index("INPUTENC = ")], space)
     (td / "a.tex").write_text("x")
     assert space["_safe_under"](td, td / "a.tex") == td / "a.tex" and space["_safe_under"](td, td / "a\0b.tex") is None and space["_safe_under"](td, td / "../b.tex") is None
+
+
+def _ignored(td, name, source, *said):
+    """raw_postscript() for a source and the log of a pdfLaTeX that left these commands out."""
+    build = td / name
+    build.mkdir()
+    (build / "main.tex").write_text(source)
+    logged = lambda s: s if len(s) <= 64 else s[:64] + "..."
+    (build / "main.log").write_text("".join(f"Non-PDF special ignored!\n<special> {logged(s)}\n" for s in said))
+    return build_tex.raw_postscript(build, "main")
+
+
+def test_every_painting_word_of_postscript(td):
+    r"""A drawing of the paper is found by each word of PostScript that paints, by a word that comes behind a \\} in the command, and by one that is far behind its start."""
+    words = "fill eofill stroke show ashow kshow xshow yshow cshow xyshow widthshow awidthshow glyphshow rectfill rectstroke shfill image imagemask colorimage ufill ueofill ustroke execform"
+    long = "ps: 0 0 moveto 10 10 lineto 20 10 lineto 30 10 lineto 40 10 lineto 50 10 lineto"
+    for word in words.split():
+        assert _ignored(td, f"short_{word}", "", f"ps: 0 0 9 9 {word}") == (1, 0) == _ignored(td, f"long_{word}", rf"\special{{{long} {word}}}", f"{long} {word}"), word
+    assert _ignored(td, "none", rf"\special{{{long} /images 5 def}}", f"{long} /images 5 def") == (0, 0)
+    assert build_tex.specials(td / "long_fill") == [f"{long} fill"]
+    for n, (inside, whole) in enumerate(((r"a \\} b", r"a \\"), (r"a \} b", r"a \} b"), (r"a {\\} b", r"a {\\} b"), (r"a \\\} b", r"a \\\} b"))):
+        (td / f"s{n}").mkdir()
+        (td / f"s{n}/a.tex").write_text(rf"\special{{{inside}}} after")
+        assert build_tex.specials(td / f"s{n}") == [whole], (inside, build_tex.specials(td / f"s{n}"))
+
+
+def test_a_macro_can_hide_what_paints(td):
+    r"""Behind the 64 characters that the log shows, a macro or its argument can bring the word that paints: then the report says that the command may draw."""
+    long = "ps: 0 0 moveto 10 10 lineto 20 10 lineto 30 10 lineto 40 10 lineto 50 10 lineto"
+    for n, source in enumerate((rf"\def\ink{{stroke}}\special{{{long} \ink}}", rf"\def\draw#1{{\special{{{long} #1}}}}\draw{{stroke}}", rf"\def\all{{{long} stroke}}\special{{\all}}",
+                                rf"\def\at{{0 0}}\special{{ps: \at\space moveto 10 10 lineto \ink}}")):
+        assert _ignored(td, str(n), source, f"{long} stroke") == (0, 1), source
+    assert _ignored(td, "sure", rf"\special{{{long} \width\space setlinewidth stroke}}", f"{long} 2 setlinewidth stroke") == (1, 0)
+    assert _ignored(td, "other", rf"\special{{{long} /x 5 def}}\special{{color push \ink}}", f"{long} /x 5 def") == (0, 0)
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]
