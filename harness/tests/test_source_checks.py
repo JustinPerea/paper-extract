@@ -1274,7 +1274,9 @@ def test_objects_that_differ_a_little(td):
               "overline": [formula(f"\\{x}{{a+b}}+c", "%s") for x in ("overline", "underline")], "root": [formula(x, "%s") for x in ("\\sqrt{a+b}+c", "\\sqrt{a}+b+c")], "frame": [formula(x, "%s") for x in ("a+b+c", "\\boxed{a+b+c}")],
               "fraction": [formula(x, "%s") for x in ("\\frac{a+b}{c}+dxyz", "\\frac{a+b}{c+dxyz}")], "colour": [formula(x, "%s") for x in ("a+b+c", "\\color{red}a+b+c")],
               "other row": [row(x) for x in "de"], "last row of a table": [rows(x) for x in ("clay & 3", "mud & 4")],
-              "heading": [heading(x) for x in ("Upper bounds", "Upper Bounds")], "typewriter": [theorem(f"The {x} of the river is known.") for x in ("load", "\\texttt{load}")]}
+              "heading": [heading(x) for x in ("Upper bounds", "Upper Bounds")], "index later on": [theorem(shared + f"x{x}2 is known.".replace("x_2", "$x_2$").replace("x^2", "$x^2$")) for x in "_^"],
+              "size later on": [theorem(shared + x) for x in ("the load is known.", "the {\\scriptsize load} is known.")],
+              "typewriter": [theorem(f"The {x} of the river is known.") for x in ("load", "\\texttt{load}")]}
 
     with ThreadPoolExecutor(4) as pool:
         for name, wrong, lost in pool.map(pair, pairs):
@@ -1285,6 +1287,12 @@ def test_objects_that_differ_a_little(td):
     (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
                               enumerate((("the appendix shows", ""), ("the section shows", "\\DeclareMathSizes{10}{10}{7.6}{5}"))))
     assert set(labelpages.labels_not_there(ours, theirs, a)) == set()
+    # with other spaces, a line of text and a formula cannot be compared as pictures. Then the lines around a formula are counted
+    wider = "\\thickmuskip=6mu\\medmuskip=5mu\\spaceskip=.45em "
+    text = [formula(x, name) for x, name in (("a+b+c=dxyz", "a"), ("\\overline{a+b}+c=dxyz", "b"))] + ["\\subsection*{Loads}\\label{c}Every gauge of the valley was read twice."]
+    (ours, a), (theirs, _), (swapped, _) = (random_labels.build(td / f"wider{k}", document("", x, y + "\n\n" + text[2]).replace("\\begin{document}", "\\begin{document}" + spaces), passes=1)
+                                           for k, (x, y, spaces) in enumerate(((text[0], text[1], ""), (text[0], text[1], wider), (text[1], text[0], wider))))
+    assert labelpages.labels_not_there(ours, theirs, a) == [] and labelpages.labels_not_there(ours, swapped, a) == ["a", "b"]
     # one formula less: the same number and the same end of a formula, but another formula
     for kind in ("equation", "dmath"):
         set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\nReach {letter * 9} is wide.\n\n{around[0]}\n\n"

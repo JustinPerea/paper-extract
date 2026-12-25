@@ -238,14 +238,15 @@ class Printed:
         low = 2 if self.pages[q[0]][1] - k <= 4 else 4.5             # what is left of the page is its number
         return p[0] != q[0] or p[4] != q[4] or not -2 * p[3] < q[2] - p[2] < low * p[3]
 
-    def drawn(self, start, end):
-        """The picture of the letters start to end - 1, with room for accents, lines and frames around them, as pixels. The first letter always stands at the same
-        place of it. Nothing when they do not stand on one page from left to right."""
+    def drawn(self, start, end, text=False):
+        """Where the letters start to end - 1 are drawn: the page, the place of the first letter, and a box around it with room for accents, lines and frames, less in
+        running `text`, whose next lines are close. Nothing when they do not stand on one page from left to right."""
         at = self.at[start:end]
         if any(a[0] != at[0][0] or a[4] != (1, 0) for a in at):
             return None
         u, v = at[0][1], at[0][2]
-        box = min(a[1] for a in at) - 5, min(a[2] - 1.1 * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + .45 * a[3] for a in at)
+        up, down = (.9, .3) if text else (1.1, .45)
+        box = min(a[1] for a in at) - 5, min(a[2] - up * a[3] for a in at), max(a[6] for a in at) + 5, max(a[2] + down * a[3] for a in at)
         return at[0][0], u, v, tuple(round(x) for x in (box[0] - u, box[1] - v, box[2] - u, box[3] - v))
 
     def strokes(self, start, end):
@@ -517,10 +518,10 @@ def _fonts(ours, theirs):
 
 def _same_drawing(ours, theirs, start, end, k, text):
     """Whether both PDFs draw these letters alike, with their fonts, colours, accents and the lines around them. A line of running `text` can have wider spaces in
-    one of them, and a formula other ones with another version of a font; then only the number of lines around it is compared."""
+    one of them, and a formula other ones with another version of a font; then only the number of lines around them is compared."""
     if any(abs(ours.step(start + i)[0] - theirs.step(k + i)[0]) > .3 or abs(ours.at[start + i][3] - theirs.at[k + i][3]) > .1 for i in range(1, min(end - start, len(theirs.at) - k))):
-        return text or ours.strokes(start, end) == theirs.strokes(k, k + end - start)
-    a, b = ours.drawn(start, end), theirs.drawn(k, k + end - start)
+        return ours.strokes(start, end) == theirs.strokes(k, k + end - start)
+    a, b = ours.drawn(start, end, text), theirs.drawn(k, k + end - start, text)
     if not a or not b or any(abs(x - y) > 2 for x, y in zip(a[3], b[3])):
         return False
     return _same_pixels(ours.pixels(*a), theirs.pixels(*b[:3], a[3]))
@@ -624,8 +625,7 @@ def labels_not_there(ours, theirs, labels):
         # The label of a long table can be in its last row, pages after its caption. The page is that of the table only when the caption is there too
         if own and (caption := lab.get("long_table")):
             here, there = (pdf.captioned(*caption) for pdf in (ours, theirs))
-            if not caption[1] or not here or [ours.at[k][0] for k in here] != [theirs.at[k][0] for k in there] or {theirs.at[k][0] for k in there} != {n} or not (
-                    _same_letters(ours, theirs, fonts, here[0], here[0] + 1, there[0], ON)):
+            if not caption[1] or not here or [ours.at[k][0] for k in here] != [theirs.at[k][0] for k in there] or {theirs.at[k][0] for k in there} != {n}:
                 own = []
         if not own:
             missing.append(name)
