@@ -84,6 +84,9 @@ def figure_image(doc, page, bbox):
     return arr.astype(np.uint8), xref, place
 
 
+OCR_SECONDS = 120      # a chart takes a few seconds; the texture of a large heat map can take Tesseract many minutes
+
+
 def ocr_words(arr, scale=2):
     h, w = arr.shape[:2]
     if h < 2 or w < 2:
@@ -96,8 +99,11 @@ def ocr_words(arr, scale=2):
     with tempfile.TemporaryDirectory() as d:
         f = os.path.realpath(f"{d}/chart.png")     # Leptonica cannot open some symlinked paths (/tmp on macOS)
         pix.save(f)
-        r = subprocess.run([TESS, f, "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
-                           stdin=subprocess.DEVNULL)
+        try:
+            r = subprocess.run([TESS, f, "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, timeout=OCR_SECONDS)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"its labels were not read within {OCR_SECONDS} seconds, so no values are measured in it; the picture itself is kept") from None
         if r.returncode != 0:
             print(f"raster_chart: tesseract failed (exit {r.returncode}): {r.stderr.strip()[:160]}", file=sys.stderr)
         out = r.stdout
