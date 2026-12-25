@@ -78,12 +78,44 @@ md = re.sub(r"(?m)^ZZBULLETZZ ", "- ", md)
 md = re.sub(r"(?m)^<div class=\"[\w-]+\">\n\n?|^</div>\n?", "", md)  # wrappers pandoc keeps for unknown environments
 
 
+def table_of(html):
+    """A table that pandoc can only give as HTML (a tabular outside a table float, with cells over several columns), as a Markdown table."""
+    from html.parser import HTMLParser
+    rows = []
+
+    class Cells(HTMLParser):
+        open = None
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "tr":
+                rows.append([])
+            elif tag in ("td", "th") and rows:
+                self.open = [[], int(dict(attrs).get("colspan") or 1)]
+
+        def handle_endtag(self, tag):
+            if tag in ("td", "th") and self.open:
+                rows[-1] += [" ".join("".join(self.open[0]).split()).replace("|", "\\|")] + [""] * (self.open[1] - 1)
+                self.open = None
+
+        def handle_data(self, data):
+            if self.open:
+                self.open[0].append(data)
+    Cells().feed(html)
+    rows = [r for r in rows if any(r)]
+    if not rows:
+        return ""
+    width = max(map(len, rows))
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    return "\n".join(["| " + " | ".join(rows[0]) + " |", "|" + "---|" * width] + ["| " + " | ".join(r) + " |" for r in rows[1:]])
+
+
 def plain_html(text):
     """The HTML pandoc falls back to, as plain text: CO<sub>2</sub> is CO₂, 1<sup>st</sup> is 1^{st}, an address without http:// is the address."""
     text = re.sub(r"<(sub|sup)>(.*?)</\1>", lambda m: small_script(m.group(2).replace("\\", ""), "sub" if m.group(1) == "sub" else "super"), text)
     text = re.sub(r'<a href="([^"]*)" class="uri">(.*?)</a>', lambda m: m.group(2) if m.group(2).strip() == m.group(1).strip() else f"[{m.group(2)}]({m.group(1)})", text)
     while (t := re.sub(r"<span(?: [\w-]+=\"[^\"]*\")*>((?:(?!</?span).)*)</span>", r"\1", text)) != text:
         text = t
+    text = re.sub(r"<table>.*?</table>", lambda m: table_of(m.group(0)), text, flags=re.S)
     return re.sub(r"</?u>", "", text)
 
 

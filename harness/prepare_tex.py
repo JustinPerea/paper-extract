@@ -7,6 +7,7 @@ Outputs: <paper_dir>/work/body.tex      prose with citations/refs resolved and p
                                         bibliography, abstract, source comments
 """
 import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
+import units
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places
@@ -137,6 +138,14 @@ tex = re.sub(r"(\\[A-Za-z]+\*?)[ \t]*\n[ \t]*(?=[\[{])", r"\1", tex)
 tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|autoref|[Cc]ref|label|begin|end)\*?)[ \t]+(?=[\[{])", r"\1", tex)
 
 
+tex = units.to_formula(tex)
+# the appendix package's environment, and IEEE's \\appendices, start the appendix as \\appendix does
+tex = re.sub(r"\\begin\s*\{(?:appendices|appendix)\}(?:\s*\[[^\]]*\])?|\\appendices(?![A-Za-z])", r"\\appendix ", tex)
+tex = re.sub(r"\\end\s*\{(?:appendices|appendix)\}", "", tex)
+# IOP's class has its own reference lists: \\numrefs{1} \\item ... \\endnumrefs, and \\refs without numbers
+tex = re.sub(r"\\numrefs\s*(?:\{\d+\})?(.*?)\\endnumrefs", lambda m: "\\begin{thebibliography}{99}" + "".join(
+    f"\n\\bibitem{{iop{k}}} {t.strip()}\n" for k, t in enumerate(re.split(r"\\item(?![A-Za-z])", m.group(1))[1:], 1)) + "\\end{thebibliography}", tex, flags=re.S)
+tex = re.sub(r"\\refs(?![A-Za-z])(.*?)\\endrefs", lambda m: "\\section*{References}\n" + re.sub(r"\\item(?![A-Za-z])", "\n\n", m.group(1)), tex, flags=re.S)
 tex = infix_fractions(tex)
 
 
@@ -151,6 +160,9 @@ def roman(n):
 tex = re.sub(r"\\romannumeral\s*(\d{1,4})\s?", lambda m: roman(int(m.group(1))), tex)
 # \\def\\sym#1{\\ifmmode^{#1}\\else\\(^{#1}\\)\\fi}, which Stata writes above its tables: the same in a formula and in text
 tex = re.sub(r"\\ifmmode(?![A-Za-z])\s*((?:(?!\\if[a-z]|\\fi(?![A-Za-z])).)*?)\\else(?![A-Za-z])(?:(?!\\if[a-z]).)*?\\fi(?![A-Za-z])", r"\\ensuremath{\1}", tex, flags=re.S)
+
+
+tex = re.sub(r"(\\[Cc]ite[a-zA-Z]*\*?(?:\[[^\]]*\]){0,2})\{\{([^{}]*)\}\}", r"\1{\2}", tex)          # \\cite{{key}}
 
 
 def _group(text, i):
@@ -183,6 +195,8 @@ def printed_letters():
     if _printed_letters is None:
         import pymupdf
         text = "\n".join(p.get_text() for p in pymupdf.open(P / "raw/paper.pdf")) if (P / "raw/paper.pdf").is_file() else ""
+        for lig, said in (("ﬀ", "ff"), ("ﬁ", "fi"), ("ﬂ", "fl"), ("ﬃ", "ffi"), ("ﬄ", "ffl")):          # classi|fi|cation, one character in many PDFs
+            text = text.replace(lig, said)
         _printed_letters = (_letters(text), text)
     return _printed_letters[0]
 
@@ -219,6 +233,7 @@ def _ce(m):
     return body + charge.translate(SUPERSCRIPT_CHARGE)
 
 
+tex = re.sub(r"\\ding\s*\{\d+\}", lambda m: cell_to_text(m.group(0), bold_markdown=False), tex)
 tex = re.sub(r"\\textcircled\s*(?:\{[^{}]*\}|[A-Za-z\d])", lambda m: cell_to_text(m.group(0), bold_markdown=False), tex)
 while (m := re.search(r"\\accentset\s*(?=\{)", tex)):         # an accent of the paper's own making: dots of a font of its choice
     _over, _k = _group(tex, m.end())
@@ -284,7 +299,7 @@ def collect_macros(text, package=False):
     macros, text = {}, if_undefined(text)
     # \\footnote or \\section written anew with TeX's conditionals is still a footnote or a section
     # and a symbol that a file defines anew by its place in a font (Scientific Workplace: \\def\\delta{{\\Greekmath 010E}}) is still that symbol
-    ours = lambda name, body: (name in STANDARD and re.search(r"\\(?:if[a-z]+|expandafter|@[a-z]+|[a-z]*@[a-z@]*)", body)
+    ours = lambda name, body: (name in STANDARD | {"text", "binom", "tbinom", "dbinom", "frac", "tfrac", "dfrac", "overset", "underset", "cases", "eqref", "tag"} and re.search(r"\\(?:if[a-z]+|expandafter|@[a-z]+|[a-z]*@[a-z@]*)", body)
                                or name in SYMBOL_NAMES and re.search(r'\\mathchar(?![a-z])|\\[A-Za-z]*math\s*"?[0-9A-F]{4}', body))
     for m in re.finditer(r"\\(renew|provide|new)command\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[(\d)\])?\s*(\[[^\]]*\])?\s*\{", text):
         body, _ = _group(text, m.end() - 1)
@@ -292,12 +307,16 @@ def collect_macros(text, package=False):
             continue
         if ours(m.group(2), body) or m.group(2) in DROP_NOARG:      # \\small set anew is still a size
             continue
-        if m.group(1) == "provide" and (m.group(2) in macros or m.group(2) in KNOWN_TO_LATEX or m.group(2) in PROVIDED or re.search(r"@|\\csname|\\href\s*$", body)):
+        if m.group(1) == "provide" and (m.group(2) in macros or m.group(2) in KNOWN_TO_LATEX or m.group(2) in PROVIDED or m.group(2).startswith("BIB")
+                                         or re.search(r"@|\\csname|\\href\s*$|\\spaceskip|\\relax\s*$", body)):
             continue        # \\providecommand is for a TeX that does not have the command
         if re.fullmatch(r"label(?:enum|item)i{1,4}", m.group(2)):   # list labels: explicit_items reads them
             continue
         if re.fullmatch(r"\s*(?:\\@setfontsize\s*(?:\\\w+|\{[^{}]*\})\s*(?:\\@?\w+|\{[^{}]*\})\s*(?:\\@?\w+|\{[^{}]*\}|[\d.]+)|\\fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}\s*(?:\\selectfont)?)\s*", body):
             body = ""           # a size of the paper's own
+        if "\\sbox" in body or "\\setbox" in body:         # a wide bar made of boxes, or the like: what it prints is its last argument
+            n = int(m.group(3) or 0)
+            body = f"\\overline{{#{n}}}" if n and re.search(r"bar|overline", m.group(2) + body, re.I) else f"{{#{n}}}" if n else ""
         body = body.replace("\\xspace", "")  # the source keeps its own spaces once the macro is substituted
         macros[m.group(2)] = (int(m.group(3) or 0), body, m.group(4)[1:-1] if m.group(4) else None)
     for m in re.finditer(r"\\DeclareRobustCommand\*?\s*\{?\\([A-Za-z]+)\}?\s*(?:\[(\d)\])?\s*\{", text):
@@ -408,9 +427,13 @@ JOURNALS = {}
 if _cls and (_own_class := _safe_under(SRC_ROOT, SRC / f"{_cls.group(1).strip()}.cls")) and _own_class.is_file() or _cls and shutil.which("kpsewhich"):
     _file = str(_own_class) if _own_class and _own_class.is_file() else subprocess.run(["kpsewhich", "--format=tex", f"{_cls.group(1).strip()}.cls"], cwd="/", capture_output=True, text=True).stdout.strip() if re.fullmatch(r"[\w.-]+", _cls.group(1).strip()) else ""
     _text = pathlib.Path(_file).read_text(errors="replace") if _file else ""
+    if _cls.group(1).startswith("revtex4"):           # REVTeX keeps them in a file for each society
+        _society = "aip" if re.search(r"\\documentclass\s*\[[^\]]*\baip\b", tex) else "aps"
+        _more = subprocess.run(["kpsewhich", "--format=tex", f"{_society}{_cls.group(1)[6:].strip() if '-' in _cls.group(1) else '4-1'}.rtx"], cwd="/", capture_output=True, text=True).stdout.strip()
+        _text += "\n" + pathlib.Path(_more).read_text(errors="replace") if _more else ""
     for m in re.finditer(r"\\(?:(?:renew|provide|new)command\*?|def)\s*\{?\\([a-z]+)\}?\s*\{\s*(?:\\(?:ref@jnl|jnl@style)\s*)?\{?([A-Z][^{}@]*)\}", _text):
         if (_t := m.group(2).strip()) and re.fullmatch(r"(?:[A-Za-z.,&/() ~]|\\&|\\ )+", _t) and (m.group(1) in KNOWN_JOURNALS or "ref@jnl" in m.group(0) or "jnl@style" in m.group(0)):
-            JOURNALS[m.group(1)] = (0, _t.replace("~", " "), None)
+            JOURNALS[m.group(1)] = (0, _t.replace("~", " ").replace("\\ ", " "), None)
 macros.update(JOURNALS)
 PAPER_MACROS = {**{k: v for k, v in macros.items() if k in KNOWN_JOURNALS or k in JOURNALS}, **collect_macros(tex)}
 macros.update(PAPER_MACROS)
@@ -575,7 +598,8 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(?=\{\{)", aux):
     page = _group(fields, k)[0] if fields[k:k + 1] == "{" else ""
     if re.search(r"\\caption@xref", number):      # a label in a float before its caption, which names nothing
         number = ""
-    labels[m.group(1)] = {"number": cell_to_text(number, bold_markdown=False) if re.search(r"[\\{$]", number) else number, "page": page}
+    _title = _group(fields, _group(fields, k)[1])[0] if fields[k:k + 1] == "{" and fields[_group(fields, k)[1]:_group(fields, k)[1] + 1] == "{" else ""
+    labels[m.group(1)] = {"number": cell_to_text(number, bold_markdown=False) if re.search(r"[\\{$]", number) else number, "page": page, **({"title": _title} if _title and "\\nameref" in tex else {})}
 # a label defined twice points wherever LaTeX last put it; it cannot confirm a number
 for _k, _c in Counter(re.findall(r"\\newlabel\{([^}]*)\}", aux)).items():
     if _c > 1 and _k in labels:
@@ -982,6 +1006,10 @@ def ref_sub(m):
     return ", ".join(out)
 
 
+# \\nameref prints the heading or the caption that a label stands in
+tex = re.sub(r"\\[Nn]ameref\*?\s*\{([^{}]*)\}", lambda m: labels.get(m.group(1).strip(), {}).get("title") or m.group(0), tex)
+
+
 def crefrange_sub(m):
     a, b = labels.get(m.group(2).strip()), labels.get(m.group(3).strip())
     if not a or not b:
@@ -990,6 +1018,63 @@ def crefrange_sub(m):
     return (names[1] + " " if names else "") + f"{a['number']} to {b['number']}"
 
 
+def theorem_printed(word, body, opt):
+    """The number the page prints between the theorem's word and its first words, or None."""
+    first = _letters(cell_to_text(re.sub(r"\\label\{[^}]*\}|ZZ\w+ZZ.*", " ", (opt + " " if opt else "") + body[:300], flags=re.S), bold_markdown=False))[:14]
+    if len(first) < 10:
+        return None
+    found = {m.group(1) for m in re.finditer(re.escape(cell_to_text(word, False)) + r"\s+((?:[A-Z]\.?)?\d+(?:\.\d+)*)", printed_text())
+             if _letters(printed_text()[m.end():m.end() + 120]).startswith(first[:12])}
+    return found.pop() if len(found) == 1 else None
+
+
+def optional(body):
+    """(the text of an optional argument that starts the body, the rest). It can hold brackets of its own: [Moor and Quay [61]]."""
+    k = len(body) - len(body.lstrip())
+    if body[k:k + 1] != "[":
+        return None, body
+    depth = 0
+    for i in range(k, len(body)):
+        if body[i] == "\\":
+            continue
+        depth += {"[": 1, "{": 1, "]": -1, "}": -1}.get(body[i], 0)
+        if depth == 0:
+            return body[k + 1:i], body[i + 1:]
+    return None, body
+
+
+theorem_queue = {}
+
+
+def labels_from_page():
+    """The numbers of labelled theorems and equations as the page has them. A class that is not installed counts in its own way (Theorem 2.3, where a
+    stand-in counts Theorem 3), and every reference to them follows."""
+    for m in re.finditer(r"\\begin\s*\{(\w+)\}", tex):
+        if m.group(1) in theorems and theorem_count.get(m.group(1)) is not None:
+            opt, body = optional(tex[m.end():m.end() + 900])
+            lab = re.match(r"\s*\\label\{([^}]*)\}", body)
+            if lab and lab.group(1) in labels and (said := theorem_printed(theorems[m.group(1)], body, opt)) and said != labels[lab.group(1)]["number"]:
+                labels[lab.group(1)]["number"] = said
+    if not _built.get("stood_in"):
+        return
+    # as many Lemma n.m at the start of a line as the LaTeX has lemmas: they are the same ones, in the same order
+    for word in set(theorems.values()):
+        said = re.findall(r"(?m)^" + re.escape(cell_to_text(word, False)) + r"\s+([A-Z\d]+(?:\.\d+)+)\.?\s+(?=[A-Z(\[])", printed_text())
+        here = [m for m in re.finditer(r"\\begin\s*\{(\w+)\}", tex) if theorems.get(m.group(1)) == word and theorem_count.get(m.group(1)) is not None]
+        if said and len(said) == len(here):
+            theorem_queue[word] = list(said)
+            for m, n in zip(here, said):
+                lab = re.match(r"\s*\\label\{([^}]*)\}", optional(tex[m.end():m.end() + 900])[1])
+                if lab and lab.group(1) in labels:
+                    labels[lab.group(1)]["number"] = n
+    printed = [m.group(1) for l in _page_lines if (m := re.fullmatch(r"\((\d+(?:\.\d+)+)\)", l))]
+    ours = [k for k, v in labels.items() if v.get("kind") == "equation" and v["number"].isdigit()]
+    if printed and ours and max(int(labels[k]["number"]) for k in ours) <= len(printed) == len(set(printed)):
+        for k in ours:
+            labels[k]["number"] = printed[int(labels[k]["number"]) - 1]
+
+
+labels_from_page()
 tex = re.sub(r"\\(c|C)refrange\*?\{([^}]*)\}\{([^}]*)\}", crefrange_sub, tex)
 tex = re.sub(r"\\labelcref\*?\{([^}]*)\}", lambda m: _join_and(_cref_numbers([labels.get(k.strip(), {}).get("number", "??") for k in m.group(1).split(",")])), tex)
 tex = re.sub(r"\\(ref|eqref|pageref|autoref|cref|Cref)\*?\{([^}]*)\}", ref_sub, tex)
@@ -1019,7 +1104,7 @@ def _expand_bbl_cmd(s, cmd, nargs=1, keep=1):
     return "".join(out)
 
 
-bbl = _bbl_pre
+bbl = re.sub(r"\\ifmmode(?![A-Za-z])(?:(?!\\if[a-z]).)*?\\else(?![A-Za-z])\s*((?:(?!\\if[a-z]).)*?)\\fi(?![A-Za-z])(?:\{\})?", r"\1", _bbl_pre, flags=re.S)          # APS: \\ifmmode \\check{c}\\else \\v{c}\\fi
 # Strip BibTeX %\n line-wrap continuations (including inside wrapped \url{...}),
 # then strip TeX % comments outside \url/\nolinkurl/\href so percent-encoded URLs (%20) survive.
 bbl = re.sub(r"(?m)^[ \t]*%.*\r?\n", "", bbl)            # whole lines first: INSPIRE's "%%CITATION = ...;%%" would swallow the entry below it
@@ -1084,6 +1169,9 @@ _heads = bib_entries(bbl)
 for _i, (_, _label, key, _from) in enumerate(_heads):
     body = re.split(r"\\end\{thebibliography\}", bbl[_from:_heads[_i + 1][0] if _i + 1 < len(_heads) else len(bbl)])[0]
     # ACM-Reference-Format.bst macros: \urldef\tempurl\url{...}\showURL{\tempurl}, \bibfield, \bibinfo, \show*
+    if _u := re.search(r"\\urldef\s*\{?\\tempurl\}?\s*\\url\s*(?=\{)", body):          # \\urldef\\tempurl\\url{address} ... \\showURL{Retrieved ... from \\tempurl}
+        _a, _k = _group(body, _u.end())
+        body = body[:_u.start()] + re.sub(r"\\tempurl(?![A-Za-z])", lambda m: _a, body[_k:])
     body = re.sub(r"\\urldef\\tempurl\s*", "", body)
     body = re.sub(r"\\showURL\s*\{\s*\\tempurl\s*\}", "", body)
     body = re.sub(r"\\showeprint\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}",
@@ -1111,7 +1199,7 @@ for _i, (_, _label, key, _from) in enumerate(_heads):
     if backrefs.get(key):
         printed[-1] += " " + ", ".join(backrefs[key])
     blocks = [b.replace("URL ", "").strip() for b in printed]
-    c = dict(cites.get(key, {}))
+    c = dict(cites.get(key, {})) or ({"n": len(bib) + 1, "style": "numeric"} if _label is None else {})
     if c.get("style") == "numeric" and _label is None:
         c["n"] = len(bib) + 1      # thebibliography counts its items; a key used twice still prints two numbers
     urls = list(dict.fromkeys(re.findall(r"https?://\S+", " ".join(blocks)) + hrefs))
@@ -1198,6 +1286,7 @@ def title_block(t):
         if not m:
             continue
         raw = find_group(t, m.end() - 1)[0]
+        raw = re.sub(r"\\footnote(?=\s*(?:\[[^\]]*\])?\s*\{)", r"\\thanks", raw)          # a note on an author prints the same way
         if cmd == "date" and re.fullmatch(r"\s*\\today\s*|\s*", raw):
             continue
         if cmd == "author" and re.search(r"\\(?:affiliation|affil)\s*(?:\[[^\]]*\])?\s*\{", t):
@@ -1244,12 +1333,43 @@ def title_block(t):
     if has_corresponding:
         thanks.append("∗ Corresponding author.")
     out["thanks"] = thanks
+    if out.get("date") and _letters(out["date"]) not in printed_letters():          # a class can leave it out
+        out.pop("date")
     if out.get("keywords") and (lab := re.search(r"(?im)^\W*(key\s?words(?:\s+and\s+phrases)?|index\s+terms)\b", printed_text())):
         out["keywords_label"] = " ".join(lab.group(1).split())
     return out
 
 doc = tex.split("\\begin{document}", 1)[1].split("\\end{document}", 1)[0]
 doc = conditions(expand_arg_macros(doc))
+
+
+def own_counters(t):
+    """The counters that a paper makes itself (\\newcounter{cases}, \\refstepcounter{cases}, \\thecases), counted from its first page to its last."""
+    names = {m.group(1): m.group(2) for m in re.finditer(r"\\newcounter\s*\{(\w+)\}\s*(?:\[(\w+)\])?", _tex_as_read)}
+    names = {n: within for n, within in names.items() if re.search(r"\\(?:ref)?stepcounter\s*\{" + n + r"\}|\\addtocounter\s*\{" + n + r"\}", t)}
+    if not names:
+        return t
+    value = dict.fromkeys(names, 0)
+    show = {"arabic": str, "roman": roman, "Roman": lambda k: roman(k).upper(), "alph": lambda k: chr(96 + k) if 0 < k < 27 else "", "Alph": lambda k: chr(64 + k) if 0 < k < 27 else ""}
+    any_ = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+
+    def one(m):
+        if m.group(1):
+            for n, within in names.items():
+                value[n] = 0 if within == m.group(1) else value[n]
+            return m.group(0)
+        if m.group(2):
+            n = m.group(3)
+            value[n] = {"setcounter": lambda: int(m.group(4) or 0), "addtocounter": lambda: value[n] + int(m.group(4) or 0)}.get(m.group(2), lambda: value[n] + 1)()
+            for x, within in names.items():
+                value[x] = 0 if within == n and "step" in m.group(2) else value[x]
+            return ""
+        return str(value[m.group(5)]) if m.group(5) else show[m.group(6)](value[m.group(7)])
+    return re.sub(r"\\(section|subsection|chapter)\*?(?=\s*\{)|\\(setcounter|addtocounter|refstepcounter|stepcounter)\s*\{(" + any_ + r")\}(?:\s*\{(-?\d+)\})?"
+                  r"|\\the(" + any_ + r")(?![A-Za-z])|\\(arabic|roman|Roman|alph|Alph)\s*\{(" + any_ + r")\}", one, t)
+
+
+doc = own_counters(doc)
 doc = re.sub(r"\\begin\{filecontents(\*?)\}.*?\\end\{filecontents\1\}", "", doc, flags=re.S)       # files the paper writes for its plots
 # scaling boxes print their content (in headings too, where pandoc would drop it)
 doc = re.sub(r"\\scalebox\s*\{[^{}]*\}(?:\[[^\]]*\])?|\\resizebox\*?\s*\{[^{}]*\}\s*\{[^{}]*\}", r"\\mbox", doc)
@@ -1511,6 +1631,8 @@ doc = re.sub(r"\\addappheadtotoc\b", "", doc)
 doc = re.sub(r"\\maketitle|\\bibliographystyle\{[^}]*\}|\\setlength\{[^}]*\}\{[^}]*\}", "", doc)
 doc = re.sub(r"\\bibliography\{[^}]*\}|\\printbibliography(?:\[[^\]]*\])?", "\n\nZZREFERENCESZZ\n\n", doc)
 doc = re.sub(r"\\begin\{thebibliography\}.*?\\end\{thebibliography\}", "\n\nZZREFERENCESZZ\n\n", doc, flags=re.S)
+while doc.count("ZZREFERENCESZZ") > 1:          # \\bibliography left in above a list that the paper writes itself: it is printed once
+    doc = doc.replace("ZZREFERENCESZZ", "", 1)
 
 def first_page_notes(body):
     """Lines that the class makes from commands in its own way and prints on page 1, between the abstract and the text or at the foot of the page: PACS numbers,
@@ -1559,7 +1681,7 @@ def first_page_notes(body):
                     last.append((pno, bi, l["bbox"], 0, t, False))
     lines += last if len(last) <= 40 else []
     for pno, bi, box, big, t, math in lines:
-        said = _letters(t)
+        said = _letters(re.sub(r"^[⁰¹²³⁴⁵⁶⁷⁸⁹]+", "", t))          # the mark of a note
         small_foot = big < 0.95 * size and box[1] > 0.5 * page.rect.height or pno
         bi = (pno, bi)
         labelled = re.match(r"(?i)\W*(?:(?:19|20)\d\d\s+)?(?:PACS|MSC|AMS|JEL|mathematics subject|key\s?words|electronic address|e-?mail|address|current address|url|\(?dated|doi|subject class|"
@@ -1877,7 +1999,7 @@ def float_tabular_text(body):
     of the figure rather than of a table."""
     parts = []
     for m, e in top_level_tabulars(body):
-        t = body[m.end():e]
+        t = re.sub(r"\\(?:begin|end)\{(?:subfigure|minipage)\*?\}(?:\s*\[[^\]]*\])*(?:\s*\{[^{}]*\})?|\\caption(?:\[[^\]]*\])?(?=\s*\{)", " ", body[m.end():e])
         if m.group(1) in ("tabularx", "tabular*") and t.lstrip().startswith("{"):
             _, k = find_group(t, t.index("{"))
             t = t[k:]
@@ -2119,31 +2241,6 @@ def prompt_handler(env, body):
 thm_counter = {}
 
 
-def theorem_printed(word, body, opt):
-    """The number the page prints between the theorem's word and its first words, or None."""
-    first = _letters(cell_to_text(re.sub(r"\\label\{[^}]*\}|ZZ\w+ZZ.*", " ", (opt + " " if opt else "") + body[:300], flags=re.S), bold_markdown=False))[:14]
-    if len(first) < 10:
-        return None
-    found = {m.group(1) for m in re.finditer(re.escape(cell_to_text(word, False)) + r"\s+((?:[A-Z]\.?)?\d+(?:\.\d+)*)", printed_text())
-             if _letters(printed_text()[m.end():m.end() + 120]).startswith(first[:12])}
-    return found.pop() if len(found) == 1 else None
-
-
-def optional(body):
-    """(the text of an optional argument that starts the body, the rest). It can hold brackets of its own: [Moor and Quay [61]]."""
-    k = len(body) - len(body.lstrip())
-    if body[k:k + 1] != "[":
-        return None, body
-    depth = 0
-    for i in range(k, len(body)):
-        if body[i] == "\\":
-            continue
-        depth += {"[": 1, "{": 1, "]": -1, "}": -1}.get(body[i], 0)
-        if depth == 0:
-            return body[k + 1:i], body[i + 1:]
-    return None, body
-
-
 def theorem_handler(env, body):
     if env in user_envs and re.search(r"\\renewenvironment\*?\s*\{" + env + r"\}", _tex_as_read):          # the paper's own proof or remark: its words, no number, and [...] in print
         return f"\n\n{user_envs[env][0]}{body.strip()} {re.sub(r'.rule *{[^{}]*} *{[^{}]*}', '∎', user_envs[env][1])}\n\n"
@@ -2166,7 +2263,7 @@ def theorem_handler(env, body):
     if num and (last := re.search(r"(\d+)$", num)):
         n = int(last.group(1))                  # what LaTeX counted; an environment of its own can have stepped the counter
     thm_counter[counter] = (section, n)
-    num = num or theorem_printed(theorems[env], body, opt) or (f"{section}.{n}" if section else str(n))
+    num = theorem_queue[theorems[env]].pop(0) if theorem_queue.get(theorems[env]) else num or theorem_printed(theorems[env], body, opt) or (f"{section}.{n}" if section else str(n))
     if (last := re.search(r"(\d+)$", num)):
         thm_counter[counter] = (section, int(last.group(1)))
     return f"\n\n\\textbf{{{theorems[env]} {num}{name}.}} {body.strip()}\n\n"
@@ -2427,6 +2524,11 @@ def algorithm_handler(env, body):
         algo_body = _render_algorithmic(body[am.end():ae])
     elif ALGORITHM2E:
         algo_body = _render_algorithm2e(float_notes(env, body).strip())
+    elif re.search(r"\\begin\{(?:enumerate|itemize)\}", body):           # steps as a list keep their numbers
+        algo_body = re.sub(r"^\s*\[[^\]]*\]", "", body)
+        while (c := re.search(r"\\caption\s*(?:\[[^\]]*\])?\s*(?=\{)", algo_body)):
+            algo_body = algo_body[:c.start()] + algo_body[_group(algo_body, c.end())[1]:]
+        algo_body = re.sub(r"\\label\{[^{}]*\}|\\centering(?![A-Za-z])", "", algo_body).strip()
     else:
         algo_body = float_notes(env, body).strip()
     return f"\n\n{head}\n\n{algo_body}\n\n"
@@ -2498,7 +2600,7 @@ def longtable_handler(env, body):
 doc = replace_env(doc, ["table*", "table", "wraptable", "sidewaystable*", "sidewaystable"], table_handler)
 doc = replace_env(doc, ["longtable"], longtable_handler)
 doc = extract_captionof_tables(doc)
-doc = replace_env(doc, ["algorithm*", "algorithm"], algorithm_handler)
+doc = replace_env(doc, [e for e in ("algorithm*", "algorithm") if e not in theorems], algorithm_handler)          # \\newtheorem{algorithm}{Algorithm} is a theorem
 
 
 def float_caption_notes(doc):
@@ -2580,12 +2682,15 @@ def relabel_enumerate(doc):
             out.append(doc[pos:])
             return "".join(out)
         opts = m.group(1)
-        lm = re.search(r"label=(\\textbf\{.*?\}|[^,]*)(?=,|$)", opts)
-        tmpl = lm.group(1)
+        lm = re.search(r"label=(\{(?:[^{}]|\{[^{}]*\})*\}|(?:[^,{}]|\{[^{}]*\})*)", opts)
+        tmpl = lm.group(1).strip()
+        tmpl = tmpl[1:-1] if tmpl.startswith("{") and tmpl.endswith("}") else tmpl
+        shown = {"arabic": str, "alph": lambda k: chr(96 + k), "Alph": lambda k: chr(64 + k), "roman": roman, "Roman": lambda k: roman(k).upper()}
+        start = int(s.group(1)) if (s := re.search(r"start=(\d+)", opts)) else 1
         e = doc.index("\\end{enumerate}", m.end())
         body = doc[m.end():e]
         parts = re.split(r"\\item\b", body)
-        new = parts[0] + "".join(f"\\item {tmpl.replace(chr(92) + 'arabic*', str(k))} {p}" for k, p in enumerate(parts[1:], 1))
+        new = parts[0] + "".join(f"\\item {re.sub(r'.(arabic|alph|Alph|roman|Roman)[*]', lambda c: shown[c.group(1)](k), tmpl)} {p}" for k, p in enumerate(parts[1:], start))
         out.append(doc[pos:m.start()] + "\\begin{itemize}" + new + "\\end{itemize}")
         pos = e + len("\\end{enumerate}")
 
@@ -2900,6 +3005,8 @@ def keyword_lists(d):
     def one(m):
         lab = re.search(r"(?im)^\W*(key\s?words(?:\s+and\s+phrases)?|index\s+terms)\b\s*([:.—–-]*)", printed_text())
         return "\n\n" + (f"\\textbf{{{' '.join(lab.group(1).split())}{lab.group(2)}}} " if lab else "") + _codes(m.group(2)) + "\n\n"
+    d = re.sub(r"\\begin\{(AMS|AM|MSC|MSCcodes|subclass)\}(.*?)\\end\{\1\}", lambda m: "\n\n" + (f"\\textbf{{{' '.join(s.group(1).split())}}} " if (
+        s := re.search(r"(?im)^\W*((?:(?:19|20)\d\d\s+)?(?:AMS|Mathematics|MSC)\s*(?:subject)?\s*(?:classifications?|codes?)\W?)", printed_text())) else "") + m.group(2).strip() + "\n\n", d, flags=re.S)
     return re.sub(r"\\begin\{(keywords?|IEEEkeywords)\}(.*?)\\end\{\1\}", one, d, flags=re.S)
 
 

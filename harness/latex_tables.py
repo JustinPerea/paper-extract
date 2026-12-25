@@ -11,7 +11,7 @@ Per-table overrides: <paper>/agent/table_overrides.json  {"<number>": {"header_r
 import csv, json, re, shutil, sys, pathlib
 from texmath import find_group, cell_to_text
 
-RULES = re.compile(r"\\(hline|toprule|midrule|bottomrule|addlinespace)\b(?:\s*\[[^\]]*\])?|\\cline\{[^}]*\}|\\cmidrule(\([^)]*\))?\{[^}]*\}"
+RULES = re.compile(r"\\(hline|toprule|midrule|bottomrule|addlinespace)\b(?:\s*\[[^\]]*\])?|\\cline\s*\{[^}]*\}|\\cmidrule\s*(?:\[[^\]]*\])?\s*(\([^)]*\))?\s*\{[^}]*\}"
                    r"|\\specialrule\{[^}]*\}\{[^}]*\}\{[^}]*\}|\\arrayrulecolor(?:\[[^\]]*\])?\{[^}]*\}")
 
 
@@ -46,9 +46,9 @@ def parse_cell(c):
         span = int(m.group(1))
         c, _ = find_group(c, m.end() - 1)
         c = c.strip()
-    m = re.match(r"\\multirow\s*(?:\[[^\]]*\])?\s*\{\s*(\d+)\s*\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}\s*(?:\[[^\]]*\])?\s*\{", c)
+    m = re.match(r"\\multirow\s*(?:\[[^\]]*\])?\s*\{\s*(-?\d+)\s*\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}\s*(?:\[[^\]]*\])?\s*\{", c)
     if m:
-        rows = int(m.group(1))
+        rows = int(m.group(1))            # below zero: it spans the rows above (coloured tables)
         c, _ = find_group(c, m.end() - 1)
     return {"text": cell_to_text(c), "span": span, "rows": rows}
 
@@ -101,6 +101,11 @@ def parse_tabular(body):
                     pending.pop(j, None)
             if c["rows"] > 1:
                 pending[j] = [c["text"], c["rows"] - 1]
+    for i, r in enumerate(rows):
+        for j, c in enumerate(r):
+            for k in range(i - 1, max(-1, i + c["rows"]), -1) if c["rows"] < -1 else ():
+                if j < len(rows[k]) and not rows[k][j]["text"] and rows[k][j]["text"] is not None:
+                    rows[k][j]["text"], rows[k][j]["filled"] = c["text"], True
     # rows made only of filled-down \multirow copies and blanks repeat the row above, and all-blank rows are
     # spacing struts (&&&\\[-2ex]): drop them
     keep = [k for k, r in enumerate(rows) if not all((c["text"] or "") == "" for c in r)

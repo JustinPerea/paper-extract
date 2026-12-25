@@ -89,6 +89,7 @@ BOLD_MAP = {c: chr(0x1D41A + i) for i, c in enumerate("abcdefghijklmnopqrstuvwxy
 BOLD_MAP.update({c: chr(0x1D400 + i) for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")})
 ACCENT = {"bar": "\u0304", "overline": "\u0305", "hat": "\u0302", "widehat": "\u0302",
           "tilde": "\u0303", "widetilde": "\u0303", "vec": "\u20d7", "dot": "\u0307", "ddot": "\u0308", "dddot": "\u20db", "acute": "\u0301", "grave": "\u0300",
+          "Hat": "\u0302", "Tilde": "\u0303", "Bar": "\u0304", "Vec": "\u20d7", "Dot": "\u0307", "Ddot": "\u0308", "Check": "\u030c", "Breve": "\u0306",
           "breve": "\u0306", "check": "\u030c", "widecheck": "\u030c", "mathring": "\u030a", "overrightarrow": "\u20d7", "overleftarrow": "\u20d6"}
 
 
@@ -138,6 +139,7 @@ def infix_fractions(t):
     """Plain TeX's {a \\over b}, {n \\choose k} and {a \\atop b} as \\frac{a}{b}, \\binom{n}{k} and \\substack{a\\\\ b}. Each half runs to the brace, the \\left or
     \\right, the cell or the formula that encloses the command."""
     stop = r"\\left(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)|\\right(?![A-Za-z])|\\begin\s*\{[^{}]*\}(?:\{[^{}]*\})?|\\end\s*\{|\\\\|\\cr(?![A-Za-z])|\\label\s*\{[^{}]*\}|\\[\[\]()]|\\.|[{}$&]"
+    t = re.sub(r"\\(?:over|atop)withdelims\s*(\\?.)\s*(\\?.)", lambda m: "\\choose " if m.group(1) + m.group(2) == "()" else "\\over ", t)
     pos = 0
     while (m := re.compile(r"\\(over|choose|atop)(?![A-Za-z])").search(t, pos)):
         depth, a, b = 0, None, None
@@ -325,7 +327,34 @@ def circled(m):
     return "⓪①②③④⑤⑥⑦⑧⑨"[int(c)] if c.isdigit() else chr((0x24D0 if c.islower() else 0x24B6) + ord(c.lower()) - 97)
 
 
+DING = {"33": "✁", "34": "✂", "41": "✉", "43": "✋", "45": "✍", "46": "✎", "51": "✓", "52": "✔", "53": "✕", "54": "✖", "55": "✗", "56": "✘", "72": "★", "73": "✩", "108": "●", "109": "❍",
+        "110": "■", "111": "❏", "115": "▲", "116": "▼", "117": "◆", "118": "❖", "119": "◗", "213": "→", "220": "➜", "228": "➤", "229": "➥", "232": "➨",
+        **{str(171 + k): chr(0x245F + k) for k in range(1, 11)}, **{str(181 + k): chr(0x2775 + k) for k in range(1, 11)}, **{str(191 + k): chr(0x277F + k) for k in range(1, 11)},
+        **{str(201 + k): chr(0x2789 + k) for k in range(1, 11)}}
+
+
+def as_formulas(s):
+    """\\ensuremath{x} outside a formula is $x$, and x inside one."""
+    out, pos, inside = [], 0, False
+    for m in re.finditer(r"\\\\|\\\$|\$\$?|\\[()\[\]]|\\ensuremath\s*(?=\{)", s):
+        if m.start() < pos:
+            continue
+        if m.group(0).startswith("$"):
+            inside = not inside
+        elif m.group(0) in ("\\(", "\\[", "\\)", "\\]"):
+            inside = m.group(0) in ("\\(", "\\[")
+        elif m.group(0).startswith("\\ensuremath"):
+            try:
+                a, end = find_group(s, m.end())
+            except ValueError:
+                continue
+            out += [s[pos:m.start()], a if inside else f"${a}$"]
+            pos = end
+    return "".join(out) + s[pos:]
+
+
 def circles(s):
+    s = re.sub(r"\\ding\s*\{(\d+)\}", lambda m: DING.get(m.group(1), m.group(0)), s)
     return re.sub(r"\\textcircled\s*(?:\{\s*(?:\\(?:scriptsize|small|footnotesize)(?![A-Za-z])\s*)?([A-Za-z\d])\s*\}|([A-Za-z\d]))", lambda m: circled(re.match("(.)", m.group(1) or m.group(2))), s)
 
 
@@ -553,7 +582,7 @@ def small_script(t, kind):
 
 def cell_to_text(s, bold_markdown=True):
     """Convert a LaTeX text-mode snippet (table cell, caption) to plain text with inline math converted."""
-    s = circles(s)
+    s = as_formulas(circles(s))
     s = PAGE_SETTING.sub("", re.sub(r"\\penalty-?\d+\s*|\\footnotemark(?:\[[^\]]*\])?", "", s))
     s = GLUE.sub(lambda m: "" if m.group(1) == "vskip" else gap(m.group(2)), s)
     res, i = [], 0

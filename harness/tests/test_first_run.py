@@ -652,7 +652,7 @@ FILLER
 \end{document}
 """.replace("FILLER", FILLER)
     res, md, report = latex_paper(td, main)
-    passes(res, md, report, "# Boats of β Harbours", "boats of North Harbour are blue", "## 2 Sorting", "ⓡ The first reader", "(a) Step 1 (all boats)", "*Note:* Each column is one reader", "0.514^***")
+    passes(res, md, report, "# Boats of β Harbours", "boats of North Harbour are blue", "## 2 Sorting", "ⓡ The first reader", "(a) Step 1 (all boats)", "*Note:* Each column is one reader", "0.514^{***}")
     assert not re.search(r"ifmmode|figurenotes|color", md) and md.count("\n\nThe first reader") >= 2, md
 
 
@@ -741,6 +741,38 @@ def test_keywords_in_the_abstract(td):
     res, md, report = latex_paper(td, main, [("owncls.cls", cls)])
     passes(res, md, report, "i) that they are few, and iv) that", "boats; bells; harbours")
     assert "keywordsboats" not in md, md[:2500]
+
+
+def test_units_of_siunitx(td):
+    """\\SI, \\num, \\si and their ranges print what siunitx prints, in the text and in formulas."""
+    main = r"""\documentclass{article}\usepackage{siunitx}\DeclareSIUnit{\boat}{boat}\title{Units of Boats}\author{Ada Example}\begin{document}\maketitle
+\section{Measures}FILLER The harbour is \SI{300}{\metre} long and \SI{12.5}{\kilo\gram\per\cubic\metre} heavy at \SI{20}{\celsius}, with \num{1.5e-3} and \num{12345} bells. FILLER
+In $t=\SI{5}{\micro\second}$ there are \SIrange{1}{4}{\boat} at \ang{45}. FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "300 m long", "12.5 kg m^-3 heavy", "20 °C", "1.5× 10^-3", "12 345 bells", "5 μ s", "1 boat to 4 boat", "45°")
+
+
+def test_words_that_journals_print(td):
+    """Appendices as an environment, the paper's own counter, list labels with \\alph*, IOP's numbered references, AMS's subject classification, \\nameref, \\ding, a rule with an
+    option in a table, and a coloured table's \\multirow upwards."""
+    cls = (r"\ProvidesClass{ownsiam}\LoadClass{article}\newenvironment{AMS}{\par\noindent\textbf{AMS subject classifications. }}{\par}"
+           r"\newcommand{\numrefs}[1]{\section*{References}\begin{enumerate}}\newcommand{\endnumrefs}{\end{enumerate}}")
+    main = r"""\documentclass{ownsiam}\usepackage{enumitem,appendix,pifont,multirow,booktabs,amsthm}\usepackage{hyperref}\newtheorem{rem}{Remark}[section]
+\newcounter{cases}\newenvironment{mycases}{\setcounter{cases}{0}\def\case{\par\noindent\refstepcounter{cases}\textbf{Case \thecases.}}}{\par}
+\title{Words of Journals}\author{Ada Example\footnote{Harbour office of a small town.}}\date{}\begin{document}\maketitle
+\begin{AMS}12F10, 68Q25\end{AMS}
+\section{Counting}\label{count}FILLER As \nameref{count} says, \ding{51} is a yes in 2010\footnote{That was a good year.} here.
+\begin{enumerate}[label=(\alph*)]\item long boats\item short boats\end{enumerate}
+\begin{mycases}\case The bell rings.\case The bell is silent.\end{mycases}
+\begin{table}[h]\caption{Boats}\begin{tabular}{llr}\toprule Harbour & Kind & Boats\\ \midrule & big & 17\\ \multirow{-2}{*}{North} & small & 23\\ \cmidrule[0.3pt]{1-3} South & big & 5\\ \bottomrule\end{tabular}\end{table}
+\begin{appendices}\section{More}FILLER \begin{rem}Nobody counts the boats of the other harbour in the winter.\end{rem}\end{appendices}
+\numrefs{1}\item Moor A 1999 {\it J. Boats} {\bf 8} 14\item Quay B 2001 {\it J. Boats} {\bf 9} 3\endnumrefs
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("ownsiam.cls", cls)])
+    passes(res, md, report, "AMS subject classifications.", "As Counting says, ✓ is a yes in 2010", "(a) long boats", "(b) short boats", "**Case 1.** The bell rings", "**Case 2.** The bell is",
+           "| North | big | 17 |", "| North | small | 23 |", "**Remark A.1.** Nobody", "**[2]** Quay B 2001", "Harbour office of a small town")
 
 
 def test_class_that_no_tex_has(td):
