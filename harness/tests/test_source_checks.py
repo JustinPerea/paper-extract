@@ -1961,7 +1961,7 @@ def test_xdvipdfmx_finds_no_program(td):
         (td / "bin" / tool).write_text(f"#!/bin/sh\n: > '{td}/started_{tool}'\nexit 1\n")
         (td / "bin" / tool).chmod(0o755)
     env = {"PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nA river.\\special{PST: 45 RotBegin} It turns.\\special{PST: RotEnd}\n\\end{document}\n"
+    main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nA river.\\special{PST: 45 RotBegin} It turns.\\special{PST: RotEnd}\n\nThe first list names every boat that leaves the harbour before noon.\n\\end{document}\n"
     P = td / "p"
     (P / "raw/src").mkdir(parents=True)
     shutil.copy2(td / "bin/gs", P / "raw/src/gs")      # an empty PATH would mean the paper's own folder

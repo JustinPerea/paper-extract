@@ -35,7 +35,7 @@ def harmless(text):
     def safe(t):
         t = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", t)
         t = re.sub(r"(?<!\\)`", "&#96;", t)
-        t = re.sub(r"\](?=\s*[(\[:])", "&#93;", t)
+        t = re.sub(r"\](?=[(\[:])", "&#93;", t)
         return re.sub(r"(?i)\b(https?|ftp|mailto|xmpp|www)(:|\.)", lambda m: m.group(1) + f"&#{ord(m.group(2))};", t)
     return "\n".join("".join(t if is_code else safe(t) for t, is_code in _runs(l)) for l in text.split("\n"))
 
@@ -73,4 +73,4 @@ def _no_tags(line):
 
 def no_links(t):
     """Text that is no Markdown yet, with brackets that make no link: \\](."""
-    return re.sub(r"(?<!\\)\](?=\s*[(\[:])", r"\\]", t)
+    return re.sub(r"(?<!\\)\](?=[(\[:])", r"\\]", t)

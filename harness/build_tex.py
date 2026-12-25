@@ -470,11 +470,16 @@ def _uses_biblatex(main_src):
 def drop_names_of_ours(build, stem):
     """Remove files of the paper that have the name of something this build makes. A run that stops would leave them, and they would count as its result: the authors' own main.pdf
     and main.aux, or a paper_extract.json that says that all is done. Names are compared without case, because a Mac's disk does not tell A from a. A .bbl stays: the
-    references of many papers are only there. An .aux that \\externaldocument reads stays too, unless it is that of the paper itself."""
+    references of many papers are only there. An .aux that \\externaldocument reads stays too, unless it is that of the paper itself, and so does that of a part that \\includeonly
+    leaves out: LaTeX itself takes the numbers of its labels from there."""
     ours = {f"{stem}{x}".lower() for x in (".pdf", ".aux", ".out", ".log", ".bcf", ".run.xml", ".blg", ".xdv")}
     ours |= {"paper_extract.json", "error.txt", "l1.log", "l2.log", "l3.log", "b.log", "bv.log", "x.log"}
     read = {pathlib.PurePath(m.group(1).strip()).name.lower() + ".aux" for f in build.rglob("*.tex") if f.is_file()
             for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", f.read_text(errors="ignore"))}
+    sources = "\n".join(re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore")) for f in build.rglob("*.tex") if f.is_file())
+    if only := re.findall(r"\\includeonly\s*\{([^{}]*)\}", sources):
+        built = {x.strip() for part in only for x in part.split(",")}
+        read |= {pathlib.PurePath(x).name.lower() + ".aux" for x in map(str.strip, re.findall(r"\\include\s*\{([^{}]*)\}", sources)) if x and x not in built}
     for p in sorted(build.rglob("*"), key=lambda p: -len(p.parts)):
         name = p.name.lower()
         if p.parent == build and name in ours or name.endswith(".aux") and name not in read:

@@ -11,9 +11,12 @@ G = 3
 _SAME = {"fig": "figure", "figs": "figures", "eq": "equation", "eqs": "equations", "sec": "section", "tab": "table"}
 
 
-def _same(a, b):
-    """Whether two stretches of words are the same when only spaces, a label's short form or the raised number of a reference differ."""
+def _same(a, b, other=None):
+    """Whether two stretches of words are the same when only spaces, a label's short form or the raised number of a reference differ. other: the word that paper.md has for one that the
+    text layer gives incompletely, or with the mark of a note."""
     a, b = [_SAME.get(w, w) for w in a], [_SAME.get(w, w) for w in b]
+    if other and len(a) == len(b):
+        a = [y if x != y and y in other.get(x, ()) else x for x, y in zip(a, b)]
     if "".join(a) == "".join(b):
         return True
     return len(a) == len(b) and all(x == y or x.isalpha() and re.fullmatch(re.escape(x) + r"\d{1,3}", y) or y.isalpha() and re.fullmatch(re.escape(y) + r"\d{1,3}", x) for x, y in zip(a, b))
@@ -59,7 +62,7 @@ def copied(pw, mw, spans, raw=""):
     return out
 
 
-def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
+def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=None):
     """(differences, places compared, places left alone). spans: [(first, end)] of the lines of the paper's own text in mw; formula(a, b): whether these words of mw belong to a formula
     with scripts; raw: the PDF's words before any mark or number was left out, as one string; hyphen(x, y): whether paper.md writes x-y. A difference is (place in pw, end, place in mw, end)."""
     at = defaultdict(list)
@@ -88,7 +91,7 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
                 ours, n = mw[lo:hi], hi - lo
                 need = Counter(ours)
                 near = [(y, y + n) for w in [min(need, key=lambda w: printed[w])] for z in where.get(w, ())[:50] for y in range(max(0, z - n + 1), z + 1) if y + n <= len(pw) and Counter(pw[y:y + n]) == need]
-                if n < 4 or not near or any(_same(pw[x:y], ours) for x, y in near) or formula(lo, hi):
+                if n < 4 or not near or any(_same(pw[x:y], ours, other) for x, y in near) or formula(lo, hi):
                     alone += 1
                 else:
                     differ.append((*near[0], lo, hi))
@@ -118,7 +121,7 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
                 need, m = Counter(mw[x0:y0]), y0 - x0
                 ends = [(z, z + m) for z in at.get(tuple(mw[x0:x0 + G]), ()) if y0 == e] if y0 == e else [(z + G - m, z + G) for z in at.get(tuple(mw[y0 - G:y0]), ())]
                 return [(x, y) for x, y in ends if x >= 0 and y <= len(pw) and Counter(pw[x:y]) == need]
-            if not any(_same(pw[x:y], ours) or Counter(pw[x:y]) == Counter(ours) for x, y in found) and (not found or a is None or b is None):
+            if not any(_same(pw[x:y], ours, other) or Counter(pw[x:y]) == Counter(ours) for x, y in found) and (not found or a is None or b is None):
                 for more in range(9):
                     for x0, y0 in ((s, (e if b is None else b) + more), ((s if a is None else a) - more, e)):
                         if s <= x0 and y0 <= e and G < y0 - x0 <= 20 and (better := edge(x0, y0)):
@@ -133,7 +136,7 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False):
             n = hi - lo
             scripts = formula(lo, hi)
             compared += 1
-            if any(_same(pw[x:y], ours) for x, y in found) or f" {' '.join(ours)} " in raw:
+            if any(_same(pw[x:y], ours, other) for x, y in found) or f" {' '.join(ours)} " in raw:
                 if not scripts and (cut := _cut_words(pw, mw, found, lo, hi, printed, in_text, hyphen)):
                     differ.append(cut)
                 continue
