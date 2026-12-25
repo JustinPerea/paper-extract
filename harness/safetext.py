@@ -120,7 +120,7 @@ def _line(s, marks, closes):
             continue
         special = c == "`" or c == "<" and _opens(s, k, True, closes) or c == "]" and after == "(" or not address and (
             c == "\\" and (not after or after in PUNCTUATION) or c == "&" and _ENTITY.match(s, k) or c == "[" and after == "^" or c == "!" and after == "["
-            or c == "*" and bold and "*" in (after, s[k - 1:k]) or c == "$" and after and not after.isspace() and "$" in s[k + 1:] or c == ":" and _EMOJI.match(s, k))
+            or c == "*" and bold and "*" in (after, s[k - 1:k]) or c == "$" and after and not after.isspace() and s.find("$", k + 1) >= 0 or c == ":" and _EMOJI.match(s, k))
         out.append(_safe(c, address) if special else c)
         address = _in_address(s, k, address)
         k += 1

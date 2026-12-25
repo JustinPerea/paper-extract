@@ -25,6 +25,7 @@ REPO = HARNESS.parent
 sys.path[:0] = [str(HARNESS), str(HARNESS / "tests")]
 import build_tex  # noqa: E402
 import cli as cli_mod  # noqa: E402
+import extract_table  # noqa: E402
 import guard  # noqa: E402
 import inplace  # noqa: E402
 import judge  # noqa: E402
@@ -220,6 +221,8 @@ REPEATED = {          # a check, and a text of so many characters that says the 
     "numbers": _of_text("7 a ", lambda t: signs._numbers(_Copied(t), lambda at: 1)),
     "numbers in a sentence": _of_text("In the year 1999 the boats were 4 ", lambda t: signs.compare_numbers([t], [(1, t.replace("1999", "1998"))])),
     "signs": _of_text("the share of 5 % in the year = 4 of all. ", lambda t: (signs._places(_Copied(t), lambda at: 1), signs.compare([t], [(1, t.replace("%", "").replace("= 4", "4"))]))),
+    **{f"{name} {f.__name__}": _of_text(unit, f) for name, unit in (("tags", "a<b "), ("backticks", "`a `` "), ("links", "[a](b) "), ("addresses", "https://e.example/<`]( "), ("open fences", "```\n"),
+                                                                    ("cells", "|a `"), ("lines", "[a\n<b ")) for f in (safetext.settle, safetext.esc, safetext.rich)},
     "one sign that is gone": _of_text("the share of √ 5 in the year ", lambda t: signs.compare([t], [(1, t.replace("√", ""))])),
 }
 
@@ -417,6 +420,14 @@ def test_a_file_ends_what_it_begins(td):
 def test_quotation_marks_of_tex(td):
     """A word between ` and ' in a caption is a word in quotation marks, and no beginning of code."""
     assert texmath.cell_to_text(r"the verb `making', and ``both'' \texttt{a}") == "the verb 'making', and \"both\" `a`"
+
+
+def test_quote_without_the_backslashes(td):
+    """`extract` finds a quotation of the paper also when the model leaves out the backslash that protects a character in paper.md."""
+    (td / "out").mkdir()
+    (td / "out/paper.md").write_text("# Boats\n\nThe end is marked by \\<EOS> after 12 boats.\n")
+    for quote in ("marked by <EOS> after 12 boats", "marked by \\<EOS> after 12 boats"):
+        assert extract_table.verify_quote(td / "out", quote, "paper.md", "12")["verified"], quote
 
 
 def test_the_judge_fails_a_run(td):
