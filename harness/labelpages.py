@@ -767,7 +767,7 @@ def labels_not_there(ours, theirs, labels):
             on = rest if lab["float"] else ON if (start, end) == own[0] else 0
             # what is printed right before the label's text, a heading or the end of a paragraph, has to be right before it there too, letter by letter
             before = next((a for a, b in own if b == start), start) if (start, end) == own[0] and not lab["float"] else start
-            heading = [(row[0], start, True) for row in [ours.row(n, (ours.at[start - 1][1], ours.at[start - 1][2], 1))] if row and row[0] >= before] if before < start and lab["mode"] == "v" and (
+            heading = [(row[0], start, True) for row in [ours.row(n, (ours.at[start - 1][1], ours.at[start - 1][2], 1))] if row] if before < start and lab["mode"] == "v" and (
                 lab["number"]) else []
             if heading and ours.text[heading[0][0]:start].startswith(letters(lab["number"])):
                 look += heading

@@ -1315,6 +1315,11 @@ def test_objects_that_differ_a_little(td):
     two = lambda sign: "Sand is\n" + formula(f"xy{sign}ab", "a").replace("equation", "equation*") + "Gravel is\n" + formula("xy=ab", "b").replace("equation", "equation*")
     (ours, a), (theirs, _) = (random_labels.build(td / f"gone{k}", document("", two(sign)), passes=1) for k, sign in enumerate(("=", "\\neq ")))
     assert set(labelpages.labels_not_there(ours, ours, a)) == set() and set(labelpages.labels_not_there(ours, theirs, a)) == {"a", "b"}
+    # one of two equal formulas is gone, and it may be the label's own: the other one is the last on the page, so nothing after it can tell
+    twin = "\\begin{equation*}%sa+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+a+b+c+d+e+f\\end{equation*}"
+    twins = lambda first: "\\documentclass{article}\\usepackage{amsmath}\\begin{document}\n" + first + shared + twin % "" + "\n\\newpage The gauge.\n\\end{document}\n"
+    (ours, a), (theirs, _) = (random_labels.build(td / f"twins{k}", twins(first), passes=1) for k, first in enumerate((twin % "\\label{a}", "")))
+    assert labelpages.labels_not_there(ours, theirs, a) == ["a"] and labelpages.labels_not_there(ours, ours, a) == []
     # another version of TeX or a font package: \cref prints another word further on, also in a caption, and an index is a little larger. No object moved
     text = "\\begin{thm}\\label{a}" + shared + "%s\\end{thm}" + figure("Net", wide + "all rivers of the north and of the south, as %s says.", "b") + "\n\nSo it goes on for all the other gauges of the valley.\n\n" + formula("a_b+c_d=x_{yz}", "c")
     (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
