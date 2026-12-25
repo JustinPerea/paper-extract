@@ -245,6 +245,14 @@ def _grows(make):
     return took
 
 
+def test_checks_take_as_long_as_the_paper(td):
+    """Each comparison reads a text that says the same again and again: four times the text takes about four times as long, not sixteen times, and nothing copies the text for every word."""
+    for name, make in REPEATED.items():
+        took = _grows(make)
+        seconds, copied = [t for t, _ in took], took[-1][1]
+        assert len(took) == 3 and seconds[-1] < 10 and (seconds[-1] < 0.1 or seconds[-1] < 9 * seconds[0]) and copied < 200, (name, took)
+
+
 def small_paper(folder, body, pdf_lines=(), notes=""):
     """A paper as a conversion leaves it, with this text in paper.md and these lines in its PDF."""
     P = folder / "paper"
@@ -298,6 +306,23 @@ def test_a_check_that_stops_leaves_a_report(td):
     with mock.patch.object(cli_mod, "_run_stage", lambda cmd, *a, **k: (subprocess.run(cmd, capture_output=True).returncode, "") if "validate.py" in cmd[1] else (0, "")):
         res = cli_mod.run_pipeline(str(P), paper_dir=str(P), quiet=True)
     assert res["verdict"] == "FAIL" and res["stopped_in"] == "6 validate" and res["failures"] == ["stage 6 validate stopped"], res
+
+
+def test_a_small_paper_does_not_hold_up_the_check(td):
+    """Whole small papers, each with one thing that held up the check for minutes or crashed it: a label with many "(continued)", a number with 5,000 digits in a margin, a mark of a note
+    that does not exist, a phrase that comes back 400 times, a paragraph of 6,000 words, and 9,000 numbers."""
+    sea = " ".join(f"boat {'abcdefghij'[k % 10]}{'klmnopqrst'[k // 10 % 10]}{'uvwxyzabcd'[k // 100 % 10]}{'ae'[k // 1000]} sails" for k in range(2000))
+    papers = {
+        "label": ("Text.", ["Table 1" + " (continued)" * 28 + "x"], ""),
+        "digits": ("Text.", ["9" * 5000, "a " + "9" * 5000], ""),
+        "note": ("In 1[^2000000] and 2[^99999999999999999999999] boats.", (), ""),
+        "phrase": ("The boat has been the old harbour in the late year. " * 400, [("The boat has seen the old harbour in the late year. " * 400)[k:k + 1040] for k in range(0, 20800, 1040)], ""),
+        "paragraph": (sea.replace("boat ekwa sails", "boat ekwa sinks"), [sea[k:k + 1400] for k in range(0, len(sea), 1400)], ""),
+        "numbers": ("7 a " * 9000, ["7 a " * 450] * 20, ""),
+    }
+    for name, (body, lines, notes) in papers.items():
+        code, report, said, took = checked(small_paper(td / name, body, lines, notes))
+        assert code == 1 and "## 2. Numbers" in report and "The run stopped" not in report and took < 40, (name, code, took, said[-1500:])
 
 
 TESTS = [f for name, f in list(globals().items()) if name.startswith("test_")]

@@ -1,5 +1,7 @@
 """PDF text-layer helpers shared by validate.py and the PDF route (assemble_pdf.py)."""
 import difflib
+import functools
+import hashlib
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -286,13 +288,18 @@ def script_words(page):
 # a head of the page, however often such lines stand at the top
 LABEL_LINE = re.compile(r"(?i)\W*(?:(?:supplementary|supplemental|supporting|extended\s+data|online|web)\s+)*(?:fig(?:ure|s?\.)?|tables?|tab\.|algorithm|appendix|annex|section|chapter|part|listing|"
                         r"scheme|box|exhibit|panel|plate|chart|map|theorem|lemma|definition|proposition|corollary|example|remark|case|step|note|model|experiment|study|question|eq(?:uation|\.)?)"
-                        r"\s*(?:[A-Z]{1,2}|[IVXLC]+|[A-Z]?[.-]?\d+(?:[.-]\d+)*[a-z]?)(?:\s*[.:)]|\s*\(?cont(?:inued|['’]?d|\.)\)?)*\W*")
+                        r"\s*(?:[A-Z]{1,2}|[IVXLC]+|[A-Z]?[.-]?\d+(?:[.-]\d+)*[a-z]?)(?:\s*[.:)]|\s*\(?cont(?:inued|['’]?d|\.)\)?)*+\W*")          # *+ never goes back: "(continued)" can be read in two ways, and a line can have thirty of them
+
+
+def number(digits):
+    """The number that these digits write. Python refuses to read one with more than 4,300 digits, and a paper can print any; past 300 digits a number only has to be itself."""
+    return int(digits) if len(digits) <= 300 else int.from_bytes(hashlib.sha256(digits.encode()).digest())
 
 
 def _numbers_count_with_pages(group):
     """Of the lines [(page, text)] that are the same without their digits, the pages of those whose numbers may be left out: each number is the same as on the other pages (a volume, a
     year) or counts with the pages (a page number). "Table 1" and "Table 2", or "Theorem 3" and "Theorem 7", are other lines, not one that recurs."""
-    rows = [(p, [int(n) for n in re.findall(r"\d+", t)]) for p, t in group]
+    rows = [(p, [number(n) for n in re.findall(r"\d+", t)]) for p, t in group]
     if not rows[0][1]:
         return {p for p, _ in rows}
     fits = []
@@ -305,6 +312,18 @@ def _numbers_count_with_pages(group):
         enough = max(2, len(dict(rows)) / 2)
         fits.append(({v for v, c in same.items() if c >= enough}, {v for v, c in shift.items() if c >= enough}))
     return {p for p, n in rows if all(v in fits[k][0] or v - p in fits[k][1] for k, v in enumerate(n))}
+
+
+HEAD_LETTERS = 300          # no running head is longer, also when OCR joins its row
+
+
+@functools.lru_cache(maxsize=200_000)
+def _alike(a, b):
+    """Whether two lines are the same but for what OCR reads now so, now so. Comparing takes time by the product of their lengths, so a line longer than any head is like none."""
+    if max(len(a), len(b)) > HEAD_LETTERS:
+        return False
+    m = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return m.real_quick_ratio() >= 0.6 and m.quick_ratio() >= 0.6 and m.ratio() >= 0.6
 
 
 def running_heads(doc):
@@ -349,8 +368,9 @@ def running_heads(doc):
     row = defaultdict(str)
     for k in sorted(edge & set(cand)):
         row[side(k)] += key(cand[k][0])
-    alike = {r: sum(q[0] != r[0] and q[1] == r[1] and difflib.SequenceMatcher(None, row[r], row[q], autojunk=False).ratio() >= 0.6 for q in row) for r in row}
-    recurring = {r for r in row if alike[r] >= need - 1}
+    rows_like = Counter((row[r], r[1]) for r in row)          # equal rows are compared once
+    alike = {(t, top): sum(n for (u, side_), n in rows_like.items() if side_ == top and _alike(t, u)) - 1 for t, top in rows_like}          # - 1: itself
+    recurring = {r for r in row if len(row[r]) <= HEAD_LETTERS and alike[row[r], r[1]] >= need - 1}
     heads |= {k for k in edge & set(cand) if side(k) in recurring and len(key(cand[k][0])) >= 6 and not re.search(r"\d", cand[k][0])
               and sum(key(cand[k][0]) in row[r] for r in recurring) >= need}
     # the title of a section beside the page number: it recurs only as long as the section is. It stands alone with the number, and the paper has the same words as its heading
@@ -364,7 +384,7 @@ def running_heads(doc):
     def elsewhere(k):
         t = cand[k][0]
         return k[0] in pages_of[key(t)] and len(pages_of[key(t)]) >= 2 or any(
-            q[0] != k[0] and re.findall(r"\d+", t) == re.findall(r"\d+", u) and difflib.SequenceMatcher(None, key(t), key(u)).ratio() >= 0.6 for q in edge & set(cand) for u in [cand[q][0]])
+            q[0] != k[0] and re.findall(r"\d+", t) == re.findall(r"\d+", u) and _alike(key(t), key(u)) for q in edge & set(cand) for u in [cand[q][0]])
     rows = {(p, round(cand[(p, bi, li)][1])) for p, bi, li in heads if (p, bi, li) in edge}
     heads |= {k for k, (t, y) in cand.items() if k in edge and any((k[0], round(y) + d) in rows for d in (-2, -1, 0, 1, 2)) and elsewhere(k)}
     grams = {tuple(g) for k in heads for w in [words(cand[k][0])] for g in zip(w, w[1:], w[2:])}
@@ -457,7 +477,7 @@ class Margins:
 
 
 def _numbers(t):
-    return [int(n) for n in re.findall(r"\d+", t)]
+    return [number(n) for n in re.findall(r"\d+", t)]
 
 
 def _letters(t):

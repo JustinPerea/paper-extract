@@ -56,6 +56,14 @@ def markdown(line):
     return re.sub(r"\\([^\w\s])", r"\1", re.sub(r"^(?:\s*(?:[-*]|\d+\.|>)(?:\s+|$))+", "", re.sub(r"</?(?:sub|sup|br|b|i|em)\s*/?>", "", line)))
 
 
+def _each_once(items, what):
+    """The first of the items that are the same in this respect: a text that says the same again and again is compared once."""
+    out = {}
+    for x in items:
+        out.setdefault(what(x), x)
+    return list(out.values())
+
+
 def compare(pages, md_lines):
     """(differences, places compared that have a sign on either side). pages: the PDF's text by page; md_lines: [(line number, text)] of the paper's own text."""
     printed, ours = defaultdict(list), defaultdict(list)
@@ -63,7 +71,8 @@ def compare(pages, md_lines):
     for p, t in enumerate(pages, 1):
         text += _plain(t) + "\n"
         ends.append((len(text), p))
-    for key, got in _places(text, lambda at: ends[bisect.bisect_right([e for e, _ in ends], at)][1]).items():
+    at_end = [e for e, _ in ends]
+    for key, got in _places(text, lambda at: ends[bisect.bisect_right(at_end, at)][1]).items():
         printed[key] += got
     starts, md = [], ""
     for n, t in md_lines:
@@ -79,7 +88,8 @@ def compare(pages, md_lines):
             continue
         if None not in (stops := [x[7] for x in a + b]) and any(c.strip() for c in stops):
             compared += len(a)
-            x = next((x for x in a if Counter(x[7] for x in a)[x[7]] > Counter(y[7] for y in b)[x[7]]), None)
+            there, here = Counter(x[7] for x in a), Counter(y[7] for y in b)
+            x = next((x for x in a if there[x[7]] > here[x[7]]), None)
             if x:
                 differ.append((x[3], (y := next(y for y in b if y[7] != x[7]))[3], x[4], y[4]))
                 continue
@@ -90,7 +100,8 @@ def compare(pages, md_lines):
             continue
         left, right = Counter(x[0] for x in a), Counter(x[0] for x in b)
         plain = lambda t: "".join(c for c in t if c not in _ONE_WAY)
-        lost = next(((x, y) for x in a for y in b if right[x[0]] < left[x[0]] and any(c in x[0] and c not in y[6] for c in _ONE_WAY)), None)
+        near = _each_once(b, lambda y: y[6])
+        lost = next(((x, y) for x in _each_once(a, lambda x: x[0]) for y in near if right[x[0]] < left[x[0]] and any(c in x[0] and c not in y[6] for c in _ONE_WAY)), None)
         if lost:
             x, y = lost
             differ.append((x[3], y[3], x[4], y[4]))
@@ -116,6 +127,9 @@ def _one_sentence(before, behind):
                 or not re.match(r"\s?%?[,)\]]?(?:\s|[.;:]\s|$)", behind) or re.search(r"[.;:!?\])|#]\W*\s+\S|\n\s*\n|[=<>≤≥±×·|/#]", behind))
 
 
+_LINE_BEFORE, _LINE_BEHIND = re.compile(r"\n *\Z"), re.compile(r" *\n")
+
+
 def _numbers(text, where):
     """key -> [(number, place, text)]: each number of the text by the words around it, two on each side, or four before or behind it. Only words of letters, one of them with four or
     more; a number beside another number, a letter or a script belongs to a formula and is left out."""
@@ -125,7 +139,8 @@ def _numbers(text, where):
         t = m.group()
         if kind == "n":
             before, behind = text[m.start() - 1:m.start()], text[m.end():m.end() + 1]
-            if text[:m.start()].rstrip(" ").endswith("\n") and text[m.end():].lstrip(" ").startswith("\n") or before and (before.isalnum() or before in "^_{\\.-–−/") or behind and (behind.isalnum() or behind in "^_}/-–−") \
+            # alone on its line; the text itself is not cut for this, or every number would copy all of it
+            if _LINE_BEFORE.search(text, max(0, m.start() - 200), m.start()) and _LINE_BEHIND.match(text, m.end()) or before and (before.isalnum() or before in "^_{\\.-–−/") or behind and (behind.isalnum() or behind in "^_}/-–−") \
                     or re.match(r"\.?\s*\n?\s*\.?\d|\.\s+[a-z]", text[m.end():m.end() + 6]) or re.search(r"\d\.?\s*\n?\s*\.?$", text[max(0, m.start() - 6):m.start()]):
                 kind = "x"          # x2, 10^4, a range, a date, a number that a line's end cuts in two
         elif kind == "w":
