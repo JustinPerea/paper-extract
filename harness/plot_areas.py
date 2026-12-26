@@ -2649,10 +2649,13 @@ def panels(page, words):
     areas = find_areas(page, runs, swords, nums, ss, H, V)
     if not areas:
         return []
-    for a in areas:                                  # the middle of a number is not known when a part of it is off the page
-        for along in ("x", "y"):
-            if a.fit[along] and sum(not _inside(w[:4], page.rect, 0.5) for _, w in a.labels[along]) >= 0.5 * len(a.labels[along]):
-                a.doubts.append(f"the numbers of the {along} axis are cut off by the edge of the picture, so its scale can be off by a tick mark")
+    for a in areas:                                  # numbers printed sideways can stand beside their marks, and among many marks the next one is then as near
+        ls = [w for _, w in a.labels["x"]]
+        if a.fit["x"] and ls and all(w[6] == 1 and len(w[4]) > 1 for w in ls):
+            at, marks_ = sorted((w[0] + w[2]) / 2 for w in ls), sorted({round(t, 1) for t in [*a.ticks["x"][0], *a.ticks["x"][1]]})
+            off = [min(marks_, key=lambda t: abs(t - c)) - c for c in at] if marks_ else [0]
+            if min(map(abs, off)) > 0.6 and sum(at[0] - 1 <= t <= at[-1] + 1 for t in marks_) > len(at):
+                a.doubts.append("the numbers of the x axis are printed sideways and stand beside its tick marks, so its scale can be off by a tick mark")
     marks, rest = marks_of(ss)
     # an outline with a text or another mark inside is a frame
     within = lambda m, x, y: m.s.box[0] < x < m.s.box[2] and m.s.box[1] < y < m.s.box[3]

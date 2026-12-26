@@ -1094,8 +1094,9 @@ def test_a_legend_in_a_row_under_several_plots(td):
     assert not any(r["x_label"] for r in rows), rows
 
 
-def test_legends_and_numbers_cut_off(td):
-    """Of two entries with one look, one of them outside the plot, neither names the line. Numbers cut off by the edge of the page have no known middle."""
+def test_legends_that_leave_the_plot_and_numbers_beside_their_marks(td):
+    """Of two entries with one look, one of them outside the plot, neither names the line. Numbers printed sideways
+    that all stand a little beside a mark of many can belong to the next one."""
     def draw(page):
         p = Plot(page, (60, 30, 130, 240), [0, 1, 2], [0, 20, 40, 60, 80])
         p.line([(0.2, 20), (0.9, 35), (1.7, 10)], BLACK)
@@ -1105,10 +1106,17 @@ def test_legends_and_numbers_cut_off(td):
     rows, _ = read(td, draw)
     assert len(rows) == 3 and not any(r["series"] for r in rows), rows
 
-    rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), (420, 251))
+    def beside(page, off):
+        p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 8))
+        for k in range(41):
+            page.draw_line((p.X(k / 5), 240), (p.X(k / 5), 243), color=BLACK, width=0.6)
+        for v in (0, 2, 4, 6, 8):
+            page.insert_text((p.X(v) + 2.5 + off, 263), f"{v}.0", fontsize=9, rotate=90)
+        p.line(UP)
+    rows, _ = read(td, lambda page: beside(page, 0))
+    assert len(sure(rows)) == 3 and close(rows[1]["x"], 2), rows
+    rows, _ = read(td, lambda page: beside(page, 1.3))
     assert len(rows) == 5 and not sure(rows), rows
-    rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2000, 4000, 6000, 8000], [0, 20, 40, 60, 80]).line([(1000 * x, y) for x, y in UP]), (408, 300))
-    assert len(sure(rows)) == 5, "one number that is cut: the others say where the scale is"
 
 
 def test_the_tick_of_the_next_plot_is_no_part_of_a_legend_row(td):
