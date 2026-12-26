@@ -2518,7 +2518,7 @@ def test_plots_whose_numbers_are_shapes(td):
     red = [[k, k] for k in range(30)]
     plot = lambda x0, **k: {"bbox_pt": [x0, 0, x0 + 100, 100], "x_axis": axis([0.0, 10.0, 20.0], [x0, x0 + 30, x0 + 60]), "y_axis": axis([0.0, 20.0, 40.0], [100, 60, 20]), "bars": [], "markers": [],
                             "lines": [{"stroke": [1, 0, 0], "kind": "polyline", "points": red}], **k}
-    mark = lambda x, y: {"shape": "circle", "fill": [0, 0, 1], "center_pt": [x, y], "x": 1.0, "y": 2.0}
+    mark = lambda x, y, shape="circle": {"shape": shape, "fill": [0, 0, 1], "center_pt": [x, y], "x": round(x / 3, 6), "y": 50 - y / 2}          # its place on the scales of plot(0)
     given = lambda *ps: [[len(s["points"]) for s in q["series"]] or q["why"] for q in (dict(m) for m in _drawn(td, ps))]
 
     def _drawn(td, ps):
@@ -2527,10 +2527,35 @@ def test_plots_whose_numbers_are_shapes(td):
         return list(chart_values._from_drawing(td, "work/charts/a.json", "a.pdf"))
     ok = plot(0, markers=[mark(5 + 9 * k, 50) for k in range(6)])
     q = _drawn(td, [ok])[0]
-    assert [len(s["points"]) for s in q["series"]] == [30, 6] and all("read with OCR" in p["note"] for s in q["series"] for p in s["points"]), q
+    assert [len(s["points"]) for s in q["series"]] == [30, 6] and [p["y"] for p in q["series"][1]["points"]] == [25.0] * 6 and all("read with OCR" in p["note"] for s in q["series"] for p in s["points"]), q
     assert "the last number that was read" in q["series"][0]["points"][-1]["note"] and "the last number" not in q["series"][0]["points"][20]["note"], q["series"][0]["points"][-1]
-    a, b = given(ok, plot(150))
-    assert a == [30, 6] and "taken from the plot beside it" in b, b
+    # a scale that chart_points.py took from another plot is marked by it; two plots whose own numbers stand at the same heights are two scales
+    shared = plot(150)
+    shared["y_axis"] = {**shared["y_axis"], "shared": True}
+    a, b = given(ok, shared)
+    assert a == [30, 6] and "could only be taken from another plot" in b, b
+    assert given(shared, ok)[1] == [30, 6] and "another plot" in given(shared, ok)[0], "also when it is the left one"
+    tenfold = plot(150)
+    tenfold["y_axis"] = axis([0.0, 200.0, 400.0], [100, 60, 20])
+    a, b = _drawn(td, [ok, tenfold])
+    assert [q["axes"]["y"]["printed_ticks"] for q in (a, b)] == [[0, 20, 40], [0, 200, 400]] and len(b["series"]) == 1, b
+    # marks that are left out are named, with the line that stays; what an earlier stage said stays too
+    some = _drawn(td, [plot(0, markers=[mark(5 + 9 * k, 50) for k in range(4)] + [mark(8 + 9 * k, 30, "triangle") for k in range(6)], not_measured=[{"what": "curve", "count": 2}], doubts=["an earlier doubt"])])[0]
+    assert [len(s["points"]) for s in some["series"]] == [30], some
+    assert "4 marks of a look that fewer than five have" in chart_values._what(some["not_measured"]) and "6 triangles, whose centre is not certain" in chart_values._what(some["not_measured"]), some["not_measured"]
+    assert "2 curves" in chart_values._what(some["not_measured"]) and "an earlier doubt" in some["remarks"], some
+    dark = [{**mark(5 + 9 * k, 50), "fill": [0, 0, 0]} for k in range(6)]
+    q = _drawn(td, [plot(0, markers=dark)])[0]
+    assert [len(s["points"]) for s in q["series"]] == [30] and "6 marks in the colour of the text" in chart_values._what(q["not_measured"]), q["not_measured"]
+    q = _drawn(td, [plot(0, markers=[mark(5 + 9 * k, 50) for k in range(6)], frames_inside=[[60, 0, 90, 30]], lines=[{"stroke": [1, 0, 0], "kind": "polyline", "points": red},
+                                                                                                          {"stroke": [0, 1, 0], "kind": "polyline", "points": [[22, 45], [25, 40], [28, 44]]}])])[0]
+    assert [len(s["points"]) for s in q["series"]] == [30] and "6 marks beside an inset" in chart_values._what(q["not_measured"]), (q["series"], q["not_measured"])
+    # a line that leaves the plot: the points around the gap are two segments (1602.03837 Figure 4: four chords through nothing). A point drawn twice is no gap
+    pts = [(0, 0), (1, 1), (1, 9), (2, 9), (2, 1), (2, 1), (3, 1), (3, 9)]
+    assert chart_points._where_it_leaves([0, 1, 4, 5, 6], pts) == {"breaks_after": [1], "goes_on_at": [4]} and chart_points._where_it_leaves([0, 1, 2, 3], pts[:4]) == {}
+    assert "text of the plot is drawn as shapes" in " ".join(q["gaps"]), q
+    gap = _drawn(td, [plot(0, lines=[{"stroke": [1, 0, 0], "kind": "polyline", "points": red, "breaks_after": [11], "goes_on_at": [29]}])])[0]["series"][0]["points"]
+    assert [p["segment"] for p in gap] == [1] * 12 + [2] * 18 and "not joined to the next one" in gap[11]["note"] and "that piece is not given" in gap[29]["note"], gap[10:13]
     assert "can be a factor" in given(plot(0, axis_ends=["y"]))[0]
     assert "filled outlines" in given(plot(0, lines=[{"fill": [1, 0, 0], "kind": "outlined_stroke", "points": red}]))[0]
     assert given(plot(0, frames_inside=[[0, 40, 60, 60]], markers=[mark(5 + 9 * k, 50) for k in range(6)]))[0] != [30, 6], "what stands in a frame"

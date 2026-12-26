@@ -53,7 +53,7 @@ def unit_of(label):
 
 def _what(items):
     """A list of what a stage saw in a plot and did not measure, as words: "3 filled shapes, 1 curve"."""
-    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(error bar|edge|end|value|mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area|bar|bracket|piece|dot|band)\b", r"\1\2s",
+    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(error bar|edge|end|value|mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area|bar|bracket|piece|dot|band|triangle)\b", r"\1\2s",
                                                   re.sub(r"^box\b", "boxes", w), count=1)
     return ", ".join(f"{q['count']} {plural(q['what'], q['count'])}".replace("lines that goes on", "lines that go on") for q in items)
 
@@ -179,17 +179,17 @@ def _exactness(p):
 OCR_NOTE = "the numbers of the axes are drawn as shapes and were read with OCR: compare the scale with the figure"
 
 
-def _read_with_ocr(p, panels):
+def _read_with_ocr(p):
     """(the plot with what is certain enough, or why nothing is). The numbers of its axes are shapes, and OCR read them. A scale counts when three or more of them stand at tick marks of
     their own, each within a tenth of a point; one taken from the plot beside it does not (1602.03837 Figure 4: 9.5% too high). A curve stored as its outline has two edges and no middle."""
     said = "its text is drawn as shapes, so its scale could not be read for certain"
     proven = lambda A: A and len(A.get("ticks") or []) >= 3 and (A.get("snapped_to_lines") or 0) >= 3 and A.get("slope") and (A.get("max_residual") or 0) <= 0.1 * abs(A["slope"])
-    places = lambda q: [round(t["pos"], 1) for t in (q.get("y_axis") or {}).get("ticks") or []]
-    borrowed = any(q is not p and places(q) == places(p) and (q.get("bbox_pt") or [0])[0] < (p.get("bbox_pt") or [0])[0] for q in panels)
+    # chart_points.py marks a scale that it took from another plot; numbers at the same heights in two plots are no sign of it, both can be printed
+    borrowed = [a for a in "xy" if (p.get(f"{a}_axis") or {}).get("shared")]
     if not (proven(p.get("x_axis")) and proven(p.get("y_axis"))):
         return p, said
     if borrowed:
-        return p, "its text is drawn as shapes, and its y scale could only be taken from the plot beside it"
+        return p, f"its text is drawn as shapes, and its {' and its '.join(borrowed)} scale could only be taken from another plot of the figure"
     if p.get("y2_axis"):
         return p, "its text is drawn as shapes, and which of its two y axes a line belongs to is not known"
     if p.get("axis_ends"):
@@ -209,14 +209,32 @@ def _read_with_ocr(p, panels):
     for m in p.get("markers") or []:
         alike.setdefault((m.get("shape"), str(m.get("fill")), str(m.get("stroke"))), []).append(m)
     # marks of an inset can stand out of its frame a little: a look that stands mostly in a frame belongs to it
+    all_ = alike
     alike = {k: [m for m in ms if not framed(*m["center_pt"])] for k, ms in alike.items() if sum(framed(*m["center_pt"]) for m in ms) < 0.4 * len(ms)}
+    # a frame with a curve of its own is an inset, whose marks can stand anywhere near it; and a mark in the colour of the text can be a letter
+    inset = any(sum(framed(back(X, x), back(Y, y)) for x, y in l["points"]) >= 3 for l in p.get("lines") or [])
+    inky = lambda ms: max(ms[0].get("fill") or ms[0].get("stroke") or [0]) < 0.3
+    n_inky = 0 if inset else sum(len(ms) for ms in alike.values() if len(ms) >= 5 and inky(ms))
+    alike = {} if inset else {k: ms for k, ms in alike.items() if not (len(ms) >= 5 and inky(ms))}
     marks = [{**m, "note": OCR_NOTE} for ms in alike.values() if len(ms) >= 5 and "triangle" not in str(ms[0].get("shape")) for m in ms]          # a single circle can be a letter
     rest = len(p.get("lines") or []) - len(lines)
+    # marks that are not given, by the reason
+    framed_, few, three = 0, 0, 0
+    for ms in () if inset else all_.values():
+        if len(ms) >= 5 and inky(ms):
+            continue
+        into = sum(framed(*m["center_pt"]) for m in ms)
+        left = len(ms) - into if into < 0.4 * len(ms) else 0
+        framed_ += len(ms) - left
+        three, few = three + left * ("triangle" in str(ms[0].get("shape"))), few + left * ("triangle" not in str(ms[0].get("shape")) and left < 5)
+    gone = [{"what": what, "count": n} for n, what in ((sum(len(ms) for ms in all_.values()) if inset else 0, "mark beside an inset (whose they are, the plot's or the inset's, is not certain)"),
+                                                       (n_inky, "mark in the colour of the text (a point or a letter)"), (framed_, "mark in a frame in the plot (the symbol of a legend, or a point of an inset or of the data)"), (three, "triangle, whose centre is not certain"),
+                                                       (few, "mark of a look that fewer than five have (a letter, an annotation or a point)")) if n]
     if not lines and not marks:
-        return p, said + (" and its curves are stored as filled outlines, as short pieces or as nodes of a smooth curve" if rest else "")
+        return p, said + (" and its curves are stored as filled outlines, as short pieces or as nodes of a smooth curve" if rest else "") + (f"; not given: {_what(gone)}" if gone else "")
     more = [{"what": "curve stored as a filled outline or in short pieces", "count": rest}] if rest else []
     return {"bbox_pt": p.get("bbox_pt"), "title": p.get("title"), "x_label": p.get("x_label"), "y_label": p.get("y_label"), "x_axis": p["x_axis"], "y_axis": p["y_axis"], "lines": lines,
-            "markers": marks, "not_measured": [*more, *([{"what": "band or bar", "count": n}] if (n := len(p.get("bars") or []) + len(p.get("bands") or [])) else [])]}, None
+            "markers": marks, "names_unread": "no series has a name and no axis has a label: the text of the plot is drawn as shapes", **{k: p[k] for k in (*SAID, "doubts", "scale_from") if p.get(k)}, "not_measured": [*(p.get("not_measured") or []), *more, *gone, *([{"what": "band or bar", "count": n}] if (n := len(p.get("bars") or []) + len(p.get("bands") or [])) else [])]}, None
 
 
 def _from_drawing(P, rel, source):
@@ -233,7 +251,7 @@ def _from_drawing(P, rel, source):
         why = None
         level = any(b.get("level") for b in p.get("bars") or [])
         if outlined:
-            p, why = _read_with_ocr(p, panels)
+            p, why = _read_with_ocr(p)
         elif p.get("no_area"):
             why = "no plot area was found around its numbers"
         elif not axes["y"]["calibrated"] and not level:

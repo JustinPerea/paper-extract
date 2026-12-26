@@ -823,6 +823,14 @@ def _header_strip_ocr(exe, arr, scale, x0, y0, x1, y1, xfit):
     return labels
 
 
+def _where_it_leaves(held, pts):
+    """held: the numbers of the vertices of a line that lie in the plot. "breaks_after": those (counted among the held ones) behind which the line leaves the plot and comes back, so that the picture
+    does not join the two; "goes_on_at": the first or the last one, when the line runs on from there."""
+    apart = [k for k, (i, j) in enumerate(zip(held, held[1:])) if any(p != pts[i] and p != pts[j] for p in pts[i + 1:j])]
+    ends = [k for k, away in ((0, held[0] > 0), (len(held) - 1, held[-1] < len(pts) - 1)) if away]
+    return {**({"breaks_after": apart} if apart else {}), **({"goes_on_at": ends} if ends else {})}
+
+
 def _outlined_panels(page):
     """Fallback panel/data recovery for vector figures whose text is drawn as outlines (no PDF text layer):
     detects dark vector plot frames and tick marks, reads tick labels via Tesseract on cropped renders, fits linear
@@ -922,7 +930,8 @@ def _outlined_panels(page):
                             pts += _sample_bezier(it[1], it[2], it[3], it[4], 4)
                     subs = [pts] if pts else []
                 for pts in subs:
-                    in_pts = [p for p in pts if region.x0 - 1 <= p.x <= region.x1 + 1 and region.y0 - 1 <= p.y <= region.y1 + 1]
+                    held = [k for k, p in enumerate(pts) if region.x0 - 1 <= p.x <= region.x1 + 1 and region.y0 - 1 <= p.y <= region.y1 + 1]
+                    in_pts = [pts[k] for k in held]
                     if len(in_pts) < 2:
                         continue
                     if all(abs(p.x - in_pts[0].x) < 0.5 for p in in_pts) or all(abs(p.y - in_pts[0].y) < 0.5 for p in in_pts):
@@ -939,6 +948,7 @@ def _outlined_panels(page):
                           "start": data_pts[0], "end": data_pts[-1],
                           "y_max": [tx(p_top.x), ty(p_top.y)], "y_min": [tx(p_bot.x), ty(p_bot.y)],
                           "points": data_pts}
+                    ln.update(_where_it_leaves(held, pts))
                     if y2fit:
                         data_y2 = [[tx(p.x), ty2(p.y)] for p in in_pts]
                         ln["start_y2"], ln["end_y2"] = data_y2[0], data_y2[-1]
