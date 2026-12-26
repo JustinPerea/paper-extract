@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 from texmath import CLASS_THEOREMS  # noqa: E402
 
-BUILD_VERSION = 15       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 16       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -72,12 +72,13 @@ TEX_SETUP = (r"\makeatletter"
              r"\else\def\pe@draw#1{\ifnum\pdfoutput>\z@\pdfliteral{#1}\fi}\fi\fi"
              r"\newcount\pe@m\newcount\pe@n\newcount\pe@f\def\pe@float{0}\def\pe@after{0}\let\pe@wait=0\let\pe@shown=0\def\pe@new{}\def\pe@head{0}"
              r"\let\pe@display=0"
-             # hyperref links a label to what was numbered last, wherever the label stands: after a float, that is the float. (LaTeX notes the same without it, and links nothing)
-             r"\def\pe@ended{\xdef\pe@after{\the\pe@f}\if@filesw\ifdefined\hyper@anchor\immediate\write\@auxout{\@percentchar\space paper-extract float: \the\pe@f\space\@currentHref}\fi\fi}"
+             # hyperref links a label to what was numbered last, wherever the label stands: after a float, that is the float, when it has a caption. (LaTeX notes the same
+             # without hyperref, and links nothing)
+             r"\def\pe@ended{\xdef\pe@after{\the\pe@f}\if@filesw\ifdefined\hyper@anchor\ifx\pe@href\@currentHref\else\immediate\write\@auxout{\@percentchar\space paper-extract float: \the\pe@f\space\@currentHref}\fi\fi\fi}"
              # headed: 2 from the command of a heading on, 3 inside it, 1 after it, until a paragraph begins. A heading that its paragraph follows on the same line begins with it
              # the last label outside a float with no paragraph since, unless it stands right after a heading: a float or a heading that follows can be what it is meant for
              r"\def\pe@last{}\let\pe@headed=0\def\pe@next#1{\ifx\pe@last\@empty\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract before: \pe@last\space#1}\fi\gdef\pe@last{}\fi}"
-             r"\def\pe@infloat{\ifnum\pe@float=\z@\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}\aftergroup\pe@ended\pe@next\pe@float\fi}"
+             r"\def\pe@infloat{\ifnum\pe@float=\z@\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}\global\let\pe@href\@currentHref\aftergroup\pe@ended\pe@next\pe@float\fi}"
              r"\def\pe@rec#1{\if@filesw\global\advance\pe@m\@ne\pe@draw{/PE\the\pe@m\space MP}\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
              r"\AddToHook{label}{\pe@label}\def\pe@label{\pe@isformula\let\pe@x\@currentlabel\ifdefined\@currentcounter\ifx\@currentcounter\@empty\else\protected@edef\pe@x{\csname p@\@currentcounter\endcsname\csname the\@currentcounter\endcsname}\fi\fi\pe@rec{at: \the\pe@m\space\ifmmode m\ifinner\if0\pe@display i\fi\fi\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
              # a label right after a figure, with no paragraph between, is often meant for the figure, which can float to another page
