@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare the chart values paper-extract publishes with the data the charts were drawn from.
 
-    .venv/bin/python harness/tests/random_charts.py --plotter <python with matplotlib> [--first 1] [--count 400] [--form pdf|png] [--other 100] [--show 20]
+    .venv/bin/python harness/tests/random_charts.py --plotter <python with matplotlib> [--first 1] [--count 400] [--form pdf|png] [--other 100] [--wide 260] [--show 20]
 
-draw_charts.py (matplotlib) and draw_charts_other.py (pgfplots, gnuplot, R) draw random charts; every chart then goes through the same code as a figure of a
+draw_charts.py (matplotlib), draw_charts_other.py (pgfplots, gnuplot, R) and draw_charts_wide.py (matplotlib, seaborn, ReportLab) draw random charts; every chart then goes through the same code as a figure of a
 paper, and each row of its CSV is compared with the data. The tool itself needs none of these programs. A row is
   right                  a value of the data (or a point on its line) lies where the row says, and every field of the row is right
   wrong                  anything else, without a word in the row's note
@@ -77,7 +77,7 @@ def at_x(s, xs, ys, X):
     return out
 
 
-LINES, MARKS = {"line", "outline"}, {"marker", "bare error bar"}
+LINES, MARKS = {"line", "outline", "both"}, {"marker", "bare error bar", "both"}
 
 
 def judge(row, t, tol):
@@ -243,7 +243,10 @@ def compare(truth, fig, boxes, image):
         named = left or any("second" in r["note"] for v in seen.values() for r in v) or any("x axis could not be read" in r["note"] or "off by a point or two" in r["note"] for r in rows)
         marks, lines, bars = ([q for q in at if None not in q[:2] and ("marker" in q[2] or q[2] == "dot")], [q for q in at if None not in q[:2] and q[2] == "line"] + [q for y, c in level for q in ((0, y, "line", c), (t.w, y, "line", c))], [q for q in at if q[2] == "bar"])
         for s in t.series:
-            if s["mark"] in ("marker",) and s["X"]:
+            if s["mark"] == "both":      # one of them is enough
+                want = [(a, b) for a, b in zip(s["X"], s["Y"]) if None not in (a, b) and t.inside(a, b, -0.5)]
+                miss = sum(not any(near(a, b, q) for q in marks + lines) and not any(q[0] is None and abs(q[1] - b) <= tol for q in at) for a, b in want)
+            elif s["mark"] in ("marker",) and s["X"]:
                 want = [(a, b) for a, b in zip(s["X"], s["Y"]) if None not in (a, b) and t.inside(a, b, -0.5)]
                 miss = sum(not any(near(a, b, q) for q in marks) for a, b in want)
             elif s["mark"] in LINES and s["X"]:
@@ -310,16 +313,19 @@ def one(job):
     return path.stem, truth, c, bad
 
 
-def draw(folder, plotter, first, count, form, other, procs):
+def draw(folder, plotter, first, count, form, other, procs, wide=0):
     """Draw the charts, a few hundred at once in every process; returns the files."""
     import draw_charts_other
     jobs, step = [], max(1, math.ceil(count / procs))
     for a in range(first, first + count, step):
         jobs.append(subprocess.Popen([plotter, str(HERE / "draw_charts.py"), str(folder), str(a), str(min(step, first + count - a)), form], stderr=subprocess.PIPE, text=True))
+    step = max(1, math.ceil(wide / procs))
+    for a in range(first, first + (wide if form != "png" else 0), step):
+        jobs.append(subprocess.Popen([plotter, str(HERE / "draw_charts_wide.py"), str(folder), str(a), str(min(step, first + wide - a))], stderr=subprocess.PIPE, text=True))
     for j in jobs:
         err = j.communicate()[1]
         if j.returncode:
-            raise SystemExit(f"draw_charts.py stopped: {err[-900:]}")
+            raise SystemExit(f"{pathlib.Path(j.args[1]).name} stopped: {err[-900:]}")
     if form != "png" and other:
         have = draw_charts_other.available()
         print("drawn with matplotlib" + "".join(f", {p}" for p in have) + "".join(f"; {p} is not installed" for p in draw_charts_other.PROGRAMS if p not in have))
@@ -338,6 +344,7 @@ def main():
     a.add_argument("--first", type=int, default=1)
     a.add_argument("--count", type=int, default=400, help="charts drawn with matplotlib")
     a.add_argument("--other", type=int, default=100, help="charts drawn with each of pgfplots, gnuplot and R")
+    a.add_argument("--wide", type=int, default=0, help="charts of the 26 families in chart_families/ (needs seaborn and reportlab as well)")
     a.add_argument("--form", default="pdf", choices=["pdf", "png"])
     a.add_argument("--folder", help="keep the charts here (default: a temporary folder)")
     a.add_argument("--procs", type=int, default=4)
@@ -346,7 +353,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         D = pathlib.Path(o.folder or tmp)
         (D / "charts").mkdir(parents=True, exist_ok=True)
-        files = draw(D / "charts", o.plotter, o.first, o.count, o.form, o.other, o.procs)
+        files = draw(D / "charts", o.plotter, o.first, o.count, o.form, o.other, o.procs, o.wide)
         with ProcessPoolExecutor(o.procs) as ex:
             res = list(ex.map(one, [(str(f), str(D / "papers")) for f in files], chunksize=4))
     total, by, why, charts = collections.Counter(), {}, collections.Counter(), collections.defaultdict(list)
