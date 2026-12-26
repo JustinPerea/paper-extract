@@ -65,14 +65,21 @@ named, and counted in the last line (`tests/needs.py`). Supply the local source 
 known. `measure.py roundN.json <folder with the papers> --out roundN_result.json` runs them and prints the table. The files hold ids and
 numbers only, no text of a paper. A round counts once; after its causes are fixed, the next number needs new papers.
 
-| Round (seed) | End with PASS | With LaTeX source | Without | Words found, median |
+| Round (seed) | End with PASS now | With LaTeX source | Without | Words found, median |
 |---|---:|---:|---:|---:|
-| 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.87% |
+| 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.875% |
 | 2 | 2 of 30 | 1 of 20 | 1 of 10 | 99.95% |
 | 3 | 9 of 28 | 3 of 20 | 6 of 8 | 100.00% |
 | 4 | 2 of 28 | 0 of 20 | 2 of 8 | 99.91% |
 | 5 | 3 of 29 | 1 of 20 | 2 of 9 | 99.97% |
-| 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.84% |
+| 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.845% |
+
+180 papers were drawn, 120 with LaTeX source and 60 without. arXiv answered 404 for eight of those without, so 172 were tried. 169 of them have a share of words: in two a stage stopped (rounds 1 and 2), and one ran
+longer than 30 minutes (2402.11657, round 4). In rounds 4 to 6 that is 90 drawn, 85 tried and 84 measured. No paper of the six rounds ended with `SCAN`, which would not count as `PASS`. The median is the exact middle
+value, or the exact mean of the two middle ones, without rounding, and a share that was not measured does not count as zero: `measure.py --show round1.json round1_result.json ...` prints all of this. "Words found"
+says nothing about their order or place.
+
+"Now" means that the conversions of then were checked again by the present checks. What the first run gave stays in the files (`verdict_when_measured`, `words_found_when_measured`): 2, 5, 13, 3, 5 and 5 papers.
 
 The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 and 26 December.** When they were measured 33 papers passed, but some rules of the checks
 excused real errors. The 33 conversions of then were checked again with the repaired checks: 26 pass, and 7 had lost something, which the page shows (`verdict_when_measured` in the result files): an equation
@@ -761,7 +768,13 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   headings` (a word or a number is gone, a caption stands among the authors); `signs` and `symbols not in the PDF` in lines that are too short for `signs.py`; `code not in the PDF`; and `internal characters`, the
   marks this program uses while it works. The report says how many words of the paper were compared like this, and none is a failure (`nothing compared`). A figure or a table in the middle of a sentence is no
   failure: the paper's source has it there, and the report says so.
-- **What these do not see:** most wrong letters and signs inside a formula, a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a note that has another number than on the page,
+- **The title block, word for word** (section 1b, `passages.header`). When no agent wrote `agent/header.md`, the first lines of `paper.md` have to be exactly those that `views.auto_header()` writes for this paper, each once and in
+  order (`title block`). `**Authors:**` and the first title come from arXiv's data or the PDF file's, not from the page; the report says so, and how many of the family names are printed. All other lines of the block are
+  the page's words and are looked up there, and so is what stands behind any label of ours (`Data:`, `**Extraction note:**`). The printed title among the authors fails as `another title`.
+- **The words drawn in a figure** (section 1b, `drawing text`). Each line of the list is one of the texts that the program read from the drawing, or stands on the page. Single letters of a drawing can stand between its words;
+  the words between two of them cannot be others. The report names the figure and the words.
+- **Notes** (section 1b, `note numbers`). A mark with another number than on the page fails. When every number is lower by the same amount because the first notes belong to the title, the report only says so.
+- **What these do not see:** most wrong letters and signs inside a formula, a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a heading that is written as text,
   text or a table that was moved past a figure, and a wrong description of a figure.
   The sentence for `PASS` at the top of the report says so.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
