@@ -3399,6 +3399,8 @@ def _printed_sides(a, ss, groups, texts, caption):
         # a number of the axis, or what stands behind its numbers and is written along the axis; the text of a legend that reaches out of the plot is neither
         number = any(w[0] - 1 <= x <= w[2] + 1 and w[1] - 1 <= y <= w[3] + 1 for w in numbers[side])
         behind = (box[2] <= lefts + 1 if side == "left" else box[0] >= rights - 1) and box[3] - box[1] > (box[2] - box[0]) * (1.0 if len(text) > 2 else 0)
+        if behind and not number and len(re.findall(r"[^\W\d_]", text)) < 2:
+            continue                                 # one sign: a mark of the next plot that is printed as a character ("l" of a symbol font is a dot)
         if any(w[0] - 1 <= x <= w[2] + 1 and w[1] - 1 <= y <= w[3] + 1 for g in groups for e in g[1] for w in e.words) or not (number or behind):
             continue
         if coloured(colour):
@@ -3517,7 +3519,10 @@ def _two_axes(a, ss, marks, rest, groups, texts=(), caption=""):
     if len(open_) == len(looks):
         return None
     side_of = lambda s: next((side if side != "each" else drawn(s) for c, side in zip(looks, sides) if _close(c, ink(s))), drawn(s) or "left")
-    other = lambda side: lambda o: not kept(n_of(o)) and side_of(n_of(o)) != side
+    known = [(c, side) for c, side in zip(looks, sides) if side in ("left", "right") and max(c) - min(c) > 0.15]
+    # the cap of an error bar at the edge looks like a tick mark; in the colour of a series of one axis it is nothing of the other
+    apart = lambda s, side: ticks(s) and not edge(s) and ink(s) is not None and any(_close(c, ink(s)) and there != side for c, there in known)
+    other = lambda side: lambda o: (not kept(n_of(o)) or apart(n_of(o), side)) and side_of(n_of(o)) != side
     return {"left": other("left"), "right": other("right"), "by_order": by_order, "open": open_, "printed": len(looks) - len(by_order) - len(open_)}
 
 

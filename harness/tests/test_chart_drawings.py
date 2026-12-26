@@ -2501,6 +2501,32 @@ def test_caps_at_the_right_edge_are_no_tick_marks(td):
     assert [(round(r["y"], 1), r["y_axis"], r["y_low"] is not None) for r in rows if r["colour"] == "#ff0000"] == [(143.1, "right", True), (192.3, "right", True), (241.6, "right", True), (280.9, "right", True)], rows
 
 
+def test_marks_of_the_next_plot_are_no_title(td):
+    """embed_7096: the plot at the right prints its marks as characters, and has its numbers at its left side. The numbers were taken for a second axis, and the coloured characters for its title. No line may
+    be given on that axis. And with a real second axis, the caps of error bars at both edges stay with their line; they were lines of the other axis."""
+    def draw(real):
+        def go(page):
+            p = Plot(page, (60, 30, 230, 240), [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for k in range(6):
+                y = 236 - 40 * k
+                page.insert_text((262, y), str(30 + 10 * k), fontsize=8)
+                if real:
+                    page.draw_line((230, y - 3), (234, y - 3), color=RED, width=0.8)
+                else:
+                    page.insert_text((284, y - 12), "l", fontsize=9, color=RED)
+            pts = [(0, 20), (3, 35), (5, 50), (8, 62)]
+            p.line(pts, RED)
+            for x, y in p.at(pts):
+                page.draw_polyline([(x - 2, y - 9), (x, y - 9), (x + 2, y - 9)], color=RED, width=0.8), page.draw_line((x, y - 9), (x, y + 9), color=RED, width=0.8)
+                page.draw_polyline([(x + 2, y + 9), (x, y + 9), (x - 2, y + 9)], color=RED, width=0.8)
+            p.line([(1, 60), (4, 30), (7, 10)], BLUE)
+        return go
+    rows, _ = read(td, draw(False))
+    assert not any(r["y_axis"] == "right" for r in rows), rows
+    rows, _ = read(td, draw(True))
+    assert [(r["colour"], r["y_axis"]) for r in rows if r["mark"] == "line"] == [("#0000ff", "left")] * 3 + [("#ff0000", "right")] * 4 and len(rows) == 7, rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
