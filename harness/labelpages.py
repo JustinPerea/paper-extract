@@ -11,8 +11,8 @@ number from our build holds for the published PDF only when the object is found 
    - the line of a label in running text, and the words on both sides of it.
    The place is a mark in our PDF that draws nothing (marks()), so it is where the text around it is, whatever scales or moves that text. A mark that is
    not there, is printed twice or stands in something turned or mirrored gives no place.
-   A label in a long table also needs the caption on its page. A label at the end of another object that goes on over a page break, such as a theorem of
-   two paragraphs or a breakable box, has the page of that end, the same one that \\pageref prints.
+   A label in a long table also needs the caption on its page. The place of a label is not that of the object it names. A label at the end of a theorem, an
+   item or a footnote needs the whole of it, from its start on, on the page, and one right after a float the caption of that float, also when it follows a heading.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
    a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
@@ -28,7 +28,9 @@ number from our build holds for the published PDF only when the object is found 
    enough: of several figures that look alike, each can stand one page later.) The pages are drawn and compared, because letters and outlines do not tell a sign, a
    colour or a picture from another one.
 
-A right page can be lost this way, and the report names each such label. A wrong one should not get through."""
+A right page can be lost this way, and the report names each such label. A wrong one should not get through.
+4. Pages that look the same in both PDFs do not show whether two objects that look the same have changed pages. So the object of the label must be the only one of its
+   kind in our PDF, by its text and number or, without text, by its picture."""
 import collections
 import functools
 import re
@@ -121,6 +123,20 @@ class Printed:
             return None
         a, b, c, d, u, v = found[0][1]
         return (u, v, a) if a > 0 > d and abs(b) + abs(c) < 0.001 * a else None
+
+    def beside(self, mark):
+        """The line of letters closest to a mark, in whatever direction it runs, as [(first, last + 1)]: for a mark in something turned, where point() gives nothing."""
+        if len(found := self.printed(mark)) != 1 or not (page := range(*self.pages[found[0][0]])):
+            return []
+        u, v = found[0][1][4:]
+        k = min(page, key=lambda k: abs(self.at[k][1] * self.at[k][4][0] - self.at[k][2] * self.at[k][4][1] - u) + abs(self.at[k][1] * self.at[k][4][1] + self.at[k][2] * self.at[k][4][0] - v))
+        on = lambda m: m in page and self.at[m][4] == self.at[k][4] and abs(self.at[m][2] - self.at[k][2]) <= BASELINE
+        first, last = k, k + 1
+        while on(first - 1):
+            first -= 1
+        while on(last):
+            last += 1
+        return [(first, last)]
 
     def rows(self, n, point, width):
         """The line at a point, or the closest ones above and below it, for a label between two lines, which stands at the left edge of its box: no further right than the
@@ -446,13 +462,15 @@ def _near(p, q):
 def places(aux):
     """{label: what build_tex.py recorded about it in the .aux files}: its page, its place, where the paragraph after it starts, and the
     captions of its float."""
-    page, starts, captions, before, out = None, {}, {}, {}, {}
+    page, starts, captions, before, begins, out = None, {}, {}, {}, {}, {}
     lines, open_caption, long_table = aux.splitlines(), None, None
     for k, line in enumerate(lines):
         if m := re.match(r"% paper-extract (?:page: (\d+)|part$)", line):
             page = int(m.group(1)) if m.group(1) else None
         elif m := re.match(r"% paper-extract text: (\d+) (\d+)$", line):
             starts[m.group(2)] = (page, int(m.group(1)))
+        elif m := re.match(r"% paper-extract begins: (\d+)$", line):
+            begins[m.group(1)] = page
         elif m := re.match(r"% paper-extract before: (\d+) (\w+)$", line):
             before[int(m.group(1))] = m.group(2)
         elif m := re.match(r"% paper-extract caption: (\d+) ([hv]) (\d+) (\d+) (\w+) ?(.*)$", line):
@@ -465,10 +483,11 @@ def places(aux):
         elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
             long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
-            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?(?: of (\S*?))?( headed)?$", lines[k - 1])
+            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?(?: from (\d+))?(?: of (\S*?))?(?: headed (\d+))?( own)?$", lines[k - 1])
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and int(at.group(1)), "mode": at and at.group(2), "next": at and at.group(3),
-                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5), "of": at and at.group(6), "headed": bool(at and at.group(7))}
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5), "from": at and at.group(6), "of": at and at.group(7), "headed": at and at.group(8),
+                               "own": bool(at and at.group(9))}
             if long_table and not out[m.group(1)]["float"] and not re.fullmatch(SECTIONS, out[m.group(1)]["of"] or "") and out[m.group(1)]["number"] == long_table[0]:
                 out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
@@ -482,22 +501,45 @@ def places(aux):
         # Where a label may stand. LaTeX gives it the number of the object it is in. In the text of a section, or of a proof, that is the number of the section, whose heading can
         # be pages before, and the author may mean anything near: the figure above, the theorem before the proof. Then only what is certain gives it a page: it stands
         # at the heading, or it is named after a float and stands next to one, or its name says that it marks the text
-        after, follows, of, headed = lab.pop("after"), before.get(lab["at"]), lab.pop("of"), lab.pop("headed")
-        kind = next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
+        after, follows, of, headed, own = lab.pop("after"), before.get(lab["at"]), lab.pop("of") or "", lab.pop("headed"), lab.pop("own")
+        origin, kind = lab.pop("from"), next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
+        lab["headed"] = headed is not None
         if not lab["at"]:                                      # not recorded, so nobody knows what it is next to
             lab["apart"] = "unrecorded"
         if not lab["at"] or lab["float"]:
             continue
-        figures = [figure for figure in (after, follows) if figure]
+        own = own and lab["mode"] in ("m", "hi")               # the number of a formula; in the text nobody knows where a number that the paper made itself belongs
+        formula, inherited = "equation" in of or own, bool(re.fullmatch(SECTIONS, of or "section")) and not own
+
+        def floats(*near):
+            """What has to be proven of the floats next to the label: for each one of its captions, which are checked like a label in them."""
+            return [[{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": f, "start": None, "captions": [c]} for c in captions.get(f, [])] for f in near if f]
+
+        def begin(mark):
+            """The object that the label's number belongs to, from its start to the label, which has to be on the page of the label as well."""
+            return [{"page": lab["page"], "at": int(mark), "mode": "h", "number": lab["number"], "float": False, "start": None, "captions": [], "to": lab["at"]}] if begins.get(mark) == lab["page"] else None
+
         if kind == "float" and of not in FLOATS and all(of != c["names"][1] for f in captions.values() for c in f):
-            if figures:                                       # each one is checked like a label in its caption
-                lab["figure"] = [[{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": f, "start": None, "captions": [c]}
-                                  for c in captions.get(f, [])] for f in figures]
+            if after or follows:
+                lab["figure"] = floats(after, follows)
             else:
                 lab["apart"] = True
-        elif kind == "heading" and not headed or kind == "statement" and "equation" in (of or "") or lab["mode"] != "m" and (
-                kind == "formula" and "equation" not in (of or "") or kind in ("", "statement") and not headed and re.fullmatch(SECTIONS, of or "section")):
+            continue
+        # The number of a section in the text of a section, also inside a formula that has no number
+        if kind == "heading" and headed is None or kind == "statement" and formula or kind == "formula" and not formula and lab["mode"] != "m" or kind in ("", "statement") and headed is None and inherited:
             lab["apart"] = True
+        # Right after a float, with no paragraph between: hyperref's links go to the float, whatever the name of the label and also right after a heading, and \ref prints the
+        # number of the section. Then both have to be there. A label for a place in the text can also stand between two paragraphs, before a float
+        if after or kind == "text" and lab["mode"] == "v" and follows:
+            lab["figure"] = floats(after, follows if kind == "text" and lab["mode"] == "v" else None)
+            if headed is not None:
+                origin = headed
+        elif inherited or own:                                 # a heading stands right before its label, and is compared there; a formula has its number at the label
+            origin = None
+        if kind == "statement" and origin is not None and re.fullmatch("enum[iv]+|footnote|mpfootnote", of) and not re.match("it", name.lower()):          # in a list inside the theorem
+            lab["apart"] = True
+        if origin is not None and kind != "text" and "long_table" not in lab:
+            lab["object"] = begin(origin)
     return out
 
 
@@ -568,10 +610,15 @@ def _own_text(text, lab):
     if not (at := text.point(page, lab["at"])):
         return []
     first, last = text.pages[page]
-    line = lab["mode"] != "v" and text.row(page, at)
+    line = lab["mode"] != "v" and text.row(page, at, starts="to" in lab)
     # The line of the label has to pass by itself. More of the text around it has to pass as well, but that proves nothing alone: a page break or a
     # running header changes it at one copy of the line, and then another copy looks like the only one
     whole = []
+    if line and "to" in lab:                                     # a theorem or an item from its start to the label at its end; nothing before it belongs to it
+        if 0 < line[2] - line[0] <= 6:
+            lab["marker"] = text.text[line[0]:line[2]]
+        end = text.row(page, text.point(page, lab["to"]))
+        return [(line[0], end[1] if end and end[1] > line[1] else _first(text, *line[:2])[1])]
     if line and lab["mode"] == "h":
         here, own, whole = line[2], (line[2], min(line[2] + LONG, last)), [line[:2]]
     elif line:
@@ -745,6 +792,41 @@ def _no_other(ours, theirs, text, size, spot, caption, item=False):
     return any(x.startswith(text) for x in here) and not ((caption or named) and spot[1] and len(others) > 1)
 
 
+def _one_of_its_kind(text, lab, own):
+    """Whether no other page of our PDF prints something that looks like the label's object. Two objects that look the same can have changed pages, and then the pages still
+    look the same: nobody who sees the PDF can tell which one the label belongs to."""
+    n = lab["page"] - 1
+    point = text.point(n, lab["at"])
+    # its own line, or the whole formula when nothing but its number is on that; of a label in running text the words on either side
+    parts = own if lab["mode"] == "h" and not lab["float"] else own[:1]
+    if parts and lab["mode"] in ("m", "hi") and text.text[slice(*parts[0])] == lab["number"]:
+        parts = [(text.formula(parts[0][0], text.pages[n][0]), parts[0][1])]
+    if point and not parts and (not lab["float"] or not text.picture(n, point[0] - 100, point[0] + 100, point[1])):       # what is printed next to it, such as the caption of a wrapped figure
+        on = [k for k in range(*text.pages[n]) if text.at[k][4] == (1, 0) and abs(text.at[k][2] - point[1]) <= BASELINE]
+        parts = [(on[0], on[-1] + 1)] if on and lab["mode"] == "m" else [row[:2] for row in text.rows(n, point, 60)]          # the formula, far left of a number without letters
+    if lab.get("headed") and own and own[0][0] > text.pages[n][0]:               # the heading itself: all that is printed right before in letters of one size
+        end = first = own[0][0]
+        while first > text.pages[n][0] and abs(text.at[first - 1][3] - text.at[end - 1][3]) < .1:
+            first -= 1
+        parts = [(first, end)]
+    if not point and not parts:
+        parts = text.beside(lab["at"])
+    for start, end in parts:
+        copies = [k for _, _, k in text.copies(text.text[start:end], text.at[start][3]) if text.at[k][0] != n and not (       # (16) is not (1)
+            (m := k + end - start) < len(text.at) and text.text[end - 1].isdigit() and text.text[m].isdigit() and text._one_line(m - 1, m))]
+        if not copies or text.at[start][4] == (1, 0) and not any(_same_drawing(text, text, start, end, k, True) for k in copies):
+            return True
+    if parts or not point or not (box := text.picture(n, point[0] - 100, point[0] + 100, point[1])):
+        return False
+    size = -1, -1, round(box[2] - box[0]) + 1, round(box[3] - box[1]) + 1
+    drawn = text.pixels(n, *box[:2], size)
+    for m in range(len(text.pages)):
+        near = {tuple(round(x, 1) for x in other) for v in range(50, int(text.pdf[m].rect.height), 100) if m != n and (other := text.picture(m, 0, text.pdf[m].rect.width, v))}
+        if any(abs(o[2] - o[0] - box[2] + box[0]) < 1 and abs(o[3] - o[1] - box[3] + box[1]) < 1 and _same_pixels(drawn, text.pixels(m, *o[:2], size)) for o in near):
+            return False
+    return True
+
+
 def labels_not_there(ours, theirs, labels):
     """The labels whose object is not proven to be on their page of the published PDF. `labels` is what places() gives."""
     ours, theirs = Printed(ours), Printed(theirs)
@@ -762,7 +844,7 @@ def labels_not_there(ours, theirs, labels):
         if own is None:
             return False
         if same > n and looks(n + 1):
-            return True
+            return _one_of_its_kind(ours, lab, own)
         # The published PDF can print another word in a caption. Then its first line has to be there, and the rest as above
         rest = 0
         if lab["float"] and own and not theirs.copies(ours.text[slice(*own[0])], ours.at[own[0][0]][3]):
@@ -815,9 +897,21 @@ def labels_not_there(ours, theirs, labels):
                 own = []
         return bool(own)
 
-    # a label next to a figure can be meant for it: one of its captions has to be on that page as well, in both PDFs
-    return [name for name, lab in labels.items() if "apart" in lab or not proven(lab) or not all(
-        any(map(proven, figure)) for figure in lab.get("figure", ()))]
+    # a label next to a figure can be meant for it: one of its captions has to be on that page as well, in both PDFs. So has the start of a theorem that the label ends
+    return [name for name, lab in labels.items() if "apart" in lab or not proven(lab) or not all(any(map(proven, figure)) for figure in lab.get("figure", ())) or not all(
+        map(proven, lab.get("object", ()) or [{"page": None}] * ("object" in lab)))]
+
+
+REASONS = (("not_recorded", "our build did not record where it stands: a package wrote it"),
+           ("not_at_object", "not at the object it is named after, or in running text, where its number is that of the section"),
+           ("beside_figure", "the text at the label or the figure next to it could not be confirmed on the same page of the published PDF"),
+           ("begins_elsewhere", "the theorem, item or other object that its number belongs to begins before the label, and the PDF was not confirmed to print both on one page"),
+           ("not_confirmed", "the text at the label could not be confirmed on the same page of the published PDF"), (None, "LaTeX recorded no certain page"))
+
+
+def why_no_page(record):
+    """{label: why its page is not known}. `record` is `labels_without_page` of the manifest."""
+    return {name: record.get("why") or next(reason for kind, reason in REASONS if kind is None or name in record.get(kind, ())) for name in record["labels"]}
 
 
 def labels_said(record):
@@ -825,12 +919,7 @@ def labels_said(record):
     said = f"the page in the PDF is not known for {len(record['labels'])} of {record['of']} labels"
     if record.get("why"):
         return f"{said}, because {record['why']}. None was guessed: {', '.join(record['labels'])}"
-    groups, left = [], list(record["labels"])
-    for kind, reason in (("not_recorded", "our build did not record where it stands: a package wrote it"),
-                         ("not_at_object", "not at the object it is named after, or in running text, where its number is that of the section"),
-                         ("beside_figure", "the text at the label or the figure next to it could not be confirmed on the same page of the published PDF"),
-                         ("not_confirmed", "the text at the label could not be confirmed on the same page of the published PDF"), (None, "LaTeX recorded no certain page")):
-        if names := [name for name in left if kind is None or name in record.get(kind, ())]:
-            groups.append(f"{', '.join(names)} ({reason})")
-            left = [name for name in left if name not in names]
-    return f"{said}. None was guessed: {'; '.join(groups)}"
+    groups = collections.defaultdict(list)
+    for name, reason in why_no_page(record).items():
+        groups[reason].append(name)
+    return f"{said}. None was guessed: {'; '.join(f'{', '.join(names)} ({reason})' for reason, names in sorted(groups.items(), key=lambda group: [r for _, r in REASONS].index(group[0])))}"

@@ -773,7 +773,7 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
     if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):
         lab["kind"] = kind.group(1)
 # as many pages do not prove the same page breaks: the published page must print the label's object
-_not_there = []
+_not_there, _placed = [], {}
 if (P / "raw/paper.pdf").is_file():
     _placed = {k: place for k, place in places(aux).items() if labels.get(k, {}).get("page")}
     _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf", _placed) if _is_from_build(BUILD / f"{stem}.pdf") else list(_placed)
@@ -781,7 +781,7 @@ if (P / "raw/paper.pdf").is_file():
         labels[k]["page"] = None
 _unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)
 _no_page = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {}), **({"not_confirmed": sorted(_not_there)} if _not_there else {}),
-            **{kind: names for kind, mark, value in (("not_recorded", "apart", "unrecorded"), ("not_at_object", "apart", True), ("beside_figure", "figure", None))
+            **{kind: names for kind, mark, value in (("not_recorded", "apart", "unrecorded"), ("not_at_object", "apart", True), ("begins_elsewhere", "object", None), ("beside_figure", "figure", None))
                if (names := sorted(k for k in _not_there if mark in _placed[k] and value in (None, _placed[k][mark])))}}
 if _unsure:
     print(f"WARNING: {labels_said(_no_page)}")
@@ -2471,7 +2471,8 @@ def eq_handler(env, body):
     latex = re.sub(r"\\label\{[^}]*\}", "", body).strip()
     idx = len(manifest["equations"]) + 1
     manifest["equations"].append({"id": f"eq{idx}", "number": num, "numbers": nums,
-                                  "label": lab.group(1) if lab else None, "env": env, "latex": latex})
+                                  "label": lab.group(1) if lab else None, "env": env, "latex": latex,
+                                  **({"labels": _all} if len(_all := re.findall(r"\\label\{([^{}]*)\}", body)) > 1 else {})})
     return f"\n\nZZEQUATION{idx}ZZ\n\n"
 
 
@@ -3375,6 +3376,11 @@ if figure_file_problems:
     print("WARNING figure files that were not used:", "; ".join(manifest["figure_file_problems"]))
 if _unsure:
     manifest["labels_without_page"] = _no_page
+# a label right after \\end{figure} or right before the figure is no label in it, but its page was given or refused by the caption of the figure
+for _kind, _list in (("figure", manifest["figures"]), ("table", manifest["tables"])):
+    for _obj in (x for x in _list if not x.get("label") and x.get("number")):
+        if _near := next((k for k, place in _placed.items() for near in place.get("figure", ()) for c in near if c["captions"][0]["names"][1] == _kind and c["number"] == _obj["number"]), None):
+            _obj["label_beside"], _obj["page"] = _near, _obj.get("page") or labels[_near]["page"]
 if _built.get("missing_from_tex"):
     manifest["missing_from_tex"] = _built["missing_from_tex"]
 if _built.get("latex_error"):

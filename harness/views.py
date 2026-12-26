@@ -5,6 +5,7 @@ header built from arXiv metadata. Both routes write the same formats, so validat
 """
 import json, re, shutil, subprocess, unicodedata
 
+from labelpages import why_no_page
 from texmath import cell_to_text
 
 try:
@@ -149,6 +150,9 @@ class Views:
                                "read paper.slim.md and open the parts/*.md file a pointer names. Expanding every pointer in "
                                "paper.slim.md with its part file reproduces paper.md exactly (checked by validate.py).",
                  "sections": sections, "objects": objects,
+                 # where the paper's labels point in the PDF, and those whose page is not certain. A name that is in neither is no label of the paper
+                 **({"label_pages": {k: int(lab["page"]) for k, lab in man["labels"].items() if lab.get("page")},
+                     "labels_without_page": why_no_page(man["labels_without_page"]) if man.get("labels_without_page") else {}} if man.get("labels") else {}),
                  "parts": {k: {"tokens": count_tokens(t)} for k, (t, _) in parts.items()}}
         (O / "index.json").write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
         return full, slim

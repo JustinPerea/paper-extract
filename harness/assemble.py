@@ -278,6 +278,8 @@ def fig_block(m):
         note = "> **Extraction note:** no transcription written for this figure yet."
         body = note + ("\n\n" + part(fid, auto, "figure text") if auto else "")
     where = f"page {f['page']} of the PDF" if f.get("page") else "page not labelled in the source"
+    if not f.get("page") and (name := f.get("label") or f.get("label_beside")):
+        where = f"page of the PDF not certain: that of its label `{name}` could not be confirmed"
     shots = ", ".join(f"`{i}`" for i in images) or "none (no image file in the source)"
     kind = "Image" if len(images) <= 1 else "Images"
     if images and "_page" in images[0]:
@@ -383,7 +385,7 @@ for b in man["bibliography"]:
     b["title"] = clean_title(b)
 (O / "references.json").write_text(json.dumps(man["bibliography"], indent=1, ensure_ascii=False))
 (O / "equations.json").write_text(json.dumps(
-    [{**e, "plain_text": tex_to_text(e["latex"]).strip()} for e in man["equations"]], indent=1, ensure_ascii=False))
+    [{**{k: v for k, v in e.items() if k != "labels"}, "plain_text": tex_to_text(e["latex"]).strip()} for e in man["equations"]], indent=1, ensure_ascii=False))
 src_files = sorted({c.get("file", man.get("main_tex", "main.tex")) for c in man["source_comments"]})
 prose = [c for c in man["source_comments"] if len(c["text"].split()) >= 12 and not c["text"].lstrip().startswith(("\\begin", "\\item", "\\subsection", "\\texttt"))]
 sc = ["# Commented-out passages in the LaTeX source", "",

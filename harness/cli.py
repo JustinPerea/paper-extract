@@ -1590,6 +1590,13 @@ def cmd_read(args):
         print(pf.read_text())
         return 0
 
+    def _uncertain(kind, number_or_id):
+        """{label: why its page of the PDF is not certain} for the labels of an object."""
+        man_f = P / "work/manifest.json"
+        doubt, man = idx.get("labels_without_page") or {}, json.loads(man_f.read_text()) if man_f.exists() else {}
+        return {name: doubt[name] for x in (man.get(kind, []) if doubt else []) if number_or_id == x.get("id")
+                for name in [x.get("label"), x.get("label_beside"), *x.get("labels", ())] if name in doubt}
+
     if args.figure:
         key = args.figure if args.figure.startswith("fig") else f"fig{args.figure}"
         if not (O / "parts" / f"{key}.md").exists() and _confined(O / "charts", f"{args.figure}.json").exists():
@@ -1604,7 +1611,10 @@ def cmd_read(args):
         if cf.exists():
             import chart_values as chart_values_mod  # local import
             print("\n" + chart_values_mod.text(json.loads(cf.read_text()), cf.with_suffix(".csv"), cf))
-        if not pf.exists() and not jf.exists() and not cf.exists():
+        doubt = _uncertain("figures", key)
+        for name, reason in doubt.items():
+            print(f"\nPage of the PDF not certain for label {name}: {reason}")
+        if not pf.exists() and not jf.exists() and not cf.exists() and not doubt:
             raise SystemExit(f"figure {args.figure!r} not found in {O}")
         return 0
 
@@ -1625,6 +1635,8 @@ def cmd_read(args):
             print(f"\n--- sidecar CSV: {csv_hit} ---\n" + csv_hit.read_text())
         if not hit and not csv_hit:
             raise SystemExit(f"table {args.table!r} not found in {O}")
+        for name, reason in _uncertain("tables", (hit or csv_hit).stem).items():
+            print(f"\nPage of the PDF not certain for label {name}: {reason}")
         return 0
 
     if args.equation:
@@ -1633,7 +1645,8 @@ def cmd_read(args):
         hit = next((e for e in eqs if e.get("id") == q or str(e.get("number")) == q), None)
         if not hit:
             raise SystemExit(f"equation {q!r} not found (ids: {[e.get('id') for e in eqs[:15]]})")
-        print(json.dumps(hit, indent=2, ensure_ascii=False))
+        doubt = _uncertain("equations", hit.get("id"))
+        print(json.dumps({**hit, **({"page_not_certain": doubt} if doubt else {})}, indent=2, ensure_ascii=False))
         return 0
 
     if args.section:
@@ -1681,6 +1694,10 @@ def cmd_read(args):
             part = f" -> {o['part']}" if o.get("part") else ""
             side = f" sidecars={o['sidecars']}" if o.get("sidecars") else ""
             print(f"- {o['kind']} {o.get('number') or o.get('id')} (L{o['line_start']}-L{o['line_end']}, {o['tokens']} tok){part}{side}")
+        if idx.get("labels_without_page"):
+            print("\n## Labels whose page of the PDF is not certain")
+            for name, reason in idx["labels_without_page"].items():
+                print(f"- {name}: {reason}")
     return 0
 
 

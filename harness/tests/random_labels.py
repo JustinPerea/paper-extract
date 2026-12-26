@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Random LaTeX documents that try to make labelpages.py accept a wrong page.
 
-Each document is set twice: as our build and as "the published PDF", the same source with other page breaks. A label has moved when it is on
-another page there, by the published build's own .aux file, checked against the place of its object. Every moved label that labelpages.py
-accepts is a wrong page without a warning. The documents share sentences on purpose, so that captions, items and paragraphs repeat. Three in ten
+Each document is set twice: as our build and as "the published PDF", the same source with other page breaks. Two things are asked of every label, and counted apart:
+where TeX's own mark is in the published PDF (true_pages), and where that PDF prints the object that the label names, "Figure 3", "Theorem 2", "(7)", as Poppler reads it
+(printed_object). The second knows nothing of labelpages.py or its marks. A label has moved when it is on another page there. Each label that labelpages.py accepts on a page
+that is not the page of the mark, or not that of the printed object, is a wrong page without a warning. The documents share sentences on purpose, so that captions, items and paragraphs repeat. Three in ten
 have small pages full of short objects that are all alike: there a page break or a header stands between many of them and the text before them.
 In some documents the published PDF also has one object more near its start, so that all numbers after it differ, and some have line numbers,
 citations, numbers in letters or Roman numerals, or lines that are too wide and run into the other column. Half of the documents put objects into boxes
@@ -15,6 +16,7 @@ that scale, turn, mirror, move, keep or measure them, and a few print two pages 
 import collections
 import pathlib
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,12 @@ PACKAGES = ("\\usepackage{amsmath,amsthm,graphicx,rotating,pdflscape,wrapfig,lon
 # what a box needs, by a word of its source; a document loads only what it uses, because these packages take longer to read than the paper
 BOXES = {"tikz": "\\usepackage{tikz}", "adjustbox": "\\usepackage{adjustbox}", "tabularx": "\\usepackage{tabularx}", "multicols": "\\usepackage{multicol}", "pgfpages": "\\usepackage{pgfpages}",
          "tcolorbox": "\\usepackage{tcolorbox}\\tcbuselibrary{skins,breakable}", "\\keep": "\\newsavebox\\keep", "\\size": "\\newlength\\size"}
+
+
+# how a page prints the object of an environment, # being its number
+_FIGURE, _TABLE, _FORMULA = r"^\W*(?:Figure|Fig\.|FIG\.) #\W", r"^\W*(?:Table|TABLE) #\W", r"\(#\)\W*(?:\d+\W*)?$"
+SAID = {**dict.fromkeys(("figure", "sidewaysfigure", "wrapfigure"), _FIGURE), **dict.fromkeys(("table", "sidewaystable", "longtable"), _TABLE), **dict.fromkeys(("equation", "align", "gather"), _FORMULA),
+        "thm": r"^\W*(?:\d+\W+)?Theorem #\W", "lem": r"^\W*(?:\d+\W+)?Lemma #\W"}
 
 
 class Document:
@@ -297,20 +305,54 @@ class Document:
         return f"{self.parts[0]}{size}\n\\begin{{document}}\n{self.parts[1]}\n\n{extra}\n\n{self.parts[2]}\n\nThe end.\n\\end{{document}}\n"
 
 
-def build(folder, source, passes=2, names=False):
-    """(the finished PDF, what the build recorded about each label). Most tests put a label with a short name, {a}, into some text to ask for the page of that text. In a paper
-    such a label has no page, because nothing says what it is meant for: `names` keeps that rule for names without a colon too."""
+def build(folder, source, passes=2):
+    """(the finished PDF, what the build recorded about each label), with everything that prepare_tex.py gets. A label {x} in running text has no page there: nothing says what it
+    is meant for. A test that asks for the page of a text names its label {text:x}."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "main.tex").write_text(source)
     for _ in range(passes):
         cp = subprocess.run(build_tex.tex_command("pdflatex", "main.tex"), cwd=folder, capture_output=True, text=True, errors="replace")
         if cp.returncode:
             raise RuntimeError(next((line for line in cp.stdout.splitlines() if line.startswith("!")), cp.stdout[-200:]))
-    labels = labelpages.places((folder / "main.aux").read_text(errors="replace"))
-    for name in labels:
-        if not names and ":" not in name:
-            labels[name].pop("apart", None)
-    return folder / "main.pdf", labels
+    return folder / "main.pdf", labelpages.places((folder / "main.aux").read_text(errors="replace"))
+
+
+def build_with_anchors(folder, source, passes=2):
+    """The same for a fixture that asks for the page of a text with a bare name, {x}. Production gives such a label no page, so {text:x} is put at the same spot, a name that says that
+    the text is meant. Nothing is changed in what the build recorded: lost() checks both labels as prepare_tex.py would."""
+    pdf, labels = build(folder, source, passes)
+    if bare := {name: lab for name, lab in labels.items() if lab.get("apart") is True and ":" not in name}:
+        assert set(bare) <= set(labelpages.labels_not_there(pdf, pdf, bare)), "a page for a bare label in running text"
+        for name, lab in bare.items():                 # a formula of amsmath takes one label only
+            source = source.replace(f"\\label{{{name}}}", f"\\label{{text:{name}}}" + f"\\label{{{name}}}" * (lab["mode"] != "m"))
+        pdf, labels = build(folder, source, passes)
+        assert all("text:" + name in labels and labels.get(name, lab).get("apart") is True for name, lab in bare.items()), (bare, labels)
+    return pdf, labels
+
+
+def lost(ours, theirs, labels):
+    """The labels that have no page. A bare one with a twin {text:x} must have none, whatever the PDFs look like; it is in the result when its twin has none."""
+    out = labelpages.labels_not_there(ours, theirs, labels)
+    twins = {name[5:] for name in labels if name.startswith("text:")}
+    assert twins & set(labels) <= set(out), f"{twins - set(out)}: a page for a bare label in running text"
+    return [name for name in dict.fromkeys(name.removeprefix("text:") for name in labels) if ("text:" + name if name in twins else name) in out]
+
+
+def printed_object(source, label, number, pages):
+    """The page that prints the object with a label's number, by the words and the number that a reader looks for, or None when there is no such number or several pages print it.
+    `pages`: the text of each page, from pdftotext. The source says what the label is in."""
+    at = source.find(f"\\label{{{label}}}")
+    inside = [m.group(1) for m in re.finditer(r"\\(?:begin|end)\{(\w+)\*?\}", source[:at])]
+    open_ = []
+    for m in re.finditer(r"\\(begin|end)\{(\w+)\*?\}", source[:at]) if inside else ():
+        open_.append(m.group(2)) if m.group(1) == "begin" else open_ and open_.pop()
+    kind = next((env for env in reversed(open_) if env in SAID), None)
+    # a counter that starts again, or a \\tag, gives a number to two objects
+    counter = {_FIGURE: "figure", _TABLE: "table", _FORMULA: "equation"}.get(SAID.get(kind), "thm")
+    if not number or at < 0 or not kind or f"\\setcounter{{{counter}}}{{0}}" in source or counter == "equation" and f"\\tag{{{number}}}" in source:
+        return None
+    found = [n for n, text in enumerate(pages, 1) if re.search(SAID[kind].replace("#", re.escape(number)), text, re.M)]
+    return found[0] if len(found) == 1 else None
 
 
 def true_pages(lab, printed=None):
@@ -341,6 +383,8 @@ def one(job):
         return seed, None, [str(ex)]
     lost, count, wrong = set(labelpages.labels_not_there(ours, theirs, a)), collections.Counter(), []
     printed = labelpages.marks(labelpages.pymupdf.open(theirs))
+    text = subprocess.run(["pdftotext", "-layout", str(theirs), "-"], capture_output=True, text=True, errors="replace").stdout.split("\f")[:-1]
+    numbers = dict(re.findall(r"\\newlabel\{([^}]*)\}\{\{\{*([^{}]*)\}", (theirs.parent / "main.aux").read_text(errors="replace")))
     columns = "boxes" if doc.short else "small pages" if doc.small else "two columns" if doc.two else "one column"
     for name, lab in a.items():
         true = true_pages(b[name], printed) if not doc.sheet else {n + 1 for n, _ in printed.get(b[name]["at"], ())} or {b[name]["page"]}      # the sheet, not LaTeX's page
@@ -353,6 +397,11 @@ def one(job):
             count["lost: " + name.split(":")[0]] += 1
         if not moved:
             count["stayed: " + name.split(":")[0]] += 1
+        # the same by what is printed
+        stands = printed_object(sources[1], name, numbers.get(name), text)
+        count["object: not to be found by its number" if stands is None else "object: no page" if name in lost else "object: right page" if stands == lab["page"] else "object: WRONG PAGE"] += 1
+        if stands is not None and name not in lost and stands != lab["page"]:
+            wrong.append(f"{name}: page {lab['page']}, but its object is printed on page {stands}")
     return seed, count, wrong
 
 
@@ -379,4 +428,5 @@ if __name__ == "__main__":
     print("right pages lost by kind:", ", ".join(f"{k} {total['lost: ' + k]}/{total['stayed: ' + k]}" for k in kinds))
     for columns in ("one column", "two columns", "small pages", "boxes"):
         print(f"{columns}: {total[columns + ', moved']} moved, {total[columns + ', stayed']} stayed, {total[columns + ', lost']} of those lost their page")
+    print("by what the published page prints:", ", ".join(f"{k[8:]} {v}" for k, v in sorted(total.items()) if k.startswith("object: ")))
     print(f"{number - len(failed)} documents, {len(failed)} failed to build, {len(wrong)} WRONG PAGES ACCEPTED")

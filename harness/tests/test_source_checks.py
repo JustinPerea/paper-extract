@@ -1026,6 +1026,15 @@ def test_label_number_elsewhere_on_the_page(td):
         shutil.copy(td / "other" / P.name / "build/main.pdf", P / "raw/paper.pdf")
         pages, said = _label_pages(P, main("0pt"))
         assert pages[x] is None and "could not be confirmed" in said, (name, pages, said)
+        if name == "running text":                          # the same with a name that does not say so: no page in either case, and named with that reason
+            bare = main("0pt").replace("{text:x}", "{x}")
+            for published in (P, td / "other" / P.name):
+                shutil.copy(published / "build/main.pdf", td / "published.pdf")
+                Q = td / f"bare_{published.parent.name}"
+                _label_pages(Q, bare)
+                shutil.copy(td / "published.pdf", Q / "raw/paper.pdf")
+                pages, said = _label_pages(Q, bare)
+                assert pages == {"x": None} and "None was guessed: x (not at the object it is named after, or in running text" in said, (pages, said)
 
 
 def test_page_check_rules(td):
@@ -1036,14 +1045,14 @@ def test_page_check_rules(td):
 
     def built(source):
         if source not in made:
-            made[source] = random_labels.build(td / str(len(made)), source, passes=2 if "\\listof" in source else 1)
+            made[source] = random_labels.build_with_anchors(td / str(len(made)), source, passes=2 if "\\listof" in source else 1)
         return made[source]
 
     def kept(ours, theirs, preamble="", published=None):
         """The labels of our build that keep their page. Without our own check of the look of whole pages, unless `published` changes the PDF."""
         document = lambda body: "\\documentclass{article}\n\\usepackage{amsmath,graphicx}\n" + preamble + "\n\\begin{document}\n" + body + "\n\\end{document}\n"
         (a, labels), (b, _) = built(document(ours)), built(document(theirs))
-        return set(labels) - set(labelpages.labels_not_there(a, published(b) if published else b, labels))
+        return {name.removeprefix("text:") for name in labels} - set(random_labels.lost(a, published(b) if published else b, labels))
 
     river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring."
     gauge = "Every gauge was read twice a day by two people who did not know the result of each other."
@@ -1075,7 +1084,7 @@ def test_page_check_rules(td):
     foot = f"{river}\\vspace*{{530pt}}\n\n\\label{{x}}\\begin{{enumerate}}\\item {gauge}\\end{{enumerate}}"
     source = "\\documentclass{article}\n\\begin{document}\n%s\n\\end{document}\n" % foot
     pdf, labels = built(source)
-    assert labels["x"]["start"][0] == labels["x"]["page"] + 1 and labelpages.labels_not_there(pdf, pdf, labels) == ["x"], labels
+    assert labels["x"]["start"][0] == labels["x"]["page"] + 1 and random_labels.lost(pdf, pdf, labels) == ["x"], labels
     # what stands before the label is the text printed last before it, and it is above the label, not between the label and its text
     sand = "\\hbox{Sand of the north, gravel of the south and water of the west, all from the last year}"
     assert not kept(f"Water.{new}{gauge}\n\n\\label{{x}}{sand}\n\n{river}", f"{gauge}\n\n\\label{{x}}{new}{sand}\n\n{river}"), "the label is on page 1"
@@ -1214,7 +1223,7 @@ def test_page_check_rules(td):
     # on a page in landscape too, a label can stay on the page before its text
     left = "\\documentclass{article}\\usepackage{pdflscape}\\begin{document}\\begin{landscape}%s\\vspace*{327pt}\n\n\\label{x}\\begin{itemize}\\item %s\\end{itemize}\\end{landscape}\\end{document}" % (river, gauge)
     pdf, labels = built(left)
-    assert (labels["x"]["page"], labels["x"]["start"][0]) == (1, 2) and labelpages.labels_not_there(pdf, pdf, labels) == ["x"], labels
+    assert (labels["x"]["page"], labels["x"]["start"][0]) == (1, 2) and random_labels.lost(pdf, pdf, labels) == ["x"], labels
     # two pages printed on one sheet: LaTeX counts its own pages, and the PDF has fewer
     sheets = "\\usepackage{pgfpages}\\pgfpagesuselayout{2 on 1}[a4paper,landscape]"
     assert not kept(river + new + hill + new + item + new + other, river + new + hill + new + item + new + other, sheets)
@@ -1246,9 +1255,9 @@ def test_pages_that_only_seem_to_look_the_same(td):
 
     def pair(name):
         first, second = pairs[name]
-        ours, labels = random_labels.build(td / name / "ours", source(first, second), passes=1)
-        theirs, _ = random_labels.build(td / name / "theirs", source(second, first), passes=1)
-        return name, labelpages.labels_not_there(ours, ours, labels), labelpages.labels_not_there(ours, theirs, labels)
+        ours, labels = random_labels.build_with_anchors(td / name / "ours", source(first, second), passes=1)
+        theirs, _ = random_labels.build_with_anchors(td / name / "theirs", source(second, first), passes=1)
+        return name, random_labels.lost(ours, ours, labels), random_labels.lost(ours, theirs, labels)
 
     with ThreadPoolExecutor(4) as pool:
         for name, same, swapped in pool.map(pair, pairs):
@@ -1268,13 +1277,13 @@ def test_pages_that_only_seem_to_look_the_same(td):
     # what is printed beside the paper is on no page
     beside = "\\documentclass{article}\\begin{document}The river.\n\n%s\n\\newpage The gauge.\n\n%s\n\\end{document}"
     hidden = "\\noindent\\rlap{\\hspace*{700pt}Sand and gravel\\label{x}}"
-    ours, labels = random_labels.build(td / "beside", beside % (hidden, ""), passes=1)
-    assert labelpages.labels_not_there(ours, ours, labels) == ["x"]
+    ours, labels = random_labels.build_with_anchors(td / "beside", beside % (hidden, ""), passes=1)
+    assert random_labels.lost(ours, ours, labels) == ["x"]
     # a box that is printed twice, the second time so far right that its label is beside the paper: LaTeX calls the page of the second time the label's
     box = "\\newsavebox\\keep\\savebox\\keep{Sand and gravel of the lower river\\label{x} from the hills.}\\usebox\\keep"
-    (ours, labels), (theirs, _) = (random_labels.build(td / f"twice{k}", beside % (box + again, last), passes=1) for k, (again, last) in enumerate((
+    (ours, labels), (theirs, _) = (random_labels.build_with_anchors(td / f"twice{k}", beside % (box + again, last), passes=1) for k, (again, last) in enumerate((
         ("\n\n\\noindent\\hspace*{400pt}\\usebox\\keep", "Water."), ("", "\\noindent\\hspace*{400pt}\\usebox\\keep"))))
-    assert labels["x"]["page"] == 1 and labelpages.labels_not_there(ours, theirs, labels) == ["x"]
+    assert labels["x"]["page"] == 1 and random_labels.lost(ours, theirs, labels) == ["x"]
 
 
 def test_objects_that_differ_a_little(td):
@@ -1299,10 +1308,10 @@ def test_objects_that_differ_a_little(td):
     def pair(name):
         first, second = pairs[name]
         sources = document("", first % "a", second % "b"), document("", second % "b", first % "a")
-        (ours, labels), (theirs, _) = (random_labels.build(td / name.replace(" ", "_") / str(k), source, passes=1) for k, source in enumerate(sources))
-        other, _ = random_labels.build(td / name.replace(" ", "_") / "other", sources[0].replace("The end", "").replace("\\end{document}", "\n\nOne line more.\\end{document}").replace("\\begin{document}", "\\begin{document}First of all, "), passes=1)
-        wrong = {"a", "b"} - set(labelpages.labels_not_there(ours, theirs, labels))
-        return name, wrong, {"a", "b"} & set(labelpages.labels_not_there(ours, other, labels))
+        (ours, labels), (theirs, _) = (random_labels.build_with_anchors(td / name.replace(" ", "_") / str(k), source, passes=1) for k, source in enumerate(sources))
+        other, _ = random_labels.build_with_anchors(td / name.replace(" ", "_") / "other", sources[0].replace("The end", "").replace("\\end{document}", "\n\nOne line more.\\end{document}").replace("\\begin{document}", "\\begin{document}First of all, "), passes=1)
+        wrong = {"a", "b"} - set(random_labels.lost(ours, theirs, labels))
+        return name, wrong, {"a", "b"} & set(random_labels.lost(ours, other, labels))
 
     # the whole of a theorem, a heading, a table or a formula: what differs is later, or an index, a font, an accent, a line, a colour
     theorem = lambda text: f"\\begin{{thm}}\\label{{%s}}{text}\\end{{thm}}"
@@ -1338,28 +1347,28 @@ def test_objects_that_differ_a_little(td):
                 name, "a label that did not move lost its page", lost)       # their letters, or those of the first line, are equal
     # one of two equal formulas is another one there, with the same letters: the label's own may be the one that is gone
     two = lambda sign: "Sand is\n" + formula(f"xy{sign}ab", "a").replace("equation", "equation*") + "Gravel is\n" + formula("xy=ab", "b").replace("equation", "equation*")
-    (ours, a), (theirs, _) = (random_labels.build(td / f"gone{k}", document("", two(sign)), passes=1) for k, sign in enumerate(("=", "\\neq ")))
-    assert set(labelpages.labels_not_there(ours, ours, a)) == set() and set(labelpages.labels_not_there(ours, theirs, a)) == {"a", "b"}
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"gone{k}", document("", two(sign)), passes=1) for k, sign in enumerate(("=", "\\neq ")))
+    assert set(random_labels.lost(ours, ours, a)) == set() and set(random_labels.lost(ours, theirs, a)) == {"a", "b"}
     # one of two equal formulas is gone, and it may be the label's own: the other one is the last on the page, so nothing after it can tell
     twin = "\\begin{equation*}%sa+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r+s+t+u+v+w+x+y+z+a+b+c+d+e+f\\end{equation*}"
     twins = lambda first: "\\documentclass{article}\\usepackage{amsmath}\\begin{document}\n" + first + shared + twin % "" + "\n\\newpage The gauge.\n\\end{document}\n"
-    (ours, a), (theirs, _) = (random_labels.build(td / f"twins{k}", twins(first), passes=1) for k, first in enumerate((twin % "\\label{a}", "")))
-    assert labelpages.labels_not_there(ours, theirs, a) == ["a"] and labelpages.labels_not_there(ours, ours, a) == []
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"twins{k}", twins(first), passes=1) for k, first in enumerate((twin % "\\label{a}", "")))
+    assert random_labels.lost(ours, theirs, a) == ["a"] and random_labels.lost(ours, ours, a) == []
     # another version of TeX or a font package: \cref prints another word further on, also in a caption, and an index is a little larger. No object moved
     text = "\\begin{thm}\\label{a}" + shared + "%s\\end{thm}" + figure("Net", wide + "all rivers of the north and of the south, as %s says.", "b") + "\n\nSo it goes on for all the other gauges of the valley.\n\n" + formula("a_b+c_d=x_{yz}", "c")
-    (ours, a), (theirs, _) = (random_labels.build(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"version{k}", document(sizes, text % (word, word)), passes=1) for k, (word, sizes) in
                               enumerate((("the appendix shows", ""), ("the section shows", "\\DeclareMathSizes{10}{10}{7.6}{5}"))))
-    assert set(labelpages.labels_not_there(ours, theirs, a)) == set()
+    assert set(random_labels.lost(ours, theirs, a)) == set()
     # a formula without letters at the top of a page, where nothing but its number is text
     top = lambda first, second: ("\\documentclass{article}\\usepackage{amsmath}\\pagestyle{empty}\\begin{document}" + formula(first, "a") + "\\newpage " + formula(second, "b") + "\\end{document}")
-    (ours, a), (theirs, _) = (random_labels.build(td / f"top{k}", top(*signs), passes=1) for k, signs in enumerate((("=", "\\neq"), ("\\neq", "="))))
-    assert labelpages.labels_not_there(ours, ours, a) == [] and labelpages.labels_not_there(ours, theirs, a) == ["a", "b"]
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"top{k}", top(*signs), passes=1) for k, signs in enumerate((("=", "\\neq"), ("\\neq", "="))))
+    assert random_labels.lost(ours, ours, a) == [] and random_labels.lost(ours, theirs, a) == ["a", "b"]
     # with other spaces, a line of text and a formula cannot be compared as pictures. Then the letters are, one by one
     wider = "\\thickmuskip=6mu\\medmuskip=5mu\\spaceskip=.45em "
     text = [formula(x, name) for x, name in (("\\overline{a}+b+c=dxyz", "a"), ("a+\\overline{b}+c=dxyz", "b"))] + ["\\subsection*{Loads}\\label{c}Every gauge of the valley was read twice."]
-    (ours, a), (theirs, _), (swapped, _) = (random_labels.build(td / f"wider{k}", document("", x, y + "\n\n" + text[2]).replace("\\begin{document}", "\\begin{document}" + spaces), passes=1)
+    (ours, a), (theirs, _), (swapped, _) = (random_labels.build_with_anchors(td / f"wider{k}", document("", x, y + "\n\n" + text[2]).replace("\\begin{document}", "\\begin{document}" + spaces), passes=1)
                                            for k, (x, y, spaces) in enumerate(((text[0], text[1], ""), (text[0], text[1], wider), (text[1], text[0], wider))))
-    assert labelpages.labels_not_there(ours, theirs, a) == [] and labelpages.labels_not_there(ours, swapped, a) == ["a", "b"]
+    assert random_labels.lost(ours, theirs, a) == [] and random_labels.lost(ours, swapped, a) == ["a", "b"]
     here, there = labelpages.Printed(ours), labelpages.Printed(swapped)
     k, m = here.text.index("abcdxyz"), there.text.index("abcdxyz")
     assert not labelpages._same_drawing(here, there, k, k + 7, m, False)
@@ -1370,28 +1379,28 @@ def test_objects_that_differ_a_little(td):
     assert not labelpages._same_cells(here, there, k, k + 7, m), "in another font nothing can be compared, and no formula is proven"
     # lines that end elsewhere: hyphens there are no signs of the text, and a bracket belongs to the letter after it
     broken = "\\label{a}Every gauge of the valley was read. " + "Measurements (every morning) and interpretations (every evening) of extraordinary sedimentation, transportation and cut-off, run-off, spin-off, drop-off, take-off follow. " * 5
-    (ours, a), (theirs, _) = (random_labels.build(td / f"broken{k}", document(f"\\addtolength{{\\textwidth}}{{-{k * 9}pt}}", broken), passes=1) for k in (0, 1))
-    assert labelpages.labels_not_there(ours, theirs, a) == []
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"broken{k}", document(f"\\addtolength{{\\textwidth}}{{-{k * 9}pt}}", broken), passes=1) for k in (0, 1))
+    assert random_labels.lost(ours, theirs, a) == []
     # one formula less: the same number and the same end of a formula, but another formula
     for kind in ("equation", "dmath"):
         set_as = lambda letter: f"\\begin{{{kind}}}\\label{{{letter}}}{split(letter) if kind == 'equation' else long(letter)}\\end{{{kind}}}\n\nReach {letter * 9} is wide.\n\n{around[0]}\n\n"
         size = "\\textheight=300pt"
-        (ours, a), (theirs, b) = (random_labels.build(td / f"{kind}{len(letters)}", document(size, "".join(map(set_as, letters))), passes=1) for letters in ("XYZUVWRSTB", "XZUVWRSTB"))
+        (ours, a), (theirs, b) = (random_labels.build_with_anchors(td / f"{kind}{len(letters)}", document(size, "".join(map(set_as, letters))), passes=1) for letters in ("XYZUVWRSTB", "XZUVWRSTB"))
         moved = {k for k in b if a[k]["page"] != b[k]["page"]}
-        assert moved and moved <= set(labelpages.labels_not_there(ours, theirs, a)), (kind, moved)
+        assert moved and moved <= set(random_labels.lost(ours, theirs, a)), (kind, moved)
     # breqn sets the number of a wide formula below it, away from the label, so the text after the formula stands for it, and the formula before that has to be there
     # from its first letter
     display = lambda letter: f"\\begin{{dmath}}[label={{{letter}}}]{letter}=" + "+".join(f"a_{{{k}}}" for k in range(40)) + "\\end{dmath}\n\n"
     ours, theirs = ("\\documentclass{article}\\usepackage{amsmath,breqn}\\pagestyle{empty}\\begin{document}\n" + body + around[1] + "\n\n" + display("Z") + "The end.\n\\end{document}\n"
                     for body in (around[0] + "\n\n" + display("X") + "\\newpage\n" + display("Y"), around[0] + "\n\n" + display("Y") + "\\newpage\n"))
-    (ours, a), (theirs, b) = (random_labels.build(td / f"breqn{k}", source, passes=1) for k, source in enumerate((ours, theirs)))
-    assert (a["Y"]["page"], b["Y"]["page"]) == (2, 1) and "Y" in labelpages.labels_not_there(ours, theirs, a)
+    (ours, a), (theirs, b) = (random_labels.build_with_anchors(td / f"breqn{k}", source, passes=1) for k, source in enumerate((ours, theirs)))
+    assert (a["Y"]["page"], b["Y"]["page"]) == (2, 1) and "Y" in random_labels.lost(ours, theirs, a)
     # a caption without any text is proven when no other figure has one
     bare = lambda second, start: document("", start + figure("Net", "", "x"), figure("Net", second, "y"))
-    (ours, a), (theirs, _) = (random_labels.build(td / f"bare{k}", bare("Loads of the river.", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
-    assert labelpages.labels_not_there(ours, theirs, a) == []
-    (ours, a), (theirs, _) = (random_labels.build(td / f"bares{k}", bare("", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
-    assert set(labelpages.labels_not_there(ours, theirs, a)) == {"x", "y"}
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"bare{k}", bare("Loads of the river.", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
+    assert random_labels.lost(ours, theirs, a) == []
+    (ours, a), (theirs, _) = (random_labels.build_with_anchors(td / f"bares{k}", bare("", start), passes=1) for k, start in enumerate(("", "As the survey shows. ")))
+    assert set(random_labels.lost(ours, theirs, a)) == {"x", "y"}
 
 
 def test_label_inside_a_float(td):
@@ -1431,12 +1440,12 @@ def test_label_after_a_heading(td):
 
     def pair(name):
         (one, two), follow = pairs[name], "\\subsection{Setup} " + snow if name == "start" else snow
-        ours, labels = random_labels.build(td / name / "ours", document(f"\\section{{{one}}}\\label{{a}}{follow}\n\n\\newpage\\section{{{two}}}{sand}"), passes=1)
-        theirs, _ = random_labels.build(td / name / "theirs", document(f"\\section{{{two}}}{follow}\n\n\\newpage\\section{{{one}}}\\label{{a}}{sand}"), passes=1)
-        wide, _ = random_labels.build(td / name / "wide", document(f"\\spaceskip=.5em\\section{{{two}}}{follow}\n\n\\newpage\\section{{{one}}}\\label{{a}}{sand}"), passes=1)
-        assert labelpages.labels_not_there(ours, wide, labels) == ["a"], (name, "with wider spaces no line can be compared as a whole, and its letters are, one by one")
-        same, _ = random_labels.build(td / name / "same", document(f"\\section{{{one}}}\\label{{a}}{follow}\n\n\\newpage\\section{{{two}}}{sand}", word="A word. "), passes=1)
-        return name, labelpages.labels_not_there(ours, theirs, labels), labelpages.labels_not_there(ours, same, labels)
+        ours, labels = random_labels.build_with_anchors(td / name / "ours", document(f"\\section{{{one}}}\\label{{a}}{follow}\n\n\\newpage\\section{{{two}}}{sand}"), passes=1)
+        theirs, _ = random_labels.build_with_anchors(td / name / "theirs", document(f"\\section{{{two}}}{follow}\n\n\\newpage\\section{{{one}}}\\label{{a}}{sand}"), passes=1)
+        wide, _ = random_labels.build_with_anchors(td / name / "wide", document(f"\\spaceskip=.5em\\section{{{two}}}{follow}\n\n\\newpage\\section{{{one}}}\\label{{a}}{sand}"), passes=1)
+        assert random_labels.lost(ours, wide, labels) == ["a"], (name, "with wider spaces no line can be compared as a whole, and its letters are, one by one")
+        same, _ = random_labels.build_with_anchors(td / name / "same", document(f"\\section{{{one}}}\\label{{a}}{follow}\n\n\\newpage\\section{{{two}}}{sand}", word="A word. "), passes=1)
+        return name, random_labels.lost(ours, theirs, labels), random_labels.lost(ours, same, labels)
     with ThreadPoolExecutor(4) as pool:
         for name, moved, stayed in pool.map(pair, pairs):
             assert (moved, stayed) == (["a"], []), (name, moved, stayed)
@@ -1444,13 +1453,13 @@ def test_label_after_a_heading(td):
     long = lambda x: f"\\begin{{equation*}}\\begin{{split}}{x} = {{}}& a+b+c+d+e+f+g+h+i+j+k+l+m+n+o+p+q+r \\\\ & +s+t+u+v+w+a+b+c+d+e+f+g+h+i+j+k+l \\\\ & +m+n+o+p+q+r+s+t+u+v+w+a+b+c+d+e+f\\end{{split}}\\end{{equation*}}"
     for name, (first, second), lost in ("moved", "yx", ["a"]), ("stayed", "xy", []):
         source = lambda one, two, a="", word="": document(long(one) + f"\n\n{a}{snow}\n\n\\newpage {word}" + long(two) + "\n\n" + "\\label{a}" * (not a) + sand)
-        (ours, labels), (theirs, _) = (random_labels.build(td / f"formula {name}{k}", text, passes=1) for k, text in enumerate((
+        (ours, labels), (theirs, _) = (random_labels.build_with_anchors(td / f"formula {name}{k}", text, passes=1) for k, text in enumerate((
             source("x", "y", "\\label{a}"), source(first, second, "\\label{a}" * (not lost), "A word. "))))
-        assert labelpages.labels_not_there(ours, theirs, labels) == lost, name
+        assert random_labels.lost(ours, theirs, labels) == lost, name
     # another font has a letter of its own for l with a stroke, which the fonts of plain TeX print as two
-    (ours, labels), (theirs, _) = (random_labels.build(td / f"stroke{k}", document(body, how), passes=1) for k, (body, how) in enumerate((
+    (ours, labels), (theirs, _) = (random_labels.build_with_anchors(td / f"stroke{k}", document(body, how), passes=1) for k, (body, how) in enumerate((
         (f"\\label{{a}}Snow in M\\l{{}}n is deep.\n\n\\newpage {sand}", ""), (f"Snow in Mln is deep.\n\n\\newpage\\label{{a}}Snow in M\\l{{}}n is deep.\n\n{sand}", "\\usepackage[T1]{fontenc}\\usepackage{lmodern}"))))
-    assert labelpages.labels_not_there(ours, theirs, labels) == ["a"]
+    assert random_labels.lost(ours, theirs, labels) == ["a"]
 
 
 def test_label_right_after_a_figure(td):
@@ -1467,6 +1476,9 @@ def test_label_right_after_a_figure(td):
         assert labels["fig:f"]["page"] == there["fig:f"]["page"] == 1 and [bool(lab.get("figure")) for lab in (labels["fig:f"], there["fig:f"])] == [name != "a paragraph"] * 2, name
         assert "fig:f" in labelpages.labels_not_there(ours, moved, labels), name
         assert labelpages.labels_not_there(ours, same, labels) == ["fig:f"] * (name == "a paragraph"), name
+        # a name that does not say what is meant: \\ref prints the number of the section, so it has no page, whether the figure moves or not
+        (ours, labels), (moved, _) = (random_labels.build(td / f"{name}{height}f", (source % (height, between)).replace("fig:f", "f"), passes=1) for height in (500, 330))
+        assert set(labels) == {"f"} and labels["f"]["page"] == 1 and labels["f"]["apart"] is True and labelpages.labels_not_there(ours, ours, labels) == labelpages.labels_not_there(ours, moved, labels) == ["f"], (name, labels)
 
 
 def test_label_outside_its_object(td):
@@ -1511,21 +1523,24 @@ def test_label_outside_its_object(td):
         body, cls, stays = kinds[name]
         cls = cls if cls.startswith("[") else "{%s}" % cls
         source = "\\documentclass%s\\usepackage{amsmath,caption}\\newcounter{hyp}\\newtheorem{thm}{Theorem}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + first + body + "\n\\end{document}\n"
-        (ours, labels), (moved, apart), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1, names=True) for height in (500, 300, 498))
-        printed = labelpages.Printed(moved)
-        there = {printed.at[k][0] for k in [printed.text.find("samplesoftheriver")] if k >= 0}
-        label = next(name for name in labels if "Page" not in name)
-        assert labels[label]["at"], (name, "the build has to record the label")
-        assert name not in stay or "figure" not in labels[label], (name, "the label has an object of its own")
+        (ours, labels), (moved, apart), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1) for height in (500, 300, 498))
+        label, = named = re.findall(r"\\label\{(.*?)\}", body)
+        # REVTeX writes a label of its own. It is the only other one, the build has no place for it, and it never has a page
+        own = {"LastPage"} if "revtex" in cls else set()
+        assert set(labels) == {*named, *own}, (name, set(labels))
+        shown = {height: set(labelpages.labels_not_there(ours, pdf, labels)) for height, pdf in ((300, moved), (498, same))}
+        assert all("apart" in labels[x] and x in lost for x in own for lost in shown.values()) and labels[label]["at"], (name, labels)
+        there = {n - 1 for n in _pages_with(moved, "Samples of the river")}
         if there and "in it" not in name and apart[label]["page"] == 1:
-            assert labelpages.labels_not_there(moved, moved, apart) or name in stay, (name, "two equal PDFs, and the figure is on the page after the label in both")
-        return name, stays, there, labels[label]["page"], label in labelpages.labels_not_there(ours, moved, labels), [label] * (label in labelpages.labels_not_there(ours, same, labels))      # REVTeX has labels of its own
+            assert label in labelpages.labels_not_there(moved, moved, apart) or name in stay, (name, "two equal PDFs, and the figure is on the page after the label in both")
+        assert name not in stay or "figure" not in labels[label], (name, "the label has an object of its own")
+        return name, stays, there, labels[label]["page"], label in shown[300], label in shown[498]
 
     with ThreadPoolExecutor(4) as pool:
         for name, stays, there, page, lost, lost_too in pool.map(pair, kinds):
             assert page == 1 and (not there or there == {1}), (name, page, there, "the figure has to move")
             assert lost or name in stay, name
-            assert bool(lost_too) == (not stays), (name, lost_too)
+            assert lost_too == (not stays), (name, lost_too)
     # a label that the build did not record can stand anywhere
     assert "apart" in labelpages.places("% paper-extract page: 1\n\\newlabel{sec:a}{{1}{1}{}{}{}}\n")["sec:a"]
     # the name says that a formula is meant, and the counter that the label is in none
@@ -1533,13 +1548,174 @@ def test_label_outside_its_object(td):
     assert ["apart" in labelpages.places(text.replace("@", how))["eq:a"] for how in ("h 1 0 of section", "h 1 0 of equation", "m 1 0")] == [True, False, False]
     # the same for a figure and a section. A float of the paper's own kind has a counter of its own
     program = "% paper-extract caption: 3 v 100 1 program Program\n"
-    for name, how, apart in (("fig:a", "m 1 0 of equation", True), ("fig:a", "h 1 0 of program", False), ("sec:a", "h 1 0 of section", True), ("sec:a", "v 1 0 of section headed", False),
+    for name, how, apart in (("fig:a", "m 1 0 of equation", True), ("fig:a", "h 1 0 of program", False), ("sec:a", "h 1 0 of section", True), ("sec:a", "v 1 0 of section headed 3", False),
                              ("a", "h 1 0 of section", True), ("a", "v 1 0 of ", True), ("a", "h 1 0 of note", True), ("fn:a", "h 1 0 of footnote", False), ("eq:a", "h 1 0 of enumi", True),
-                             ("eq:a", "h 1 0 of parentequation", False), ("a", "m 1 0 of section", False), ("thm:a", "m 1 0 of equation", True), ("thm:a", "h 1 0 of lemma", False), ("thm:a", "h 1 0 of section", True)):
+                             ("eq:a", "h 1 0 of parentequation", False), ("a", "m 1 0 of section", True), ("thm:a", "m 1 0 of equation", True), ("thm:a", "h 1 0 of lemma", False), ("thm:a", "h 1 0 of section", True)):
         assert ("apart" in labelpages.places(program + text.replace("@", how).replace("eq:a", name))[name]) == apart, (name, how)
     # a table over pages has a number 1, and so has the section of the next label
     text = "% paper-extract page: 1\n\\@writefile{lot}{\\contentsline {table}{\\numberline {1}{Loads}}{1}{}}\n% paper-extract at: 5 v 1 0 of %s\n\\newlabel{a}{{1}{1}{}{}{}}\n"
     assert "long_table" in labelpages.places(text.replace("%s", "table"))["a"] and "long_table" not in labelpages.places(text.replace("%s", "section"))["a"]
+
+
+def _pages_with(pdf, words):
+    """The pages on which Poppler reads these words."""
+    text = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True).stdout.split("\f")[:-1]
+    return [n for n, page in enumerate(text, 1) if re.sub(r"\W+", "", words) in re.sub(r"\W+", "", page)]
+
+
+def test_label_and_object_on_two_pages(td):
+    """The cases of the review of 26 December, each with a control, through the ordinary command line. The object that a label names is on one page and the label on another one, in
+    both PDFs or only in the published one. The label then has no page, and the report, paper.md, the index and `read` name it. Where the object is comes from the words that the
+    published PDF prints."""
+    import label_objects
+    from concurrent.futures import ThreadPoolExecutor
+    from test_first_run import latex_paper
+    if not can_run(shutil.which("pandoc"), "papers through the command line", "pandoc is not installed"):
+        return
+    start = "\\documentclass{article}\n\\usepackage{amsmath,amsthm,graphicx,hyperref}\n\\newtheorem{thm}{Theorem}[section]\n\\setlength\\textheight{%dpt}\n\\begin{document}\n"
+    shore, dune, estuary = "Cobalt shoreline at the eastern jetty", "The Copper Dune crest bends to the south.", "Violet Estuary"
+
+    def lines(n):                      # n sentences that stand nowhere else in the paper, and the same ones in each variant of it
+        w = label_objects.Writer(n)
+        return " ".join(w.sentence(6) for _ in range(n))
+
+    figure = lambda name, place="t": f"{lines(18)}\n\n\\section{{Estuary observations}}\n\\begin{{figure}}[{place}]\\centering\\rule{{6cm}}{{6cm}}\\caption{{{shore}}}\\end{{figure}}\\label{{{name}}}\n\n{lines(7)} See \\autoref{{{name}}}.\n\n{lines(11)}"
+    subsection = lambda x: f"\\section{{Rivers}}\n{lines(7)}\n\n\\subsection{{{estuary}}}\n{lines(16)}\n\n{lines(6)}\n\nThe depth is {x} at the gauge. {lines(5)} See \\ref{{sub:math}}."
+    theorem = lambda x: f"\\section{{Rivers}}\n{lines(12)}\n\n\\begin{{thm}}{dune}\\end{{thm}}\n\n\\begin{{proof}}{lines(16)}\n\nThe slope is {x} at the gauge. {lines(6)} See \\ref{{thm:math}}.\\end{{proof}}"
+    long = lambda env, first, last: f"{lines(24)}\n\n\\begin{{{env}}}{'\\item' * (env != 'thm')}{first} {dune} {lines(26)}\n\n{lines(9)}{last}\\end{{{env}}}\n\n{lines(4)}"
+    #        name: (the text, the label, the words of its object, page heights of our build and the two published PDFs, the page in each one or None)
+    cases = {name: (figure(name), name, shore, (520, 330, 519), (None, 1)) for name in ("a", "odd:outer", "line", "sec:outer")}
+    cases |= {"on a page of figures": (figure("b", "p"), "b", shore, (520, 519), (None,)),
+              "subsection": (subsection("\\(h\\label{sub:math}\\)"), "sub:math", estuary, (300, 299), (None,)), "beside the formula": (subsection("\\(h\\)\\label{sub:math}"), "sub:math", estuary, (300, 299), (None,)),
+              "in a formula of its own": (subsection("\\[h\\label{sub:math}\\]"), "sub:math", estuary, (300, 299), (None,)),
+              "proof": (theorem("\\(k\\label{thm:math}\\)"), "thm:math", dune, (300, 299), (None,)),
+              "end of a theorem": (long("thm", "", "\\label{thm:x}"), "thm:x", dune, (300, 299), (None,)), "end of an item": (long("enumerate", "", "\\label{it:x}"), "it:x", dune, (300, 299), (None,)),
+              "end of a short theorem": (long("thm", "", "\\label{thm:x}"), "thm:x", dune, (520, 519), (1,)),
+              "start of a theorem": (long("thm", "\\label{thm:x}", ""), "thm:x", dune, (300, 299), (1,)), "start of an item": (long("enumerate", "\\label{it:x}", ""), "it:x", dune, (300, 299), (1,))}
+
+    def paper(job):
+        name, k = job
+        body, label, words, heights, pages = cases[name]
+        source = start + body.replace("%", "%%") + "\n\\end{document}\n"
+        P = td / f"{name.replace(':', '_').replace(' ', '_')}{k}"
+        res, md, report = latex_paper(td, source % heights[0], name=P.name, published=source % heights[k + 1])
+        page = json.loads((P / "work/manifest.json").read_text())["labels"][label]["page"]
+        index = json.loads((P / "out/index.json").read_text())
+        read = lambda *what: subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "read", str(P), *what], capture_output=True, text=True).stdout
+        return name, k, res, md, report, page, index, read(), read("--figure", "1") if words == shore else "", _pages_with(P / "raw/paper.pdf", words), _pages_with(P / "build/main.pdf", words)
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, k, res, md, report, page, index, shown, figure_shown, there, ours in pool.map(paper, [(name, k) for name in cases for k in range(len(cases[name][4]))]):
+            _, label, words, _, pages = cases[name]
+            assert res["verdict"] == "PASS" and len(there) == len(ours) == 1, (name, res, there)
+            assert page == (pages[k] and str(pages[k])) and page in (None, str(there[0])), (name, k, page, there)
+            warning = next((line for line in report.splitlines() if "the page in the PDF is not known" in line), "")
+            if page:
+                assert not warning and index["label_pages"][label] == int(page) and "not certain" not in md + shown, (name, warning)
+            else:
+                assert "not known for 1 of 1 labels" in warning and f"None was guessed: {label} (" in warning and list(index["labels_without_page"]) == [label] and f"- {label}: " in shown, (name, warning)
+            if words == shore:
+                assert (f"page {page} of the PDF" if page else f"not certain: that of its label `{label}`") in md and (page or f"not certain for label {label}: " in figure_shown), (name, md[:900])
+            assert "not labelled in the source" not in md, name
+    assert _pages_with(td / "a0/raw/paper.pdf", shore) == [2] and _pages_with(td / "a0/build/main.pdf", shore) == [1], "the figure has to move"
+
+
+def test_objects_of_labels(td):
+    """Random documents in which the object of each label is known beforehand (label_objects.py), graded by the words that the published PDF prints. The real stages give the same
+    pages as the helper of the tests, and name each label that has none."""
+    import label_objects
+    (total, bad, failed), (stages, bad_too, _) = label_objects.run(1, 24, td / "helper"), label_objects.run(1, 5, td / "stages", cli=True)
+    right, none, moved = (sum(v for (way, how), v in total.items() if way in ("moved", "stayed")[k:k + 1] + ("stayed",) * (k == 2) and how == what) for k, what in ((1, "right page"), (1, "no page, named"), (0, "no page, named")))
+    assert not bad and not bad_too and not failed and moved > 50 and right > 80, (bad, bad_too, failed, total)
+    assert stages == label_objects.run(1, 5, td / "again")[0], "the helper and the stages do not agree"
+    ways = {way for way, _ in total}
+    assert len(ways) == 17 and all(total[way, "right page"] for way in ways if way not in ("moved", "in the proof", "in the text of a section", "after a group of formulas")), total
+
+
+def test_each_label_of_a_revtex_paper(td):
+    """REVTeX without hyperref has a \\label of its own. Every label of the paper is recorded, also one with "Page" in its name, and each one is judged by itself: it has the page
+    that prints its object, or none and is named. The LastPage of the class itself is no label of the paper; it has no page, with that reason."""
+    import label_objects
+    w = label_objects.Writer(8)
+    lines = lambda n: " ".join(w.sentence(6) for _ in range(n))
+    body = (f"\\section{{Violet Estuary}}\\label{{sec:FrontPage}}\n{lines(4)}\n\nThe Copper gauge\\label{{text:gauge}} stands on the bank. {lines(5)}\n\n\\begin{{figure}}[t]\\rule{{3cm}}{{1cm}}\\caption{{Cobalt shoreline}}\\label{{fig:PageMap}}\\end{{figure}}\n\n"
+            f"{lines(15)}\n\nHere sinks\\label{{sec:away}} the load. {lines(3)}\\begin{{equation}}\\mathrm{{flowrate}}=1\\label{{eq:PageFlow}}\\end{{equation}}{lines(4)}\\begin{{equation}}\\mathrm{{seepage}}=2\\label{{eq:f}}\\end{{equation}}\n{lines(20)}")
+    words = {"sec:FrontPage": "VIOLET ESTUARY", "text:gauge": "The Copper gauge", "fig:PageMap": "Cobalt shoreline", "eq:PageFlow": "flowrate", "eq:f": "seepage", "sec:away": None}
+    source = "\\documentclass[aps,onecolumn]{revtex4-2}\\usepackage{amsmath}\\setlength\\textheight{%dpt}\\begin{document}\n" + body + "\n\\end{document}\n"
+    for name, height, moved in ("stays", 389, set()), ("moves", 300, {"eq:f"}):
+        ours, _, pages, said = _published(td / name, source % 390, source % height)
+        there = {label: _pages_with(td / name / "raw/paper.pdf", text) for label, text in words.items() if text}
+        assert set(pages) == {*words, "LastPage"} and {label for label, on in there.items() if on != [int(ours[label])]} == moved, (name, pages, there)
+        assert {label: page for label, page in pages.items() if page} == {label: str(on[0]) for label, on in there.items() if label not in moved}, (name, pages, there, said)
+        groups = dict(re.findall(r"([\w:, ]+) \(([^()]+)\)", said.split("None was guessed: ")[1]))
+        reasons = {label: reason for labels, reason in groups.items() for label in labels.strip().split(", ")}
+        assert set(reasons) == {label for label, page in pages.items() if not page}, (name, reasons)
+        assert "did not record" in reasons["LastPage"] and "running text" in reasons["sec:away"] and all("could not be confirmed" in reasons[label] for label in moved), (name, reasons)
+
+
+def test_objects_that_look_alike(td):
+    """Two objects that look the same can have changed pages, and both PDFs still look the same. Nobody can tell then which one is on which page, so neither label has a page.
+    With one difference, however small, both have it."""
+    import labelpages
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    page = "\\documentclass{article}\\usepackage{amsmath,graphicx,wrapfig}\\newtheorem{thm}{Theorem}\\newcounter{pic}\\begin{document}\nThe river carries sand.\n\n%s\n\nSnow melts late.\\newpage\nThe gauge stands here.\n\n%s\n\nGrain settles.\n\\end{document}\n"
+    figure = "\\begin{figure}[h]\\centering\\rule{%s}{1cm}\\label{%%s}\\end{figure}"
+    captioned = "\\setcounter{figure}{0}\\begin{figure}[h]\\centering\\rule{2cm}{1cm}\\caption{%s}\\label{%%s}\\end{figure}"
+    turned = "\\begin{figure}[h]\\centering\\rotatebox{90}{\\fbox{Sand and %s\\label{%%s}}}\\end{figure}"
+    pairs = {"pictures": (figure % "2cm", figure % "2.2cm"), "captions": (captioned % "The bank.", captioned % "The bed."), "formulas": tuple(f"\\begin{{equation}}q=w{x}h\\tag{{P}}\\label{{%s}}\\end{{equation}}" for x in "+-"),
+             "tall formulas": tuple(f"\\setcounter{{equation}}{{0}}\\begin{{equation}}\\left(\\begin{{array}}{{c}}{x}\\\\+\\\\b\\end{{array}}\\right)\\label{{%s}}\\end{{equation}}" for x in "ac"),
+             "numbers": tuple(f"\\setcounter{{equation}}{{{x}}}\\begin{{equation}}q=wh\\label{{%s}}\\end{{equation}}" for x in (0, 15)),
+             "items": tuple(f"\\begin{{itemize}}\\item\\label{{text:%s}}Sand is {x}.\\end{{itemize}}" for x in ("wet", "dry")), "headings": tuple(f"\\subsection*{{{x}}}\\label{{sec:%s}}" for x in ("Loads", "Load")),
+             "theorems": tuple(f"\\setcounter{{thm}}{{0}}\\begin{{thm}}\\label{{%s}}Sand {x}.\\end{{thm}}" for x in ("sinks", "swims")), "turned": (turned % "silt", turned % "clay"),
+             "wrapped": tuple(f"\\setcounter{{figure}}{{0}}\\begin{{wrapfigure}}{{r}}{{3cm}}\\rule{{2cm}}{{1cm}}\\caption{{{x}}}\\label{{%s}}\\end{{wrapfigure}}" for x in ("Bank", "Bed"))}
+
+    def pair(name):
+        one, other = pairs[name]
+        out = []
+        for k, second in enumerate((one, other)):
+            pdf, labels = random_labels.build(td / f"{name}{k}", page % (one % "a", second % "b"), passes=1)
+            assert [lab["page"] for lab in labels.values()] == [1, 2] and not any("apart" in lab for lab in labels.values()), (name, labels)
+            out.append(sorted(label.split(":")[-1] for label in labelpages.labels_not_there(pdf, pdf, labels)))
+        return name, out
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, out in pool.map(pair, pairs):
+            assert out == [["a", "b"], []], (name, out)
+
+
+def test_what_a_label_belongs_to(td):
+    """What the build records about the object of a label, and what follows from it: does a label need a float, a heading or the start of its object on its page, or has it none."""
+    import random_labels
+    figure = "\\begin{figure}[h]\\rule{1cm}{1cm}\\caption{Net}\\end{figure}"
+    group = "\\begin{subequations}%s\\begin{align}a\\\\b\\end{align}%s\\end{subequations}"
+    cases = {        # what stands in the document: what is asked of the label
+        "\\section{A}\\label{x}": "", "\\section{A}" + figure + "\\label{x}": "figure object", "\\section{A}" + figure + "\\label{text:x}": "figure", "\\section*{A}" + figure + "\\label{x}": "figure object",
+        "Sand." + figure + "\n\n\\label{x}\n\nSand.": "apart", "Sand.\n\n" + figure + "\\label{text:x}\n\nSand.": "figure", "Sand.\n\n\\label{text:x}\n\n" + figure: "figure", "Sand.\\label{text:x}\n\n" + figure: "",
+        figure + "\\paragraph{A}\\label{x}Sand.": "", figure + "\\section{A}\\label{fig:x}": "apart",
+        "\\section{A}\\begin{longtable}{l}a\\end{longtable}\\label{x}": "apart", "\\section{A}\\begin{thm}Sand.\\end{thm}\\label{sec:x}": "apart", "\\section{A}\\begin{thm}\\label{sec:x}Sand.\\end{thm}": "apart",
+        "Sand $a\\label{x}$.": "apart", "Sand $a\\label{text:x}$.": "", "\\[a\\label{x}\\]": "apart", "\\[a\\label{eq:x}\\]": "", "\\[a\\tag{P}\\label{x}\\]": "", "\\begin{align*}a\\tag{P}\\label{x}\\end{align*}": "",
+        "\\begin{dmath}\\label{x}a\\end{dmath}": "", "\\begin{equation}a\\label{x}\\end{equation}": "", "\\begin{thm}Sand $a\\label{x}$.\\end{thm}": "object", "\\begin{thm}\\label{x}Sand.\\end{thm}": "",
+        "\\begin{thm}Sand.\n\n\\label{x}\\end{thm}": "object", "\\begin{thm}Sand.\\label{text:x}\\end{thm}": "", "\\begin{thm}" + figure + "\\label{x}Sand.\\end{thm}": "figure",
+        "\\begin{enumerate}\\item Sand.\\label{x}\\end{enumerate}": "object", "\\begin{enumerate}\\item\\label{thm:x} Sand.\\end{enumerate}": "", "\\begin{thm}\\begin{enumerate}\\item Sand.\\label{thm:x}\\end{enumerate}\\end{thm}": "apart",
+        "\\begin{enumerate}\\item Sand.\\label{item:x}\\end{enumerate}": "object", "Sand.\\footnote{Sand.\\label{x}}": "object",
+        "Sand.\\par " + group % ("\\label{x}", ""): "", "Sand " + group % ("\\label{eq:x}", ""): "", "Sand " + group % ("", "\\label{eq:x}"): "object", "Sand \\refstepcounter{hyp}H\\thehyp\\label{x}.": "object",
+        "Sand.\n\n\\refstepcounter{hyp}\\label{x}Sand.": "", "\\section{A}Sand.\n\n\\makeatletter\\def\\@currentlabel{A}\\makeatother Sand.\\label{x}": "apart"}
+    heads = ("{article}\\usepackage{amsmath,breqn,longtable}", "{article}\\usepackage{amsmath,breqn,longtable,hyperref,cleveref}")
+    for n, head in enumerate(heads):
+        bodies = [(body.replace("{x}", "{x%d}" % k).replace(":x}", ":x%d}" % k), want) for k, (body, want) in enumerate(cases.items())]
+        _, labels = random_labels.build(td / str(n), f"\\documentclass{head}\\newcounter{{hyp}}\\newtheorem{{thm}}{{Theorem}}\\begin{{document}}\\section{{First}}Sand.\n\n" + "\n\n\\clearpage Sand.\n\n".join(b for b, _ in bodies) + "\n\\end{document}\n")
+        labels = {int(re.search(r"x(\d+)$", name)[1]): lab for name, lab in labels.items() if re.search(r"x(\d+)$", name)}
+        assert len(labels) == len(cases), sorted(labels)
+        for k, (body, want) in enumerate(cases.items()):
+            got = "apart" if "apart" in labels[k] else " ".join(x for x in ("figure", "object") if x in labels[k])
+            assert got == want, (head, body, got, want)
+    # the first formula of breqn has the number of the first section. Between two figures a label can be meant for either. Line numbers are a counter too, which comes between a heading and its label
+    for n, (body, want) in enumerate((("\\section{A}\\begin{dmath}\\label{x}a\\end{dmath}", ""), ("\\section{A}" + figure + "\\label{fig:x}\n" + figure, "figure figure"), (
+            "\\linenumbers Sand.\n\n" * 9 + "\\section{A}\\label{x}Sand.", ""))):
+        _, labels = random_labels.build(td / f"one{n}", f"\\documentclass{{article}}\\usepackage{{amsmath,breqn,lineno}}\\begin{{document}}{body}\\end{{document}}\n", passes=1)
+        lab, = labels.values()
+        assert ("apart" * ("apart" in lab) or " ".join("figure" for _ in lab.get("figure", ()))) == want, (body, lab)
 
 
 def test_label_beside_a_picture(td):
@@ -1744,6 +1920,40 @@ def test_recording_moves_nothing(td):
         subprocess.run(["pdflatex", "-no-shell-escape", "-interaction=batchmode", "main.tex"], cwd=td / "plain", capture_output=True)
     places = lambda pdf: [[(round(w[0], 1), round(w[1], 1), w[4]) for w in page.get_text("words")] for page in pymupdf.open(pdf)]
     assert set(labels) == set("abcdefg") and places(ours) == places(td / "plain/main.pdf")
+
+
+def test_marks_beside_wrapped_figures(td):
+    """The marks for labels, headings and the start of numbered objects move nothing either, above all in the paragraph on which wrapfig hangs its box: there a mark was a line of
+    its own, and the page breaks of our build were not those of the paper."""
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    text = "Every gauge was read twice a day by two people. " * 9 + "\n\n"
+    step = "\\refstepcounter{hyp}"
+    cases = {}
+    for name, box in ("caption", "\\begin{wrapfigure}{r}{4cm}\\rule{3cm}{1cm}\\caption{Net.}\\end{wrapfigure}\n"), ("bare", "\\begin{wrapfigure}{r}{4cm}\\rule{3cm}{1cm}\\end{wrapfigure}\n"):
+        cases |= {f"{name} {k}": body for k, body in enumerate((
+            "\\section{A}" + box + text * 2, "\\section{A}\\label{a}" + box + text * 2, "\\section{A}\n" + box + "\\label{a}" + text * 2, text + box + "\\begin{thm}" + text + "\\end{thm}" + text,
+            text + "\\begin{thm}" + box + text + "\\end{thm}" + text, text + box + step + text * 2, text + box + "\\begin{enumerate}\\item " + text + "\\end{enumerate}" + text, text + step + box + text * 2,
+            text + box + "\\label{a}" + text * 2, "\\begin{enumerate}\\item " + box + text + "\\end{enumerate}" + text))}
+    cases |= {"footnote": f"{text}Sand\\footnote{{{text}}}. {text}", "caption without a float": text + "\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Net}\\end{center}" + text,
+              "long table": text + "\\begin{longtable}{l}\\caption{Net}\\\\a\\\\b\\end{longtable}" + text, "large letter": "\\lettrine{A}{ll} " + text * 2, "in the line": f"{text}a {step}b~{step}c. {text}",
+              "columns": f"\\begin{{multicols}}{{2}}{text}\\begin{{enumerate}}\\item A\\item B\\end{{enumerate}}{text}\\end{{multicols}}", "margin": f"{text}A\\marginpar{{{step}Note}}. {text}",
+              "title": "\\title{T}\\author{A\\thanks{B}}\\maketitle\\begin{abstract}Sand.\\end{abstract}\\tableofcontents\\section{A}" + text}
+    words = lambda pdf: [[(w[0], w[1], w[4]) for w in page.get_text("words")] for page in pymupdf.open(pdf)]
+
+    def pair(name):
+        source = ("\\documentclass{article}\\usepackage{graphicx,wrapfig,caption,longtable,lettrine,multicol}\\newcounter{hyp}\\newtheorem{thm}{Theorem}\\begin{document}\n" + cases[name] + "\n\\end{document}\n")
+        ours, _ = random_labels.build(td / name / "ours", source)
+        (td / name / "plain").mkdir()
+        (td / name / "plain/main.tex").write_text(source)
+        for _ in range(2):
+            subprocess.run(["pdflatex", "-no-shell-escape", "-interaction=batchmode", "main.tex"], cwd=td / name / "plain", capture_output=True)
+        return name, words(ours), words(td / name / "plain/main.pdf")
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, ours, plain in pool.map(pair, cases):
+            assert [[w[2] for w in page] for page in ours] == [[w[2] for w in page] for page in plain], name
+            assert max(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for a, b in zip(ours, plain) for p, q in zip(a, b)) < .1, name
 
 
 def test_labels_of_included_files(td):
