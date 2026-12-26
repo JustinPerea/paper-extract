@@ -3405,11 +3405,13 @@ def _printed_sides(a, ss, groups, texts, caption):
             inks[side].append(colour)
         if behind and not number:
             titles[side] += " " + text
-    for s in ss:                                     # tick marks in a colour of their own
-        if s.kind == "s" and s.h < 0.05 and 0.5 < s.w <= 9 and s.ink is not None and coloured(s.ink) and b[1] - 1 <= s.y <= b[3] + 1:
-            for side, x in (("left", b[0]), ("right", b[2])):
-                if (abs(s.box[2] - x) < 1.3 if side == "left" else abs(s.box[0] - x) < 1.3):
-                    inks[side].append(s.ink)
+    # tick marks in a colour of their own, at two or more numbers of the axis: the cap of an error bar can stand at the edge too
+    for side, x, fit in (("left", b[0], a.fit["y"]), ("right", b[2], a.second[0])):
+        at = collections.defaultdict(set)
+        for s in ss:
+            if s.kind == "s" and s.h < 0.05 and 0.5 < s.w <= 9 and s.ink is not None and coloured(s.ink) and (abs(s.box[2] - x) < 1.3 if side == "left" else abs(s.box[0] - x) < 1.3):
+                at[tuple(round(v, 3) for v in s.ink)] |= {t["pos"] for t in (fit or {}).get("ticks") or [] if abs(t["pos"] - s.y) < 0.6}
+        inks[side] += [c for c, places in at.items() if len(places) >= 2]
     for side in inks:
         inks[side] = [c for c in inks[side] if not any(_close(c, d) for d in inks["right" if side == "left" else "left"])]
     stems = lambda text: {w.lower()[:4] for w in re.findall(r"[^\W\d_]{4,}", text)}
@@ -3483,13 +3485,21 @@ def _two_axes(a, ss, marks, rest, groups, texts=(), caption=""):
     for s in [*data, *(s for s in rest if inside(s) and grid(s) and not edge(s) and not pale(ink(s)) and s.n not in keys)]:
         if not white(ink(s)) and not any(_close(c, ink(s)) for c in looks):
             looks.append(ink(s))
-    sides, by_order, open_ = [], [], []
+    sides, by_order, open_, split = [], [], [], []
     for c in looks:
         said = {k for k in printed if any(_close(c, d) for d in printed[k])}
+        # the colour of one axis alone does not decide between two kinds of lines in it: the other axis can have a red line too (its own colour is none)
+        if len(said) == 1 and not printed["right" if "left" in said else "left"]:
+            lines = [s for s in data if s.kind == "s" and max(s.w, s.h) > 0.25 * (b[2] - b[0]) and _close(c, ink(s))]
+            ends = [p for s in lines for sub in s.subs if sub for p in sub]
+            loose = any(_close(c, ink(o.s)) and not any(math.hypot(o.x - p[0], o.y - p[1]) < 1 for p in ends) for o in marks if inside(o.s) and id(o.s) not in keys and o.s.n not in keys)
+            if len({(str(s.dash), round(s.width or 0, 1)) for s in lines}) + (bool(lines) and loose) > 1:
+                split.append((c, next(iter(said))))
+                said = set()
         sides.append(next(iter(said)) if len(said) == 1 else "both" if said else None)
     alone = [k for k, side in enumerate(sides) if side is None]
     taken = {side for side in sides if side in ("left", "right")}
-    if len(alone) == 1 and len(taken) == 1 and "both" not in sides:          # one colour is left over, and one axis: an axis that nothing is drawn on has no reason to be there
+    if len(alone) == 1 and len(taken) == 1 and "both" not in sides and not split:          # one colour is left over, and one axis: an axis that nothing is drawn on has no reason to be there
         sides[alone[0]], alone = "right" if taken == {"left"} else "left", []
     says = lambda c: {drawn(s) for s in data if _close(c, ink(s))} or {drawn(s) for s in rest if grid(s) and _close(c, ink(s))}
     trusted = bound is not None and all(says(c) == {side} for c, side in zip(looks, sides) if side in ("left", "right"))
@@ -3497,15 +3507,16 @@ def _two_axes(a, ss, marks, rest, groups, texts=(), caption=""):
         if sides[k] in ("left", "right"):
             continue
         got = says(c)
-        if trusted and sides[k] is None and len(got) == 1 and None not in got:
-            sides[k] = next(iter(got))
+        axis = next((side for d, side in split if d is c), None)
+        if trusted and sides[k] is None and None not in got and (axis in got if axis else len(got) == 1):
+            sides[k] = "each" if len(got) > 1 else next(iter(got))          # "each": lines of one colour on both axes, told apart by the order alone
             by_order.append(c)
         else:
             sides[k] = None
             open_.append(c)
     if len(open_) == len(looks):
         return None
-    side_of = lambda s: next((side for c, side in zip(looks, sides) if _close(c, ink(s))), drawn(s) or "left")
+    side_of = lambda s: next((side if side != "each" else drawn(s) for c, side in zip(looks, sides) if _close(c, ink(s))), drawn(s) or "left")
     other = lambda side: lambda o: not kept(n_of(o)) and side_of(n_of(o)) != side
     return {"left": other("left"), "right": other("right"), "by_order": by_order, "open": open_, "printed": len(looks) - len(by_order) - len(open_)}
 

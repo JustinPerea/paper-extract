@@ -2439,6 +2439,68 @@ def test_a_work_file_of_an_older_version(td):
     assert "made by an older version" in chart_values.text(fig, "a.csv", "a.json")
 
 
+def test_one_colour_on_two_axes(td):
+    """g_mpl_7575: the title of the right axis is red, and so are a dashed line of that axis and a solid one of the left axis, among others. Both went to the right axis without a word. The red title does not
+    decide between them; the order does, and a note says so. In the other order, with the same picture, no value may be wrong without a note. Control: both axes have a colour, and two red lines are the red one's."""
+    left = lambda v: 300 - 2.4 * v
+    right = lambda v: 300 - 0.24 * v
+
+    def draw(late=False, blue=False):
+        def go(page):
+            tone = BLUE if blue else BLACK
+            for v in range(0, 101, 20):
+                page.draw_line((76, left(v)), (80, left(v)), color=BLACK, width=0.8), page.insert_text((56, left(v) + 3.5), str(v), fontsize=10)
+            for v in range(6):
+                page.draw_line((80 + 76 * v, 300), (80 + 76 * v, 304), color=BLACK, width=0.8), page.insert_text((77 + 76 * v, 316), str(v), fontsize=10)
+            page.insert_text((44, 210), "Load (W)", fontsize=10, rotate=90, color=tone)
+            line = lambda f, ys, colour, **k: page.draw_polyline([(80 + 76 * x, f(y)) for x, y in zip((1, 2, 3, 4), ys)], color=colour, width=1.5, **k)
+            solid = lambda: line(left, (20, 35, 25, 40), RED) if not blue else line(right, (200, 350, 250, 400), RED)
+            line(left, (60, 75, 70, 85), tone if blue else GREEN)
+            if not late:
+                solid()
+            page.draw_rect((80, 60, 460, 300), color=BLACK, width=0.8)
+            for v in range(0, 1001, 250):
+                page.draw_line((460, right(v)), (464, right(v)), color=BLACK, width=0.8), page.insert_text((468, right(v) + 3.5), str(v), fontsize=10)
+            page.insert_text((506, 210), "Delay (ms)", fontsize=10, rotate=90, color=RED)
+            line(right, (150, 300, 550, 700), RED, dashes="[4 2] 0")
+            if late:
+                solid()
+            page.draw_rect((80, 60, 460, 300), color=BLACK, width=0.8)
+        return go
+    solid = lambda rows: [r for r in rows if r["colour"] == "#ff0000" and r["dash"] == "solid"]
+    rows, _ = read(td, draw(), (540, 360))
+    assert [round(r["y"]) for r in solid(rows)] == [20, 35, 25, 40] and all("only the order" in r["note"] for r in rows), rows
+    assert [(round(r["y"]), r["y_axis"]) for r in rows if r["dash"].startswith("dashed")] == [(150, "right"), (300, "right"), (550, "right"), (700, "right")], rows
+    rows, _ = read(td, draw(late=True), (540, 360))
+    assert all("only the order" in r["note"] for r in solid(rows)), rows
+    rows, _ = read(td, draw(blue=True), (540, 360))
+    assert [round(r["y"]) for r in solid(rows)] == [200, 350, 250, 400] and len(rows) == 12 and not any(r["note"] for r in rows), rows
+
+
+def test_caps_at_the_right_edge_are_no_tick_marks(td):
+    """embed_7096: the caps of the last error bar stand at the right edge of a plot and were taken for tick marks in a colour of a second axis: the line went to an axis that is not there, and its error bars
+    became a line. Control: tick marks in the colour of the line at the numbers of a real second axis."""
+    def draw(ticks):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for k in range(3):
+                page.insert_text((BOX[2] + 14, BOX[3] - 15 - 80 * k), str(100 + 100 * k), fontsize=9)
+                if ticks:
+                    page.draw_line((BOX[2], BOX[3] - 18 - 80 * k), (BOX[2] + 4, BOX[3] - 18 - 80 * k), color=RED, width=0.8)
+            pts = [(1, 20), (3, 35), (5, 50), (8, 62)]
+            p.line(pts, RED)
+            for x, y in p.at(pts):
+                page.draw_line((x, y - 9), (x, y + 9), color=RED, width=0.8)
+                for v in (y - 9, y + 9):
+                    page.draw_line((x - 1.2, v), (x + 1.2, v), color=RED, width=0.8)
+            p.line([(1, 60), (4, 30), (7, 10)], BLUE)
+        return go
+    rows, fig = read(td, draw(False))
+    assert not any(r["y_axis"] == "right" for r in rows), rows
+    rows, _ = read(td, draw(True))
+    assert [(round(r["y"], 1), r["y_axis"], r["y_low"] is not None) for r in rows if r["colour"] == "#ff0000"] == [(143.1, "right", True), (192.3, "right", True), (241.6, "right", True), (280.9, "right", True)], rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
