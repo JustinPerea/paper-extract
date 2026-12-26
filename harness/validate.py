@@ -1742,20 +1742,35 @@ if not man.get("scan"):
     _pieces_read = sum(len(w) for _, _, w in _found if _page.count("".join(w)))
     # a longer piece only where nothing around it is matched: beside matched words the comparison above has looked at it
     _alone = [x for x in _found if len(x[2]) > 7 and not any(md_cov[k] for k in range(bisect.bisect_left(ml, x[0]), bisect.bisect_left(ml, x[0] + 1)))]
-    cut_words, odd_captions, _bare_signs, _signs_bare, _odd_symbols = [], [], [], 0, []
     _not_there = passages.not_printed(_found, _page) + passages.not_printed(_alone, _page, 10**6)
     doubled = passages.repeated(_found, _page, {n for n, _ in _authored if n < _front_end}, [c for l in _full if l.startswith("|") for x in re.split(r"(?<!\\)\|", l) if (c := "".join(_words_of(x)))])
+    cut_words = passages.boundaries(_found, _page, "\n".join(pages))
+    odd_captions = passages.captions(_authored, _page, _words_of) + [(n, t) for n, t in passages.headings(_authored, [p.get_text("words") for p in _doc], _words_of)]
     _order = passages.reordered(_authored, _page, _words_of)
+    _bare_signs, _signs_bare = passages.sign_row(_found, pages)
+    _odd_symbols = passages.symbols(_found, "".join(pages), pages)
+    _odd_symbols += [(n, f"{x} is missing", t) for n, x, t in passages.lost_symbols(_found, md, pages)]
+    _heads = {tuple(_words_of(l)[-3:]) for l in _full if l.startswith("#")}
+    _lone = [(n, "## " + l) for n, l in _authored if not re.match(r"[#>*]|- |\[\^|    ", l) and len(l.split()) <= 8 and not re.search(r"[.,:;]\s*$", l) and tuple(_words_of(l)[-3:]) not in _heads]
+    odd_captions += passages.headings(_lone, [p.get_text("words") for p in _doc], _words_of) + passages.in_the_title_block(_authored, range(_front_end))
+    odd_captions += passages.merged_headings(_authored, [p.get_text("words") for p in _doc], _words_of)
+    odd_captions += passages.bare_labels([(n, l) for n, l in enumerate(_full) if n >= _front_end], _page, _words_of)
+    _bare_signs += passages.other_letters(_found, pages)
     _not_there += passages.unprinted_words(_found, _page)
     if len(pw) < 200:          # a formula is often printed in another order; in a paper of a few lines it is looked at all the same
         _not_there += [x for x in passages.surplus(_found, _page, pages) if x not in _not_there]
+    cut_words += [(n, "no quotation mark", w) for n, w in passages.quotes_in_words(_authored, _page)]
     _halves = passages.interrupted([(n, l) for n, l in _authored if n not in FLOAT_LINES and not l.startswith(("**Figure", "**Table"))],
                                    {n for n, l in enumerate(_full) if l.startswith(("**Figure", "**Table"))}, _page, _words_of)
     report += ["", f"- Sentence by sentence: {_pieces_read:,} of the {_pieces_all:,} words of the paper in paper.md, its front matter included, stand in the PDF as whole sentences or lines; {_signs_bare:,} short ones "
                "were compared with their signs too"]
     for _name, _what, _rows in (("text not in the PDF", "not printed", [(n, code(t[:160])) for n, t in _not_there]),
                                 ("copied text", "printed less often than paper.md has it", [(n, f"{code(t[:160])}: {k} times in paper.md, {p} in the PDF") for n, t, k, p in doubled]),
-                                ("word order", "the words of a line in another order", [(n, f"the PDF prints {code(t)}") for n, t in _order])):
+                                ("words joined or cut", "other spaces between words", [(n, f"the PDF prints {code(a)}, paper.md has {code(b)}") for n, a, b in cut_words]),
+                                ("other captions or headings", "a caption or a heading that the PDF prints in another way", [(n, f"the PDF prints {code(t)}") for n, t in odd_captions]),
+                                ("word order", "the words of a line in another order", [(n, f"the PDF prints {code(t)}") for n, t in _order]),
+                                ("signs", "another sign in a short line", [(n, f"the PDF prints {code(a)}, paper.md has {code(b)}") for n, a, b in _bare_signs]),
+                                ("symbols not in the PDF", "a symbol that the PDF has nowhere", [(n, f"{x} in {code(t)}") for n, x, t in _odd_symbols])):
         if _rows:
             report += [f"  - {_what}: {len(_rows)}"] + [f"  - {f'L{n + 1}' if n >= 0 else 'paper.md or a table'}: {t}" for n, t in _rows[:20]]
             if _name not in failures:

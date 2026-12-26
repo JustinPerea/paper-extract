@@ -1105,6 +1105,19 @@ def test_order_in_a_short_reference_and_a_table_in_a_sentence(td):
     assert passages.interrupted(cut, {4}, page, norm) and not passages.interrupted(cut, set(), page, norm) and not passages.interrupted([(1, "Harbor was the final station."), (9, "Kite.")], {4}, page, norm)
 
 
+def test_front_matter_and_short_lines(td):
+    """Text that is not printed, or printed once and there twice, is found before the first heading, among the authors, in a point of a list, in a caption and as a heading's number."""
+    main = _say(r"""\section{Results}The lists of the harbour were kept by hand until the new office was built beside the mole. The boats came home late, and their crews were tired.
+\begin{itemize}\item $<$5 days of rain\item No gain for Atlas \emph{today}\item Yes is $+$ here\end{itemize}
+\begin{figure}[h!]\centering\fbox{Drawing}\caption{No gain}\end{figure}
+\section{Northwest}The survey ends here.""", front=r"\maketitle", preamble=r"\title{Lists of the Harbour}\author{Ada Example}\date{}")
+    bad = _noticed(td, main, [("## 1 Results", "Deleted 369\n\n## 1 Results", "text not in the PDF"), ("> Ada Example", "> Ada Example\n> Figure 1: No gain", "copied text"),
+                              ("> Ada Example", "> Ada Example\n> The survey ends here.", "copied text"), ("> Ada Example", "> Ada Example\n> Bo Sample", "text not in the PDF"),
+                              ("<5 days", "5 days", "signs"), ("Atlas *today*", "Atlas*today*", "words joined or cut"), ("Northwest", "North west", "words joined or cut"), ("## 1 Results", "## Results", "other captions or headings"),
+                              ("**Figure 1.** No gain", "**Figure 1.** Gain", "other captions or headings"), ("Yes is + here", "Yes is ✓ here", "symbols not in the PDF")])
+    assert not bad, bad
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
