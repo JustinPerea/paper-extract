@@ -1255,6 +1255,7 @@ for _k, _l in enumerate(md_lines):
         _t = norm(strip_md(md_lines[_n])) if _n is not None and not md_lines[_n].startswith(("#", "*", "|", "`")) else []
         if 0 < len(_t) <= 8 and re.search(rf" {re.escape(' '.join(_t))} fig(?:ure)? {re.escape(_m.group(1).lower())} ", _page_text):
             _typed_figures[_n] = _t
+_circled = Counter(unicodedata.normalize("NFKC", c).lower() for l in md_lines for c in l if "\u24b6" <= c <= "\u24e9")
 unaccounted = []
 swapped = []                # (page, printed words, paper.md's words): the same words between the same neighbours, in another order
 for i, j in runs:
@@ -1421,6 +1422,13 @@ for i, j in runs:
             rest[pw[k]] -= 1; status[k] = None
         else:
             status[k] = pool.pop(0) if pool else "reordered"
+    # a letter in a circle, "\u24e1", is two letters on top of each other in some text layers: "ro"
+    if left and all(any(_circled[x] for x in {w.replace("o", "", 1), w[:1], w[1:]} if len(w) == 2 and "o" in w and x) for w in left):
+        for w, n in left.items():
+            _circled[next(x for x in (w.replace("o", "", 1), w[:1], w[1:]) if _circled[x])] -= n
+        for k in range(i, j):
+            status[k] = status[k] or "reordered"
+        left = Counter()
     if left and j - i >= 3 and any("".join(pw[i:j]) in "".join(t) for t in _table_texts) and _page_text.count(f" {' '.join(pw[i:j])} ") <= sum(" ".join(t).count(" ".join(pw[i:j])) for t in _table_texts) \
             or left and any(+left == Counter(t) and pw[i:i + len(t)] == t and pw[i + len(t)] in ("fig", "figure") for t in _typed_figures.values() if i + len(t) < len(pw)):
         for k in range(i, j):

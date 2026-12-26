@@ -1520,6 +1520,17 @@ Maple Stable samples 810 and 476. Lagoon
     assert "copied text" in failed and "2 times in paper.md, 1 in the PDF" in said, (failed, said[:2000])
 
 
+def test_letter_in_a_circle(td):
+    """A letter in a circle that the PDF prints as a letter and a ring, "r" and "O" on top of each other, is no missing word; the same two letters without a circle in paper.md are."""
+    main = r"""\documentclass{article}\title{Marks}\author{Ada Example}\date{}\begin{document}\maketitle\section{Marks}FILLER The lists with the mark MARK are kept in the harbour office for ever.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main.replace("MARK", r"\textcircled{r}"), published=main.replace("MARK", r"r\kern-0.55em O"))
+    passes(res, md, report, "ⓡ")
+    failed, said = _rewritten(td / "paper", td / "copy", [("mark ⓡ are", "mark are")])
+    assert "unaccounted text" in failed, (failed, said[:1500])
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
