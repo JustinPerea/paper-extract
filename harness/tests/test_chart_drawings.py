@@ -1948,6 +1948,29 @@ def test_tick_marks_among_error_bars(td):
     assert len(rows) == 12 and all(abs(r["x"] - (11 + 26.3 * k) / 6) < 0.01 and "no tick marks were found" not in (r["note"] or "") for k, r in enumerate(rows)), rows[:2]
 
 
+def test_one_entry_for_a_family_of_lines(td):
+    """2611.34867 Figure 4: "analytical" names three dashed lines. All of them get the name, and the note says that they are several. Control: a line in two pieces, one behind the other."""
+    def draw(pairs):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            p.line([(0.5, 5), (4, 30), (7.5, 10)], RED, width=3)
+            for pts in pairs:
+                p.line(pts, BLACK, "[7 3] 0")
+            page.draw_rect((80, 50, 190, 84), color=GREY, fill=(1, 1, 1), width=0.5)
+            for k, (name, colour, dash, w) in enumerate((("measured", RED, None, 3), ("analytical", BLACK, "[7 3] 0", 1))):
+                page.draw_line((86, 60 + 14 * k), (110, 60 + 14 * k), color=colour, dashes=dash, width=w)
+                page.insert_text((116, 63 + 14 * k), name, fontsize=9)
+        return go
+    three = [[(0.5, 20 + 12 * k), (3, 25 + 12 * k), (7.5, 40 + 12 * k)] for k in range(3)]
+    rows, _ = read(td, draw(three))
+    black = [r for r in rows if r["colour"] == "#000000"]
+    assert len(black) == 9 and {r["series"] for r in black} == {"analytical"} and [r["note"].split("this is number ")[1] for r in black] == [f"{k} of them" for k in (1, 1, 1, 2, 2, 2, 3, 3, 3)], black
+    assert {r["series"] for r in rows if r["colour"] == "#ff0000"} == {"measured"} and len({r["segment"] for r in black}) == 3, rows
+    rows, _ = read(td, draw([[(0.5, 20), (3, 25), (4, 40)], [(4.5, 50), (6, 55), (7.5, 40)]]))
+    black = [r for r in rows if r["colour"] == "#000000"]
+    assert len(black) == 6 and {r["series"] for r in black} == {"analytical"} and not any(r["note"] for r in black), black
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

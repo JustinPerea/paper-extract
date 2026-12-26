@@ -2742,15 +2742,13 @@ class Contents:
             if not l["series"] and len(named) == 1 and len(inks[l["s"].ink]) == 1 and not any(k[0] == "line" and k[1] == l["s"].ink for k in self.looks) \
                     and len({k for k in self.looks if k[0] == "patch" and k[1] == l["s"].ink}) == 1:
                 l["series"] = next(iter(named))
-        # two lines of one look and one name are one series only when they do not run side by side
+        # two lines of one look and one name are one series only when they do not run side by side: else the entry names a family of lines
         for l in self.lines:
             twins = [o for o in self.lines if o is not l and o["series"] and o["series"] == l["series"] and plain(o["s"]) == plain(l["s"])]
             r = lambda o: (min(q[0] for q in o["pts"]), max(q[0] for q in o["pts"]))
             if any(r(o)[0] < r(l)[1] - 1 and r(l)[0] < r(o)[1] - 1 for o in twins):
-                l["twin"] = True
-        for l in self.lines:
-            if l.pop("twin", False):
-                l["series"] = None
+                whole = sorted([l, *twins], key=lambda o: o["s"].n)
+                l["family"] = f"the legend names {len(whole)} lines of this look with one entry: this is number {next(k for k, o in enumerate(whole) if o is l) + 1} of them"
         lined = {}
         for l in self.lines:
             for k in l["with"]:
@@ -3299,7 +3297,7 @@ def _panel(a, c, areas, runs, skip):
         d = {"stroke": s.ink, "width": s.width, "dashes": s.dash, "series": l["series"], "points": [[X(x), Y(y)] for x, y in l["pts"]]}
         per = {}
         for k, (x, y) in enumerate(l["pts"]):
-            if n := notes(x, y):
+            if n := notes(x, y, [l["family"]] if l.get("family") else []):
                 per[k] = "; ".join(n)
         for k, n in (l.get("said") or {}).items():
             per[k] = "; ".join(q for q in (per.get(k), n) if q)
