@@ -1996,19 +1996,24 @@ class Contents:
                 self.left["box of a box plot (its median, quartiles and whiskers)"] += 1
                 continue
             e = next((e for e in sure if e.mark is m or e.mark and abs(e.mark.x - m.x) < 0.3 and abs(e.mark.y - m.y) < 0.3), None)
+            # one entry has one symbol: of two marks a little apart at its place at least one is a point of the data, and which one is not certain
+            two = False
+            if e and (m.look != e.mark.look or any(o is not e.mark and o.look == e.mark.look and 0.02 < math.dist((o.x, o.y), (e.mark.x, e.mark.y)) < 0.45 for o in points)):
+                m.note.append("this may be the symbol of a legend and not a point: two marks stand almost at one place beside its text")
+                e, two = None, True
             if e:
                 self.symbols.append({"label": e.label, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
-            if m.s.home is None and any(g[0] and g[2] and any(e.x0 - 1 <= m.x <= e.x1 + 1 and abs(m.y - e.y) < 0.3 * e.h for e in g[1]) for g in groups):
+            if not two and m.s.home is None and any(g[0] and g[2] and any(e.x0 - 1 <= m.x <= e.x1 + 1 and abs(m.y - e.y) < 0.3 * e.h for e in g[1]) for g in groups):
                 self.left["mark on a sample in the frame of a legend"] += 1
                 continue
             near = next((g for g in groups if g[0] and self._beside_legend(m, g)), None)
-            if near and near[2] and m.s.home is None:
+            if near and near[2] and m.s.home is None and not two:
                 self.left["mark in the column of symbols in a legend"] += 1
                 self.symbols.append({"label": None, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
             near = near or next((g for g in groups if not g[0] and len(g[1]) >= 2 and len({e.mark.look if e.mark else None for e in g[1]}) == len(g[1]) and self._beside_legend(m, g)), None)
-            if near and not on_line(m):
+            if near and not two and not on_line(m):
                 m.note.append("this may be the symbol of a legend and not a point: it stands in one column with the symbols of a legend")
             if self.cut_marks and m.s.home is None and not on_line(m) and not clipped.get(m.look):
                 m.note.append("this mark is not cut to the plot area as the others are, so it may belong to another plot or be an annotation")

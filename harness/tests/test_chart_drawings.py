@@ -2097,6 +2097,25 @@ def test_where_a_line_leaves_the_plot_for_good(td):
                                                                                               ("#0000ff", 50, False), ("#0000ff", 40, False), ("#0000ff", 30, False)], rows
 
 
+def test_a_point_at_the_place_of_a_legend_symbol(td):
+    """Two marks 0.25 pt apart beside the text of a legend: only one can be its symbol, and both were dropped (r332011, m332013). Now both stay with the note. Control: one mark there is the symbol."""
+    def draw(two):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for k, (name, colour) in enumerate((("Perch", RED), ("Trout", BLUE))):
+                p.dots([(0.7 + 0.8 * j, 12 + 5 * j + 14 * k) for j in range(7)], colour)
+                page.draw_circle((330, 190 + 16 * k), 3, color=None, fill=colour), page.insert_text((342, 193 + 16 * k), name, fontsize=9)
+            page.draw_rect((320, 178, 385, 216), color=GREY, width=0.5)
+            if two:
+                page.draw_circle((330.25, 190), 3, color=None, fill=RED)
+        return go
+    rows, _ = read(td, draw(False))
+    assert len(rows) == 14 and not any(r["note"] for r in rows), rows
+    rows, _ = read(td, draw(True))
+    extra = [r for r in rows if "two marks stand almost at one place" in (r["note"] or "")]
+    assert len(rows) == 16 and len(extra) == 2 and {r["colour"] for r in extra} == {"#ff0000"}, [(r["x"], r["y"], r["colour"], r["note"]) for r in rows]
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
