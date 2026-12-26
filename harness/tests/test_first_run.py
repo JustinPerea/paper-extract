@@ -1019,6 +1019,9 @@ def test_raised_characters(td):
     number = lambda ours: signs.compare_numbers(["we train with a rate of 2e-5 for all boats"], [(1, f"we train with a rate of {ours} for all boats")])[0]
     written = lambda ours: signs.compare_written(["about 46.7% of the 36M sentences and (1, 3) boats"], [(1, ours)])[0]
     assert not written("about 46.7 % of the 36M sentences and (1,3) boats") and written("about 46/7% of the 36M sentences") and written("of the 3 6M sentences and")
+    assert not number("`2e-5`") and number("`2e5`")
+    cold = lambda ours: signs.compare(["the pellets were stored at - 80 °C for later analysis"], [(1, f"the pellets were stored at {ours} °C for later analysis")])[0]
+    assert not cold("- 80") and not cold("−80") and cold("80")
     assert not number("2e-5") and number("3e-5") and number("2e-4")
 
 

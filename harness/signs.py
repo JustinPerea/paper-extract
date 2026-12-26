@@ -40,7 +40,7 @@ def _places(text, where):
             stop = None if "\ue011" in gap else bare if len(bare) == 1 and bare in ".!?;:" and gap[0] == bare else "" if not bare or bare == "," else None
         else:
             stop = None
-        dash = 2 if "−" in gap or re.search(r"(?:^|[\s(\[|^{])[-–]$", gap) and toks[k + 1][0][0].isdigit() else 1 if re.search("[-‐-―]", gap) else 0
+        dash = 2 if "−" in gap or re.search(r"(?:^|[\s(\[|^{])[-–]$" if not a.isalpha() else r"(?:^|[\s(\[|^{])[-–]\s?$", gap) and toks[k + 1][0][0].isdigit() else 1 if re.search("[-‐-―]", gap) else 0
         # a sign alone in a script, m_d^+, prints on the other side of the lower one, and of two scripts on one letter either can come first
         clean = all(known[k - 2:k + 2]) and not re.search(r"[\^_]\{?[-+−±∓*]\}?(?!\d)|_(?:\{[^{}]*\}|\w)\^|\^(?:\{[^{}]*\}|\w)_|\'\'\'|```", text[max(0, toks[k - 2][1] - 8):toks[k + 2][2] + 8])
         around = text[toks[k - 2][1]:toks[k + 2][2]]
@@ -52,6 +52,7 @@ def _places(text, where):
 
 def markdown(line):
     """A line of paper.md without its marks and escapes."""
+    line = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"\1", line)          # a line through the words
     line = re.sub(r"<((?:https?://|mailto:)[^<>\s]*)>", r"\1", line)
     line = re.sub(r"&lt;", "<", re.sub(r"&gt;", ">", line.replace("&nbsp;", " ")))
     return re.sub(r"\\([^\w\s])", r"\1", re.sub(r"^(?:\s*(?:[-*]|\d+\.|>)(?:\s+|$))+", "", re.sub(r"</?(?:sub|sup|br|b|i|em)\s*/?>", "", line)))
@@ -103,6 +104,8 @@ def compare(pages, md_lines):
             lost = sum(x[1] > 0 for x in a) > sum(y[1] > 0 for y in b)
             x = next((x for x in a if (x[1] > 0) == lost), a[0])
             y = next((y for y in b if (y[1] > 0) != lost), b[0])
+            if re.search(r"\s[-–]\s", x[4]) and "\ue011" in y[4]:          # "Scan range - 100" of a list, which paper.md has in two lines
+                continue
             differ.append((x[3], y[3], x[4], y[4]))
     return differ, compared
 
@@ -155,7 +158,7 @@ def compare_numbers(pages, md_lines):
         ends.append((len(text), p))
     for n, t in md_lines:
         starts.append((len(md), n))
-        md += _plain(re.sub(r"\*\*|(?<!\w)\*|\*(?!\w)", "", markdown(t))) + "\n"
+        md += _plain(re.sub(r"\*\*|(?<!\w)\*|\*(?!\w)|`", "", markdown(t))) + "\n"
     at_end, at_line = [e for e, _ in ends], [s for s, _ in starts]
     printed = _numbers(text, lambda at: ends[bisect.bisect_right(at_end, at)][1])
     ours = _numbers(md, lambda at: starts[bisect.bisect_right(at_line, at) - 1][1])
