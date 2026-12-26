@@ -1512,6 +1512,10 @@ def analyse(arr, tol, want=()):
     out["unread_regions"] = [{"letter": g["letter"], "box_px": g["box"]} for g in regions if not g["read"]]
     out["axes_found"] = {"x": len(xs), "y": len(ys)}
     out["axes_without_panel"] = len([A for A in xs + ys if not any(A is p["x"] or A is p["y"] for p in ps)])
+    # the numbers of an axis that no plot uses, such as a second y axis on the right: chart_values.py needs them to say on which scale a reading stands
+    out["other_axes"] = [{"along": "x" if any(A is q for q in xs) else "y", "at_px": round(float(np.median([(n["x0"] + n["x1"]) / 2 if any(A is q for q in ys) else (n["y0"] + n["y1"]) / 2 for n in A["labels"]])), 1),
+                          "ticks": [[n["v"], round(n[A["along"]], 1)] for n in A["labels"]], "units_per_pixel": abs(A["a"]), "max_tick_residual": round(A["residual"], 6)}
+                         for A in xs + ys if not any(A is p["x"] or A is p["y"] for p in ps)]
     out["numbers_read"] = len(nums)
     return out, overlay
 

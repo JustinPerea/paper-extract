@@ -2476,7 +2476,26 @@ def test_images_with_two_scales_or_two_plots(td):
     assert all("no error bars, bands or bars" in r["panel_left_out"] for r in pixels if r["panel_left_out"] != "yes"), pixels
     assert "nothing was measured in part b of the image" in pixels[0]["panel_left_out"], pixels[0]
     assert "1 more set of axis numbers" in pixels[0]["panel_left_out"] and "2 values beyond the numbers of the x axis" in [r for r in pixels if r["panel"] == "2"][0]["panel_left_out"], [r["panel_left_out"] for r in pixels]
-    assert [r["y"] for r in rows if r["series"] == "Salary"][0] == "5.0", rows
+    # without the numbers of the right axis (also: work files of an older version) the salaries stand under no title, and each says that its axis was not read
+    by = lambda rows, name: [r for r in rows if r["series"] == name]
+    raster["panels"][0]["plot_box_px"] = [0, 0, 100, 100]
+    assert [r["y"] for r in by(rows, "Salary")][0] == "5.0" and all("belongs to another axis" in r["note"] and "750 to 1050" in r["note"] and not r["y_label"] and not r["y_axis"] for r in by(rows, "Salary")), by(rows, "Salary")
+    assert not any("another axis" in r["note"] for r in by(rows, "Births")), by(rows, "Births")
+    # with them: the right axis, its numbers and its title, for the salaries alone
+    raster["other_axes"] = [{"along": "y", "at_px": 110, "ticks": [[7.0, 10], [6.0, 40], [5.0, 70]], "units_per_pixel": 0.03, "max_tick_residual": 0.0}]
+    reading["panels"][0]["notes"] = ["Salary is read against the right axis, labelled 'Million JPY' (ticks 5, 6, 7).", "The right y-axis is labeled Million JPY and has ticks at 5, 6 and 7."]
+    for rel, what in (("work/charts/fig1_raster.json", raster), ("work/charts/fig1_reading.json", reading)):
+        (td / rel).write_text(json.dumps(what))
+    chart_values.main(td)
+    rows = _chart_rows(td, "fig1")
+    assert {(r["y_axis"], r["y_label"]) for r in by(rows, "Salary")} == {("right", "Million JPY")} and {r["y_axis"] for r in by(rows, "Births")} == {"left"} and len(by(rows, "Salary")) == 5, by(rows, "Salary")
+    data = json.loads((td / "out/charts/fig1.json").read_text())
+    assert [m["axes"]["y"]["printed_ticks"] for m in data["panels"][0]["measurements"] if m.get("y_axis") == "right"] == [[7.0, 6.0, 5.0]], data["panels"][0]["measurements"]
+    # an axis whose numbers do not hold the values is not theirs
+    raster["other_axes"][0]["ticks"] = [[70.0, 10], [60.0, 40], [50.0, 70]]
+    (td / "work/charts/fig1_raster.json").write_text(json.dumps(raster))
+    chart_values.main(td)
+    assert all("belongs to another axis" in r["note"] and not r["y_axis"] for r in by(_chart_rows(td, "fig1"), "Salary"))
 
 
 def test_bars_of_an_image_with_their_printed_values(td):
