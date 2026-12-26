@@ -2635,6 +2635,20 @@ def test_a_confirmation_that_is_not_published(td):
     assert [(r["series"], "compared with 1.04" in r["note"], r["agreement"]) for r in rows if r["x"] == "2"] == [("Trout", False, "confirmed"), ("Pike", True, "confirmed")], rows
 
 
+def test_the_letter_of_a_panel_is_no_factor(td):
+    """2611.32084 Figure S3: the letter "a" over the axis was not read by the OCR, and the plot lost its values for an unread factor. Control: ink as wide as 1e6."""
+    import numpy as np
+    import raster_chart
+    label = lambda v, y: {"v": v, "x0": 60, "x1": 78, "y0": y - 5, "y1": y + 5}
+    panel = {"box": (90, 60, 280, 280), "x": None, "y": {"labels": [label(4.0, 70), label(2.0, 160), label(0.0, 250)]}}
+
+    def trouble(width):
+        arr = np.full((300, 300, 3), 255, np.uint8)
+        arr[40:50, 66:66 + width] = 0
+        return raster_chart.scale_trouble(arr, [], panel)
+    assert trouble(10) == {} and "perhaps a factor" in trouble(20)["y"], (trouble(10), trouble(20))
+
+
 def test_labels_of_a_model_reading(td):
     """A label printed on two lines is one label (2611.32326 Figure 3); two spellings of one row say so (2611.33634 Figure S1); a mark without a name is no "None"; intervals are named as not given."""
     pt = lambda x, y, **k: {"x": x, "y": y, "runs": [y], "status": "one run", "printed": True, **k}
@@ -2902,6 +2916,15 @@ def test_read_prints_chart_values(td):
     assert "How, read by a model: crop_read.py" in out and "How exact, from pixels" in out, out
     assert "Stock" not in out and "(12 of 500 rows, evenly spaced)" in out and "16 of 504 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
+    # a line that runs out of its axis (to 71 on numbers that end at 10 and 100): what lies beyond is counted and named, not published
+    raster["panels"][0]["series"][0]["curves"] = [[[k / 10, k / 7] for k in range(500)]]
+    keep = {n: (td / f"out/charts/fig2.{n}").read_text() for n in ("csv", "json")}
+    f.write_text(json.dumps(raster))
+    chart_values.main(td)
+    beyond = read("2").stdout
+    assert "347 values beyond the numbers of the x axis" in beyond and "156 values (154 from pixels, 2 read by a model), 1 withheld" in beyond, beyond[:900]
+    for n, t in keep.items():
+        (td / f"out/charts/fig2.{n}").write_text(t)
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
     assert "503 values" in read("unnumbered1").stdout and read("7").returncode != 0
     # a figure without any file of its own, whose omission the report records: the reason, and no "not found"

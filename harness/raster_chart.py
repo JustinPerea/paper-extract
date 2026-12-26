@@ -1395,7 +1395,8 @@ def scale_trouble(arr, words, p):
                     ink[max(0, int(w["y0"]) - y0 - 2):max(0, int(w["y1"]) - y0 + 3), max(0, int(w["x0"]) - x0 - 2):max(0, int(w["x1"]) - x0 + 3)] = False
         if a not in out:
             rows, cols = np.nonzero(ink.any(1))[0], np.nonzero(ink.any(0))[0]
-            if len(rows) and ink.sum() > 12 and np.ptp(rows) >= 0.4 * lh and np.ptp(cols) >= 0.8 * lh:
+            # the shortest factor, 1e6, has three signs; one letter that the OCR missed is the letter of the panel
+            if len(rows) and ink.sum() > 12 and np.ptp(rows) >= 0.4 * lh and np.ptp(cols) >= 1.3 * lh:
                 out[a] = f"something printed at the end of its {a} axis, perhaps a factor such as 1e6, could not be read"
     return out
 

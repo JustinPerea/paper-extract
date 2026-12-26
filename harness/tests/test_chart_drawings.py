@@ -1795,7 +1795,7 @@ def test_a_plot_that_was_not_found_is_named(td):
     rows, _ = read(td, draw, (640, 300))
     assert "1 line and 9 marks stand outside the plots that were found" in rows[0]["panel_left_out"], rows[0]
     rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), (640, 300))
-    assert "outside the plots" not in rows[0]["panel_left_out"], rows[0]
+    assert rows[0]["panel_left_out"] in ("no label was found at the x and the y axis", "no series has a name: no legend was found; no label was found at the x and the y axis"), rows[0]          # and nothing else
 
 
 def test_highlighted_points_that_are_not_clipped(td):
