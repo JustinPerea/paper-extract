@@ -2755,6 +2755,22 @@ def test_numbers_are_the_same_on_every_computer(td):
     assert str(chart_values.tidy(-0.0)) == "0.0" and chart_values.tidy(-1234.5) == -1234.5 and chart_values.tidy(1e-30) == 1e-30
 
 
+def test_tick_labels_that_nearly_touch(td):
+    """q-bio/0407025: the numbers of an axis stand so close that the text layer gives them as one. A long number stays one."""
+    def page_with(numbers, turn, gap=0.12):
+        page = pymupdf.open().new_page(width=400, height=400)
+        at = 30.0
+        for v in numbers:
+            page.insert_text((at, 200) if not turn else (200, 400 - at), v, fontsize=10, rotate=90 if turn else 0)
+            at += pymupdf.get_text_length(v, fontsize=10) + 10 * gap
+        return chart_points._text_blocks(page)
+    ticks = [str(v) for v in range(9900, 10301, 50)]
+    for turn in (False, True):
+        assert "9900 9950 10000 10050 10100 10150 10200 10250 10300" in " ".join(b["text"] for b in page_with(ticks, turn)).replace("\n", " "), page_with(ticks, turn)
+        assert any(b["text"] == "123456789012" for b in page_with(["123456789012"], turn))
+        assert "10 7 99 4123 5" not in " ".join(b["text"] for b in page_with(["10", "7", "99", "4123", "5"], turn)), "no even steps"
+
+
 def test_requests_to_openrouter_name_nobody(td):
     """A user's requests to OpenRouter carry the key and the question, and no address of this project or its author."""
     sys.path.insert(0, str(HARNESS / "qa"))

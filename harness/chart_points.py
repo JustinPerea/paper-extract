@@ -268,6 +268,35 @@ def _dir(w):
     return next((d for r, d in VERTICAL if r.contains(c)), None)
 
 
+def _numbers_apart(page, words):
+    """The words with tick labels that nearly touch each other taken apart: "9900995010000" is 9900 9950 10000. Only where the digits of each number touch, there is a
+    gap between the numbers, and these go up or down in even steps."""
+    long = [k for k, w in enumerate(words) if re.fullmatch(r"\d{6,}", w[4])]
+    if not long:
+        return words
+    out, lines = list(words), [l for b in page.get_text("rawdict")["blocks"] for l in b.get("lines", [])]
+    for k in long:
+        w = pymupdf.Rect(words[k][:4]) + (-0.5, -0.5, 0.5, 0.5)
+        for l in lines:
+            chars = [(c, s["size"]) for s in l["spans"] for c in s["chars"] if not c["c"].isspace() and w.contains(pymupdf.Rect(c["bbox"]))]
+            if "".join(c["c"] for c, _ in chars) != words[k][4]:
+                continue
+            dx, dy = l["dir"]
+            side = 0 if abs(dx) > 0.99 else 1 if abs(dy) > 0.99 else None
+            if side is None:
+                break
+            up = (dx if side == 0 else dy) > 0
+            gap = lambda a, b: ((b["bbox"][side] - a["bbox"][side + 2]) if up else (a["bbox"][side] - b["bbox"][side + 2]))
+            gaps = [gap(a, b) / size for (a, size), (b, _) in zip(chars, chars[1:])]
+            cut = [j + 1 for j, g in enumerate(gaps) if g > 0.05]
+            parts = [words[k][4][i:j] for i, j in zip([0, *cut], [*cut, None])]
+            steps = {int(b) - int(a) for a, b in zip(parts, parts[1:])}
+            if len(parts) >= 3 and len(steps) == 1 and steps != {0} and all(abs(g) < 0.02 for g in gaps if g <= 0.05):
+                out[k] = (*words[k][:4], " ".join(parts), *words[k][5:])
+            break
+    return out
+
+
 def _text_blocks(page):
     """Text blocks with the words of each horizontal line in left-to-right order (a text layer can store them out of
     order, e.g. token rows in a diagram); vertical lines keep their stored order. "text" is the text layer as stored
@@ -282,7 +311,7 @@ def _text_blocks(page):
             rows.setdefault(bn, []).append(" ".join(w[4] for w in (sorted(ws, key=lambda w: w[0]) if flat else ws)))
         return rows
     words = page.get_text("words", sort=False)
-    plain = rows_of(words)
+    plain = rows_of(_numbers_apart(page, words))
     # script_words reads rawdict, whose image blocks split the text blocks differently: each marked word takes the
     # block and line of the stored word it overlaps most
     def home(m):
