@@ -2666,6 +2666,14 @@ def test_the_colours_without_a_side_are_named_at_either_axis(td):
         assert "no marks were found" not in json.dumps(fig), fig["panels_without_values"]
 
 
+def test_numbers_in_a_font_of_drawings(td):
+    """An independent review, with an older PyMuPDF: a file of matplotlib in Type 3 fonts has its numbers as text, and the reason said that they are not text. What is known is only that they were not read."""
+    from plot_areas import Shape, _why_no_numbers
+    box = lambda y: Shape({"type": "f", "fill": (0, 0, 0), "items": [("re", pymupdf.Rect(40, y, 45, y + 6), 1)]}, [], 1)
+    why = _why_no_numbers((60, 30, 400, 240), "y", [], [box(y) for y in (40, 100, 160)])
+    assert "Type 3" in why and "not as text" not in why, why
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

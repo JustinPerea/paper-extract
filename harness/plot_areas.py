@@ -1526,7 +1526,8 @@ def _why_no_numbers(b, along, runs, ss):
     if any(near(w) and first(w) for w in runs):
         return None                                  # what stands there is text
     glyphs = [s for s in ss if s.kind != "s" and s.fill is not None and not white(s.fill) and near(s.box) and 1 < s.h < 16 and 0.4 < s.w < 16]
-    return f"the numbers beside its {along} axis are drawn as shapes and not as text, so they were not read" if len(glyphs) >= 3 else None
+    # some versions of PyMuPDF give the text of a Type 3 font, whose characters are small drawings, as text that cannot be seen: it is in the file, and not read
+    return f"the numbers beside its {along} axis are drawn as shapes, or in a font whose characters are drawings (Type 3), so they were not read" if len(glyphs) >= 3 else None
 
 
 class Ticks(list):
