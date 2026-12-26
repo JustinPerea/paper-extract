@@ -2019,6 +2019,20 @@ def test_the_first_number_of_the_plot_below(td):
     assert {r["panel"] for r in rows} == {2} and "repeat" in fig["panels_without_values"][0]["reason"], (rows, fig)
 
 
+def test_a_scale_that_can_be_logit(td):
+    """0.1, 0.5 and 0.9 at even distances are printed by a linear and by a logit axis. Marks between them at even steps settle it, and so does a fourth number."""
+    def draw(ys, more=()):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], ys, ylim=(0, 1))
+            for v in more:
+                page.draw_line((BOX[0] - 2, p.Y(v)), (BOX[0], p.Y(v)), color=BLACK, width=0.8)
+            p.dots([(k + 0.5, 0.15 + 0.1 * k) for k in range(7)])
+        return go
+    for ys, more, noted in (([0.1, 0.5, 0.9], (), True), ([0.1, 0.5, 0.9], (0.2, 0.3, 0.4, 0.6, 0.7, 0.8), False), ([0.1, 0.3, 0.5, 0.7], (), False), ([0.2, 0.5, 0.8], (0.3,), True)):
+        rows, _ = read(td, draw(ys, more))
+        assert len(rows) == 7 and all(("logit" in (r["note"] or "")) == noted for r in rows), (ys, more, rows[0])
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

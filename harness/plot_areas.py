@@ -664,6 +664,12 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
     kilo = [t for t in texts if re.search(r"\d\s?[kKM]$", t)]
     if kilo and all(float(re.sub(r"[^\d.]", "", t) or 3) in {2.0 ** k for k in range(0, 14)} for t in texts):
         doubts.append(f"K or M on the {along} axis can stand for 1024 as well as for 1000")
+    if lin_ok and len(v) >= 3 and np.all((v > 0) & (v < 1)) and fit(np.log(v / (1 - v))) <= limit:
+        # 0.1, 0.5, 0.9 at even distances: a logit scale prints them so too. The marks between them say which it is
+        inner = sorted(t for t in {round(t, 2) for t in [*ticks, *extra_ticks]} if p.min() + 1 < t < p.max() - 1 and min(abs(t - q) for q in p) > 1)
+        steps = np.diff(sorted([*inner, *p]))
+        if len(inner) < 2 or np.ptp(steps) > 0.3:
+            doubts.append(f"{', '.join(f'{q:g}' for q in sorted(v))} at even distances on the {along} axis fit a logit scale as well as this linear one")
     if log_ok and (not lin_ok or powers >= 2):
         kind, u = "log10", np.log10(v)
         moved = _log_marks(v, p, sorted(ticks) if len(ticks) else sorted(extra_ticks))
