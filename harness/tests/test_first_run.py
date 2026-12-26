@@ -974,6 +974,9 @@ def test_words_at_their_place(td):
     find = lambda ours: inplace.at_home(pdf, ours, [(0, len(ours))], lambda a, b: False, " " + " ".join(pdf) + " ")
     assert not find(left) and not find(right)
     assert find([w.replace("without", "with") for w in right]), "with for without, as in the other caption"
+    near = [f"we measured the flow of the {x} in spring and again in autumn and both times the gauge agreed".split() for x in ("alder", "birch", "cedar", "dogwood", "elder")]
+    pdf = [w for x in near for w in x]
+    assert not find(near[4]) and not find(near[0]), "one of five paragraphs that are nearly the same"
     assert inplace._names("bertbase", "bertlarge") and not inplace._names("boats", "ships")
 
 

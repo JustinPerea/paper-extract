@@ -244,6 +244,8 @@ def at_home(pw, mw, spans, formula, raw="", other=None, own_line=()):
     out, ours_all = [], f" {' '.join(mw)} "
     for s, e in spans:
         ours = mw[s:e]
+        if f" {' '.join(ours)} " in raw:          # printed as it stands; of several paragraphs that are nearly the same, home() does not list each one
+            continue
         if 8 <= len(ours) <= 1500 and (places := home(pw, at, ours)):
             # the place that has most of its words, and of two as good ones the one with fewer differences
             out += min((_at_one(pw, mw, s, e, lo, hi, formula, raw, ours_all, other, own_line) for lo, hi in places), key=lambda f: (-round(f[0], 1), len(f[1])))[1]
