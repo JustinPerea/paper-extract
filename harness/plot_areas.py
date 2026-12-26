@@ -1486,8 +1486,9 @@ def _why_no_numbers(b, along, runs, ss):
     numbers = [w for w in runs if near(w) and re.search(r"\d", w[4])]
     if len(numbers) >= 2:
         return f"numbers stand beside its {along} axis ({', '.join(w[4] for w in numbers[:4])}), but they could not be matched with its tick marks"
-    if runs and any(b[0] - 40 <= w[0] <= b[2] + 40 and b[1] - 30 <= w[1] <= b[3] + 40 for w in runs):
-        return None                                  # the text of this plot is text
+    first = (lambda q: b[0] - q[2] < 16) if along == "y" else (lambda q: q[1] - b[3] < 9)
+    if any(near(w) and first(w) for w in runs):
+        return None                                  # what stands there is text
     glyphs = [s for s in ss if s.kind != "s" and s.fill is not None and not white(s.fill) and near(s.box) and 1 < s.h < 16 and 0.4 < s.w < 16]
     return f"the numbers beside its {along} axis are drawn as shapes and not as text, so they were not read" if len(glyphs) >= 3 else None
 
@@ -1536,6 +1537,11 @@ def _written_at_the_right(b, runs, mine, boxes, H, V, ss):
 def find_areas(page, runs, swords, nums, ss, H, V):
     from chart_points import PowerLabel, _fit_script_log_x
     boxes = plot_boxes(ss, H, V, page)
+    # the clip of a pasted picture runs a few points around (or across) the frame of the plot in it: the one with the tick marks or the grid is the plot
+    drawn = {id(b): sum(len(t) >= 2 or len(g) >= 3 for t, g in (_edge_ticks(b, H, V, k) for k in ("left", "below"))) for b in boxes}
+    size_ = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+    boxes = [b for b in boxes if not any(drawn[id(o)] > drawn[id(b)] and all(abs(p - q) <= limit for p, q, limit in zip(o, b, (9, 9, 9, 20))) and size_(o) > 0.8 * size_(b)
+                                                         and max(o[2], b[2]) - min(o[0], b[0]) < 1.1 * (b[2] - b[0]) for o in boxes if o is not b)]
     flat = [(v, w) for v, w in nums if not (w[6] and len(w[4]) > 1)]
     turned = [(v, w) for v, w in nums if w[6] == 1 or len(w[4]) == 1]                  # R prints the numbers of the y axis upwards
 
@@ -1843,6 +1849,7 @@ class Contents:
         self.legend_names = list(inks)
         each = collections.Counter(c for v in inks.values() for c in v)
         self.legend_inks = {k: next(iter(v)) for k, v in inks.items() if len(v) == 1 and None not in v and each[next(iter(v))] == 1}
+        points, own = self._keys_in_shapes(points, own)
         points, own = self._boxes(points, own)
         self._marks(points, sure, own, groups)
         strokes, fills = [], []
@@ -1878,6 +1885,29 @@ class Contents:
         self.image = sum((i & pymupdf.Rect(b)).get_area() for i in shown) > 0.25 * pymupdf.Rect(b).get_area()
         if shown:
             self.left["image with data in it" if self.image else "small image"] += len(shown)
+
+    def _keys_in_shapes(self, points, own):
+        """(points, shapes) without the samples of a legend whose text is drawn as shapes: in a frame, a short level stroke, often with a mark on its middle, and right of it letters."""
+        b = self.a.b
+        frames = [s for s in own if (s.rects or len(s.subs) == 1 and len(s.subs[0]) >= 5) and (s.fill is None or white(s.fill)) and _inside(s.box, b, 1) and s.h > 8 and s.w > 25 and s.w * s.h < 0.6 * (b[2] - b[0]) * (b[3] - b[1])]
+        for f in frames:
+            letters = [s for s in own if s.kind == "f" and s.fill is not None and not white(s.fill) and 1 < s.h < 14 and 0.4 < s.w < 14 and _inside(s.box, f.box)]
+            keys = []
+            for s in own:
+                if s.kind == "s" and s.h < 0.05 and 6 <= s.w <= 45 and _inside(s.box, f.box):
+                    text = [q for q in letters if abs(q.y - s.y) < 7 and q.box[0] > s.box[2]]
+                    if len(text) >= 2 and 1 < min(q.box[0] for q in text) - s.box[2] < 16:
+                        keys.append((s, [m for m in points if abs(m.x - (s.box[0] + s.box[2]) / 2) < 0.4 and abs(m.y - s.y) < 0.4]))
+            if not keys:
+                continue
+            gone = {id(m) for _, ms in keys for m in ms}
+            for _, ms in keys:
+                for m in ms:
+                    self.symbols.append({"label": None, "shape": m.shape, "colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
+            drop = {id(s) for s, _ in keys} | {id(s) for s in letters} | {id(f)}
+            points, own = [m for m in points if id(m) not in gone], [s for s in own if id(s) not in drop]
+            self.left["legend whose text is drawn as shapes, so its names are not read"] += 1
+        return points, own
 
     # ----- marks
     def _marks(self, points, sure, own, groups):

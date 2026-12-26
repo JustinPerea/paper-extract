@@ -1971,6 +1971,34 @@ def test_one_entry_for_a_family_of_lines(td):
     assert len(black) == 6 and {r["series"] for r in black} == {"analytical"} and not any(r["note"] for r in black), black
 
 
+def test_a_pasted_picture_of_a_plot(td):
+    """2001.08361 Figure 5: the clip of a pasted picture runs a few points around the frame, and was taken for the plot: its frame became two reference lines, and its scale was fitted to the
+    labels. Its legend, whose text is drawn as shapes, gave two points. Control: two marks in a frame without letters stay data."""
+    def draw(letters):
+        def go(page):
+            page.draw_rect((52, 35, 396, 262), color=None, fill=(1, 1, 1))
+            p = Plot(page, (56, 40, 390, 250), [], [], xlim=(0, 10), ylim=(-1, 10), frame=False)
+            page.draw_rect(p.box, color=BLACK, width=0.5)
+            for v in range(0, 11, 2):
+                page.draw_line((56, p.Y(v)), (390, p.Y(v)), color=GREY, width=0.3), p.text(str(v), 48, p.Y(v) + 4.2, "end")
+                page.draw_line((p.X(v), 250), (p.X(v), 254), color=BLACK, width=0.5), p.text(str(v), p.X(v), 266, "middle")
+            pts = [(1, 1), (3, 2), (5, 2.5), (7, 5), (9, 8)]
+            p.line(pts), p.dots(pts)
+            page.draw_rect((66, 46, 150, 72), color=GREY, fill=(1, 1, 1), width=0.5)
+            page.draw_line((70, 59), (90, 59), color=RED, width=1), page.draw_circle((80, 59), 3, color=None, fill=RED)
+            for k in range(5 if letters else 0):
+                x = 97 + 6 * k
+                page.draw_polyline([(x, 62), (x + 2, 55), (x + 4, 62), (x, 62)], color=None, fill=BLACK)
+        return go
+    rows, fig = read(td, draw(True))
+    marks = [r for r in rows if r["mark"].startswith("marker")]
+    assert [(round(r["x"], 3), round(r["y"], 3)) for r in marks] == [(1, 1), (3, 2), (5, 2.5), (7, 5), (9, 8)], marks
+    assert not any(r["mark"] == "reference line" or "tick marks were found" in (r["note"] or "") for r in rows), rows
+    assert "legend whose text is drawn as shapes" in rows[0]["panel_left_out"], rows[0]
+    rows, _ = read(td, draw(False))
+    assert sum(r["mark"].startswith("marker") for r in rows) == 6, rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
