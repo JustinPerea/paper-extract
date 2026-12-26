@@ -2206,6 +2206,8 @@ class Contents:
     def _line(self, s, p, note=None):
         b = self.a.b
         keep = [q for q in p if (b[0] - ON <= q[0] <= b[2] + ON and b[1] - ON <= q[1] <= b[3] + ON if s.home else self.inside(*q))]
+        if len(keep) < len(p) and not s.home and len(keep) >= 2:
+            self.left["line that goes on outside the plot"] += 1
         if len(keep) < 2:
             if keep or min(q[0] for q in p) < b[2] and max(q[0] for q in p) > b[0] and min(q[1] for q in p) < b[3] and max(q[1] for q in p) > b[1]:
                 self.left["line with less than two points in the plot"] += 1
@@ -2847,6 +2849,13 @@ def _panel(a, c, areas, runs, skip):
         return None
     p = {"bbox_pt": [round(v, 1) for v in b], "x_axis": fx, "y_axis": fy, "x_categorical": fx is None, "title": title, "x_label": xl, "y_label": yl, "markers": markers, "bars": bars, "lines": lines}
     nameless = {(str(d.get("stroke") or d.get("fill")), str(d.get("dashes")), d.get("shape")) for d in [*markers, *lines, *bars, *bands] if not d.get("series")}
+    # a label that is printed and could not be read for certain
+    under, words_ = max([w[3] for _, w in a.labels["x"]], default=b[3]), [w for w in a.all_runs if re.search(r"[^\W\d_]{2}", w[4])]
+    aside = min([w[0] for _, w in a.labels["y"]], default=b[0])
+    unread = [k for k, got, near in (("x", xl, [w for w in words_ if not w[6] and under - 1 <= w[1] <= under + 24 and b[0] <= (w[0] + w[2]) / 2 <= b[2] and w[7] not in {q["category"] for q in c.bars}]),
+                                     ("y", yl, [w for w in words_ if w[6] == 1 and aside - 30 <= w[2] <= aside + 2 and b[1] <= (w[1] + w[3]) / 2 <= b[3]])) if not got and near]
+    if unread:
+        p["labels_unread"] = f"the label of the {' and the '.join(unread)} axis could not be read for certain"
     told = any(d.get("series") for d in [*markers, *lines, *bars, *bands])
     read_ = len({id(e.words[0]) for g in a.groups for e in g[1] if re.search(r"[^\W\d_]", e.words[0][4])}) >= 2
     if len(nameless) >= 2 or nameless and (told or read_):

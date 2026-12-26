@@ -197,7 +197,7 @@ def _from_drawing(P, rel, source):
         if not series and not why and more:
             why = "nothing in its plot area could be read as data: " + _what(more)
         yield {"name": p.get("title"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
-               "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *([p["names_unread"]] if p.get("names_unread") else [])],
+               "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in ("names_unread", "labels_unread") if p.get(k))],
                "exactness": _exactness(p),
                **({"why": why or "no marks were found in its plot area"} if not series else {})}
 

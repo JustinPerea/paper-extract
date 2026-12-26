@@ -1236,6 +1236,19 @@ def test_powers_whose_exponent_is_as_large_as_the_number(td):
     assert not [r for r in sure(rows) if r["x"] and r["x"] < 10 and round(r["x"]) in (4, 5, 7)], rows
 
 
+def test_what_is_left_out_is_said(td):
+    """A printed axis label that is not certain, and a line that runs out of its plot, are named in the JSON."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line([(1, 20), (3, 60), (5, 40), (7, 95)])
+        p.text("Length of", 150, 266), p.text("the river", 250, 266)
+    rows, fig = read(td, draw)
+    text = json.dumps(fig)
+    assert not any(r["x_label"] for r in rows) and "the label of the x axis could not be read" in text and "goes on outside the plot" in text, text[:1500]
+    _, fig = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP))
+    assert "could not be read" not in json.dumps(fig)
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
