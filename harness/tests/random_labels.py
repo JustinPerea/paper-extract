@@ -347,6 +347,9 @@ def printed_object(source, label, number, pages):
     for m in re.finditer(r"\\(begin|end)\{(\w+)\*?\}", source[:at]) if inside else ():
         open_.append(m.group(2)) if m.group(1) == "begin" else open_ and open_.pop()
     kind = next((env for env in reversed(open_) if env in SAID), None)
+    # before the caption of its float, or in one without a caption, a label has the number of the section
+    if SAID.get(kind) in (_FIGURE, _TABLE) and "\\caption" not in source[source.rfind(f"\\begin{{{kind}", 0, at):at]:
+        return None
     # a counter that starts again, or a \\tag, gives a number to two objects
     counter = {_FIGURE: "figure", _TABLE: "table", _FORMULA: "equation"}.get(SAID.get(kind), "thm")
     if not number or at < 0 or not kind or f"\\setcounter{{{counter}}}{{0}}" in source or counter == "equation" and f"\\tag{{{number}}}" in source:

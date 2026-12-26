@@ -999,6 +999,19 @@ def test_random_labels(td):
     assert not wrong and not failed and total["boxes, moved"] > 1, (wrong, failed, total)
 
 
+def test_grader_of_random_labels(td):
+    """random_labels.py finds the object of a label by the number that the page prints, and says nothing when that number is not the object's own or two objects have it."""
+    import random_labels
+    pages = ["Figure 2: Sand.\nq = w      (2)\n", "Theorem 2. Silt.\nTable 2. Loads.\n"]
+    figure = "\\begin{figure}%s\\caption{Sand.}%s\\end{figure}"
+    found = lambda source, number="2": random_labels.printed_object(source, "a", number, pages)
+    assert found(figure % ("", "\\label{a}")) == 1 and found(figure.replace("figure", "table") % ("", "\\label{a}")) == 2 and found("\\begin{thm}\\label{a}Silt.\\end{thm}") == 2
+    assert found("\\begin{equation}q\\label{a}\\end{equation}") == 1 and found(figure % ("", "\\label{a}"), "3") is None
+    assert found(figure % ("\\label{a}", "")) is None and found(figure % ("", "") + figure % ("\\label{a}", "")) is None, "before its caption a label has the number of the section"
+    assert found("\\begin{equation}q\\label{a}\\end{equation}\\setcounter{equation}{0}") is None and found("\\[x\\tag{2}\\]\\begin{equation}q\\label{a}\\end{equation}") is None
+    assert found("\\begin{itemize}\\item\\label{a}Sand.\\end{itemize}") is None and found("Sand.\\label{a}") is None
+
+
 def test_label_number_elsewhere_on_the_page(td):
     """The number of a label also stands elsewhere on its page. When the label itself is on another page of the published PDF, that number proves nothing."""
     fancy = "\\usepackage{fancyhdr}\\pagestyle{fancy}\\fancyhead{}\\fancyfoot{}\\fancyhead[L]{%s}\n"
