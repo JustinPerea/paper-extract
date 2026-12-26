@@ -67,11 +67,11 @@ numbers only, no text of a paper. A round counts once; after its causes are fixe
 
 | Round (seed) | End with PASS now | With LaTeX source | Without | Words found, median |
 |---|---:|---:|---:|---:|
-| 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.875% |
+| 1 | 1 of 29 | 0 of 20 | 1 of 9 | 99.875% |
 | 2 | 2 of 30 | 1 of 20 | 1 of 10 | 99.95% |
-| 3 | 9 of 28 | 3 of 20 | 6 of 8 | 100.00% |
+| 3 | 7 of 28 | 3 of 20 | 4 of 8 | 100.00% |
 | 4 | 2 of 28 | 0 of 20 | 2 of 8 | 99.91% |
-| 5 | 3 of 29 | 1 of 20 | 2 of 9 | 99.97% |
+| 5 | 2 of 29 | 1 of 20 | 1 of 9 | 99.97% |
 | 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.845% |
 
 180 papers were drawn, 120 with LaTeX source and 60 without. arXiv answered 404 for eight of those without, so 172 were tried. 169 of them have a share of words: in two a stage stopped (rounds 1 and 2), and one ran
@@ -84,7 +84,8 @@ says nothing about their order or place.
 The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 and 26 December.** When they were measured 33 papers passed, but some rules of the checks
 excused real errors. The 33 conversions of then were checked again with the repaired checks: 26 pass, and 7 had lost something, which the page shows (`verdict_when_measured` in the result files): an equation
 number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place. On 26 December five more of the 26 fell: four have lines twice that the page prints
-once (authors, addresses, a reference, "Preprint submitted to"), and one has paragraphs in another order.
+once (authors, addresses, a reference, "Preprint submitted to"), and one has paragraphs in another order. Later that day four of the 21 fell: three have sentences of the text in the block of the authors, and one has lines of the
+column beside it in the list of a drawing. 17 of 172 pass now.
 
 **After every change of `validate.py`, run `compare_checks.py <old harness> harness --wide --papers ...`.** It plants errors of 37 kinds, many in one copy, and names each one that only the old checks catch.
 The 700 errors that were used before were planted in one way for each kind and hid three holes. On 25 December, 4,655 errors in the 20 papers and in six that nobody had worked on: the checks of `5f6fe17` catch 3,547 and those of now 4,308. Four were caught by the old ones only, and
@@ -771,10 +772,18 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **The title block, word for word** (section 1b, `passages.header`). When no agent wrote `agent/header.md`, the first lines of `paper.md` have to be exactly those that `views.auto_header()` writes for this paper, each once and in
   order (`title block`). `**Authors:**` and the first title come from arXiv's data or the PDF file's, not from the page; the report says so, and how many of the family names are printed. All other lines of the block are
   the page's words and are looked up there, and so is what stands behind any label of ours (`Data:`, `**Extraction note:**`). The printed title among the authors fails as `another title`.
-- **The words drawn in a figure** (section 1b, `drawing text`). Each line of the list is one of the texts that the program read from the drawing, or stands on the page. Single letters of a drawing can stand between its words;
-  the words between two of them cannot be others. The report names the figure and the words.
+- **The words drawn in a figure** (section 1b, `drawing text`, `drawn.py`). Every line of the machine-made list has to be, once and in order, a text that the program read from that one drawing, and that text has to stand in the
+  drawing, which is opened again for this. Nothing else excuses a line: no other figure, no caption, no sentence of the page. A line that is missing from the list, stands there twice or was changed is named with its figure.
+  "(a) North", printed inside a part and under it, stands in both places; printed once, it stands in the caption only. A label that is no longer in the drawing's file cannot be compared: the report then says so in a warning. This check covers
+  words that the PDF holds as text. Words that are outlines or pixels, and the description that an agent wrote of a figure, are not compared here.
+- **A word in a line of its own** (section 1b, `passages.lone_words`). A paragraph or a point of a list of up to three words has to be a printed line, or the beginning or end of one; that the word stands in a sentence somewhere is not enough.
+- **Text among the authors** (section 1b, `text among the authors`). Running text in the block "as printed" is named. The PDF route now ends that block at the first paragraph of text, also when the paper has no heading.
+- **Captions by their own words** (section 1b, `other captions or headings`). The number is the one that the page prints in front of the caption's words, also over two lines, in another type or across the end of a page. A caption without a printed number
+  has none, whatever a sentence says about "Table 2".
 - **Notes** (section 1b, `note numbers`). A mark with another number than on the page fails. When every number is lower by the same amount because the first notes belong to the title, the report only says so.
-- **What these do not see:** most wrong letters and signs inside a formula, a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a heading that is written as text,
+- **Equations that nobody but the program wrote** have to be the rendering of their LaTeX, sign by sign (section 3). In a block that an agent wrote, letters with their scripts and primes, numbers, operators and integral signs are
+  counted, not their order.
+- **What these do not see:** wrong letters and signs in many formulas (inside sentences, on the PDF route, the order in an agent's block), a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a heading that is written as text,
   text or a table that was moved past a figure, and a wrong description of a figure.
   The sentence for `PASS` at the top of the report says so.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
