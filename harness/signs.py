@@ -13,7 +13,7 @@ SIGNS = "%‰=≠<>≤≥+±∓×≈≡∼°√∞/·≃≅≲≳≪≫∝" + ""
 # paper.md writes a stacked fraction with / and separates entries with ·, and a root can stand on the other side of a word: these count only when the PDF has one and paper.md has none near
 _ONE_WAY = "/√·∞"
 _HARMLESS = re.compile(r"[⊙\s.,;:!?()\[\]{}'\"“”‘’|*_`^$∗\ue011\\&§†‡•·…@#-]|[‐-―−]")
-_LIKE = {"⩽": "≤", "⩾": "≥", "≦": "≤", "≧": "≥", "~": "∼", "＝": "=", "﹣": "−", "％": "%", "˚": "°"}
+_LIKE = {"\u0652": "°", "⩽": "≤", "⩾": "≥", "≦": "≤", "≧": "≥", "~": "∼", "＝": "=", "﹣": "−", "％": "%", "˚": "°"}
 
 
 def _plain(text):
@@ -46,7 +46,7 @@ def _places(text, where):
         around = text[toks[k - 2][1]:toks[k + 2][2]]
         # the signs of the whole stretch: m_d^+ prints as "m+ d", with the sign on the other side of a word
         every = (tuple(sorted(c for c in around if c in SIGNS)), len(re.findall(r"[-‐-―−]", around)))
-        out[tuple(t for t, _, _ in toks[k - 2:k + 3])].append((signs, dash, clean, where(toks[k][1]), " ".join(around.split()), every, text[max(0, toks[k][2] - 40):toks[k + 1][1] + 40], stop))
+        out[tuple(t for t, _, _ in toks[k - 2:k + 3])].append((signs, dash, clean, where(toks[k][1]), " ".join(around.split()), every, text[max(0, toks[k][2] - 40):toks[k + 1][1] + 40], stop, gap))
     return out
 
 
@@ -104,7 +104,7 @@ def compare(pages, md_lines):
             lost = sum(x[1] > 0 for x in a) > sum(y[1] > 0 for y in b)
             x = next((x for x in a if (x[1] > 0) == lost), a[0])
             y = next((y for y in b if (y[1] > 0) != lost), b[0])
-            if re.search(r"\s[-–]\s", x[4]) and "\ue011" in y[4]:          # "Scan range - 100" of a list, which paper.md has in two lines
+            if re.search(r"\s[-–]\s", x[8]) and "\ue011" in y[8]:          # "Scan range - 100" of a list, which paper.md has in two lines
                 continue
             differ.append((x[3], y[3], x[4], y[4]))
     return differ, compared
@@ -257,7 +257,9 @@ def compare_scripts(marked, md_lines, body=0):
     for key, a in printed.items():
         b = ours.get(key, ())
         # a raised number that is gone from paper.md: the same three words stand there with nothing between them
-        if not b and len(a) == 1 and len(key[0]) > 3 and key[0].isalpha() and key[1] == "^" and a[0][0].isdigit() and key[2][0] == ">":
+        mark = len(key[0]) > 3 and key[0].isalpha() and key[1] == "^" and a[0][0].isdigit()
+        symbol = len(key[0]) == 1 and key[0].isalpha() and re.fullmatch(r"[0-9a-z]", a[0][0]) and all(len(x) > 1 and x.isalpha() for x in key[2][1:]) and any(len(x) > 3 for x in key[2][1:])          # τ_t as τ
+        if not b and len(a) == 1 and (mark or symbol) and key[2][0] == ">":
             three = f"{key[0]} {key[2][1]} {key[2][2]}"
             if three in bare and three not in bare_printed and not any(k[0] == key[0] and k[2][0] == ">" and k[2][1] == key[2][1] for k in ours) \
                     and not re.search(rf"(?i)\b{key[0]}\W{{0,2}}\[\^", md):          # [^3] is the mark of a note
@@ -268,7 +270,7 @@ def compare_scripts(marked, md_lines, body=0):
             continue
         compared += len(a)
         left, right = Counter(x[0] for x in a), Counter(x[0] for x in b)
-        plain = lambda v: re.fullmatch(r"[0-9/+-]+", v) and 1 or re.fullmatch("[a-z]", v) and 2
+        plain = lambda v: re.fullmatch(r"[0-9/+-]+", v) and 1 or re.fullmatch("[a-z]", v) and 2 or re.fullmatch(r"[a-z][+-]\d", v) and 3
         if left != right:
             x, y = next(x for x in a if left[x[0]] > right[x[0]]), next(y for y in b if right[y[0]] > left[y[0]])
             if not plain(x[0]) or plain(x[0]) != plain(y[0]):          # formulas in scripts are written in many ways

@@ -1019,11 +1019,17 @@ def test_raised_characters(td):
         assert right in lines[k]
         lines[k] = lines[k].replace(right, wrong)
         assert find(*lines), (right, wrong)
+    powers = ["the size exponent τ and time exponent τ_{t} truncated there, where F^{s-1} denoted the matrix"]
+    other = lambda ours: signs.compare_scripts(powers, [(1, ours)])[0]
+    assert not other("the size exponent τ and time exponent τ_t truncated there, where F^{s-1} denoted the matrix")
+    assert other("the size exponent τ_t and time exponent τ truncated there, where F^{s-1} denoted the matrix") and other("the size exponent τ and time exponent τ_t truncated there, where F^{s+1} denoted the matrix")
     number = lambda ours: signs.compare_numbers(["we train with a rate of 2e-5 for all boats"], [(1, f"we train with a rate of {ours} for all boats")])[0]
     written = lambda ours: signs.compare_written(["about 46.7% of the 36M sentences and (1, 3) boats"], [(1, ours)])[0]
     assert not written("about 46.7 % of the 36M sentences and (1,3) boats") and written("about 46/7% of the 36M sentences") and written("of the 3 6M sentences and")
     assert not number("`2e-5`") and number("`2e5`")
-    cold = lambda ours: signs.compare(["the pellets were stored at - 80 °C for later analysis"], [(1, f"the pellets were stored at {ours} °C for later analysis")])[0]
+    cold = lambda ours: signs.compare(["the pellets were stored at - 80 °C for later analysis"], [(1, f"the pellets were stored at {ours} ﹾC for later analysis")])[0]
+    listed = [(1, "the last pellets were stored at"), (2, "80 °C for later analysis of the pellets")]
+    assert not signs.compare(["the last pellets were stored at - 80 °C for later analysis of the pellets"], listed)[0], "a point of a list in two lines"
     assert not cold("- 80") and not cold("−80") and cold("80")
     assert not number("2e-5") and number("3e-5") and number("2e-4")
 
