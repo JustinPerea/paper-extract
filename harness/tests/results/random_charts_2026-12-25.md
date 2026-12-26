@@ -91,7 +91,7 @@ of a power make the scale doubtful. In 2 of the 200 charts a plot of the image w
 **Correction of 26 December 2026.** The first form of this section, for the code of `8f65c75`, reported 0 charts with something wrong or missing without a word. It counted any note at
 the row and any word in the JSON as a warning. That was not justified. An independent reader compared 24 of the charts and all 40 small drawings with the outputs and found that a note about two
 printed numbers, or a count of strokes, had stood in for lost error bars, box plots, line points and names. The table below keeps that count for comparison only. The numbers after it come from the unchanged first grader, issue by
-issue, for the code of `6bddcbd`.
+issue, for the code of `6bddcbd`; run again with `9884a5e`, the last change of the chart code, they are the same.
 
 ### The charts, as its unchanged graders count them
 
@@ -202,6 +202,13 @@ Five subagents, each new and without the findings of the others, drew charts of 
 
 All were repaired, each with a test in `test_chart_drawings.py`. With the code of now the ordinary figures of reviews 4 and 5, and 1,849 new ones from the generator of review 4, have no wrong row left
 that is not a fault of the comparison. The rows of the 20 papers were right in the figures that reviews 4 and 5 looked at.
+
+## The other tests with the last code
+
+`9884a5e` with the corpus at its recorded comparison revision outside this history, both cloned anew, on Linux, in four parts at the same time (606 seconds): every one of the 20 papers validates and gives the same text again, and the planted errors
+are found. Five tests fail and five are skipped (three need the macOS sandbox, one `codex`, one Docker). The five are `test_title_block_and_notes`, `test_changes_that_must_be_found`,
+`test_definitions_of_other_files`, `test_arxiv_words_and_compounds` and `test_chart_values_are_published`. They came with the merge of `f565fe6`, fail there without the chart code too, and pass when the chart
+code of `9884a5e` is put on `21fcd43`, the state before that merge. The 14 tests of the reading-test runners pass.
 
 ## What stays
 
