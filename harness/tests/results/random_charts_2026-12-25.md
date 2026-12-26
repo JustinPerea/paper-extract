@@ -1,5 +1,7 @@
 # How right are the chart values? 25 and 26 December 2026
 
+> `random_charts_2026-12-26.md` corrects this file where it was wrong (plots with two axes, `shared_y`, the first count of lost marks) and has the numbers of the later code. The text below stays as it was.
+
 Charts of known random data were drawn, measured with the code of this repository and compared with the data, row by row. A value is right when it lies within
 0.35 points of the place where the drawing has it, and when its category, base line, error bar, series name and axis labels are right too. **What counts is a
 wrong value without a note.** A value with a note, and a mark that the JSON names as left out, are allowed. Linux, matplotlib 3.11.2, TeX Live (pgfplots), gnuplot,

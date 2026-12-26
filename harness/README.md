@@ -375,7 +375,7 @@ command that it does not know. Nothing that the page does not print is added thi
   .venv/bin/python harness/tests/random_charts.py --plotter <... seaborn and reportlab too> --first 50000 --count 0 --other 0 --wide 520     # 26 families of an independent trial
   ```
 
-  `tests/results/random_charts_2026-12-25.md` has the results. `tests/chart_panels/check.py` checks one saved figure without any of these programs.
+  `tests/results/random_charts_2026-12-25.md` and `random_charts_2026-12-26.md` have the results. `tests/chart_panels/check.py` checks one saved figure without any of these programs.
 - **Header:** built from the metadata (including the licence), the author block as printed, title-block
   footnotes and the venue lines at the foot of page 1 when `agent/header.md` is absent.
 
