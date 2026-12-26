@@ -48,7 +48,8 @@ BLOCK = 10            # of 255: and so much the mean of 16 x 16 pixels (up to 7 
 ON = 800              # letters: so far the text from a label on is compared, sign by sign
 SECTIONS = r"part|chapter|(?:sub)*(?:section|paragraph|appendix)|app|note|(?:mp)?footnote"          # the counters whose number a label outside its object gets; REVTeX leaves that of a note behind
 # how authors name labels: fig:map, eq-loss, tab_1
-KINDS = {"float": "fig|figure|tab|table|tbl|alg|algo|algorithm|lst|listing|scheme|plate", "formula": "eq|eqn|equation"}
+FLOATS = "figure", "table", "algorithm", "algocf", "lstlisting", "listing", "scheme", "plate"
+KINDS = {"heading": "sec|section|ssec|sssec|subsec|subsection|subsubsec|subsubsection|app|appendix|chap|chapter|ch|par|paragraph", "float": "fig|figure|tab|table|tbl|alg|algo|algorithm|lst|listing|scheme|plate", "formula": "eq|eqn|equation"}
 SHIFT = 3             # points: so much further a line or drawing of a formula can stand, with other spaces or a larger index
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
 
@@ -463,10 +464,10 @@ def places(aux):
         elif m := re.match(r"\\@writefile\{(?!toc)\w+\}\{\\contentsline \{\w+\}\{\\numberline \{([^{}]*)\}(.*)", line):
             long_table = letters(m.group(1)), _plain(m.group(2))          # a caption outside a float, such as that of a longtable, which can go on over pages
         elif (m := re.match(r"\\newlabel\{([^}]*)\}", line)) and not m.group(1).endswith("@cref"):
-            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?(?: of (\S*))?$", lines[k - 1])
+            at = k and re.match(r"% paper-extract at: (\d+) (\w+) (\d+) (\d+)(?: after (\d+))?(?: of (\S*?))?( headed)?$", lines[k - 1])
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and int(at.group(1)), "mode": at and at.group(2), "next": at and at.group(3),
-                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5), "of": at and at.group(6)}
+                               "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5), "of": at and at.group(6), "headed": bool(at and at.group(7))}
             if long_table and not out[m.group(1)]["float"] and not re.fullmatch(SECTIONS, out[m.group(1)]["of"] or "") and out[m.group(1)]["number"] == long_table[0]:
                 out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
@@ -481,10 +482,12 @@ def places(aux):
         # with no paragraph between, or the heading that follows. The author's name for it can say what it is
         after, follows, of = lab.pop("after"), before.get(lab["at"]), lab.pop("of")
         kind = next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
-        outside = not of or bool(re.fullmatch(SECTIONS, of))
-        if kind == "float" and of == "equation":              # the label of a figure in the next formula
+        # a float has a counter of its own: fig:map with the number of a formula or of a hypothesis is in the text around the figure
+        outside = not of or bool(re.fullmatch(SECTIONS, of)) or kind == "float" and of not in FLOATS and all(of != c["names"][1] for f in captions.values() for c in f)
+        headed = lab.pop("headed")
+        if kind == "heading" and of is not None and not headed and not lab["float"] and lab["at"]:        # sec:data in the text of the section, whose heading can be pages before
             lab["apart"] = True
-        if lab["at"] and not lab["float"] and lab["mode"] != "m" and not lab.get("long_table") and (outside or after):
+        if lab["at"] and not lab["float"] and (lab["mode"] != "m" or kind == "float" and of) and not lab.get("long_table") and (outside or after):
             figures = [after] * bool(after) + [follows] * (outside and follows not in (None, "heading") and kind in ("", "float"))
             if outside and (follows == "heading" or kind == "formula" or kind == "float" and not figures):
                 lab["apart"] = True
