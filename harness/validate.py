@@ -1742,17 +1742,20 @@ if not man.get("scan"):
     _pieces_read = sum(len(w) for _, _, w in _found if _page.count("".join(w)))
     # a longer piece only where nothing around it is matched: beside matched words the comparison above has looked at it
     _alone = [x for x in _found if len(x[2]) > 7 and not any(md_cov[k] for k in range(bisect.bisect_left(ml, x[0]), bisect.bisect_left(ml, x[0] + 1)))]
-    _order = _halves = ()
     cut_words, odd_captions, _bare_signs, _signs_bare, _odd_symbols = [], [], [], 0, []
     _not_there = passages.not_printed(_found, _page) + passages.not_printed(_alone, _page, 10**6)
     doubled = passages.repeated(_found, _page, {n for n, _ in _authored if n < _front_end}, [c for l in _full if l.startswith("|") for x in re.split(r"(?<!\\)\|", l) if (c := "".join(_words_of(x)))])
+    _order = passages.reordered(_authored, _page, _words_of)
     _not_there += passages.unprinted_words(_found, _page)
     if len(pw) < 200:          # a formula is often printed in another order; in a paper of a few lines it is looked at all the same
         _not_there += [x for x in passages.surplus(_found, _page, pages) if x not in _not_there]
+    _halves = passages.interrupted([(n, l) for n, l in _authored if n not in FLOAT_LINES and not l.startswith(("**Figure", "**Table"))],
+                                   {n for n, l in enumerate(_full) if l.startswith(("**Figure", "**Table"))}, _page, _words_of)
     report += ["", f"- Sentence by sentence: {_pieces_read:,} of the {_pieces_all:,} words of the paper in paper.md, its front matter included, stand in the PDF as whole sentences or lines; {_signs_bare:,} short ones "
                "were compared with their signs too"]
     for _name, _what, _rows in (("text not in the PDF", "not printed", [(n, code(t[:160])) for n, t in _not_there]),
-                                ("copied text", "printed less often than paper.md has it", [(n, f"{code(t[:160])}: {k} times in paper.md, {p} in the PDF") for n, t, k, p in doubled])):
+                                ("copied text", "printed less often than paper.md has it", [(n, f"{code(t[:160])}: {k} times in paper.md, {p} in the PDF") for n, t, k, p in doubled]),
+                                ("word order", "the words of a line in another order", [(n, f"the PDF prints {code(t)}") for n, t in _order])):
         if _rows:
             report += [f"  - {_what}: {len(_rows)}"] + [f"  - {f'L{n + 1}' if n >= 0 else 'paper.md or a table'}: {t}" for n, t in _rows[:20]]
             if _name not in failures:

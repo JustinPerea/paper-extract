@@ -83,6 +83,36 @@ def repeated(found, page, front=(), cells=()):
     return sorted(out)
 
 
+def reordered(lines, page, norm, longest=20):
+    """Lines whose words the PDF prints side by side in another order: "Kite. Results. 2018" for "Kite. 2018. Results": (line, as printed)."""
+    out = []
+    for n, l in lines:
+        t = re.sub(r"^\s*(?:- \*\*\[[^\]]*\]\*\*|[-*>])\s+", "", LABEL.sub("", re.sub(r"\[\^[^\]]*\]:?", " ", l)))
+        w = norm(t)
+        if not 3 <= len(w) <= longest or _FORMULA.search(t) or page.count("".join(w)):
+            continue
+        words = [x for x in w if len(x) > 1]
+        need = Counter(w)
+        for k in range(len(page.words) - len(w) + 1):
+            if page.words[k] in need and Counter(page.words[k:k + len(w)]) == need and [x for x in page.words[k:k + len(w)] if len(x) > 1] != words:
+                out.append((n, " ".join(page.words[k:k + len(w)])))
+                break
+    return out
+
+
+def interrupted(lines, floats, page, norm):
+    """Sentences that a figure or a table cuts in two in paper.md, while the PDF prints them in one go: (line, words on both sides). LaTeX lets the author write a table into the middle of a
+    paragraph; nothing is wrong with the words."""
+    out = []
+    for (a, x), (b, y) in zip(lines, lines[1:]):
+        if not any(a < f < b for f in floats) or re.search(r"[.!?:;][)\"”’\]*]*\s*$", re.sub(r"\[\^[^\]]*\]", "", x)):
+            continue
+        left, right = norm(x)[-4:], norm(y)[:4]
+        if left and right and page.count("".join(left + right)):
+            out.append((a, f"{' '.join(left)} | {' '.join(right)}"))
+    return out
+
+
 def whole(printed, ours):
     """Whether two short texts are the same words in the same order, however they are cut: enough for a paper of a few words, where nothing else can be compared."""
     return bool(printed) and "".join(printed) == "".join(ours)

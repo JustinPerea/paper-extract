@@ -1095,6 +1095,16 @@ def test_what_is_no_error_in_short_lines(td):
     assert "latex commands" not in report[:400], report[:900]
 
 
+def test_order_in_a_short_reference_and_a_table_in_a_sentence(td):
+    """The year behind the title in a reference of three words is another order; a table that the source has in the middle of a sentence is only said, because every word is right."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    page = passages.Page(norm("Harbor was the final station. Site Zone Lake North. References Kite. 2018. Results. Pier. Boats. 1999"))
+    assert passages.reordered([(1, "- **[Kite, 2018]** Kite. *Results.* 2018")], page, norm) and not passages.reordered([(1, "- **[Pier, 1999]** Pier. *Boats.* 1999")], page, norm)
+    cut = [(1, "Harbor was"), (9, "the final station.")]
+    assert passages.interrupted(cut, {4}, page, norm) and not passages.interrupted(cut, set(), page, norm) and not passages.interrupted([(1, "Harbor was the final station."), (9, "Kite.")], {4}, page, norm)
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
