@@ -26,7 +26,7 @@ from safetext import code, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
-COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "category", "x", "y", "y_low", "y_high", "baseline",
+COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "how_obtained", "agreement", "note", "x_label", "y_label"]
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
@@ -140,7 +140,7 @@ def _drawn_series(p):
         level = bool(b.get("level"))
         by.setdefault((b.get("series"), _hex(b.get("fill")), level), []).append(
             {"category": b.get("category_word"), "x": b.get("value") if level else b.get("at"), "y": b.get("at") if level else b.get("value"),
-             "y_low": b.get("lo"), "y_high": b.get("hi"), "baseline": b.get("baseline_value"), "note": b.get("note")})
+             "y_low": b.get("lo"), "y_high": b.get("hi"), **dict(zip(("x_low", "x_high"), b.get("edges") or ())), "baseline": b.get("baseline_value"), "note": b.get("note")})
     out += [_series(name, colour, "horizontal bar" if level else "bar", pts) for (name, colour, level), pts in by.items()]
     for b in p.get("bands") or []:
         out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"], "note": said(q.get("note"), b.get("note"))} for q in b["points"]]))
@@ -394,7 +394,7 @@ def rows(fig):
                             f"reaches to x = {p['x_end']}" if "x_end" in p else None]
                     yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
-                           **{k: p.get(k) for k in ("category", "x", "y", "y_low", "y_high", "baseline")},
+                           **{k: p.get(k) for k in ("category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
                            "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
 
@@ -521,7 +521,7 @@ def text(fig, csv_path, json_path):
             out += ["", f"Panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f", {m['how_obtained']}. "
                     + "; ".join(axis(a.replace("y_right", "right-hand y"), A) for a, A in m["axes"].items())]
             for s in m["series"]:
-                pts, cols = s["points"], [c for c in ("category", "x", "x_end", "y", "y_low", "y_high", "baseline", "y_right_axis", "agreement", "note")
+                pts, cols = s["points"], [c for c in ("category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "note")
                                           if any(c in p for p in s["points"])]
                 span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in pts if isinstance(p.get(c), (int, float))])]
                 out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}: {len(pts)} value{'s' * (len(pts) != 1)}, {', '.join(span)}"]

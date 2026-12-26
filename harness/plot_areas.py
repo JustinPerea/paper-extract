@@ -2780,6 +2780,23 @@ def _panel(a, c, areas, runs, skip):
             d["kind"] = "smooth curve: the points are the nodes it is drawn through"
         lines.append(put(d, l["note"]))
     for q in sorted(c.bars, key=lambda q: q["at"]):
+    # the bars of a histogram touch each other: the edges of each are the bounds of its bin
+    looks, bins = collections.defaultdict(list), set()
+    for q in c.bars:
+        if not q["level"] and not named and fx and "group" not in q and apart:
+            looks[q["s"].fill or q["s"].ink].append(q)
+    for few in looks.values():
+        xs = [(q["rect"][0], q["rect"][2]) for q in few]
+        touch = [any(o is not s and min(abs(o[0] - s[1]), abs(o[1] - s[0])) < 0.3 for o in xs) for s in xs]
+        runs_of, last = [], None                     # groups of so many bars each, with a gap after each group, are no bins
+        for lo, hi in sorted(xs):
+            if last is not None and abs(lo - last) < 0.3:
+                runs_of[-1] += 1
+            else:
+                runs_of.append(1)
+            last = hi
+        if len(few) >= 3 and sum(touch) >= 0.6 * len(few) and not (len(runs_of) >= 2 and runs_of[0] <= 8 and sum(n == max(runs_of) for n in runs_of) >= 0.7 * len(runs_of)):
+            bins |= {id(q) for q in few}
         level = q["level"]
         val, axis = (X, fx) if level else (Y, fy)
         ns = [*q["note"]]
@@ -2801,6 +2818,8 @@ def _panel(a, c, areas, runs, skip):
         if other and not named:
             d["at"] = (Y if level else X)(at)
         elif not named:
+            if id(q) in bins:
+                d["edges"] = sorted(X(v) for v in side[0])
             ns.append("which category this bar belongs to could not be read; the bars are listed " + ("from top to bottom" if level else "from left to right"))
         if q["err"]:
             d["lo"], d["hi"] = sorted((val(q["err"][0]), val(q["err"][1])))

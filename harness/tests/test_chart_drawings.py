@@ -1125,6 +1125,117 @@ def test_the_tick_of_the_next_plot_is_no_part_of_a_legend_row(td):
     assert {r["series"] for r in rows if r["colour"] == "#0000ff"} <= {"Trout", None} and len(rows) >= 6, rows
 
 
+def test_a_tick_beside_the_corner_number_is_no_legend(td):
+    """Tick marks drawn into the plot, the number 0 of the other axis beside one of them, and a black line as wide as they are: the line is not called 0. Where the
+    0 of both axes meet in the corner, both belong to their scales. A legend near the axis does not name the line either."""
+    def draw(page, legend=False):
+        p = Plot(page, (60, 30, 400, 240), [], [], xlim=(0, 8), ylim=(0, 80))
+        for v in range(0, 9, 2):
+            page.draw_line((p.X(v), 240), (p.X(v), 236), color=BLACK, width=0.8), page.draw_line((60, p.Y(10 * v)), (64, p.Y(10 * v)), color=BLACK, width=0.8)
+            p.text(str(v), p.X(v), 247, "middle"), p.text(str(10 * v), 57, p.Y(10 * v) + 3, "end")
+        q = [(x, 300 - y) for x, y in p.at([(0.5, 12), (2, 30), (4, 25), (6, 60), (7, 70)])]                 # cut to the plot, as matplotlib does it
+        append(page, f"q 60 60 340 210 re W n 0 0 0 RG 0.8 w {q[0][0]} {q[0][1]} m " + " ".join(f"{x} {y} l" for x, y in q[1:]) + " S Q\n")
+        if legend:
+            p.dots([(1, 50), (3, 70), (5, 20), (7, 15)], RED)
+            page.draw_circle((74, p.Y(20)), 3, color=None, fill=RED), p.text("Treated", 68 + 13, p.Y(20) + 3)
+            p.text("Dose", 66, p.Y(40) + 3)
+    rows, _ = read(td, draw)
+    assert len(sure(rows)) == 5 and not any(r["series"] for r in rows) and close(rows[0]["y"], 12), rows
+    rows, _ = read(td, lambda page: draw(page, True))
+    assert not any(r["series"] for r in rows if r["mark"] == "line"), rows
+
+
+def test_a_legend_over_two_plots_names_no_line(td):
+    """A legend that covers the edges of two plots: whose it is, is not known."""
+    def draw(page):
+        a, b = Plot(page, (40, 30, 220, 200), [0, 2, 4], [0, 20, 40]), Plot(page, (260, 30, 440, 200), [0, 2, 4], [0, 20, 40])
+        for p in (a, b):
+            p.line([(0.5, 10), (1.5, 30), (3.5, 20)], RED), p.line([(0.5, 5), (1.5, 15), (3.5, 38)], BLUE)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_line((180 + 90 * k, 150), (200 + 90 * k, 150), color=colour, width=1), a.text(("Perch", "Trout")[k], 204 + 90 * k, 153)
+            page.draw_line((180 + 90 * k, 164), (200 + 90 * k, 164), color=(GREEN, BLACK)[k], width=1), a.text(("Pike", "Eel")[k], 204 + 90 * k, 167)
+    rows, _ = read(td, draw, (520, 300))
+    assert len(rows) >= 12 and not any(r["series"] for r in rows), rows
+
+
+def test_a_legend_in_a_row_in_the_plot(td):
+    """Samples of one size at one height, each with its text at the same distance, are a legend, though no frame is around them. Years in a row are names too."""
+    def draw(page):
+        p = Plot(page, BOX, [], [0, 40, 80, 120], xlim=(0, 4))
+        for j, text in enumerate(("Inn", "Main", "Elbe", "Oder")):
+            p.bar(j + 0.4, 20 + 9 * j, 0.4, RED), p.bar(j + 0.8, 60 - 9 * j, 0.4, BLUE), p.text(text, p.X(j + 0.6), 252, "middle")
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_rect((180 + 70 * k, 40, 196 + 70 * k, 46), color=None, fill=colour), p.text(("Perch", "Trout")[k], 201 + 70 * k, 46, size=8)
+    rows, _ = read(td, draw)
+    assert {(r["colour"], r["series"]) for r in rows} == {("#ff0000", "Perch"), ("#0000ff", "Trout")} and len(rows) == 8, rows
+
+    def years(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for k, colour in enumerate((RED, BLUE, GREEN)):
+            p.dots([(1 + k, 20), (3 + k, 60 - 9 * k), (5 + k / 2, 40)], colour)
+            page.draw_circle((180 + 45 * k, 40), 3, color=None, fill=colour), p.text(str(2019 + k), 188 + 45 * k, 43)
+    rows, _ = read(td, years)
+    assert len(sure(rows)) == 9 and len(rows) == 12, rows
+
+
+def test_hatched_bars_keep_their_colour(td):
+    """A bar as wide as it is high, filled, then outlined: it has the colour of its filling. Hatching without the form it is cut to is no data."""
+    def draw(page):
+        p = Plot(page, BOX, [], [0, 40, 80], xlim=(0, 8))
+        for j, h in enumerate((70, 30, 12.95, 50)):
+            r = (p.X(2 * j + 0.8), p.Y(h), p.X(2 * j + 1.6), p.Y(0))
+            page.draw_rect(r, color=None, fill=BLUE), page.draw_rect(r, color=BLACK, width=0.6)
+            p.text("ABCD"[j], (r[0] + r[2]) / 2, 252, "middle")
+        page.draw_line((0, 0), (0, 0))
+        shape = page.new_shape()
+        for k in range(9):
+            shape.draw_line((36 + 18 * k, 180), (54 + 18 * k, 162))
+        shape.finish(color=GREEN, width=1), shape.commit()
+    rows, fig = read(td, draw)
+    assert {(r["colour"], r["mark"]) for r in rows} == {("#0000ff", "bar")} and len(rows) == 4 and "pattern" in json.dumps(said(fig)), rows
+
+
+def test_a_factor_with_an_offset(td):
+    """matplotlib prints ×10^1+10^6 when it takes both out of the numbers: the values are then not what stands beside the ticks."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 0.2, 0.4, 0.6, 0.8, 1])
+        p.line([(1, 0.2), (3, 0.7), (6, 0.5)])
+        p.text("×10¹+10³", 60, 26)
+    rows, _ = read(td, draw)
+    assert not sure(rows), rows
+
+
+def test_the_bins_of_a_histogram(td):
+    """Bars that touch each other are bins: the CSV has the edges of each. Bars with gaps between them have none."""
+    def draw(page, gap=0):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for lo, hi, n in ((0, 1, 10), (1, 2, 40), (2, 4, 60), (4, 7, 25)):
+            p.bar((lo + hi) / 2, n, hi - lo - gap)
+    rows, _ = read(td, draw)
+    assert [(round(r["x_low"], 2), round(r["x_high"], 2)) for r in rows] == [(0, 1), (1, 2), (2, 4), (4, 7)], rows
+    rows, _ = read(td, lambda page: draw(page, 0.3))
+    assert len(rows) == 4 and not any(r["x_low"] for r in rows), rows
+
+    def groups(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for j in (1, 3, 5, 7):
+            p.bar(j - 0.4, 10 * j, 0.8), p.bar(j + 0.4, 70 - 5 * j, 0.8)
+    rows, _ = read(td, groups)
+    assert len(rows) == 8 and not any(r["x_low"] for r in rows), rows
+
+
+def test_powers_whose_exponent_is_as_large_as_the_number(td):
+    """In small type 2^4 has a raised 4 of the size of the 2: the two are one number, not the numbers of two axes that meet."""
+    def draw(page):
+        p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(1, 6))
+        for v in (2, 3, 4, 5):
+            page.draw_line((p.X(v), 240), (p.X(v), 244), color=BLACK, width=0.8)
+            p.text("2", p.X(v) - 1.4, 252, "middle", 5), p.text(str(v + 2), p.X(v), 250, size=5)
+        p.dots([(2, 20), (3, 50), (5, 70)])
+    rows, _ = read(td, draw)
+    assert not [r for r in sure(rows) if r["x"] and r["x"] < 10 and round(r["x"]) in (4, 5, 7)], rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
