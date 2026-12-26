@@ -2674,6 +2674,31 @@ def test_numbers_in_a_font_of_drawings(td):
     assert "Type 3" in why and "not as text" not in why, why
 
 
+def test_the_numbers_of_the_next_plot_are_no_second_axis(td):
+    """embed_7096: a plot whose neighbour has its numbers close to it lost all values: "the plot has two y axes". The tick marks of those numbers stand at the axis line of the neighbour. Control: the same numbers with
+    tick marks at the edge of the plot are a second axis, and nothing says whose the line is."""
+    def draw(whose):
+        def go(page):
+            p = Plot(page, (60, 30, 230, 240), [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for k in range(5):
+                y = 220 - 40 * k
+                page.insert_text((252, y + 3), str(30 + 10 * k), fontsize=8)
+                page.draw_line((264, y), (268, y), color=BLACK, width=0.8) if whose == "next" else page.draw_line((230, y), (234, y), color=BLACK, width=0.8)
+            if whose == "next":                          # an axis line without a frame, and marks printed as characters: no plot that is found
+                page.draw_line((268, 220), (268, 60), color=BLACK, width=0.8)
+                for k in range(6):
+                    page.insert_text((280 + 15 * k, 200 - 20 * k), "l", fontsize=9, color=RED)
+                for y in (180, 140):                     # the caps of an error bar at the edge, at the height of two of the numbers
+                    page.draw_line((228.8, y), (231.2, y), color=RED, width=0.8)
+                page.draw_line((230, 180), (230, 140), color=RED, width=0.8)
+            p.line(UP, RED)
+        return go
+    rows, fig = read(td, draw("next"))
+    assert _by_line(rows) == {("line", "#ff0000", None): [round(y, 2) for _, y in UP]} and not any("second y axis" in (r["note"] or "") for r in rows), (rows, fig and fig["panels_without_values"])
+    rows, fig = read(td, draw("own"))
+    assert not rows and "two y axes" in fig["panels_without_values"][0]["reason"], (rows, fig)
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

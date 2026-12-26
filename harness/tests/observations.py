@@ -7,7 +7,8 @@ Each drawn observation ends in exactly one class, and each published row too; no
 
 What is new against the second count: points on the edge of the plot have classes of their own; a line or a level line stands in only for vertices of the series it belongs to; an error bar counts when both ends are
 right and in order, also on a point that has no row; bases of bars and names of series are checked; and a note counts for a wrong coordinate only when it is about that axis, for an extra mark only when it says that
-the mark may be none. A note is a warning and never makes a value right. No sum here is a proof that charts of papers are read correctly."""
+the mark may be none. A note is a warning and never makes a value right. No sum here is a proof that charts of papers are read correctly.
+Whose axis a value is on is checked only where the data of a chart says it ("side"); without that the count takes the first of two plots at one place for the left one, and cannot tell."""
 import collections
 import math
 import re

@@ -1557,6 +1557,17 @@ def _other_marks_at_the_right(b, H, V):
     return sum(any(abs(t - u) < 0.4 for u in left) for t in right) <= (0.5 * len(right) if len(right) > 2 else 0)
 
 
+def _of_the_next_axis(b, labels, H, V):
+    """Whether numbers right of plot area b are those of another plot: their tick marks stand behind them, at an upright line of their own, and none stands at the edge of b."""
+    right, mids = max(w[2] for _, w in labels), [(w[1] + w[3]) / 2 for _, w in labels]
+    own = _edge_ticks(b, H, V, "right")[0]
+    if sum(any(abs(t - m) < 1.5 for t in own) for m in mids) > 0.5 * len(mids):          # one or two can be the caps of an error bar at the edge
+        return False
+    lines = [x for x, y0, y1, _ in V if right - 0.5 < x < right + 16 and y1 - y0 > 0.6 * (max(mids) - min(mids))]
+    at = lambda m, x: any(abs(y - m) < 1.5 and abs(x1 - x) < 1 and 1 < x1 - x0 < 9 and x0 > right - 1 for y, x0, x1, _ in H)
+    return any(sum(at(m, x) for m in mids) >= max(3, 0.7 * len(mids)) for x in lines)
+
+
 def _written_at_the_right(b, runs, mine, boxes, H, V, ss):
     """Whether tick labels that are no plain numbers ("2 ms"), or a title along the edge, stand at tick marks on the right."""
     ticks = _edge_ticks(b, H, V, "right")[0]
@@ -1722,6 +1733,8 @@ def find_areas(page, runs, swords, nums, ss, H, V):
             if len(found) == 2 and along == "y" and side == "left":
                 x0 = min(w[0] for _, w in found[1][2])      # the numbers of a colour bar, which has a frame of its own beside the plot, are no axis of the plot
                 if any(b[2] + 1 < s.box[0] and s.box[2] < x0 + 1 and s.w > 2 and s.h > 0.4 * (b[3] - b[1]) and s.box[1] > b[1] - 3 and s.box[3] < b[3] + 3 for s in ss):
+                    found = found[:1]
+                if len(found) == 2 and _of_the_next_axis(b, found[1][2], H, V):
                     found = found[:1]
             if len(found) == 2:
                 second = found[1]
