@@ -3043,6 +3043,51 @@ def test_a_measurement_that_stops_leaves_no_old_file(td):
         chart_points.analyse = whole
     rows = _chart_rows(td, "fig1")
     assert len(rows) == 3 and "stopped with an error" in rows[0]["panel_left_out"] and "somebody" not in (td / "out/charts/fig1.csv").read_text() + (td / "work/charts/hole.json").read_text(), rows
+    assert len(json.loads((td / "work/charts/hole.json").read_text())["panels"][0]["markers"]) == 3 and "work/charts/hole.json" in rows[0]["panel_left_out"], "what the earlier run measured stays in the work folder"
+
+
+def test_numbers_of_an_earlier_run_are_not_published_as_new(td):
+    """An independent review: when a source file is gone, when the caption of a figure drawn in the LaTeX is not found, or when the image stage skips or fails a figure, the ordinary run left the file of an earlier
+    run in work/charts/ and published it again. It stays there, with the reason, and the CSV, the JSON, the report and read say that it is not given. Control: what is measured again is given."""
+    import raster_chart
+    for d in ("work/charts", "raw/src"):
+        (td / d).mkdir(parents=True)
+    dots = lambda page, X, Y: [page.draw_circle((X(x), Y(y)), 3, color=None, fill=(1, 0, 0)) for x, y in ((1, 10), (3, 30), (5, 20))]
+    for name in ("one", "two", "three"):
+        _plot(td / f"raw/src/{name}.pdf", dots)
+    pymupdf.open(td / "raw/src/one.pdf").save(td / "raw/paper.pdf")          # a PDF without any caption
+    figs = [{"id": "fig1", "number": "1", "sources": ["one.pdf", "two.pdf"]}, {"id": "fig2", "number": "2", "sources": ["three.pdf"]}, {"id": "fig3", "number": "3", "sources": [], "drawn_in_tex": True},
+            {"id": "fig4", "number": "4", "sources": ["photo.png"]}]
+    (td / "work/manifest.json").write_text(json.dumps({"src_root": "raw/src", "figures": figs}))
+    chart_points.paper_mode(td)
+    shutil.copy(td / "work/charts/three.json", td / "work/charts/fig3.json")
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    raster = {"figure": "fig4", "panels": [{"panel": 1, "x_axis": axis([0, 10, 20]), "y_axis": axis([2, 1, 0]), "plot_box_px": [0, 0, 40, 40], "series": [{"color": "#ff0000", "curves": [], "markers": [
+        {"x": 5.0, "y": 1.0, "px": [1, 1]}]}]}]}
+    (td / "work/charts/fig4_raster.json").write_text(json.dumps(raster))
+    pt = {"x": 5, "y": 1.0, "runs": [1.0, 1.0], "status": "runs agree"}
+    (td / "work/charts/fig4_reading.json").write_text(json.dumps({"figure": "fig4", "name": "fig4", "panels": [{"panel": 1, "runs": 2, "series": [{"name": "A", "colour": "red", "style": "solid", "points": [pt]}]}]}))
+    chart_values.main(td)
+    before = {f"fig{k}": len(_chart_rows(td, f"fig{k}")) for k in (1, 2, 3, 4)}
+    assert before == {"fig1": 6, "fig2": 3, "fig3": 3, "fig4": 2}, before
+    old = {n: json.loads((td / f"work/charts/{n}.json").read_text()) for n in ("two", "three", "fig3", "fig4_raster")}
+    (td / "raw/src/two.pdf").unlink(), (td / "raw/src/three.pdf").unlink()
+    for _ in range(2):                                   # the second run finds what the first one left
+        chart_points.paper_mode(td)
+        subprocess.run([PY, str(HARNESS / "raster_chart.py"), "--paper", str(td)], check=True, capture_output=True)
+        chart_values.main(td)
+        rows = _chart_rows(td, "fig1")
+        assert len(rows) == 3 and "its file is not in the paper's folder" in rows[0]["panel_left_out"] and "work/charts/two.json" in rows[0]["panel_left_out"], rows
+        assert not (td / "out/charts/fig2.csv").exists() and not (td / "out/charts/fig3.csv").exists(), sorted(p.name for p in (td / "out/charts").iterdir())
+        four = _chart_rows(td, "fig4")
+        assert [r["how_obtained"] for r in four] == ["read by a model"] and "no image of it was found to measure" in four[0]["panel_left_out"], four
+        said = "\n".join(chart_values.report(td, td / "out", json.loads((td / "work/manifest.json").read_text()))[0])
+        assert all(w in said for w in ("its file is not in the paper's folder", "its caption was not found in the PDF", "no image of it was found to measure")), said
+        now = {n: json.loads((td / f"work/charts/{n}.json").read_text()) for n in old}
+        assert all({k: v for k, v in now[n].items() if k != "stale"} == old[n] and now[n]["stale"] for n in old), "the old numbers stay in the work folder"
+    _plot(td / "raw/src/two.pdf", dots)                  # the file is there again: measured, and given
+    chart_points.paper_mode(td), chart_values.main(td)
+    assert len(_chart_rows(td, "fig1")) == 6 and "stale" not in json.loads((td / "work/charts/two.json").read_text())
 
 
 def test_words_of_a_paper_are_no_formula_and_no_markup(td):

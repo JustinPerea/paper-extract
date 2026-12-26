@@ -42,7 +42,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 import numpy as np
 import pymupdf
 
-from figsource import chart_stem, figure_source
+from figsource import chart_stem, figure_source, mark_stale
 
 TESS = os.environ.get("PAPER_EXTRACT_TESSERACT") or shutil.which("tesseract") or "/opt/homebrew/bin/tesseract"
 NUM = re.compile(r"^[−–+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$")
@@ -1628,7 +1628,7 @@ def main():
         P = pathlib.Path(sys.argv[2]).resolve()
         man = json.loads((P / "work/manifest.json").read_text())
         doc = pymupdf.open(P / "raw/paper.pdf")
-        seen, measured = 0, []
+        seen, measured, broken = 0, [], {}
         for fig in man["figures"]:
             is_vec = fig.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in fig.get("sources") or [])
             if is_vec and not _vector_fallback_pdfs(P, man, fig):
@@ -1641,6 +1641,15 @@ def main():
                 measured += run_figure(P, man, fig, doc, keep_empty=False)
             except Exception as e:   # one odd image must not stop the run
                 print(f"WARNING raster_chart {fig.get('id')}: {e}")
+                broken[fig.get("id")] = f"its measurement stopped with an error ({type(e).__name__})"
+        # what an earlier run measured and this one did not: an image that is gone, or a figure that is a drawing now
+        ids = {f.get("id") for f in man["figures"]}
+        for js in sorted((P / "work/charts").glob("*_raster.json")):
+            fid = json.loads(js.read_text()).get("figure")
+            if fid in ids and js.name[:-len("_raster.json")] not in {n for n, *_ in measured}:
+                why = broken.get(fid) or "no image of it was found to measure"
+                print(f"WARNING raster_chart {fid}: {js.name} is from an earlier run, and is not published: {why}")
+                mark_stale(js, why)
         print(f"raster_chart: {seen} raster figures, axes read in {len(measured)}"
               + (": " + ", ".join(f"{n} ({p} panels, {m} markers, {b} bars)" for n, p, m, b in measured) if measured else ""))
         return

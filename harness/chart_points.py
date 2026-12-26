@@ -18,7 +18,7 @@ from collections import Counter
 import numpy as np
 import pymupdf
 import plot_areas
-from figsource import chart_stem, figure_source
+from figsource import chart_stem, figure_source, mark_stale
 from pdftext import script_words
 
 
@@ -1013,7 +1013,7 @@ def _outlined_panels(page):
         out.append(p)
     return out
 
-READS = ["two y axes"]          # what this version looks for and older ones did not: chart_values.py says it of work files that do not name it
+READS = ["two y axes", "the printed side of each line"]          # what this version looks for and older ones did not: chart_values.py says it of work files that do not name it
 
 
 def analyse(path, caption=""):
@@ -1178,9 +1178,10 @@ def crop_drawn(P, f, out_pdf):
     return None
 
 
-def not_measured(name, error):
-    """What is saved for a figure whose measurement stopped. Without it the file of an earlier run would stay, and be published as if it were current."""
-    return {"file": name, "reads": READS, "failed": type(error).__name__, "x_axis": None, "y_axis": None, "markers": [], "paths": [], "segments": [], "filled_boxes": [], "panels": []}
+def not_measured(path, name, reason):
+    """What is saved for a figure that this run could not measure. The file of an earlier run keeps its numbers, with the reason in it: chart_values.py does not publish them as if they were current."""
+    if not mark_stale(path, reason):
+        path.write_text(json.dumps({"file": name, "reads": READS, "stale": reason, "x_axis": None, "y_axis": None, "markers": [], "paths": [], "segments": [], "filled_boxes": [], "panels": []}))
 
 
 def paper_mode(paper):
@@ -1197,12 +1198,14 @@ def paper_mode(paper):
             done.add(s)
             if not (source := figure_source(P, s, man.get("src_root", "raw/src"))):
                 print(f"WARNING chart_points {s}: not there, or it leads out of the paper's folder")
+                not_measured(out_dir / f"{chart_stem(s)}.json", s, "its file is not in the paper's folder")
                 continue
             try:
                 res = analyse(str(source), f.get("caption") or "")
             except Exception as e:  # one odd figure must not stop the run
                 print(f"WARNING chart_points {s}: {e}")
-                res = not_measured(s, e)
+                not_measured(out_dir / f"{chart_stem(s)}.json", s, f"its measurement stopped with an error ({type(e).__name__})")
+                continue
             (out_dir / f"{chart_stem(s)}.json").write_text(json.dumps(
                 res, indent=1, ensure_ascii=False, default=lambda o: list(o) if hasattr(o, "__iter__") else str(o)))
     # a figure drawn in the LaTeX itself (TikZ, pgfplots) has no figure file: its printed area is cropped from the PDF
@@ -1215,11 +1218,13 @@ def paper_mode(paper):
             where = crop_drawn(P, f, crop)
             if where is None:
                 print(f"WARNING chart_points {f['id']}: caption \"Figure {f['number']}:\" not found in raw/paper.pdf")
+                not_measured(out_dir / f"{f['id']}.json", f["id"], "it is drawn in the LaTeX, and its caption was not found in the PDF")
                 continue
             res = analyse(str(crop), f.get("caption") or "")
         except Exception as e:
             print(f"WARNING chart_points {f['id']}: {e}")
-            res, where = not_measured(f["id"], e), None
+            not_measured(out_dir / f"{f['id']}.json", f["id"], f"its measurement stopped with an error ({type(e).__name__})")
+            continue
         res["file"] = f"work/figsrc/{f['id']}.pdf"
         res["crop_of"] = where
         (out_dir / f"{f['id']}.json").write_text(json.dumps(

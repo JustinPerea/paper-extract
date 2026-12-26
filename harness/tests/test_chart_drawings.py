@@ -2461,6 +2461,14 @@ def test_a_work_file_of_an_older_version(td):
     rows = list(chart_values.rows(fig))
     assert [round(r["y"]) for r in rows if r["colour"] == "#0000ff"] == [80, 65, 85, 70] and "made by an older version" in rows[0]["panel_left_out"] and all("did not look for a second y axis" in r["note"] for r in rows), rows
     assert "made by an older version" in chart_values.text(fig, "a.csv", "a.json")
+    # a version in between did look for the second axis, and gave a line to it because of the order of the drawing, or because that axis was left over
+    chart_points_file = {**chart_points.analyse(str(f.parent.parent.parent / f"{f.stem}.pdf")), "file": f"{f.stem}.pdf"}
+    for reads in (None, ["two y axes"], chart_points.READS):
+        f.write_text(json.dumps({**{k: v for k, v in chart_points_file.items() if k != "reads"}, **({"reads": reads} if reads else {})}, default=list))
+        fig = chart_values.build(td, {"figures": [{"id": "fig1", "number": "1", "sources": [f.stem + ".pdf"]}]})["fig1"]
+        rows, fresh = list(chart_values.rows(fig)), reads == chart_points.READS
+        assert {r["y_axis"] for r in rows} == {"left", "right"} and all(("measured by an older version" in (r["note"] or "")) != fresh for r in rows), (reads, rows)
+        assert all(("made by an older version" in v) != fresh for v in (rows[0]["panel_left_out"] or "", chart_values.as_csv(fig), json.dumps(fig), chart_values.text(fig, "a.csv", "a.json"))), (reads, rows[0])
 
 
 def test_one_colour_on_two_axes(td):

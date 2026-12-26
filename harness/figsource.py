@@ -1,5 +1,5 @@
 """Where a figure file named in the manifest is, or None when the name leads out of the paper's own folders."""
-import pathlib, re
+import json, pathlib, re
 
 
 def figure_source(P, name, src_root="raw/src"):
@@ -21,3 +21,13 @@ def chart_stem(source):
     <figure>_reading.json hold the measurements in an image and the readings of a model): then something is added, so that neither writes over the other."""
     stem = pathlib.PurePosixPath(str(source)).stem
     return stem + "-drawing" if re.search(r"_(?:raster|reading)$", stem, re.I) else stem
+
+
+def mark_stale(path, reason):
+    """Write into a work file of an earlier run why this run could not measure its figure; whether there was such a file. Nothing in it is changed or deleted: what it holds may not be made again."""
+    try:
+        d = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    path.write_text(json.dumps({**d, "stale": reason}, indent=1, ensure_ascii=False))
+    return True

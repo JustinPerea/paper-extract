@@ -246,17 +246,19 @@ def _read_with_ocr(p):
 def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
-    if ch.get("failed"):
+    if ch.get("stale"):
         yield {"name": None, "letter": None, "source": source, "file": rel, "index": 0, "how": DRAWING, "side": None, "axes": {k: _axis(None, None, []) for k in "xy"}, "series": [], "left_out": 0, "not_measured": [],
-               "remarks": [], "gaps": [], "exactness": "", "why": f"its measurement stopped with an error ({ch['failed']}), so nothing is known about its plots"}
+               "remarks": [], "gaps": [], "exactness": "", "why": _stale(ch, rel, bool(ch.get("panels") or ch.get("markers") or ch.get("paths")))}
         return
     outlined, panels = ch.get("axis_calibration") == "ocr_vector", ch.get("panels") or []
-    # a file of an older version, published again without measuring again: such a version gave every line on the left scale
-    old = "page_size_pt" in ch and "two y axes" not in (ch.get("reads") or []) and not any(p.get("side") for p in panels)
+    # a file of an older version, published again without measuring again
+    reads = ch.get("reads") or []
+    any_old = OLD_FILE if "page_size_pt" in ch and "two y axes" not in reads else None
     if not panels and ch.get("x_axis") and ch.get("y_axis"):      # rows and columns of numbers, but no plot area they belong to
         panels = [{"x_axis": ch.get("x_axis"), "y_axis": ch.get("y_axis"), "no_area": True}]
     pieces = {}
     for k, p in ((k, q) for k, p in enumerate(panels) for q in (p, p.get("right")) if q):          # a plot with two y axes is one plot with two measurements
+        old = any_old or (OLD_SIDES if p.get("side") and "the printed side of each line" not in reads else None)
         axes = {"x": _drawn_axis(p.get("x_axis"), p.get("x_label")), "y": _drawn_axis(p.get("y_axis"), p.get("y_label"))}
         if p.get("y2_axis"):
             axes["y_right"] = _drawn_axis(p["y2_axis"], None)
@@ -273,7 +275,7 @@ def _from_drawing(P, rel, source):
         series, left = ([] if why else _clean(_drawn_series(p, pieces.get(k, 0)))), 0
         pieces[k] = max([pieces.get(k, 0), *(q["segment"] for s in series for q in s["points"] if "segment" in q)])
         for q in (q for s in series for q in s["points"]) if old else ():
-            q["note"] = "; ".join(n for n in ("measured by an older version, which did not look for a second y axis", q.get("note")) if n)
+            q["note"] = "; ".join(n for n in (OLD_ROW[old], q.get("note")) if n)
         if level and not axes["y"]["calibrated"]:
             left = sum(len(s["points"]) for s in series if s["mark"] != "horizontal bar")
             series = [s for s in series if s["mark"] == "horizontal bar"]
@@ -288,12 +290,24 @@ def _from_drawing(P, rel, source):
             why = "nothing in its plot area could be read as data: " + "; ".join([*([p["boxes_unread"]] if p.get("boxes_unread") else []), *([_what(rest)] if rest else [])])
         yield {"name": p.get("title"), "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": DRAWING, "side": p.get("side"), "axes": axes, "series": series, "left_out": left if series else 0,
                "not_measured": more, "remarks": [*([p["sides_from"]] if p.get("sides_from") else []), *(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
-               "gaps": [*([OLD_FILE] if old else []), *(p[k] for k in SAID if p.get(k))],
+               "gaps": [*([old] if old else []), *(p[k] for k in SAID if p.get(k))],
                "exactness": _exactness(p),
                **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
 
 
-OLD_FILE = "this measurement was made by an older version, which did not look for a second y axis: if the plot has one, some of its values can stand on the wrong scale (run chart_points.py again)"
+OLD_FILE = ("this measurement was made by an older version, which did not look for a second y axis, or gave a line to the wrong one of two: if the plot has two, some of its values can stand on the wrong scale "
+            "(run chart_points.py again)")
+OLD_SIDES = ("this measurement was made by an older version, which gave a line to the left or the right y axis also where only the order of the drawing or an axis left over spoke for it: "
+             "some of its values can stand on the wrong scale (run chart_points.py again)")
+OLD_ROW = {OLD_FILE: "measured by an older version, which did not look for a second y axis, or gave a line to the wrong one of two",
+           OLD_SIDES: "measured by an older version, which could give a line to the wrong one of two y axes"}
+
+
+def _stale(ch, rel, numbers):
+    """Why a work file of an earlier run is not published."""
+    return f"{ch['stale']}, so nothing is known about its plots" + (f"; the numbers of an earlier run are in {rel}, and are not given here because this run did not find them" if numbers else "")
+
+
 MODEL_GAP = "a model read one value for each mark: error bars, intervals and bands around them are not given"
 IMAGE = ("this plot is an image: only its marks and lines are measured, no error bars, bands or bars without a printed value, and marks that touch, lie under something or are pale, "
          "and parts of lines, can be missing without being counted")
@@ -609,6 +623,8 @@ def figure_values(P, man, f):
             source = im.get("source") or im.get("vector_render")
             got = list(_from_pixels(P, f"work/charts/{rasters[name].name}", source, labels))
             axes_of = {m["index"]: m["axes"] for m in got}
+            if (ch := json.loads(rasters[name].read_text())).get("stale"):          # the readings of a model keep the axes they were made with
+                got = [{**got[0], "series": [], "left_out": 0, "not_measured": [], "remarks": [], "gaps": [], "of_image": [], "raw_bars": [], "why": _stale(ch, f"work/charts/{rasters[name].name}", True)}] if got else []
             found += got
         mine = [m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else []
         read = []
