@@ -278,6 +278,10 @@ def fig_block(m):
         note = "> **Extraction note:** no transcription written for this figure yet."
         body = note + ("\n\n" + part(fid, auto, "figure text") if auto else "")
     where = f"page {f['page']} of the PDF" if f.get("page") else "page not labelled in the source"
+    if not f.get("page") and (name := f.get("label") or f.get("label_beside")):
+        where = f"page of the PDF not certain: that of its label `{name}` could not be confirmed"
+    elif not f.get("page") and f.get("labels_nearby"):
+        where = f"page of the PDF not certain: several figures are printed as Figure {n}, and nothing tells which one `{'`, `'.join(f['labels_nearby'])}` belongs to"
     shots = ", ".join(f"`{i}`" for i in images) or "none (no image file in the source)"
     kind = "Image" if len(images) <= 1 else "Images"
     if images and "_page" in images[0]:
@@ -363,15 +367,14 @@ md = re.sub(r"(?m)^[ \t]+(?=ZZ(?:FIGURE|TABLE|EQUATION|PROMPT)\w+ZZ)", "", md)
 for _f in man["figures"]:
     if not (A / "figures" / f"{_f['id']}.md").exists() and (_m := re.search(rf"ZZFIGURE{re.escape(_f['id'])}ZZ\n\n(?!#|ZZ|\||[-*>`!])([^\n]{{1,200}})(?=\n\n|\n?\Z)", md)) and drawn.typed_twice(P, man, _f, _m.group(1)):
         md = md[:_m.start(1)] + md[_m.end(1):].lstrip("\n")
-md = re.sub(r"ZZFIGURE(\w+)ZZ", fig_block, md)
-md = re.sub(r"ZZTABLE(\w+)ZZ", table_block, md)
-md = re.sub(r"ZZEQUATION(\d+)ZZ", eq_block, md)
+md = re.sub(r"ZZFIGURE(\w+)ZZ", lambda m: V.owned("figure", m.group(1), fig_block(m)), md)
+md = re.sub(r"ZZTABLE(\w+)ZZ", lambda m: V.owned("table", m.group(1), table_block(m)), md)
+md = re.sub(r"ZZEQUATION(\d+)ZZ", lambda m: V.owned("equation", man["equations"][int(m.group(1)) - 1]["id"], eq_block(m)), md)
 md = re.sub(r"ZZPROMPT(\d+)ZZ", prompt_block, md)
 md = re.sub(r"ZZREFERENCESZZ", refs_block, md)
 for fid, ref in float_notes.items():             # a caption footnote's reference goes back where its mark was printed
     e = next(x for x in man["figures"] + man["tables"] if x["id"] == fid)
-    head = f"**{'Figure' if e in man['figures'] else 'Table'} {e['number']}.**"
-    i = md.find(head)
+    i = md.find(f"ZZOBJ{'figure' if e in man['figures'] else 'table'}_{fid}ZZ")
     line_end = md.find("\n", i) if i >= 0 else -1
     tail = e.get("caption_mark_after", "")[-40:]
     j = md.find(tail, i, line_end) if tail and i >= 0 else -1
@@ -387,7 +390,7 @@ for b in man["bibliography"]:
     b["title"] = clean_title(b)
 (O / "references.json").write_text(json.dumps(man["bibliography"], indent=1, ensure_ascii=False))
 (O / "equations.json").write_text(json.dumps(
-    [{**e, "plain_text": tex_to_text(e["latex"]).strip()} for e in man["equations"]], indent=1, ensure_ascii=False))
+    [{**{k: v for k, v in e.items() if k != "labels"}, "plain_text": tex_to_text(e["latex"]).strip()} for e in man["equations"]], indent=1, ensure_ascii=False))
 src_files = sorted({c.get("file", man.get("main_tex", "main.tex")) for c in man["source_comments"]})
 prose = [c for c in man["source_comments"] if len(c["text"].split()) >= 12 and not c["text"].lstrip().startswith(("\\begin", "\\item", "\\subsection", "\\texttt"))]
 sc = ["# Commented-out passages in the LaTeX source", "",

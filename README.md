@@ -88,7 +88,7 @@ Everything is in `papers/<id>/out/`:
 | `paper.md` | The whole paper in reading order |
 | `paper.slim.md` | A shorter version: figures, tables, equation notes and references are one-line pointers to `parts/` |
 | `parts/` | The pieces those pointers lead to, one Markdown file each |
-| `index.json` | Where each section and object starts, its page and its token count |
+| `index.json` | Where each section and object starts and its token count; the PDF page of each label of a paper with LaTeX source, and the labels whose page is not certain, with the reason |
 | `tables/` | Each table as CSV and JSON |
 | `figures/` | Each figure as an image, with data an agent curated as JSON |
 | `charts/` | The values measured in each chart, as CSV and JSON. Each value says how it was obtained: from the drawing, from pixels, or read by a model |

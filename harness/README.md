@@ -187,14 +187,18 @@ The build can also fail the run or warn:
   converted or was not placed, one placed with a PostScript command such as `\epsfbox`, or a drawing in PostScript code (`\special{" ...}`,
   `\special{ps: ...}`), when the engine leaves it out. Drawings in other old formats, such as the `tpic` commands of `epic` and `eepic`, are not noticed.
 - **All EPS figures of a paper together get 300 seconds,** and one figure 60. What is left after that counts as missing.
-- **The page of a label is given only when it is proven** (`labelpages.py`). The build records where each label is, where the paragraph after it starts and which float it is
+- **The page of a label is given only when it is proven** (`labelpages.py`). The build marks in its own PDF, with marks that draw nothing, where each label is, where the paragraph after it starts and which float it is
   in. The object's own text (its caption, the first line of the item, theorem or paragraph, the row of the formula or table, the line with the label) and the text
-  printed right before the label must each occur equally often in the whole of both PDFs, and in `raw/paper.pdf` only on the label's page. So a formula or a table
-  row that is printed alike on two pages has no page, and neither has a formula whose number is alone on its line when that number is printed elsewhere. Texts that differ
+  printed right before the label must each occur equally often in the whole of both PDFs, and in `raw/paper.pdf` only on the label's page. There the text has to go on the same, sign by sign, in font, size and height, until a page or column ends, and a heading right
+  before the label has to be right before it there. Each line and drawing of a formula has to look the same. In a float, the line at the label and the picture beside it have to be on the page too, not only the caption. So a formula or a table
+  row that is printed alike on two pages has no page, nor has a figure whose whole caption another figure has too, and neither has a formula whose number is alone on its line when that number is printed elsewhere. Texts that differ
   in numbers alone (of objects, lines or citations) must be the same in both PDFs, because one theorem more in the published PDF makes our Theorem 3 its Theorem 4. The label of a
-  long table needs the caption on its page as well; a label at the end of another object that goes on over a page break has the page of that end. An object without text, such as a figure without a caption,
-  needs two PDFs that look the same up to the page after it. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the
-  manifest). How many there are depends on the computer's TeX, which can set lines a little differently.
+  long table needs the caption on its page as well; **the object counts, not the place of the label, and not its name.** All that a reference to the label can lead to has to be on the page: the object that owns its number, the one that `hyperref` links it to (what was numbered
+  last, which can be a figure far above), and a float right beside it. A label in running text, or in a formula without a number of its own, has the number of its section, so the heading has to be on the page; at the end of a theorem, an item or a footnote it is all of that, from its start on. Two kinds of names help: `text:` and `line:`
+  mark a place in the text, when the paper refers to the label with nothing but `\pageref`, and a name such as `fig:` tells that a label right beside a float is that float's. A name that fits none of these objects (`thm:` in a proof, `eq:` behind a formula) takes the page away. After the last formula of a `subequations` group, or an object numbered in the middle of a
+  paragraph, nobody knows where it began, so there is no page. An object without text, such as a figure without a caption,
+  needs two PDFs that look the same, drawn at 150 dpi, up to the page after it. When pages look the same, the object must also be the only one that looks like it: two equal ones could have changed pages. Otherwise the label has no page, and the report warns and names every such label with its reason (`labels_without_page` in the
+  manifest). So do the reader views: the line under a figure in `paper.md`, `index.json` (`label_pages`, `labels_without_page`) and `paper-extract read` with `--index`, `--figure`, `--table` and `--equation`. "Page not labelled in the source" means that the figure has no label. How many there are depends on the computer's TeX, which can set lines a little differently.
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
   pass that is stopped does not, when the later ones finish.
 - **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.

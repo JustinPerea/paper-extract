@@ -63,6 +63,10 @@ RUN set -e; \
     echo "88c0e2e316eaff56eddc9e51e4850317e2a1e490bbf758b2dec4793aedba9c74  $d/STIXTwoText-Italic.ttf" | sha256sum -c -; \
     ln -s /usr/share/texlive/texmf-dist/fonts/opentype/public/stix2-otf/STIXTwoMath-Regular.otf "$d/"
 
+# The outlines of TeX's T1 and TS1 fonts. Without them our build has only bitmaps, borrows the shapes of cmr10, and prints an accent for _ and "ro" for
+# a circled r. Its pages then look unlike the published ones: 35 more labels lose their page, and 2611.34722 fails.
+RUN apt-get update && apt-get install -y --no-install-recommends cm-super && rm -rf /var/lib/apt/lists/* && kpsewhich sftt1000.pfb sfrm1000.pfb
+
 RUN useradd --create-home --shell /bin/bash paperextract
 
 WORKDIR /app

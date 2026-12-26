@@ -5,6 +5,7 @@ header built from arXiv metadata. Both routes write the same formats, so validat
 """
 import json, re, shutil, subprocess, unicodedata
 
+from labelpages import why_no_page
 from safetext import no_html
 from texmath import cell_to_text
 
@@ -47,6 +48,9 @@ def without_explanations(text):
     return "".join(out) + text[pos:]
 
 
+MARKS = re.compile(r"ZZOBJ[a-z]+_\w+?ZZ|ZZENDOBJZZ")          # around each figure, table and equation (Views.owned)
+
+
 class Views:
     def __init__(self, O, meta, man):
         self.O, self.meta, self.man = O, meta, man
@@ -58,6 +62,12 @@ class Views:
         pointer = f"> **Slim view:** {what} omitted ({count_tokens(text)} tokens) → `parts/{key}.md`{extra}"
         self.parts[key] = (text, pointer)
         return f"ZZPART{key}ZZ"
+
+    @staticmethod
+    def owned(kind, key, block):
+        """A figure, table or equation as it stands in the text, between two marks that write() takes out again. The index gets its exact range from them: a printed number can
+        belong to two objects."""
+        return f"ZZOBJ{kind}_{key}ZZ{block}ZZENDOBJZZ"
 
     PROVENANCE_NOTE = (
         "> **Extraction note:** Sections labelled \"(written during extraction, not paper text)\", "
@@ -76,7 +86,7 @@ class Views:
 
     def expand(self, doc):
         """The text with every registered block written out in full."""
-        return re.sub(r"ZZPART(\w+)ZZ", lambda m: self.parts[m.group(1)][0], doc)
+        return re.sub(r"ZZPART(\w+?)ZZ", lambda m: self.parts[m.group(1)][0], MARKS.sub("", doc))
 
     def printed(self, text):
         """The text with every tag that the paper prints escaped (<EOS>, <img ...>), in captions, tables and headings too, on both routes. An agent's files stay word for word: an agent
@@ -97,16 +107,20 @@ class Views:
         parts = {k: (self.printed(text), pointer) for k, (text, pointer) in parts.items()}
         doc = self.printed(doc)
         doc = self.with_note(doc)
-        rx = re.compile(r"ZZPART(\w+)ZZ")
-        full, spans, pos = [], {}, 0
+        rx = re.compile(r"ZZPART(?P<part>\w+?)ZZ|ZZOBJ(?P<kind>[a-z]+)_(?P<key>\w+?)ZZ|ZZENDOBJZZ")
+        full, size, spans, pos = [], 0, [], 0          # spans: [kind, id, where it starts and ends in the full text]
         for m in rx.finditer(doc):
             full.append(doc[pos:m.start()])
-            start = sum(map(len, full))
-            full.append(parts[m.group(1)][0])
-            spans[m.group(1)] = (start, start + len(parts[m.group(1)][0]))
-            pos = m.end()
+            size, pos = size + len(full[-1]), m.end()
+            if m["part"]:
+                full.append(parts[m["part"]][0])
+                size += len(full[-1])
+            elif m["kind"]:
+                spans.append([m["kind"], m["key"], size, None])
+            else:
+                spans[-1][3] = size
         full = "".join(full) + doc[pos:]
-        slim = rx.sub(lambda m: parts[m.group(1)][1], doc)
+        slim = re.sub(r"ZZPART(\w+?)ZZ", lambda m: parts[m.group(1)][1], MARKS.sub("", doc))
         (O / "paper.md").write_text(full)
         (O / "paper.slim.md").write_text(slim)
         pdir = O / "parts"
@@ -131,28 +145,18 @@ class Views:
         for k, (a, lvl, title) in enumerate(heads):
             b = next((x[0] for x in heads[k + 1:] if x[1] <= lvl), len(full))
             sections.append({"title": title, "level": lvl, **loc(a, b)})
-        objects = []
-        eq_ids = {n: e["id"] for e in man["equations"] for n in (e.get("numbers") or ([e["number"]] if e["number"] else []))}
-        # figures and tables start at the assembler's own "**Figure N.**" (an agent file may use "**Figure N: …**" inside)
-        # numbers as printed: 3, S2, 2a, B.1, A1, 1.4, IV; equations also take \tag names
-        num2id = {("Figure", f["number"]): f["id"] for f in man["figures"] if f.get("number")}
-        num2id.update({("Table", t["number"]): t["id"] for t in man["tables"] if t.get("number") and not t.get("part")})
-        for m in re.finditer(r"(?m)^[ \t]*\*\*(?:(Figure|Table) ([\w.]+?)\.\*\*|Eq\. \(((?:[^()\s]|\([^()\s]*\))+)\)(?:[.:]| to \()"
-                             r"|Unnumbered equation \((eq\d+)\))", full):
-            kind, n, eid = m.group(1) or "Eq", m.group(2) or m.group(3), m.group(4)
-            key = (num2id.get((kind, n)) or {"Figure": f"fig{n}", "Table": f"table{int(n):02d}" if n.isdigit() else f"table_{n}"}.get(kind)) if n else None
-            if key in spans:
-                end = spans[key][1]
-            else:  # equation: its code block plus the explanation paragraphs that follow it
-                end = full.find("```", full.find("```", m.end()) + 3) + 3
-                while (nxt := re.match(r"\n\n(\*Explanation|- |  )", full[end:])):
-                    end = full.find("\n\n", end + 2) if full.find("\n\n", end + 2) > 0 else len(full)
-            sec = [s["title"] for s in sections if s["byte_start"] <= len(full[:m.start()].encode()) < s["byte_end"]]
-            side = (["equations.json"] if kind == "Eq" else
-                    [f"figures/{key}.png", f"figures/{key}.json"] if kind == "Figure" else [f"tables/{key}.csv"])
-            objects.append({"kind": {"Eq": "equation"}.get(kind, kind.lower()), "number": n,
-                            **({"id": eid or eq_ids.get(n)} if kind == "Eq" else {}),
-                            "section": sec[-1] if sec else None, **loc(m.start(), end),
+        objects, of = [], {(kind, x["id"]): x for kind, name in (("figure", "figures"), ("table", "tables"), ("equation", "equations")) for x in man[name]}
+        for kind, key, start, end in spans:
+            x = of[kind, key]
+            numbers = x.get("numbers") or ([x["number"]] if x.get("number") else [])
+            if kind != "equation" and (not numbers or x.get("part")):          # no number is printed, or it is the second part of a table
+                continue
+            head = re.compile(r"[ \t]*\*\*" + {"figure": "Figure ", "table": "Table "}.get(kind, r"(?:Eq\. \(|Unnumbered equation \()")).search(full, start, end)
+            start = head.start() if head else start
+            sec = [s["title"] for s in sections if s["byte_start"] <= len(full[:start].encode()) < s["byte_end"]]
+            side = {"equation": ["equations.json"], "figure": [f"figures/{key}.png", f"figures/{key}.json"], "table": [f"tables/{key}.csv"]}[kind]
+            objects.append({"kind": kind, "number": numbers[0] if numbers else None, "id": key, **({"numbers": numbers} if len(numbers) > 1 else {}),
+                            "section": sec[-1] if sec else None, **loc(start, end),
                             "part": f"parts/{key}.md" if key in parts else None,
                             "sidecars": [s for s in side if (O / s).exists()]})
         index = {"paper": meta["title"], "arxiv_id": meta["id"], "tokenizer": TOKENIZER,
@@ -162,6 +166,9 @@ class Views:
                                "read paper.slim.md and open the parts/*.md file a pointer names. Expanding every pointer in "
                                "paper.slim.md with its part file reproduces paper.md exactly (checked by validate.py).",
                  "sections": sections, "objects": objects,
+                 # where the paper's labels point in the PDF, and those whose page is not certain. A name that is in neither is no label of the paper
+                 **({"label_pages": {k: int(lab["page"]) for k, lab in man["labels"].items() if lab.get("page")},
+                     "labels_without_page": why_no_page(man["labels_without_page"]) if man.get("labels_without_page") else {}} if man.get("labels") else {}),
                  "parts": {k: {"tokens": count_tokens(t)} for k, (t, _) in parts.items()}}
         (O / "index.json").write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
         return full, slim
@@ -196,7 +203,7 @@ def link_values(P, csvs):
             continue
         before, lines[k] = lines[k], link_line(lines[k], fid, csv)
         # with the figure's note right below it, the line goes into the note's part, so that parts/<id>.md names the values too
-        if lines[k + 1:k + 3] == ["", f"ZZPART{fid}ZZ"]:
+        if lines[k + 1:k + 2] == [""] and MARKS.sub("", lines[k + 2]) == f"ZZPART{fid}ZZ":
             text, pointer = V.parts[fid]
             text = f"{lines[k]}\n\n{text}"
             image = re.search(r"`figures/[^`]+`", before).group()

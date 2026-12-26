@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 from texmath import CLASS_THEOREMS  # noqa: E402
 
-BUILD_VERSION = 7       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 16       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -66,23 +66,59 @@ TEX_SETUP = (r"\makeatletter"
              r"\pe@orgsetfile{#1}{#2}{#3}}"
              r"\AddToHook{shipout/before}{\if@filesw\begingroup\let\protect\noexpand\immediate\write\@auxout{\@percentchar\space "
              r"paper-extract page: \the\numexpr\ReadonlyShipoutCounter+1\relax\space printed \thepage}\endgroup\fi}"
-             r"\ifdefined\pdfsavepos\let\pe@savepos\pdfsavepos\let\pe@x\pdflastxpos\let\pe@y\pdflastypos"
-             r"\else\let\pe@savepos\savepos\let\pe@x\lastxpos\let\pe@y\lastypos\fi"
-             r"\newcount\pe@n\newcount\pe@f\def\pe@float{0}\let\pe@wait=0"
-             r"\def\pe@rec#1{\if@filesw\pe@savepos\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
-             r"\def\pe@pos{\noexpand\the\noexpand\pe@x\space\noexpand\the\noexpand\pe@y}"
-             r"\AddToHook{label}{\pe@rec{at: \pe@pos\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
-             r"\space\the\pe@n\space\pe@float}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\fi\fi}"
+             # The place of a label, a paragraph or a caption is a mark in the PDF, /PE<number> MP, which draws nothing. TeX's own record of a point
+             # (\pdfsavepos) knows no \resizebox, \rotatebox or TikZ node; the mark is scaled and turned with the text around it, whatever does it
+             r"\ifdefined\XeTeXversion\def\pe@draw#1{\special{pdf:content #1}}\else\ifdefined\pdfextension\def\pe@draw#1{\pdfextension literal origin{#1}}"
+             r"\else\def\pe@draw#1{\ifnum\pdfoutput>\z@\pdfliteral{#1}\fi}\fi\fi"
+             r"\newcount\pe@m\newcount\pe@n\newcount\pe@f\def\pe@float{0}\def\pe@after{0}\let\pe@wait=0\let\pe@shown=0\def\pe@new{}\def\pe@head{0}"
+             r"\let\pe@display=0"
+             # hyperref links a label to what was numbered last, wherever the label stands: after a float, that is the float, when it has a caption. (LaTeX notes the same
+             # without hyperref, and links nothing)
+             r"\def\pe@ended{\xdef\pe@after{\the\pe@f}\if@filesw\ifdefined\hyper@anchor\ifx\pe@href\@currentHref\else\immediate\write\@auxout{\@percentchar\space paper-extract float: \the\pe@f\space\@currentHref}\fi\fi\fi}"
+             # headed: 2 from the command of a heading on, 3 inside it, 1 after it, until a paragraph begins. A heading that its paragraph follows on the same line begins with it
+             # the last label outside a float with no paragraph since, unless it stands right after a heading: a float or a heading that follows can be what it is meant for
+             r"\def\pe@last{}\let\pe@headed=0\def\pe@next#1{\ifx\pe@last\@empty\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract before: \pe@last\space#1}\fi\gdef\pe@last{}\fi}"
+             r"\def\pe@infloat{\ifnum\pe@float=\z@\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}\global\let\pe@href\@currentHref\aftergroup\pe@ended\pe@next\pe@float\fi}"
+             r"\def\pe@rec#1{\if@filesw\global\advance\pe@m\@ne\pe@draw{/PE\the\pe@m\space MP}\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
+             r"\AddToHook{label}{\pe@label}\def\pe@label{\pe@isformula\let\pe@x\@currentlabel\ifdefined\@currentcounter\ifx\@currentcounter\@empty\else\protected@edef\pe@x{\csname p@\@currentcounter\endcsname\csname the\@currentcounter\endcsname}\fi\fi\pe@rec{at: \the\pe@m\space\ifmmode m\ifinner\if0\pe@display i\fi\fi\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
+             # a label right after a figure, with no paragraph between, is often meant for the figure, which can float to another page
+             r"\space\the\pe@n\space\pe@float\ifmmode\else\ifnum\pe@after>\z@\space after \pe@after\fi\fi\pe@from\ifdefined\@currentcounter\space of \@currentcounter\fi\if0\pe@headed\else\space headed \pe@head\fi\pe@own}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\if0\pe@headed\xdef\pe@last{\the\pe@m}\else\ifnum\pe@after>\z@\xdef\pe@last{\the\pe@m}\fi\fi\fi\fi}"
+             # The counter can be that of the section while the label has a number of its own, from \tag or from breqn, which numbers its formulas itself
+             r"\def\pe@own{\ifdefined\@currentcounter\ifcsname the\@currentcounter\endcsname\ifx\pe@x\@currentlabel\ifcsname eq@hasNumber\endcsname\ifx\eq@hasNumber\@True\space own\fi\fi\else\space own\fi\fi\fi}"
+             # Where the object with the label's number begins: at the paragraph that began first after its counter was stepped. The label can stand at the end of a theorem, an
+             # item or a footnote, pages later. 0: somewhere before the label in its paragraph. Nothing: the object begins right after the label, or it is a formula, which has its
+             # number at the label. After the last formula of a group with one number (subequations) the group began somewhere before it
+             r"\def\pe@at#1{\csname pe@at@#1\endcsname}\def\pe@from{\ifdefined\@currentcounter\if1\pe@formula\ifmmode\else\ifinner\else\if1\pe@shown\space from 0\fi\fi\fi\else"
+             r"\ifcsname pe@at@\@currentcounter\endcsname\ifnum\pe@at\@currentcounter>\z@\space from \pe@at\@currentcounter\else"
+             r"\ifnum\pe@at\@currentcounter=-2 \ifvmode\else\ifinner\else\space from 0\fi\fi\fi\fi\fi\fi\fi}"
+             r"\def\pe@isformula{\let\pe@formula=0\ifdefined\@currentcounter\ifcsname pe@formula@\@currentcounter\endcsname\let\pe@formula=1\fi\fi}"
+             r"\@for\pe@x:=equation,parentequation\do{\expandafter\let\csname pe@formula@\pe@x\endcsname=1}"
+             # a counter is stepped (-1 between paragraphs, -2 in one): its object begins with the next paragraph. What is numbered after a heading comes between that and a label.
+             r"\def\pe@step#1{\ifnum\pe@float=\z@\if1\pe@headed\global\let\pe@headed=0\fi\ifmmode\else\ifcsname pe@formula@#1\endcsname\ifinner\else\global\let\pe@shown=0\fi\else"
+             r"\pe@pend{#1}{\ifhmode-2\else-1\fi}\fi\fi\fi}\def\pe@pend#1#2{\expandafter\xdef\csname pe@at@#1\endcsname{#2}\begingroup\edef\x{\noexpand\g@addto@macro\noexpand\pe@new{\noexpand\pe@do{#1}}}\expandafter\endgroup\x}"
+             r"\def\pe@do#1{\expandafter\xdef\csname pe@at@#1\endcsname{\the\pe@m}}"
+             r"\def\pe@begins{\ifx\pe@new\@empty\else\pe@rec{begins: \the\pe@m}\pe@new\gdef\pe@new{}\fi}"
              r"\def\pe@wants{\@ifundefined{@captype}{\global\let\pe@wait=1}{}}"
-             r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\if1\pe@wait\pe@rec{text: \pe@pos\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi\fi}"
-             r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}}"
+             r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\gdef\pe@after{0}\gdef\pe@last{}\gdef\pe@head{0}\if2\pe@headed\if@noskipsec\global\let\pe@headed=0\else\global\let\pe@headed=3\g@addto@macro\pe@new{\xdef\pe@head{\the\pe@m}}\fi\else\global\let\pe@headed=0\fi\pe@hung\ifin@\else\pe@marks\fi\fi}"
+             # wrapfig ends the paragraph on which it hangs its box, and begins it again. A mark before that would be a line of its own.
+             # The indentation stays the last thing, because a heading or a theorem takes it away
+             r"\def\pe@marks{\pe@begins\if1\pe@wait\pe@rec{text: \the\pe@m\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi}\def\pe@hung{\in@false\ifdefined\WF@box\ifvoid\WF@box\else\in@true\fi\fi}"
+             r"\AddToHook{package/wrapfig/after}{\let\pe@floathand\WF@floathand\def\WF@floathand{\pe@floathand\ifnum\pe@float=\z@{\setbox\z@\lastbox\pe@marks\ifvoid\z@\else\box\z@\fi}\fi}}"
+             r"\AddToHook{begindocument/end}{\if@filesw\ifdefined\hyper@anchor\immediate\write\@auxout{\@percentchar\space paper-extract links}\fi\fi\g@addto@macro\@floatboxreset{\pe@infloat}\let\pe@xfloat\@xfloat\def\@xfloat{\pe@infloat\pe@xfloat}"
+             # REVTeX has a \label of its own, without LaTeX's hook, and amsmath keeps a copy of it for formulas. One label in a box that is thrown away shows whether the hook runs
+             r"\def\pe@saw{\global\let\pe@seen=1}\let\pe@seen=0\begingroup\let\pe@label\pe@saw\setbox\z@\hbox{\label{pe}}\endgroup"
+             r"\if0\pe@seen\let\pe@orglabel\label\protected\def\label{\pe@label\pe@orglabel}"
+             r"\ifdefined\ltx@label\let\pe@ltxlabel\ltx@label\protected\def\ltx@label{\pe@label\pe@ltxlabel}\fi\fi"
+             r"\let\pe@startsection\@startsection\def\@startsection{\global\let\pe@headed=2\gdef\pe@after{0}\pe@startsection}\g@addto@macro\@afterheading{\global\let\pe@headed=1}"
              # headers and footers are paragraphs of their own, which LaTeX can set between a label and its text
              r"\let\pe@output\@outputpage\def\@outputpage{\let\pe@saved\pe@float\def\pe@float{-1}\pe@output\let\pe@float\pe@saved}"
-             r"\let\pe@caption\caption\protected\def\caption{\pe@mark\pe@caption}}"
+             r"\let\pe@caption\caption\protected\def\caption{\pe@mark\pe@caption}"
+             r"\let\pe@stepcounter\stepcounter\def\stepcounter#1{\pe@step{#1}\pe@stepcounter{#1}}"
+             r"\everydisplay\expandafter{\the\everydisplay\global\let\pe@shown=1\let\pe@display=1}}"
              r"\def\pe@mark{\ifnum\pe@float>\z@\ifx\@captype\@undefined\else\begingroup\let\protect\noexpand"
              r"\protected@edef\pe@name{\csname\@captype name\endcsname}"
              # a space before \caption stays the last thing of its line, where LaTeX drops it
-             r"\ifhmode\skip@\lastskip\unskip\fi\pe@rec{caption: \pe@pos\space\ifhmode h\else v\fi\space\number\hsize\space\pe@float\space\@captype\space\expandafter\strip@prefix\meaning\pe@name}"
+             r"\ifhmode\skip@\lastskip\unskip\fi\pe@rec{caption: \the\pe@m\space\ifhmode h\else v\fi\space\number\hsize\space\pe@float\space\@captype\space\expandafter\strip@prefix\meaning\pe@name}"
              r"\ifhmode\hskip\skip@\fi\endgroup\fi\fi}"
              r"\AddToHook{package/graphics/after}{\let\pe@orgsetfile\Gin@setfile\let\Gin@setfile\pe@setfile}"
              r"\def\pe@eps#1{\edef\pe@pdf{\Gin@base-\ifx\Gin@ext\relax eps\else\expandafter\@gobble\Gin@ext\fi-converted-to.pdf}"

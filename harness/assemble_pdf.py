@@ -723,6 +723,15 @@ def esc(c):
     return " ".join((c or "").split()).replace("|", "\\|")
 
 
+owners = {}            # block of the text -> [(kind, id) of each figure, table or equation that reads like that, in their order]
+
+
+def own(kind, block):
+    """The block of the object that was made last, noted with its id."""
+    owners.setdefault(block, []).append((kind, man[f"{kind}s"][-1]["id"]))
+    return block
+
+
 def new_id(name, kind):
     """A file name of its own for each figure and table: two of them can carry one number (one in the text, one in an appendix)."""
     name, taken = name.replace(".", "_"), {x["id"] for x in man[kind]}
@@ -1410,7 +1419,7 @@ for it in items:
         continue
     last_it, prev_it = prev_it, it
     if it.get("caption"):
-        blk = figure_block(it, it.get("objs", [])) if it["kind"] == "figure" else table_block(it, it.get("objs", []))
+        blk = own("figure", figure_block(it, it.get("objs", []))) if it["kind"] == "figure" else own("table", table_block(it, it.get("objs", [])))
         if para is not None and para.endswith("-"):
             # float interrupts a mid-word hyphenation across a column/page break: let the word finish before emitting it
             pending_floats.append(blk)
@@ -1420,13 +1429,13 @@ for it in items:
         continue
     if cls == "formula":
         flush()
-        out.append(equation_block(it))
+        out.append(own("equation", equation_block(it)))
         continue
     if cls == "table":
         label = own_label(it)
         if label and cap_number(label[1], "tn") not in {t["number"] for t in man["tables"]} | {o["caption"].group("tn") for o in items if o.get("caption")}:
             flush()
-            out.append(table_block(dict(it, lines=[label[0]], caption=label[1], kind="table"), [it]))
+            out.append(own("table", table_block(dict(it, lines=[label[0]], caption=label[1], kind="table"), [it])))
             continue
     if cls in ("picture", "table"):     # no caption found: still published, unnumbered
         flush()
@@ -1657,6 +1666,7 @@ def whole(blocks):
     return "\n\n".join(x for x in [header, "\n\n".join(route), overview, body.strip()] if x) + "\n"
 
 
+owned = [owners[x].pop(0) if owners.get(x) else None for x in out]
 if SCAN:
     fixed, was_ocr, repairs = scan.repair_blocks(out, ocr_of, fixes, V.expand)
     ocr_text = scan.place_repairs(V.expand(V.with_note(whole(was_ocr))), repairs)
@@ -1667,7 +1677,7 @@ else:
     (W / "paper_ocr.md").unlink(missing_ok=True)
     (O / "ocr_repairs.json").unlink(missing_ok=True)
 (W / "agent_problems.json").write_text(json.dumps(agent_problems, indent=1, ensure_ascii=False))
-paper, slim = V.write(whole(out))
+paper, slim = V.write(whole([V.owned(*o, x) if o else x for o, x in zip(owned, out)]))
 (W / "missing_agent_files.json").write_text(json.dumps(missing))
 print(f"wrote {O / 'paper.md'} ({count_tokens(paper)} tokens) and paper.slim.md ({count_tokens(slim)} tokens); "
       f"{len(man['figures'])} figures, {len(man['tables'])} tables, {len(man['equations'])} equations "
