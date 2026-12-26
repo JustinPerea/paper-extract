@@ -1,6 +1,7 @@
 """Each sentence, short line, caption and heading of paper.md as one piece, against the PDF's letters and digits in one row. In real papers nearly every sentence stands there without a break,
 so what does not is worth a look: text that is not printed, text that paper.md has more often, words joined or cut, a sign that is gone. The other checks need eight words in a row, or
 neighbours on both sides, and see nothing in a paper of one line or in a line of three words."""
+import bisect
 import re
 import unicodedata
 from collections import Counter
@@ -15,16 +16,25 @@ CAPTION = re.compile(r"\*\*(Figure|Table) ([\w.]+?)(, part [^*]+)?\.\*\*\s*(.*)"
 class Page:
     """The PDF's words in one row (words), as pieces and as letters without spaces."""
 
-    def __init__(self, words, texts=()):
-        self.words, self.joined, self.starts = words, "".join(words), set()
-        at = 0
+    def __init__(self, words, texts=(), pages=()):
+        self.words, self.joined, self.starts, self.pages = words, "".join(words), set(), pages
+        at, self.order = 0, []
         for w in words:
             self.starts.add(at)
+            self.order.append(at)
             at += len(w)
         self.others = [t.replace(" ", "") for t in texts]          # the same pages in another reading order
 
     def count(self, joined):
         return max([len(re.findall(f"(?={re.escape(joined)})", t)) for t in (self.joined, *self.others)])
+
+    def between(self, a, b):
+        """The words from this letter to that one."""
+        return " ".join(self.words[bisect.bisect_left(self.order, a):bisect.bisect_left(self.order, b)])
+
+    def at_page(self, a):
+        """The page of a letter (one page, when the pages are not known)."""
+        return self.pages[bisect.bisect_right(self.order, a) - 1] if self.pages else 1
 
     def places(self, joined, most=40):
         out, at = [], self.joined.find(joined)
@@ -59,27 +69,46 @@ def has_formula(t):
 
 def not_printed(found, page, longest=7):
     """Short pieces whose letters and digits do not stand in the PDF in one row. A formula can be printed in another order, and has checks of its own."""
-    return [(n, c) for n, c, w in found if len(w) <= longest and not _FORMULA.search(c) and not page.count("".join(w))]
+    return [(n, c) for n, c, w in found if len(w) <= longest and not _FORMULA.search(c) and not page.count("".join(w)) and not (len(w) > 7 and cut_in_two(w, page))]
+
+
+def cut_in_two(w, page, most=600):
+    """Whether these words stand in the PDF in two pieces, in this order, with the caption of a figure or a table between them or over the end of a page. Any other word between them is a
+    word at the wrong place."""
+    for k in range(2, len(w) - 1):
+        first = page.places("".join(w[:k]), 3)
+        for b in page.places("".join(w[k:]), 3) if first else ():
+            for a in first:
+                end = a + len("".join(w[:k]))
+                if 0 < b - end <= most and (page.at_page(end - 1) != page.at_page(b) or re.search(r"(?:^| )(?:fig|figure|tab|table) [a-z]?\d", page.between(end, b))):
+                    return True
+    return False
 
 
 def repeated(found, page, front=(), cells=()):
-    """Pieces that stand in paper.md more often than in the PDF, also as a part of another piece ("Figure 1: Gain" among the authors and "Gain" as the caption): (line of the last copy, text,
-    times here, times printed). front: the lines of the title block; there the cells of tables count as well."""
+    """Pieces that stand in paper.md more often than in the PDF, also as a part of another piece ("Figure 1: Gain" among the authors and "Gain" as the caption): (line of the copy that is one
+    too many, text, times here, times printed). front: the lines of the title block; there the cells of tables count as well."""
     rows = ["".join(w) for _, _, w in found]
     ours, table = "|".join(rows), "|".join(["", *cells, ""])
-    out, seen = [], {}
-    for (n, c, w), j in zip(found, rows):
+    out, copies = [], {}
+    for k, ((n, c, w), j) in enumerate(zip(found, rows)):
         if len(j) > 2 and (len(w) > 1 or len(j) > 4 or n in front) and (n in front or not re.search(r"[_^=]", c)):
-            seen[j] = (n, c, n in front or j in seen and seen[j][2])
+            copies.setdefault(j, []).append(k)
     count = Counter(rows)
-    for j, (n, c, at_front) in seen.items():
+    for j, at in copies.items():
+        at_front = any(found[k][0] in front for k in at)
         k = count[j] if len(j) < 6 and not at_front else ours.count(j)
         k += table.count(f"|{j}|") if at_front else 0
         if k > 1 and 0 < (p := page.count(j)) < k:
             # one of the printed copies can be cut by the end of a page or by a figure; its first or its last half stands in one row all the same
             p = max(p, page.count(j[:(len(j) + 1) // 2]), page.count(j[len(j) // 2:])) if len(j) > 40 else p
             if p < k:
-                out.append((n, c, k, p))
+                # the copy that the PDF does not have between its neighbours; of two that fit equally well the one in the title block, else the last
+                def fits(x):
+                    before, behind = rows[x - 1][-12:] if x else "", rows[x + 1][:12] if x + 1 < len(rows) else ""
+                    return bool(before and page.count(before + j)) + bool(behind and page.count(j + behind))
+                odd = min(at, key=lambda x: (fits(x), found[x][0] not in front, -x))
+                out.append((*found[odd][:2], k, p))
     return sorted(out)
 
 
@@ -220,7 +249,7 @@ def sign_row(found, pages, longest=12):
 
 def _lead(t):
     """A sign right in front of a number: <5."""
-    m = re.search(r"(?:^|[\s(\[\"“])([<>≤≥±≈≲≳])\s?\d$", t)
+    m = re.search(r"(?:^|[\s(\[\"“])([<>≤≥±≈≲≳])(?:\s?\d|[^\W\d_])$", t)
     return m.group(1) if m else ""
 
 
@@ -425,3 +454,83 @@ def quotes_in_words(lines, page):
     """A quotation mark inside a word that the PDF prints without it: M"unchen, an accent written in Babel's way: (line, word)."""
     known = set(page.words)
     return [(n, m.group()) for n, l in lines for m in re.finditer(r"[^\W\d_]+\"[^\W\d_]+", l) if re.sub(r"[^a-z]", "", unicodedata.normalize("NFKD", m.group().lower())) in known]
+
+
+def header(lines, wanted):
+    """How the top of paper.md fits the title block that views.auto_header() writes for this paper: (the lines that stand there word for word, each used once and in order; [(line, wanted, what
+    stands there)] of the first difference). A label such as **Authors:** proves nothing about what stands behind it."""
+    if lines[:len(wanted)] == wanted:
+        return set(range(len(wanted))), []
+    exact, k = set(), 0
+    for n, l in enumerate(lines[:len(wanted) + 40]):
+        if l and l in wanted[k:]:
+            k = wanted.index(l, k) + 1
+            exact.add(n)
+    at = next(n for n in range(len(wanted) + 1) if n == len(wanted) or n >= len(lines) or lines[n] != wanted[n])
+    return exact, [(at, wanted[at] if at < len(wanted) else "", lines[at] if at < len(lines) else "")]
+
+
+def printed_title(page_words, norm, pages=2):
+    """The words in the largest type at the top of the first pages, when they are clearly larger than the text: (words, page), or (None, None)."""
+    for p, words in enumerate(page_words[:pages], 1):
+        heights = sorted(x[3] - x[1] for x in words)
+        if len(heights) < 5:
+            continue
+        body, large = heights[len(heights) // 2], max(x[3] - x[1] for x in words if any(c.isalpha() for c in x[4]))
+        if large < 1.25 * body:
+            continue
+        top = [x for x in words if x[3] - x[1] > 0.93 * large]
+        if len(top) <= 40:
+            return norm(" ".join(x[4] for x in top)), p
+    return None, None
+
+
+def drawing_lines(lines, blocks, page, norm):
+    """Lines of the list of words drawn in a figure that neither the drawing nor the page has: (line, the words). lines: [(line, text)]; blocks: the texts of the drawings, as the program read
+    them. Letters of a drawing stand between the words in any order, but the words between two such letters are printed as they stand."""
+    known, out = {"".join(norm(b)) for b in blocks}, []
+    for n, l in lines:
+        t = re.sub(r"^\s*- ", "", l)
+        w = norm(t)
+        if not w or "".join(w) in known or page.count("".join(w)):
+            continue
+        part = []
+        for x in [*w, "|"]:
+            if len(x) > 1:
+                part.append(x)
+                continue
+            if len(part) > 1 and not page.count("".join(part)) and not any("".join(part) in b for b in known):
+                out.append((n, " ".join(part)))
+                break
+            part = []
+    return out
+
+
+def note_numbers(lines, marked, norm):
+    """Marks of notes with another number than the page prints at the same words: (line, words, printed number, number in paper.md). marked: the pages with ^{...} for what is raised."""
+    printed, out = [], []
+    for t in marked:
+        for m in re.finditer(r"([^\W\d_]{2,})[^\w\s^]*\s?\^\{\s*(\d{1,3})\s*\}", t):
+            printed.append((" " + " ".join(norm(t[max(0, m.start() - 40):m.end(1)])[-3:]), m.group(2)))
+    for n, l in lines:
+        for m in re.finditer(r"(?<=\S)\[\^(\d+)\]", l):
+            before = " ".join(norm(re.sub(r"\[\^\w+\]", " ", l[:m.start()]))[-3:])          # at the start of a line there can be only one word
+            numbers = {k for w, k in printed if before and w.endswith(" " + before)}
+            if len(numbers) == 1 and m.group(1) not in numbers:
+                out.append((n, before, *numbers, m.group(1)))
+    return out
+
+
+def lost_stars(found, pages):
+    """A star that is printed in front of a piece, *Accepted, and that paper.md does not have: (line, text). Marks for italics are no stars; an escaped or a lone one is."""
+    text = "\n".join(unicodedata.normalize("NFKC", p) for p in pages)
+    at = [k for k, c in enumerate(text) if c.isalnum()]
+    row, out = "".join(text[k].lower()[:1] for k in at), []
+    for n, c, w in found:
+        j = "".join(x.lower()[:1] for x in unicodedata.normalize("NFKC", signs.markdown(c)) if x.isalnum())
+        if len(j) < 4 or (p := row.find(j)) < 0 or row.find(j, p + 1) >= 0:
+            continue
+        a = at[p]
+        if a and text[a - 1] in "*∗⋆" and not re.search(r"\\\*|[∗⋆]", c) and len(re.findall(r"\*", c)) % 2 == 0:
+            out.append((n, c))
+    return out

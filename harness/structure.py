@@ -181,3 +181,30 @@ def numbers_nowhere(lines, printed):
             if not (before and re.search(re.escape(before[-1]) + r"[^\w.]*" + n0, plain) or behind and re.search(n0 + r"[^\w.]*" + re.escape(behind[0]), plain)):
                 bad.append((n, " ".join(t[max(0, m.start() - 30):m.end() + 20].split())))
     return bad
+
+
+def own_vocabulary(folder):
+    """The words of the sentences that this program writes into paper.md, read from its own code."""
+    import ast
+    out = set()
+    for f in sorted(folder.glob("*.py")):
+        if f.name in ("validate.py", "plain_words.py", "cli.py", "signs.py", "inplace.py", "structure.py", "passages.py", "meaning.py", "agentnums.py", "extract_table.py"):
+            continue
+        for x in ast.walk(ast.parse(f.read_text())):
+            if isinstance(x, ast.Constant) and isinstance(x.value, str) and " " in x.value:
+                out |= set(re.findall(r"[a-z]+", x.value.lower()))
+    return out
+
+
+def payloads(lines, vocabulary, page, norm):
+    """What stands behind a label of this program, "Data:" or "**Extraction note:**", and is neither its own words nor the paper's: [(line, text)]. lines: [(line, text)] without the lines of
+    an agent's file. A label alone excuses nothing."""
+    bad = []
+    for n, l in lines:
+        l = re.sub(r"`[^`]*`|<https?:[^>]*>|\]\([^)]*\)|https?://\S+", " ", l)
+        for t in re.split(r"(?<=[.!?:;])\s+|[;·|]|\s—\s", l):
+            w = norm(t)
+            strange = [x for x in w if len(x) > 2 and x.isalpha() and x not in vocabulary and x.removesuffix("s") not in vocabulary]
+            if strange and not page.count("".join(w)):
+                bad.append((n, t.strip()))
+    return bad

@@ -984,7 +984,10 @@ else:
 _header_bag = Counter(norm(strip_md(header)))
 if "**Keywords (as printed):**" in header:      # the harness's own label stands for the printed "Key words."
     _header_bag += Counter(["key", "words"])
-objects[1].append(("front matter", "title block", front_bag, _header_bag))
+# the title page need not be the first one: a line can stand before \maketitle
+_title_joined = "".join(norm(man["title_block"].get("title") or ""))
+_title_page = next((k for k, t in enumerate(pages[:3], 1) if len(_title_joined) > 5 and _title_joined in "".join(norm(t))), 1)
+objects[_title_page].append(("front matter", "title block", front_bag, _header_bag))
 # PDF route: the reference list is an object too (an OCR layer can store a list's labels as one column block)
 ref_part = O / "parts/references.md"
 if man.get("references_source"):
@@ -1227,6 +1230,25 @@ for s in range(len(pw) - N + 1):
         in_body[s:s + N] = [True] * N
 
 
+# a table whose LaTeX words are not the printed ones (a macro in a cell) is still printed row by row: its caption and its rows in one go
+_table_texts, _in_table = [], False
+for _l in md_lines:
+    if _l.startswith("**Table "):
+        _table_texts.append(norm(strip_md(_l)))
+        _in_table = True
+    elif _in_table and _l.startswith("|"):
+        _table_texts[-1] += [] if re.fullmatch(r"[|\s:-]+", _l) else norm(strip_md(re.sub(r"(?<!\\)\|", " ", _l)))
+    elif _l.strip():
+        _in_table = False
+# a figure that is only typed words, right above its printed caption; paper.md has them right behind the caption
+_page_text = " " + " ".join(w for t in pages for w in norm(t)) + " "
+_typed_figures = {}
+for _k, _l in enumerate(md_lines):
+    if _m := re.match(r"\*\*Figure (\w+)\.\*\*", _l):
+        _n = next((n for n in range(_k + 1, len(md_lines)) if md_lines[n].strip() and not md_lines[n].startswith(("![", "*Image", "> ", "Text printed inside", "- "))), None)
+        _t = norm(strip_md(md_lines[_n])) if _n is not None and not md_lines[_n].startswith(("#", "*", "|", "`")) else []
+        if 0 < len(_t) <= 8 and re.search(rf" {re.escape(' '.join(_t))} fig(?:ure)? {re.escape(_m.group(1).lower())} ", _page_text):
+            _typed_figures[_n] = _t
 unaccounted = []
 swapped = []                # (page, printed words, paper.md's words): the same words between the same neighbours, in another order
 for i, j in runs:
@@ -1393,6 +1415,11 @@ for i, j in runs:
             rest[pw[k]] -= 1; status[k] = None
         else:
             status[k] = pool.pop(0) if pool else "reordered"
+    if left and j - i >= 3 and any("".join(pw[i:j]) in "".join(t) for t in _table_texts) and _page_text.count(f" {' '.join(pw[i:j])} ") <= sum(" ".join(t).count(" ".join(pw[i:j])) for t in _table_texts) \
+            or left and any(+left == Counter(t) and pw[i:i + len(t)] == t and pw[i + len(t)] in ("fig", "figure") for t in _typed_figures.values() if i + len(t) < len(pw)):
+        for k in range(i, j):
+            status[k] = status[k] or "table"
+        left = Counter()
     if left:
         diag = ("in-place window: " + ("found" if win is not None else "none (no bracketing 8-grams within reach)")
                 + "; objects on page: " + (", ".join(n for _, n, _, _ in objects.get(pg[i], [])) or "none"))
@@ -1601,7 +1628,7 @@ def run_together(w, k, j, l, r):
 
 _k = 0
 while _k < len(mw):
-    if md_cov[_k] or not _paper_line[ml[_k]]:
+    if md_cov[_k] or not _paper_line[ml[_k]] or ml[_k] in _typed_figures:
         _k += 1
         continue
     _j = _k
@@ -1705,13 +1732,33 @@ if inserted_runs:
 
 # sentence by sentence, as one piece: also in the front matter, in a paper of one line, and in lines too short for the eight words in a row that the accounting starts from
 _pieces_all = _pieces_read = 0
+# the title block word for word as views.auto_header() writes it from raw/metadata.json, the manifest and the PDF; the label of a line excuses nothing that stands behind it
+_top, _wanted, _as_written, title_block_differs = published.split("\n"), [], set(), []
+if not (P / "agent/header.md").exists() and (P / "raw/metadata.json").exists():
+    from safetext import no_html
+    from views import Views, auto_header
+    _about = json.loads((P / "raw/metadata.json").read_text())
+    _head = auto_header(P, _about, man, author_source="page 1 of the PDF", venue=False) if man.get("route") == "pdf" else \
+        auto_header(P, _about, man, *(["the PDF"] if man["title_block"].get("source") == "pdf" else []))
+    _wanted = Views(O, _about, man).with_note(no_html(_head) + "\n").rstrip("\n").split("\n")
+    _as_written, title_block_differs = passages.header(_top, _wanted)
+    _from_data = [n for n in sorted(_as_written) if _top[n].startswith(("# ", "**Authors:**", "**Title in the arXiv"))]
+    _names = [a for a in _about.get("authors") or [] if norm(a)]
+    _printed_names = [a for a in _names if norm(a)[-1] in _raw_text.split()]
+    report += ["", f"- Title block: {len(_as_written)} of its {len(_wanted)} lines stand in paper.md as the program writes them" + ("" if not title_block_differs else ", and another one stands between or in place of them")
+               + f". The lines # and **Authors:** come from {'the data of the PDF file' if _about.get('source_type') in ('local_pdf', 'url_pdf') else chr(39).join(('arXiv', 's data'))}, not from the page"
+               + (f"; the family names of {len(_printed_names)} of the {len(_names)} authors are printed" if _names else "; that data names no author")]
+    for n, want, got in title_block_differs:
+        report.append(f"  - L{n + 1}: the program writes {code(want[:160]) if want else 'nothing'}, paper.md has {code(got[:160]) if got else 'nothing'}")
+    if title_block_differs:
+        failures.append("title block")
 piece_order, piece_signs, piece_places, _halves = [], [], [], []
 if not man.get("scan"):
     _full = md.split("\n") if md.count("\n") + 1 == len(md_lines) else md_lines
-    _ours_only = re.compile(r"\*\*(?:Figure|Table) \(unnumbered\)\.\*\*|\*\*Title-block footnotes:\*\*|\*\*Author block as printed .*|\*\*Also printed on page 1 .*|#+ (?:Abstract|References)|\*\*Appendi(?:x|ces)\*\*")
+    _ours_only = re.compile(r"\*\*(?:Figure|Table) \(unnumbered\)\.\*\*|\*\*Title-block footnotes:\*\*|\*\*Author block as printed \(from [^():]*\):\*\*|\*\*Also printed on page 1 \(taken from the PDF\):\*\*|#+ (?:Abstract|References)|\*\*Appendi(?:x|ces)\*\*")
     # agent/header.md stands in paper.md without the targets of its links
     _by_agent = {"".join(norm(strip_md(re.sub(r"\]\([^)\s]*\)", "]", l)))) for l in _agent_md_lines}
-    _authored, _listing, _fence = [], [], None
+    _authored, _listing, _labelled, _fence = [], [], [], None
     for _li, _ln in enumerate(_full):
         _s = _ln.strip()
         if _s.startswith("```"):
@@ -1722,10 +1769,12 @@ if not man.get("scan"):
             if _fence != "text":
                 _listing.append((_li, _ln))
         elif not (_li in OWN_LINES or _li in FIGURE_LISTS or _s.startswith(("|", "![", "*Data", "*Image", "*Printed", "---", "Text printed inside", "Panel ")) or "**Extraction note:**" in _s
-                  or "added during extraction" in _s or _BOILER_RE.match(_s) or _ours_only.fullmatch(_s) or _li < 14 and _s.startswith(("# ", "**arXiv:**", "**Source:**", "**Authors:**", "**Title in the arXiv"))):
+                  or "added during extraction" in _s or _BOILER_RE.match(_s) or _ours_only.fullmatch(_s) or _li in _as_written and _s.startswith(("# ", "**arXiv:**", "**Source:**", "**Authors:**", "**Title in the arXiv"))):
             _authored.append((_li, _ln))
             if _ln.startswith("    "):          # pandoc writes a listing without a language like this
                 _listing.append((_li, _ln))
+        elif _li not in _as_written and not _s.startswith(("|", "![", "---", "- ")) and not _ours_only.fullmatch(_s):
+            _labelled.append((_li, _top[_li] if len(_top) == len(_full) else _ln))
     _words_of = lambda t: norm(strip_md(t))
     # where the title block ends: its labels, and the lines of the lists under them
     _front_end, _in_list_of = 0, False
@@ -1736,18 +1785,38 @@ if not man.get("scan"):
         elif _s and not (_li < 14 and _s.startswith(("# ", "**")) or _s.startswith("> **Extraction note:**") and _li < 6 or _in_list_of and _s.startswith((">", "- "))):
             break
         _front_end = _li + 1
-    _page = passages.Page(raw_words, ["".join(pw)])
+    _page = passages.Page(raw_words, ["".join(pw)], raw_page)
     _found = passages.pieces(_authored, _words_of)
     _pieces_all = sum(len(w) for _, _, w in _found)
     _pieces_read = sum(len(w) for _, _, w in _found if _page.count("".join(w)))
     # a longer piece only where nothing around it is matched: beside matched words the comparison above has looked at it
     _alone = [x for x in _found if len(x[2]) > 7 and not any(md_cov[k] for k in range(bisect.bisect_left(ml, x[0]), bisect.bisect_left(ml, x[0] + 1)))]
     _not_there = passages.not_printed(_found, _page) + passages.not_printed(_alone, _page, 10**6)
+    _program_words = structure.own_vocabulary(pathlib.Path(__file__).parent) | set(_agent_words) | set(_meta_words) | set(norm(json.dumps(
+        [man.get("equation_engine"), [[f.get("id"), f.get("source_file"), f.get("sources")] for f in man["figures"]]], ensure_ascii=False)))
+    _program_words |= {w for p in _doc for f in p.get_fonts() for w in norm(f[3])}          # a note names the fonts whose symbols it could not read
+    _merged = [x for x in _labelled if re.match(r"\*?Merged cells", x[1].strip())]          # our own sentences, with the words of the table's cells
+    _not_there += structure.payloads([x for x in _labelled if x not in _merged], _program_words, _page, _words_of) + structure.payloads(_merged, _program_words | set(raw_words), _page, _words_of)
+    # the words drawn in a figure: each line as the program read it from the drawing, or as the page prints it
+    _drawn_texts = [f.get("source_text") or "" for f in man["figures"]]
+    for _cj in sorted((P / "work/charts").glob("*.json")) if (P / "work/charts").is_dir() else []:
+        try:
+            _drawn_texts += [t for b in json.loads(_cj.read_text()).get("text_blocks") or [] for t in (b.get("text", ""), b.get("text_marked", ""))]
+        except (ValueError, AttributeError):
+            continue
+    _drawn_lines = [(n, _full[n].replace("- around the panels (typed in the LaTeX): ", "- ", 1)) for n in sorted(FIGURE_LISTS) if n < len(_full) and _full[n].startswith("- ") and _full[n].strip() not in _agent_md_lines]
+    _in_figure = lambda n: next((re.match(r"\*\*(Figure [^*]*?)\.\*\*", l).group(1) for l in reversed(_full[:n + 1]) if re.match(r"\*\*Figure [^*]*?\.\*\*", l)), "a figure")
+    odd_drawings = [(n, f"{_in_figure(n)}: {t}") for n, t in passages.drawing_lines(_drawn_lines, _drawn_texts, _page, _words_of)]
     doubled = passages.repeated(_found, _page, {n for n, _ in _authored if n < _front_end}, [c for l in _full if l.startswith("|") for x in re.split(r"(?<!\\)\|", l) if (c := "".join(_words_of(x)))])
     cut_words = passages.boundaries(_found, _page, "\n".join(pages))
     odd_captions = passages.captions(_authored, _page, _words_of) + [(n, t) for n, t in passages.headings(_authored, [p.get_text("words") for p in _doc], _words_of)]
     _order = passages.reordered(_authored, _page, _words_of)
+    # the caption of a part, "(a) North", in the list of the words drawn in the figure as well, while the page prints it once
+    _part_captions = {"".join(w): c for n, c, w in _found if len(w) > 1 and _full[n].startswith("**Figure")}
+    doubled += [(n, f"{_in_figure(n)}: {_full[n][2:].strip()}", 2, 1) for n, l in _drawn_lines if (_j := "".join(_words_of(l[2:]))) in _part_captions and _page.count(_j) == 1]
+    _lost_stars = passages.lost_stars(_found, pages)
     _bare_signs, _signs_bare = passages.sign_row(_found, pages)
+    _bare_signs += passages.sign_row(passages.pieces([(n, _top[n][2:]) for n in _as_written if _top[n].startswith("# ")], _words_of), pages, 60)[0]          # "<Field Notes" as the title
     _odd_code = passages.code_lines(_listing, [(n, c) for n, l in _authored if n >= _front_end for c in re.findall(r"(?<!`)`([^`]+)`(?!`)", l)], _page, pages, norm)
     _odd_symbols = passages.symbols(_found, "".join(pages), pages)
     _odd_symbols += [(n, f"{x} is missing", t) for n, x, t in passages.lost_symbols(_found, md, pages)]
@@ -1768,6 +1837,8 @@ if not man.get("scan"):
                "were compared with their signs too"]
     for _name, _what, _rows in (("text not in the PDF", "not printed", [(n, code(t[:160])) for n, t in _not_there]),
                                 ("copied text", "printed less often than paper.md has it", [(n, f"{code(t[:160])}: {k} times in paper.md, {p} in the PDF") for n, t, k, p in doubled]),
+                                ("drawing text", "words in the list of a drawing that neither the drawing nor the page has", [(n, code(t[:200])) for n, t in odd_drawings]),
+                                ("signs", "a star that the PDF prints in front of a line", [(n, code(t[:160])) for n, t in _lost_stars]),
                                 ("words joined or cut", "other spaces between words", [(n, f"the PDF prints {code(a)}, paper.md has {code(b)}") for n, a, b in cut_words]),
                                 ("other captions or headings", "a caption or a heading that the PDF prints in another way", [(n, f"the PDF prints {code(t)}") for n, t in odd_captions]),
                                 ("word order", "the words of a line in another order", [(n, f"the PDF prints {code(t)}") for n, t in _order]),
@@ -1779,7 +1850,7 @@ if not man.get("scan"):
             report += [f"  - {_what}: {len(_rows)}"] + [f"  - {f'L{n + 1}' if n >= 0 else 'paper.md or a table'}: {t}" for n, t in _rows[:20]]
             if _name not in failures:
                 failures.append(_name)
-    inserted_runs += [(n + 1, dict(Counter(_words_of(t))), t[:120]) for n, t in _not_there]
+    inserted_runs += [(n + 1, dict(Counter(_words_of(t))), t[:120]) for n, t in _not_there + odd_drawings]
     if _halves:
         report.append(f"- A figure or a table stands in the middle of {len(_halves)} sentence{'s' if len(_halves) > 1 else ''} in paper.md, where the paper's source has it. The PDF prints the sentence in one go: "
                       + "; ".join(f"L{n + 1} {code(t)}" for n, t in _halves[:8]))
@@ -1791,14 +1862,14 @@ if not man.get("scan"):
         return raw_page[bisect.bisect_right(_starts_at, at[0]) - 1] if at else None
 
     piece_order = [(_page_with(a), n + 1, a, b) for n, a, b in cut_words] + [(_page_with(t), n + 1, t, md_lines[n].strip()) for n, t in _order]
-    piece_signs = [(_page_with(b), n + 1, a, b) for n, a, b in _bare_signs] + [(_page_with(t), n + 1, "another symbol", x) for n, x, t in _odd_symbols]
+    piece_signs = [(_page_with(t), n + 1, "* " + t, t) for n, t in _lost_stars] + [(_page_with(b), n + 1, a, b) for n, a, b in _bare_signs] + [(_page_with(t), n + 1, "another symbol", x) for n, x, t in _odd_symbols]
     piece_places = [(n + 1, f"“{t[:90]}” stands {k} times in paper.md, {p} in the PDF") for n, t, k, p in doubled] + [(n + 1, f"the PDF prints “{t}”") for n, t in odd_captions]
     if _pieces_all and not _pieces_read and pw and "nothing compared" not in failures:
         failures.append("nothing compared")
 
 # percent signs, minus signs and relations are no words, so nothing above sees them
 sign_places, _signs_seen, number_places = [], 0, []
-title_from_metadata = False
+title_from_metadata = title_among_authors = False
 if not man.get("scan"):
     _own_text = [(n, re.sub(r"\[\^[^\]]*\]", "", l)) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith("|")]
     number_places, _numbers_seen = signs.compare_numbers(pages, _own_text)
@@ -1819,6 +1890,16 @@ if not man.get("scan"):
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in script_places[:20]]
     if script_places:
         failures.append("raised characters")
+    _other_notes = passages.note_numbers(_authored, _marked, lambda t: norm(strip_md(t)))
+    _shift = {int(a) - int(b) for _, _, a, b in _other_notes}
+    # one number for all of them, and the first ones belong to the title block: paper.md counts from the first note of the text
+    notes_shifted = len(_shift) == 1 and 0 < min(_shift) <= 9 and all(re.search(rf"\^\{{\s*{k}\s*\}}", " ".join(_marked)) for k in range(1, min(_shift) + 1))
+    if _other_notes:
+        report += ["", f"- Notes with another number than on the page: {len(_other_notes)}" + (f". Every one is {min(_shift)} lower in paper.md, because the first note is printed with the title (not an error)" if notes_shifted else "")]
+        report += [f"  - L{n + 1}: behind {code(w)} the page has note {a}, paper.md has [^{b}]" for n, w, a, b in _other_notes[:20]]
+        if not notes_shifted:
+            failures.append("note numbers")
+            piece_places += [(n + 1, f"behind “{w}” the page has note {a}, paper.md has note {b}") for n, w, a, b in _other_notes]
     sign_places += script_places
     odd_numbers = structure.numbers_nowhere([(n, l) for n, l in enumerate(md_lines, 1) if n > (_after_title or 1) and l.strip() and n - 1 not in FIGURE_LISTS | LATEX_LINES and l.strip() not in _agent_md_lines
                                               and not l.lstrip().startswith(("|", "![", "*Data", "*Image", "**Figure", "**Table", "#", "[^", "- ["))  and "engine" not in l[:40] and not l.startswith("- **[")],
@@ -1980,6 +2061,13 @@ if not man.get("scan"):
         failures.append("another title")
     title_from_metadata = bool(_title_words) and "".join(_title_words) not in _raw_text.replace(" ", "") and not title_differs
     if title_from_metadata:
+        _large, _large_page = passages.printed_title([p.get_text("words") for p in _doc], _words_of)
+        _at_title = next((n for n in range(_front_end) if _large and _full[n].startswith("> ") and "".join(_words_of(_full[n][2:])) == "".join(_large)), None)
+        if _at_title is not None:
+            title_among_authors = True
+            piece_places.append((_at_title + 1, f"the PDF prints “{' '.join(_large)}” as the title (page {_large_page}); paper.md has it among the authors"))
+            report += ["", f"- L{_at_title + 1}: {code(_full[_at_title][2:].strip())} is printed as the title, in the largest type of page {_large_page}; paper.md has it among the authors, and the title of raw/metadata.json above"]
+            failures.append("another title")
         report[-1] = "- The title stands in raw/metadata.json; the PDF does not print it like this. A title that the PDF prints stands in the title block, if it was found"
     misplaced = structure.captions(structure.floats(md_lines, FLOAT_LINES), man, _printed_at)
     misplaced += [(n, f"the section {md_lines[n].lstrip('# ')[:60]!r} is out of the PDF's order") for n in structure.in_order(_heads)]

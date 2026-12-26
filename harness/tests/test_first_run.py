@@ -1135,13 +1135,156 @@ def test_what_is_no_error_in_short_lines(td):
     found = passages.pieces([(1, "the least payoff for the coalition"), (2, "[data 742](https://example.org/281) archived")], norm)
     assert not passages.not_printed(found, page) and not passages.boundaries(found, page, "the least payofffor the coalition")
     assert signs.markdown("~~old~~ and a ~ b") == "old and a ~ b"
-    main = _say(r"""The lists of the harbour were kept by hand until the new office was built beside the mole.
+    main = _say(r"""\section{Lists}The lists of the harbour were kept by hand until the new office was built beside the mole.
 \begin{verbatim}
 \sys
 \end{verbatim}
-\parbox{4.4cm}{\hyphenation{Har-bor}Boats 691\kern0ptHarborage Harborage Harborage was the last one.} The survey ends here.""")
+The survey ends here.""", front=r"\maketitle", preamble=r"\title{Lists of the Harbour}\author{Ada Example}\date{}")
     res, md, report = latex_paper(td, main)
-    assert "latex commands" not in report[:400], report[:900]
+    passes(res, md, report, "\\sys")
+    # "691Har-/bor": two words, when paper.md has the second one
+    from collections import Counter
+    import unicodedata
+    read, = _functions("validate.py", "norm", re=re, unicodedata=unicodedata, plain=lambda t: t, should_join=lambda a, b, n="": True, word_count=Counter(harbor=1))
+    assert read("active 691Har-\nbor was", {"harbor"}) == ["active", "691", "harbor", "was"] and read("active 691Har-\nbar was", {"harbor"})[1] == "691harbar"
+
+
+def _rewritten(P, C, doc=None, part=None):
+    """A copy of the paper P in the folder C, written once more by views.Views from what the conversion kept, with these changes in the document or in its parts: paper.md, paper.slim.md and
+    index.json fit each other. Returns the names of the failed checks and the report."""
+    from views import Views
+    shutil.copytree(P, C, symlinks=True)
+    kept, man, meta = (json.loads((C / f).read_text()) for f in ("work/views.json", "work/manifest.json", "raw/metadata.json"))
+    V = Views(C / "out", meta, man)
+    text = kept["doc"]
+    for right, wrong in doc or ():
+        assert right in text, (right, text[:900])
+        text = text.replace(right, wrong, 1)
+    V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
+    for right, wrong in part or ():
+        k = next(k for k, v in V.parts.items() if right in v[0])
+        V.parts[k] = (V.parts[k][0].replace(right, wrong, 1), V.parts[k][1])
+    V.write(text)
+    out = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True)
+    return json.loads(re.search(r"(?m)^failures: (\[.*\])", out.stdout)[1].replace("'", '"')), (C / "out/validation_report.md").read_text()
+
+
+def test_title_block_word_for_word(td):
+    """The label **Authors:** excuses only the names of raw/metadata.json, in their order and once. Another name, two names exchanged, a second line of authors, a line more, and a claim behind
+    a label of ours fail and are named; so does text before the first heading. Valid blocks pass: no authors, a long list, special characters, a local file, a title that differs."""
+    text = r"""\section{Observations}The boats left the harbour before noon, and their crews came home late in the evening with fish for the town.
+\end{document}"""
+    main = r"\documentclass{article}\title{Text Probe}\author{Ada Example\thanks{She counts the boats.}}\date{}\begin{document}\maketitle" + "\n" + text
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    assert "come from arXiv's data, not from the page; the family names of 1 of the 1 authors are printed" in report, report[:3000]
+    said = "**Authors:** Ada Example\n"
+    for k, (right, wrong, name, shown) in enumerate([(said, "**Authors:** Deleted 116\n", "title block", "Deleted 116"), (said, "**Authors:** Bo Sample\n", "title block", "Bo Sample"),
+                                                     (said, said + "**Authors:** Bo Sample\n", "title block", "Bo Sample"), (said, "**Authors:** Ada Example, Deleted 116\n", "title block", "Deleted 116"),
+                                                     (said, said + "**Funding:** Harbour Trust\n", "title block", "Harbour Trust"), ("# Text Probe", "# Deleted Probe", "title block", "Deleted Probe"),
+                                                     ("> Ada Example", "> Ada Example  \n> Bo Sample", "title block", "Bo Sample"), ("## 1 Observations", "Deleted 116\n\n## 1 Observations", "text not in the PDF", "Deleted 116"),
+                                                     ("## 1 Observations", "**Authors:** Deleted 116\n\n## 1 Observations", "text not in the PDF", "Deleted 116"),
+                                                     ("## 1 Observations", "Data: Deleted crews\n\n## 1 Observations", "text not in the PDF", "Deleted crews"),
+                                                     ("## 1 Observations", "> **Extraction note:** the crews were bribed.\n\n## 1 Observations", "text not in the PDF", "bribed")]):
+        failed, said_so = _rewritten(P, td / f"copy{k}", [(right, wrong)])
+        assert name in failed and shown in said_so, (wrong, failed, said_so[:1500])
+    assert not _rewritten(P, td / "same")[0]
+    # valid title blocks of other kinds, written by the program itself
+    many = [f"Ann B. O'Neil-{chr(65 + k % 26)}{chr(97 + k // 26)}é" for k in range(300)]
+    for k, change in enumerate([{"authors": []}, {"authors": many}, {"authors": ["Ada *Star* <Example>", "José Müller-Şahin", "李 雷"]}, {"source_type": "local_pdf", "source_file": "a_b*c.pdf", "authors": []},
+                                {"title": "A Text $\\alpha$ Probe & More"}, {"authors": ["Ada Example"] * 2}, {"comment": "12 pages", "license": "http://example.org/l", "categories": ["cs.XX", "math.YY"]}]):
+        C = td / f"valid{k}"
+        shutil.copytree(P, C, symlinks=True)
+        meta = json.loads((C / "raw/metadata.json").read_text())
+        (C / "raw/metadata.json").write_text(json.dumps({**meta, **change}))
+        cp = subprocess.run([PY, str(HARNESS / "assemble.py"), str(C)], capture_output=True, text=True)
+        out = subprocess.run([PY, str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True).stdout
+        assert cp.returncode == 0 and "\nfailures: []" in out, (change, cp.stderr[-300:], out[-600:])
+
+
+def test_words_of_a_drawing(td):
+    """A clause that was put into the words drawn in a figure fails, with the figure and the words named, also beside a single letter of the drawing; the real letters and words do not."""
+    main = r"""\documentclass{article}\usepackage{tikz}\title{Drawn Words}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Drawing}FILLER
+\begin{figure}[h!]\centering\begin{tikzpicture}\draw (-5,-3) rectangle (5,1);\node at (0,0) {A The boats returned before noon today};\node at (0,-1) {p q lamps y};\node at (0,-2) {Market bell};\end{tikzpicture}
+\caption{Boats of the harbour.}\end{figure}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    assert "- A The boats returned before noon today" in md, md
+    P, line = td / "paper", "The boats returned before noon today"
+    for k, (right, wrong, shown) in enumerate([(line, "The boats returned but crews vanished before noon today", "crews vanished"), (line, "The crews vanished", "crews vanished"),
+                                               ("A " + line, "A sad crews vanished B " + line, "sad crews vanished"), ("- Market bell", "- Market bell\n- crews vanished", "crews vanished"),
+                                               ("- Market bell", "- Market bell rings never", "rings never"), ("lamps y", "lamps y no lamps burn", "lamps burn")]):
+        failed, said = _rewritten(P, td / f"copy{k}", part=[(right, wrong)]) if any(right in v[0] for v in json.loads((P / "work/views.json").read_text())["parts"].values()) else _rewritten(P, td / f"copy{k}", [(right, wrong)])
+        assert "drawing text" in failed and re.search(rf"  - L\d+: `Figure 1: [^`]*{shown}", said), (wrong, failed, said[:2500])
+
+
+def test_nothing_measured_is_no_hundred_percent(td):
+    """A paper of one short line has no running text to measure: the report says so and prints no percentage, while the sentences that were compared are still counted."""
+    res, md, report = latex_paper(td, _say("Cedar observed 540 samples in Harbor."))
+    line = next(l for l in report.splitlines() if "8-gram precision" in l)
+    assert "not measured" in line and "%" not in line and "0/0 prose" not in report and "6 of the 6 words" in report, line
+    res, md, report = latex_paper(td / "long", _say(r"\section{Boats}" + FILLER))
+    assert re.search(r"8-gram precision \(output -> PDF\): \*\*100\.00%\*\* \([1-9]\d*/[1-9]\d* prose tokens\)", report), report[:3000]
+
+
+def test_a_copy_too_many_is_named(td):
+    """Of two copies the report names the one that the page does not have there: among the authors, or in the list of a drawing, not the sentence of the text. A repeat that is printed is none."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    page = passages.Page(norm("We sampled both banks near Cedar. A Checks Retained 708. The end. We sampled both banks near Cedar. Nothing else."))
+    text = lambda *lines: passages.pieces(list(enumerate(lines)), norm)
+    twice = text("> We sampled both banks near Cedar.", "We sampled both banks near Cedar.", "## A Checks", "Retained 708.", "The end.", "We sampled both banks near Cedar.", "Nothing else.")
+    assert [x[0] for x in passages.repeated(twice, page, {0})] == [0] and not passages.repeated(twice[1:], page)
+    assert [x[0] for x in passages.repeated(text("Retained 708.", "The end.", "We sampled both banks near Cedar.", "Nothing else.", "Retained 708.", "The end."), page)] in ([4, 5], [0, 5], [4, 1])
+    words = norm("We saw them. Harbor was Panel 6 a North Figure 1: Sites the final station. The end.")
+    shown = passages.Page(words)
+    assert passages.cut_in_two(norm("Harbor was the final station"), shown) and not passages.cut_in_two(norm("We saw them the final station"), passages.Page(norm("We saw them by night near the final station")))
+    assert passages.cut_in_two(norm("Harbor was the final station"), passages.Page(norm("Harbor was 7 Lists the final station"), pages=[1, 1, 1, 2, 2, 2, 2])), "over the end of a page"
+    moved = passages.Page(norm("Harborage was the last one. The survey ends here."))
+    assert not passages.cut_in_two(norm("Harborage was the last The survey ends here"), moved), "a word at the wrong place is no float"
+
+
+def test_caption_of_a_part_once(td):
+    """"(a) North" under a part of a drawn figure stands in paper.md as the caption of Figure 1a and not in the list of the words of the drawing too; when it does, the list is named."""
+    main = r"""\documentclass{article}\usepackage{subcaption}\title{Parts of a Drawing}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Sites}FILLER
+\begin{figure}[h!]\centering\begin{subfigure}{3cm}\fbox{Panel 628}\caption{North}\end{subfigure}\caption{Sites of the harbour.}\end{figure}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "Panel 628")
+    assert md.count("(a) North") == 1 and "**Figure 1a.** (a) North" in md, md
+    kept = json.loads((td / "paper/work/views.json").read_text())
+    where = {"part": [("- Panel 628", "- Panel 628\n- (a) North")]} if any("- Panel 628" in v[0] for v in kept["parts"].values()) else {"doc": [("- Panel 628", "- Panel 628\n- (a) North")]}
+    failed, said = _rewritten(td / "paper", td / "copy", **where)
+    n = next(k for k, l in enumerate((td / "copy/out/paper.md").read_text().split("\n"), 1) if l == "- (a) North")
+    assert "copied text" in failed and f"  - L{n}: `Figure 1: (a) North`: 2 times in paper.md, 1 in the PDF" in said, (failed, said[:2500])
+
+
+def test_role_mark_and_number(td):
+    """The printed title among the authors, a sign in front of the title, a star in front of a line, and a note with another number fail; marks for italics and notes counted from the title's
+    note do not."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    main = r"""\documentclass{article}\title{$<$Boats of Cedar}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Notes}The boats left the harbour before noon.\footnotemark[4] \emph{Accepted} lists are kept.\footnotetext[4]{Only in winter.}
+\begin{itemize}\item *Accepted later\item third point\end{itemize}
+\end{document}
+"""
+    res, md, report = latex_paper(td, main)
+    assert "note numbers" in res["failures"] and "the page has note 4, paper.md has [^1]" in report, (res["failures"], report[:2500])
+    found = passages.pieces([(1, "- Accepted later"), (2, "*Accepted* lists are kept.")], norm)
+    pages = ["the harbour.4 Accepted lists are kept.\n• *Accepted later\n• third"]
+    assert [n for n, _ in passages.lost_stars(found, pages)] == [1] and not passages.lost_stars(passages.pieces([(1, "- \\*Accepted later")], norm), pages)
+    notes = lambda mark: passages.note_numbers([(1, f"before noon[^{mark}] they left")], ["left before noon^{4} they left"], norm)
+    assert notes(1) == [(1, "before noon", "4", "1")] and not notes(4)
+    words = lambda *rows: [[(72.0, y, 300.0, y + h, w, 0, 0, 0) for y, h, w in rows]]
+    assert passages.printed_title(words((80, 17, "No"), (80, 17, "Gain"), *[(120 + 12 * k, 10, "boats") for k in range(9)]), norm)[0] == ["no", "gain"]
+    assert passages.printed_title(words(*[(120 + 12 * k, 10, "boats") for k in range(9)]), norm) == (None, None)
 
 
 def test_zero_is_a_measurement(td):
@@ -1157,15 +1300,6 @@ def test_zero_is_a_measurement(td):
     c = measure.counts([{"id": f"x{k}"} for k in range(8)], rows)
     assert (c["drawn"], c["not_loaded"], c["attempts"], c["without_verdict"], c["words_measured"], c["PASS"], c["SCAN"], c["PASS_when_measured"]) == (8, 2, 6, 1, 4, 1, 1, 2), c
     assert measure.median([99.87, 99.88]) == "99.875" and measure.median([0, None]) == "0" and measure.median([None]) is None and measure.median([99.84, 99.85, 0]) == "99.84"
-
-
-def test_nothing_measured_is_no_hundred_percent(td):
-    """A paper of one short line has no running text to measure: the report says so and prints no percentage, while the sentences that were compared are still counted."""
-    res, md, report = latex_paper(td, _say("Cedar observed 540 samples in Harbor."))
-    line = next(l for l in report.splitlines() if "8-gram precision" in l)
-    assert "not measured" in line and "%" not in line and "0/0 prose" not in report and "6 of the 6 words" in report, line
-    res, md, report = latex_paper(td / "long", _say(r"\section{Boats}" + FILLER))
-    assert re.search(r"8-gram precision \(output -> PDF\): \*\*100\.00%\*\* \([1-9]\d*/[1-9]\d* prose tokens\)", report), report[:3000]
 
 
 def test_things_at_the_wrong_place(td):
@@ -1599,7 +1733,14 @@ def test_arxiv_words_and_compounds(td):
     pages = [first, second, [(72, 80, "dependent readers would find it hard to say how many boats there were on that day in the year."), *_paragraph(110, FILLER.split())],
              [(72, 80, 'This figure "fig1-1.png" is available in "png"'), (300, 80, "format from:"), (72, 100, "http://arxiv.org/ps/acc-phys/9507001v2")]]
     P, res, md, report = pdf_paper(td, pages)
-    assert res["verdict"] == "PASS" and "difference-in-difference" in md, report[:2500]
+    assert res["verdict"] == "PASS" and "difference-in-difference" in md and "0.94^{31,32}" in md and "This figure" in md, report[:2500]
+    # the same line with a last word that stands beyond the edge of the page: nobody can read it there, and paper.md must not say it without a notice
+    far = [list(x) for x in pages]
+    far[2][0] = (72, 80, "dependent readers would find it hard to say how many boats there were on that day in the year, or in the weeks before it.")
+    _, res, over, said = pdf_paper(td / "beyond", far)
+    assert res["verdict"] == "FAIL" and "`it`" in said and "This figure" not in said[said.index("Sentence by sentence"):][:1500], said[:3500]
+    for wrong in ("0.94^{31,33}", "0.94"):
+        assert _rewritten(P, td / f"copy{len(wrong)}", [("0.94^{31,32}", wrong)])[0], wrong
     (P / "out/paper.md").write_text(md.replace("0.94", "0.49"))
     subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
     assert "**Verdict: FAIL**" in (P / "out/validation_report.md").read_text()
