@@ -25,6 +25,7 @@ import inplace
 import meaning
 import plain_words
 import signs
+import structure
 import raster_chart
 import scan
 import tablecheck
@@ -1207,8 +1208,11 @@ def cut_elsewhere(printed, on_page, here, elsewhere):
 
 
 # where the PDF's words match the text of paper.md itself, not its title block or its reference list
-_after_title = next((k for k, l in enumerate(md_lines) if l.startswith("## ")), 0)
+_first_section = next((k for k, l in enumerate(md_lines) if l.startswith("## ")), None)
 _at_refs = next((k for k, l in enumerate(md_lines) if re.match(r"##\s+(?:(?:\d+|[IVX]+|[A-Z])\.?\s+)?(?:References|Bibliography|Literature cited|Works cited)\b", l, re.I)), len(md_lines))
+if _first_section in (None, _at_refs):          # a letter without headings: its text starts with the abstract or the first long line
+    _first_section = next((k for k, l in enumerate(md_lines) if k and (l.startswith("**Abstract**") or len(l.split()) >= 25 and not l.startswith((">", "**", "*", "|", "!", "#")))), _first_section)
+_after_title = _first_section or 0
 _after_refs = next((k for k in range(_at_refs + 1, len(md_lines)) if md_lines[k].startswith("## ")), len(md_lines))
 in_body = [False] * len(pw)
 for s in range(len(pw) - N + 1):
@@ -1502,8 +1506,9 @@ if (P / "agent").is_dir():
                 _agent_md_lines.add(_as)
 _prose_line, _paper_line, _ref_line, _listed_line = [], [], [], []
 _in_code = _in_refs = _past_hdr = _figure_text = False
-for _ln in md_lines:
+for _li, _ln in enumerate(md_lines):
     _s = _ln.strip()
+    _past_hdr |= _li >= _after_title > 0
     # the assembler's list of the words drawn in a figure: read from the figure's PDF, in no reading order
     _figure_text = _s.startswith("Text printed inside the figure, machine-extracted") or "no caption found).*" in _s \
         or _figure_text and (not _s or _s.startswith(("- ", "Panel ")))
@@ -1668,6 +1673,21 @@ for _li, _ln in enumerate(md_lines):
                 _ln.strip()[:120],
             ))
 
+# Case 3: text where nothing above looks: in a block of code or a quotation, and before the first heading
+_known3 = set(zip(raw_words, raw_words[1:], raw_words[2:])) | set(zip(pw, pw[1:], pw[2:]))
+_meta_words = norm(json.dumps(json.loads((P / "raw/metadata.json").read_text()), ensure_ascii=False)) if (P / "raw/metadata.json").exists() else []
+_agent_words = [w for f in sorted((P / "agent").rglob("*")) if f.suffix in (".md", ".json") for w in norm(strip_md(f.read_text(errors="ignore")))] if (P / "agent").is_dir() else []
+_engine = str(man.get("equation_engine") or "")
+for _ws in (_meta_words, _agent_words, norm(f"Equations: {_engine}"), norm(f"Not engine LaTeX: the LaTeX proposed by {_engine} did not match the PDF glyphs")):
+    _known3 |= set(zip(_ws, _ws[1:], _ws[2:]))
+_elsewhere = [(n, l) for n, l in enumerate(md_lines) if l.strip() and not _paper_line[n] and l.strip() not in _agent_md_lines and not l.strip().startswith(("|", "![", "```", "#"))]
+_foreign = structure.foreign(_elsewhere, _known3, _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
+if _foreign:          # our own sentences are read from the code only when there is something to excuse
+    _foreign = structure.foreign([x for x in _elsewhere if x[0] in {n for n, _ in _foreign}], _known3 | structure.own_words(pathlib.Path(__file__).parent, lambda t: norm(strip_md(t))),
+                                 _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
+for _li, _t in _foreign:
+    inserted_runs.append((_li + 1, dict(Counter(norm(strip_md(_t)))), _t[:120]))
+
 report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); runs with words the PDF does not print there (body, captions, notes, references): {len(inserted_runs)}"]
 if _unplaced_toks:
     report.append(f"  - {_unplaced_toks} words have no exact match before or after them to compare with")
@@ -1681,6 +1701,7 @@ sign_places, _signs_seen, number_places = [], 0, []
 if not man.get("scan"):
     _own_text = [(n, re.sub(r"\[\^[^\]]*\]", "", l)) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith("|")]
     number_places, _numbers_seen = signs.compare_numbers(pages, _own_text)
+    number_places += signs.compare_written(pages, _own_text)[0]
     report += ["", f"- Numbers by their place: {_numbers_seen} times a number of a sentence stands between the same words in the PDF and in paper.md; {len(number_places)} times it is another one"]
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in number_places[:20]]
     if number_places:
@@ -1691,10 +1712,28 @@ if not man.get("scan"):
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in sign_places[:20]]
     if sign_places:
         failures.append("signs")
+    script_places, _scripts_seen = signs.compare_scripts(_marked := signs.with_scripts(_doc, text_dict), [(n, l) for n, l in enumerate(md.split("\n") if md.count("\n") + 1 == len(md_lines) else md_lines, 1) if n > 1 and n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES
+                                                                                                          and l.strip() not in _agent_md_lines and not l.startswith("|")], _after_title)
+    report += ["", f"- Raised and lowered characters: {_scripts_seen} compared at the same word; {len(script_places)} are other ones"]
+    report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in script_places[:20]]
+    if script_places:
+        failures.append("raised characters")
+    sign_places += script_places
+    lone_numbers = structure.numbers_nowhere([(n, l) for n, l in enumerate(md_lines, 1) if n > (_after_title or 1) and l.strip() and n - 1 not in FIGURE_LISTS | LATEX_LINES and l.strip() not in _agent_md_lines
+                                              and not l.lstrip().startswith(("|", "![", "*Data", "*Image", "**Figure", "**Table", "#", "[^", "- ["))  and "engine" not in l[:40] and not l.startswith("- **[")],
+                                             " ".join([*pages, *pw, *raw_words, *_meta_words, *_agent_words]) + " " + "".join(raw_words))
+    report += ["", f"- Numbers that the PDF prints nowhere beside the same letters, also inside formulas: {len(lone_numbers)}"] + [f"  - L{n}: {code(t)}" for n, t in lone_numbers[:20]]
+    inserted_runs += [(n, dict(Counter(norm(t))), t) for n, t in lone_numbers]
+    if lone_numbers:
+        failures.append("numbers not in the PDF")
 
 # every three words in a row of the text, place by place: words that changed places, a word gone beside its twin, a passage copied to another paragraph
 if not man.get("scan"):
-    _own = [n for n, l in enumerate(md_lines) if n >= (_after_title or 1) and l.strip() and n not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith(("|", "    ", "```", ">", "**Authors", "**Title", "**Affiliations"))]
+    _pw_places = defaultdict(list)
+    for k in range(len(pw) - 4):
+        _pw_places[tuple(pw[k:k + 5])].append(k)
+    _in_list = {n for n, l in enumerate(md_lines) if l.startswith("    ") and len(re.findall(r"\b[a-z]{3,}\b", l)) >= 6 and not re.search(r"[{};]|==|\w\(", l)}          # the text below a point of a list
+    _own = [n for n, l in enumerate(md_lines) if n >= (_after_title or 1) and l.strip() and n not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and (n in _in_list or not l.startswith("    ")) and not l.startswith(("|", "```", ">", "**Authors", "**Title", "**Affiliations"))]
 
     @functools.lru_cache(maxsize=None)
     def _pieces(li):
@@ -1711,13 +1750,29 @@ if not man.get("scan"):
     _moved, _n_compared, _n_alone = inplace.compare(pw, mw, _spans := [(bisect.bisect_left(ml, n), bisect.bisect_left(ml, n + 1)) for n in _own], _has_scripts, _raw_text, lambda x, y: f"{x}-{y}" in md_flat,
                                                    {**noted_words, **{k: {v} for k, v in shed.items()}})
     in_place = [(pg[x], ml[a] + 1, " ".join(pw[x:y]), " ".join(mw[a:b])) for x, y, a, b in _moved]
+    _others = {**noted_words, **{k: {v} for k, v in shed.items()}}
+    # an entry of the reference list without the key that we put before it
+    _bodies = [(s + (len(norm(strip_md(m.group(0)))) if (m := re.match(r"- \*\*\[[^\]]*\]\*\*", md_lines[n])) else 0), e) for n, (s, e) in zip(_own, _spans)]
+
+    def _other_caption(x, a):
+        """Whether the PDF prints pw[x] in the caption of another figure or table than paper.md's caption at mw[a]: of two captions that are nearly the same, one can be cut by a page break."""
+        m = structure.CAPTION.match(md_lines[ml[a]].strip())
+        if not m:
+            return False
+        near = pw[max(0, x - (a - bisect.bisect_left(ml, ml[a])) - 12):x]
+        labels = {v for u, v in zip(near, near[1:]) if re.match(r"(?:fig|tab)", u) and re.match(r"[a-z]?\d", v)}
+        return bool(labels) and norm(m.group(2))[-1:] and norm(m.group(2))[-1] not in labels
+
+    in_place += [(pg[x], ml[a] + 1, " ".join(pw[x:y]), " ".join(mw[a:b])) for x, y, a, b in inplace.at_home(pw, mw, _bodies, _has_scripts, _raw_text, _others, _own_line)
+                 if not _other_caption(x, a) and not any(ml[a] == ml[c] and abs(a - c) < 12 for _, _, c, _ in _moved)]
     report += ["", f"- Words in a row: at {_n_compared} places paper.md and the PDF have other words between the same neighbours, or cut them in another way; {len(in_place)} of them are differences. "
                f"{_n_alone} more places were not compared (formulas, page breaks, floats)"]
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in in_place[:20]]
     if in_place:
         failures.append("other words in place")
     # two paragraphs that changed places: the first words of each follow something else in the PDF
-    _pars = [(n, s, e, k) for n, (s, e) in zip(_own, _spans) if e - s >= 12 and n not in FLOAT_LINES and not re.match(r"\[\^|#|- \*\*\[", md_lines[n]) and not _at_refs <= n < _after_refs
+    _caption_like = re.compile(r"(?i)(?:fig|tab|abb|cuadro|gr[áa]fic)\w*\.?\s*\d+\w?\s*(?:[.:|–—-]|$|(?-i:[A-Z(]))|\*?(?:table )?notes?\b|\\?[*†‡§¶]|\^\{?\W?\w")          # a caption that stands in the text, a note with its mark
+    _pars = [(n, s, e, k) for n, (s, e) in zip(_own, _spans) if e - s >= 12 and sum(len(w) > 2 and w.isalpha() for w in mw[s:e]) >= 8 and not _caption_like.match(md_lines[n]) and n not in FLOAT_LINES and not re.match(r"\[\^|#|- \*\*\[", md_lines[n]) and not _at_refs <= n < _after_refs
              for k in [pdf_gram_pos.get(tuple(mw[s:s + N]), ())] if len(k) == 1]
     _begins = {k[0]: n for n, _, _, k in _pars}
     _follows = {}          # paragraph -> the one that the PDF prints right behind it
@@ -1727,6 +1782,27 @@ if not man.get("scan"):
             _follows[n] = _begins[z[0] + N]
     _next = {a[0]: b[0] for a, b in zip(_pars, _pars[1:])}
     moved_pars = [(n, m, _next[n]) for n, m in _follows.items() if _next.get(n) not in (None, m) and _follows.get(m) == _next[n] and _next.get(_next[n]) == m]
+    # a paragraph that stands far from its place: it is out of the PDF's order, and its neighbours there stand side by side in paper.md, or its neighbours here do so in the PDF. The note of a
+    # figure or a table moves with it, and the first page has notes and abstracts in many orders
+    _printed_order = sorted(range(len(_pars)), key=lambda i: _pars[i][3][0])
+    _rank = {i: r for r, i in enumerate(_printed_order)}
+    _said_already = {x for m in moved_pars for x in m}
+
+    def _by_float(n):
+        near = [next((k for k in r if md_lines[k].strip()), None) for r in (range(n - 1, -1, -1), range(n + 1, len(md_lines)))]
+        return any(k is not None and (k in FLOAT_LINES or md_lines[k].startswith(("|", "**Figure", "**Table", "![", "*Image", "*Data"))) for k in near)
+
+    for i in inplace.out_of_order([k[0] for _, _, _, k in _pars]):
+        n, at, r = _pars[i][0], pg[_pars[i][3][0]], _rank[i]
+        around = [pg[_pars[j][3][0]] for j in (i - 1, i + 1) if 0 <= j < len(_pars)]
+        closed_here = 0 < r < len(_pars) - 1 and _printed_order[r + 1] - _printed_order[r - 1] == 1
+        closed_there = 0 < i < len(_pars) - 1 and _rank[i + 1] - _rank[i - 1] == 1
+        if n not in _said_already and at > 1 and not (_by_float(n) and not in_prose(_pars[i][3][0] + 6, _pars[i][3][0] + 11)) and (closed_here or closed_there or i == 0 and r > 2 or i == len(_pars) - 1 and r < len(_pars) - 3 or around and min(abs(at - p) for p in around) > 1):
+            before = _pars[_printed_order[r - 1]][0] if r else n
+            moved_pars.append((before, n, _next.get(before, n)))
+    # paragraphs beside a figure that say what it shows, "Figure 9 plots ...": the PDF can print the figure on either side of them, so they are compared with each other only
+    _tells = [(n, k[0]) for n, _, _, k in _pars if re.match(r"(?:Fig(?:ure|\.)|Table) \w+ [a-z]", md_lines[n])]
+    moved_pars += [(_tells[i - 1][0] if i else _tells[i][0], _tells[i][0], _tells[min(i + 1, len(_tells) - 1)][0]) for i in inplace.out_of_order([k for _, k in _tells]) if _tells[i][0] not in _said_already]
     _by_start = {" ".join(mw[s:s + 5]): n for n, s, _, _ in _pars}          # and a paragraph that stands below the heading of another one
     for h, (s, e) in zip(_own, _spans):
         if md_lines[h].startswith("##") and h < _at_refs and (y := next((n for n in _own if n > h), None)) in _by_start.values():
@@ -1739,12 +1815,104 @@ if not man.get("scan"):
     report += [f"  - behind L{n + 1} the PDF prints that of L{m + 1}, paper.md has that of L{b + 1}" for n, m, b in moved_pars[:20]]
     if moved_pars:
         failures.append("order of paragraphs")
+    # the sentence that the PDF prints right behind each sentence
+    _sentences, _in_line = [], []
+    for n, (s, e) in zip(_own, _spans):
+        if n in FLOAT_LINES or _at_refs <= n < _after_refs or _caption_like.match(md_lines[n]) or e - s < 12 and not re.search(r"[.!?:][)\"”’\]]*(?:\[\^\w+\])*\s*$", md_lines[n]) \
+                or re.match(r"\[\^|#|\*\*(?:Figure|Table)|\*?(?:Table )?notes?\b", md_lines[n], re.I):
+            continue
+        cuts = [m.end() for m in re.finditer(r"[.!?][)\"”’\]]*(?:\[\^\w+\])*\s+(?=[A-Z(\"“\[])", md_lines[n])]
+        b = [s, *(s + len(norm(strip_md(md_lines[n][:c]))) for c in cuts), e]
+        for x, y in zip(b, b[1:]):
+            if y - x >= 5 and sum(len(w) > 2 and w.isalpha() for w in mw[x:y]) >= 3:
+                _sentences.append(mw[x:y])
+                _in_line.append(n)
+    _labels = {tuple(t) for n, (s, e) in zip(_own, _spans) if 0 < e - s <= 8 for t in (mw[s:e], [w for k, w in enumerate(mw[s:e]) if not all(x.isdigit() for x in mw[s:s + k + 1])]) if t}
+    _behind_each = inplace.after_each(pw, _sentences, _labels)
+    moved_sentences, _linked = [], set()          # lines that the PDF joins to another line of the text
+    for a, bs in _behind_each.items():
+        for b in bs:
+            if _in_line[a] != _in_line[b]:
+                _linked |= {_in_line[a], _in_line[b]}
+    for a, bs in _behind_each.items():
+        b = min(bs, key=lambda x: abs(x - a - 1))
+        c = a + 1 if a + 1 < len(_sentences) else None
+        # a note at the foot of the page that paper.md has between the two: in the PDF nothing of the text stands right before or behind it
+        while c is not None and c != b and _in_line[c] != _in_line[a] and _in_line[c] not in _linked:
+            c = c + 1 if c + 1 < len(_sentences) else None
+        if b != c and not any(_by_float(_in_line[x]) for x in (a, c) if x is not None) and not any(re.match(r"(?i)\W*(?:key ?words|index terms)", md_lines[_in_line[x]]) for x in (a, b, c) if x is not None):
+            moved_sentences.append((_in_line[a] + 1, " ".join(_sentences[a][-6:]), " ".join(_sentences[b][:6]), " ".join(_sentences[c][:6]) if c is not None else "nothing"))
+    report += ["", f"- Sentences: for {len(_behind_each)} the PDF shows which one follows; {len(moved_sentences)} have another one behind them in paper.md"]
+    report += [f"  - L{n}: behind {code('… ' + a)} the PDF prints {code(b + ' …')}, paper.md has {code(c + ' …')}" for n, a, b, c in moved_sentences[:20]]
+    if moved_sentences:
+        failures.append("order of sentences")
+    # captions, headings, notes and entries of the reference list
+    _four_at = defaultdict(list)
+    for k in range(len(pw) - 3):
+        _four_at[tuple(pw[k:k + 4])].append(k)
+
+    def _printed_at(lines):
+        """The middle of the places where the PDF prints the words of these lines."""
+        said = [w for n in lines if not re.fullmatch(r"[|\s:-]+", md_lines[n]) for w in norm(strip_md(re.sub(r"(?<!\\)\|", " ", md_lines[n])))]
+        at = sorted(p[0] for k in range(len(said) - 3) if len(p := _four_at.get(tuple(said[k:k + 4]), ())) == 1)
+        return at[len(at) // 2] if len(at) >= 3 else None
+
+    _raw_at = defaultdict(list)
+    for k, w in enumerate(raw_words):
+        _raw_at[w].append(k)
+
+    def _heading_at(n):
+        t = norm(strip_md(re.sub(r"\[\^[^\]]*\]", "", md_lines[n])))
+        at = [k for k in _raw_at.get(t[0], ()) if raw_words[k:k + len(t)] == t] if t else []
+        return at[0] if len(at) == 1 else None
+
+    _heads = [(n, _heading_at(n)) for n, l in enumerate(md_lines) if re.match(r"#{2,6} ", l) and n >= _after_title and len(norm(strip_md(l))) > 1]
+    _notes_at = [(n, k[0]) for n, l in enumerate(md_lines) if re.match(r"\[\^\d+\]:", l) for s in [bisect.bisect_left(ml, n)] for k in [_pw_places.get(tuple(mw[s:s + 5]), ())] if len(k) == 1]
+    _title_words = norm(strip_md(next((l for l in md_lines[:12] if l.startswith("# ")), "")))
+    _known_title = norm(strip_md(str(json.loads((P / "raw/metadata.json").read_text()).get("title") or ""))) if (P / "raw/metadata.json").exists() else []
+    title_differs = bool(_title_words) and "".join(_title_words) not in ("".join(_known_title), "") and "".join(_title_words) not in _raw_text.replace(" ", "")
+    report += ["", "- The title is " + ("neither printed in the PDF nor in raw/metadata.json" if title_differs else "printed in the PDF or stands in raw/metadata.json")]
+    if title_differs:
+        inserted_runs.append((next(n for n, l in enumerate(md_lines, 1) if l.startswith("# ")), dict(Counter(_title_words)), " ".join(_title_words)))
+        failures.append("another title")
+    misplaced = structure.captions(structure.floats(md_lines, FLOAT_LINES), man, _printed_at)
+    misplaced += [(n, f"the section {md_lines[n].lstrip('# ')[:60]!r} is out of the PDF's order") for n in structure.in_order(_heads)]
+    misplaced += [(n, "this note is out of the PDF's order") for n in structure.in_order(_notes_at)]
+    _blocks = structure.floats(md_lines)
+    _float_places = [_printed_at([b["line"]]) for b in _blocks]
+    if all(x <= y for k in ("Figure", "Table") for ps in [[p for b, p in sorted(zip(_blocks, _float_places), key=lambda z: int(z[0]["number"]) if z[0]["number"].isdigit() else 0)
+                                                          if b["kind"] == k and b["number"].isdigit() and p is not None]] for x, y in zip(ps, ps[1:])):
+        misplaced += structure.moved_floats(_blocks)
+    # LaTeX moves a figure away from its paragraph, so this is no error, only something to know
+    _away = []
+    for b, at in zip(_blocks, _float_places):
+        around = [pg[k[0]] for n, _, _, k in _pars if n < b["line"]][-1:] + [pg[k[0]] for n, _, _, k in _pars if n > b["line"]][:1]
+        if at is not None and around and min(abs(pg[at] - x) for x in around) > 2:
+            _away.append(f"{b['kind']} {b['number']} (L{b['line'] + 1}) is printed on page {pg[at]}, the text around it on page {around[0]}")
+    if _away:
+        report += ["", "- Figures and tables that stand in paper.md where the paper's source has them, three pages or more from where the PDF prints them (not an error): " + "; ".join(_away)]
+    misplaced += structure.moved_marks(md_lines, _marked, lambda t: norm(strip_md(t)), {n for n, l in enumerate(md_lines) if n < _after_title or l.startswith(("[^", "|", "#")) or l.strip() in _agent_md_lines}, _raw_text)
+    misplaced += structure.reference_keys([(n, md_lines[n]) for n in range(_at_refs, _after_refs)], lambda t: norm(strip_md(t)),
+                                          lambda t, joined=_raw_text.replace(" ", ""): joined.count(t))
+    _raw_four = defaultdict(list)
+    for k in range(len(raw_words) - 3):
+        _raw_four[tuple(raw_words[k:k + 4])].append(k)
+    for n in range(_at_refs + 1, _after_refs):
+        if m := re.match(r"- (?:\*\*)?\[[^\]]*\](?:\*\*)?\s", md_lines[n]):
+            for a, b, _ in inplace.spliced(raw_words, _raw_four, norm(strip_md(md_lines[n][m.end():])))[:1]:
+                misplaced.append((n, f"behind \"{' '.join(raw_words[max(0, a - 5):a])}\" this entry goes on with \"{' '.join(raw_words[b:b + 5])}\", which is printed in another one"))
+    _entries = [(n, k[0]) for n in range(_at_refs + 1, _after_refs) if (m := re.match(r"- (?:\*\*)?\[[^\]]*\](?:\*\*)?\s", md_lines[n]))
+                for k in [_raw_four.get(tuple(norm(strip_md(md_lines[n][m.end():]))[:4]), ())] if len(k) == 1]
+    misplaced += [(n, "this reference is out of the PDF's order") for n in structure.in_order(_entries) if len(_entries) > 3]
+    report += ["", f"- Captions, headings, notes and references that stand at the wrong place: {len(misplaced)}"] + [f"  - L{n + 1}: {code(t)}" for n, t in misplaced[:20]]
+    if misplaced:
+        failures.append("wrong place")
     copies = [(ml[a] + 1, " ".join(mw[a:b])) for a, b in inplace.copied(pw, mw, [s for n, s in zip(_own, _spans) if not _at_refs <= n < _after_refs], _raw_text)]
     report += ["", f"- Passages of eight words or more that paper.md has more often than the PDF: {len(copies)}"] + [f"  - L{n}: {code(t[:200])}" for n, t in copies[:20]]
     if copies:
         failures.append("copied text")
 else:
-    in_place, copies = [], []
+    in_place, copies, moved_sentences, misplaced = [], [], [], []
 
 _META_TITLE = "# " + str(json.loads((P / "raw/metadata.json").read_text()).get("title")) if (P / "raw/metadata.json").exists() else ""
 _first_heading = next((k for k, _ln in enumerate(md_lines) if _ln.startswith("## ")), len(md_lines))
@@ -2346,7 +2514,7 @@ head += plain_words.explain(
     no_figure_notes=sum(1 for f in (json.loads(mf.read_text()) if mf.exists() else []) if f.startswith("figures/")),
     install=man.get("missing_from_tex") or (_fb_error if "tlmgr" in _fb_error or "install" in _fb_error.lower() else None),
     fell_back=_fb_error or (f"stage {_fb['stage']} failed" if _fb else None), route=man.get("route") or "tex", unknown=published.count("⍰"),
-    signs=sign_places, other=number_places, order=[(p, n, x, y) for p, x, n, y in swapped] + in_place)
+    signs=sign_places, other=number_places, order=[(p, n, x, y) for p, x, n, y in swapped] + in_place, misplaced=[(n, f"behind \"{a}\" the PDF prints \"{b} …\"") for n, a, b, c in moved_sentences] + [(n + 1, t) for n, t in misplaced])
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head

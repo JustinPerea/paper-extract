@@ -18,6 +18,7 @@ from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
 import scan
 from ocr_pdf import ocr_paper
+from columns import reading_order
 from pdftext import STAMP, Margins, footnote_marks, running_heads, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
@@ -82,6 +83,12 @@ glyph_votes, glyph_vote_eqs = {}, {}     # unknown glyph id -> Counter of charac
 doc = pymupdf.open(src_pdf)
 SCAN = bool(ocr) or scan.is_scan(doc)      # the text is a machine reading of page images
 layout = parse_document(str(src_pdf), use_ocr=False, force_text=True)
+for _pg in layout.pages:
+    _page = doc[_pg.page_number - 1]
+    _text = [b for b in _pg.boxes if b.boxclass not in ("page-header", "page-footer")]
+    _order = reading_order([(b.x0, b.y0, b.x1, b.y1) for b in _text], _page.rect.width, [l["bbox"] for b in text_dict(_page)["blocks"] for l in b.get("lines", [])])
+    if _order != sorted(_order):
+        _pg.boxes = [b for b in _pg.boxes if b.boxclass == "page-header"] + [_text[k] for k in _order] + [b for b in _pg.boxes if b.boxclass == "page-footer"]
 _fm = footnote_marks(doc)
 marks = mark_boxes(doc, _fm)
 # numbers that start a footnote, per page: a raised number with none on its page or the next is a citation, an

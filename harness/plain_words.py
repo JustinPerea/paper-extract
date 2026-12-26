@@ -15,7 +15,9 @@ _WRONG = {"table rows differ from the page": "Some table rows do not match the p
 _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX could not place it", "figure files": "A figure file could not be used",
           "no reference entries parsed": "The reference list was not found", "references": "Entries of the reference list are missing",
           "unresolved refs": "A reference in the text points to nothing (??)", "figures": "A figure is missing in paper.md", "tables": "A table is missing in paper.md",
-          "other numbers": "A number is not the one that the PDF prints", "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF, or a heading has another number",
+          "other numbers": "A number is not the one that the PDF prints", "order of sentences": "Sentences stand in another order than in the PDF", "wrong place": "A caption, a section, a note or a reference stands at the wrong place",
+          "raised characters": "A raised or lowered character is not the one that the PDF prints", "order of paragraphs": "Paragraphs stand in another order than in the PDF",
+          "another title": "The title is not the paper's", "copied text": "paper.md has a passage more often than the PDF prints it", "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF, or a heading has another number",
           "numbered equations": "The number of an equation is missing", "unnumbered equations": "A displayed equation is missing",
           "chart stage stopped": "The charts could not be measured, because a stage of paper-extract stopped with an error", "glyph labels": "A label for an unknown symbol does not fit",
           "fonts not checked": "The fonts of the PDF could not be read, so single letters and symbols can be wrong without a notice",
@@ -58,7 +60,7 @@ def _kind(words):
     return "a word" if len(words) == 1 else f"{len(words)} words"
 
 
-def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=()):
+def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=(), misplaced=()):
     """Lines of Markdown. missing: [(page, missing words in order, the text as printed, the words before it)]; added: [(line, words)] of paper.md that the PDF
     does not print; signs, order and other (numbers): [(page, line, the text as printed, paper.md's text)]; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
     out, decompose = [HEADING, ""], f"`paper-extract decompose {folder}`"
@@ -68,8 +70,9 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         out += ["The paper is a scan, so its text was read from pictures of the pages. Nothing was lost between that reading and paper.md, but letters and digits that were read "
                 "wrongly are not noticed. Compare every number you need with the page.", ""]
     elif verdict == "PASS":
-        out += ["Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. You can use it. Only partly checked are the signs in "
-                "formulas (= or ≠, + or −), the order of the letters in a formula, and what a figure shows. Compare a formula with the PDF before you calculate with it.", ""]
+        out += ["Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. You can use it. The checks do not see a wrong letter or sign "
+                "inside a formula, a wrong bracket or punctuation mark, text or a table that was moved past a figure, or a wrong description of a figure. "
+                "Compare a formula with the PDF before you calculate with it.", ""]
     n = sum(len(m[1]) for m in missing)
     share = n / max(1, total)
     if verdict == "FAIL":
@@ -93,17 +96,20 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
             out += [f"- {said}: page {p}, line {k}: the PDF prints {_said(a, 80)}, paper.md has {_said(b, 80)}" for p, k, a, b in places[:4]]
             if len(places) > 4:
                 out.append(f"- and {len(places) - 4} more such places (section 1)")
+        if misplaced:
+            out += [f"- something stands at the wrong place in paper.md: line {k}: {_said(t, 140)}" for k, t in misplaced[:4]] + ([f"- and {len(misplaced) - 4} more such places (section 1)"] if len(misplaced) > 4 else [])
         if numbers and not n:
             out.append("- numbers that are nowhere in paper.md: " + ", ".join(f"{x} (page {p})" if p else x for x, p in numbers[:8]))
         for f, text in _WRONG.items():
             if f in failures:
                 out += [f"- {text}"] + [f"  - {t}" for t in tables[:4]] + ([f"  - and {len(tables) - 4} more (section 2)"] if len(tables) > 4 else [])
-        known = {*(["signs"] if signs else []), *(["other numbers"] if other else []), *(["word order", "other words in place"] if order else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
+        known = {*(["signs"] if signs else []), *(["other numbers"] if other else []), *(["order of sentences", "wrong place"] if misplaced else []), *(["raised characters"] if signs else []), *(["word order", "other words in place"] if order else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
         out += [f"- {_OTHER.get(f, 'The check named ' + chr(34) + f + chr(34) + ' failed; the report below has the details')}" for f in dict.fromkeys(failures) if f not in known]
         out = out if out[-1] == "" else out + [""]
         lost = [w for m in missing for w in m[1]] + [w for _, ws in added for w in ws]
         wrong = [t for t, on in (("a number", numbers or other or any(c.isdigit() for w in lost for c in w) or any("number" in f for f in failures)), ('a "not"', any(w in _TURNS for w in lost)),
                                  ("a sign", signs or "signs" in failures or "missing signed numbers" in failures), ("some words or their order", order), ("a word that was put in", added),
+                                 ("what stands where", misplaced or any(f in failures for f in ("order of paragraphs", "order of sentences", "wrong place", "copied text"))),
                                  ("a table", any("table" in f for f in failures)), ("a figure", any("figure" in f or "chart" in f for f in failures)), ("a formula", any("equation" in f for f in failures)),
                                  ("a symbol", unknown or any("glyph" in f or "font" in f for f in failures))) if on]
         wrong = wrong or (["something that is not text"] if any(f not in _ONLY_WORDS and f != "inserted/ungrounded text" for f in failures) else [])

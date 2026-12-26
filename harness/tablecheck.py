@@ -33,8 +33,8 @@ def split_row(line):
     body = body[1:] if body.startswith("|") else body
     while i < len(body):
         c = body[i]
-        if c == "\\" and body[i + 1:i + 2] == "|":
-            cur += "|"; i += 2
+        if c == "\\" and body[i + 1:i + 2] in ("|", "<"):          # \\< is a "<" that would start a tag
+            cur += body[i + 1]; i += 2
             continue
         if c == "|":
             cells.append(cur.strip()); cur = ""

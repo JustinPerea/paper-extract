@@ -460,6 +460,9 @@ The PDF's text layer is the backbone: every word in `paper.md` is a word the PDF
 exact. PyMuPDF's layout model (`pymupdf4llm`) only supplies reading order and box classes (heading, text,
 caption, table, picture, formula, page header/footer), and engines only *propose*:
 
+The layout model sometimes reads two columns line by line across the page, or puts a paragraph under the heading of the other column. `columns.py` orders the boxes of a page column by column, and takes that order only when the
+order in which the PDF itself stores its text agrees with it much better than with the model's.
+
 - **Scans with an older text:** pages that show a picture and carry invisible text under it are read again with Tesseract by a plain run, and so
   are pages whose fonts have no characters. The verdict is then SCAN.
 - **Known outlines** (`known_glyphs.json`): symbols of common mathematics fonts are recognised by the exact shape of their outline, without a
@@ -744,14 +747,23 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   each side: in the body, appendices, captions, table notes, footnotes and the reference list. A word the PDF does not
   print there fails the run (`inserted/ungrounded text`). The harness's own labels, author names repeated in a citation
   and link addresses are allowed.
-- **Signs, numbers and order** (section 1b, `signs.py`). The accounting compares words of letters and digits, so it cannot see "+3" as "−3", "5 %" as "5", or 99.9
+- **Signs, numbers and raised characters** (section 1b, `signs.py`). The accounting compares words of letters and digits, so it cannot see "+3" as "−3", "5 %" as "5", or 99.9
   as 9.99, which has the same pieces. Where the PDF and `paper.md` have the same words around a place, its signs (`%`, `=`, `<`, `+`, a minus sign and others) must be the same (`signs`), and so must a
   number between them (`other numbers`). The report says how many places were compared. Formulas whose words are cut in another way are not, and a scan is not compared at all.
+  Raised and lowered characters are read from the PDF by their size and height and compared at the same word (`raised characters`): 10^{-22} as 10^{22}, 10^{13} as 1013, another isotope, affiliation or
+  citation number, a citation that is gone. A number that `paper.md` has beside other letters than the PDF, also inside a formula, fails as `numbers not in the PDF`.
 - **The text place by place** (section 1b, `inplace.py`). The accounting asks whether each printed word is somewhere in the right window. It cannot say that two words changed places, or that a "no" is gone
   beside another "no". Every three words that follow each other in a line of `paper.md` have to follow each other in the PDF; where they do not, the words between the nearest that do are compared with what
   the PDF prints there (`other words in place`). This covers captions, notes and references too. A passage of eight words that `paper.md` has more often than the PDF fails as `copied text`, two paragraphs that
-  changed places as `order of paragraphs`, and a heading that is not printed as it stands as `word order`. What it does not see: a letter or a number inside a formula with raised or lowered parts, brackets,
-  quotation marks, and words at a page break.
+  changed places as `order of paragraphs`, and a heading that is not printed as it stands as `word order`. Each paragraph is also compared
+  as a whole with the place where the PDF prints it, so a word of another caption that is nearly the same is found.
+- **What stands where** (section 1b, `structure.py`, `inplace.py`). The PDF shows which sentence follows each sentence (`order of sentences`) and in which order the paragraphs stand (`order of paragraphs`). `wrong place`
+  covers captions and tables that belong to each other, the file under a caption, the order of figures, tables, sections, notes and references, the word that carries the mark of a note, a reference that is there
+  twice or made of two, and a key such as [Pier, 2003] that does not fit its entry. The title has to be the printed one (`another title`).
+- **Text where no other check reads** (section 1b, `structure.py`). A sentence in a block of code, in a quotation or before the first heading has to be in the PDF, in the metadata, in a file of `agent/`, or among the
+  sentences that the program itself writes, which are read from its code. A paper without headings is checked from its first long line on.
+- **What these do not see:** a wrong letter or sign inside a formula, a wrong bracket, quotation mark or other punctuation mark, text or a table that was moved past a figure, and a wrong description of a figure.
+  The sentence for `PASS` at the top of the report says so.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the

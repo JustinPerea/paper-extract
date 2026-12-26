@@ -953,6 +953,157 @@ def test_changes_that_must_be_found(td):
         assert not bad, bad
 
 
+def test_order_of_sentences(td):
+    """inplace.after_each finds the sentence that the PDF prints behind each one, also across a heading and the number of a point in a list; out_of_order names what was moved."""
+    import inplace
+    a, b, c, d = ("the boats left the harbour".split(), "nobody counted them at noon today".split(), "a bell rang twice that day".split(), "then the lamp went out again".split())
+    pdf = [*a, *b, "2", "results", *c, "4", *d]
+    said = lambda *order: inplace.after_each(pdf, list(order), {("2", "results")})
+    assert said(a, b, c, d) == {0: {1}, 1: {2}, 2: {3}}, said(a, b, c, d)
+    assert said(a, c, b, d) == {0: {2}, 2: {1}, 1: {3}}, "the exchanged sentences are not seen"
+    assert inplace.out_of_order([10, 20, 30, 40]) == [] and inplace.out_of_order([10, 40, 20, 30]) == [1]
+
+
+def test_words_at_their_place(td):
+    """inplace.at_home compares a paragraph with the place where the PDF prints it, also where another paragraph has nearly the same words; two names that differ only in their lowered part
+    are two names."""
+    import inplace
+    left = "the share of boats with a lamp in the harbour of the town at noon while the market is open".split()
+    right = "the share of boats without a lamp in the harbour of the town at night when all the rowers sleep".split()
+    pdf = [*left, *"between them stands a long sentence that has nothing to do with either of the two".split() * 6, *right]
+    find = lambda ours: inplace.at_home(pdf, ours, [(0, len(ours))], lambda a, b: False, " " + " ".join(pdf) + " ")
+    assert not find(left) and not find(right)
+    assert find([w.replace("without", "with") for w in right]), "with for without, as in the other caption"
+    assert inplace._names("bertbase", "bertlarge") and not inplace._names("boats", "ships")
+
+
+def test_text_where_no_check_looked(td):
+    """A sentence that was put into a block of code, a quotation, the lines before the first heading, or a paper without headings is found; our own sentences there are no alarm."""
+    import structure
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    words = norm("the boats left the harbour at noon and nobody counted them")
+    grams = set(zip(words, words[1:], words[2:])) | structure.own_words(HARNESS, norm)
+    said = lambda t: structure.foreign([(3, t)], grams, "".join(words), norm)
+    assert said("> The boats sank in the harbour because nobody had looked.")
+    for t in ("> The boats left the harbour at noon.", "for (i = 0; i < n; i++) { boats[i] += 1; }", "\\frac{a}{b} \\quad \\text{for all} \\quad t"):
+        assert not said(t), t
+    main = r"""\documentclass{article}\title{A Letter Without Headings}\author{Ada Example}\date{}\begin{document}\maketitle
+FILLER
+
+The keeper of the lamp reads the lists aloud on every market day, and the rowers of the town correct them before they go home for the night, which is late in summer.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    for right, wrong in (("The keeper of the lamp", "All of these lists were later found to be forged by a clerk.\n\nThe keeper of the lamp"), ("reads the lists", "never reads the lists"),
+                         ("The keeper of the lamp", "```\nAll of these lists were later found to be forged.\n```\n\nThe keeper of the lamp")):
+        assert right in md
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+        assert "inserted/ungrounded text" in out, (wrong, out[-300:])
+
+
+def test_raised_characters(td):
+    """Another exponent, isotope, unit or mark beside the same words is found, whichever way the script is written; two ways to write the same one are no difference."""
+    import signs
+    printed = ["a mass of 10^{13} km from here and a rate of 5 Gpc^{−3} each year\nthe nucleus ^{31}P was seen in Jones^{2,3} and others today\nwe multiply by 2^{n} here first"]
+    find = lambda *lines: signs.compare_scripts(printed, list(enumerate(lines, 1)))[0]
+    good = ("a mass of 10^{13} km from here and a rate of 5 Gpc^{-3} each year", "the nucleus ³¹P was seen in Jones^{2},^{3} and others today", "we multiply by 2^n here first")
+    assert not find(*good), find(*good)
+    for k, right, wrong in ((0, "10^{13}", "10^{31}"), (0, "10^{13}", "1013"), (0, "^{-3}", "^{3}"), (0, "^{-3}", "^{-2}"), (1, "³¹P", "³²P"), (1, "^{2},^{3}", "^{2},^{4}")):
+        lines = list(good)
+        assert right in lines[k]
+        lines[k] = lines[k].replace(right, wrong)
+        assert find(*lines), (right, wrong)
+    number = lambda ours: signs.compare_numbers(["we train with a rate of 2e-5 for all boats"], [(1, f"we train with a rate of {ours} for all boats")])[0]
+    written = lambda ours: signs.compare_written(["about 46.7% of the 36M sentences and (1, 3) boats"], [(1, ours)])[0]
+    assert not written("about 46.7 % of the 36M sentences and (1,3) boats") and written("about 46/7% of the 36M sentences") and written("of the 3 6M sentences and")
+    assert not number("2e-5") and number("3e-5") and number("2e-4")
+
+
+def test_numbers_marks_and_floats(td):
+    """structure: a number that was put into a formula, the mark of a note behind another word, a table behind one with a higher number, a caption at another figure's file, a key that does
+    not fit its reference; the untouched lines are no alarm."""
+    import structure
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    printed = "we take the span where j ≥ i is used as a bound for all of the boats, and 30 boats have x2 = 0.25 y there"
+    find = lambda t: structure.numbers_nowhere([(1, t)], printed)
+    assert not find(printed) and not find("we take the span where j ≥ i is used as a bound for all of the boats, and 30 boats have x_2 = 0.25 y there")
+    assert find(printed.replace("≥ i is", "≥ i + 30 is")) and find(printed.replace("0.25 y", "0.35 y"))
+    marked = ["we leave out the problematic set.^{8} Both of these models are single models of one single task. More"]
+    marks = lambda t: structure.moved_marks([t], marked, norm)
+    good = "we leave out the problematic set.[^8] Both of these models are single models of one single task. More"
+    assert not marks(good) and marks(good.replace("[^8]", "").replace("single task.", "single task.[^8]"))
+    page = ["**Table 1.** Boats.", "", "*Data: `tables/table01.csv`*", "", "Text.", "", "**Table 2.** Lamps.", "", "*Data: `tables/table02.csv`*"]
+    man = {"figures": [], "tables": [{"id": "table01", "number": "1"}, {"id": "table02", "number": "2"}]}
+    assert not structure.moved_floats(structure.floats(page)) and structure.moved_floats(structure.floats(page[6:] + [""] + page[:6]))
+    assert not structure.captions(structure.floats(page), man, lambda lines: None)
+    assert structure.captions(structure.floats([page[6], *page[1:6], page[0], *page[7:]]), man, lambda lines: None)
+    keys = lambda key, times=1: structure.reference_keys([(1, f"- **[{key}]** Ada Pier and Bo Moor. 2003. Lists of the boats in the harbour.")] * times, norm, lambda t: 1)
+    assert not keys("Pier and Moor, 2003") and keys("Pier and Moor, 2004") and keys("Oar, 2003")
+
+
+def test_things_at_the_wrong_place(td):
+    """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
+    main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Boats of the North}FILLER The first keeper counts the boats before noon\footnote{He came from the north with his two sons and a dog.}. The second keeper reads the lists aloud after the bell. The third keeper writes them down again in the evening.
+
+\begin{table}[h!]\centering\caption{Weight of the boats that left the harbour in the first week of the spring.}\begin{tabular}{lll}boat&weight&crew\\Anna&311&four\\Berta&422&five\\Clara&533&six\\\end{tabular}\end{table}
+
+The mole has a lamp that burns the whole night, and the rowers of the town pay for its oil with a small part of what they earn in the summer.
+
+\section{Lamps of the South}Every lamp in the south is fed with oil from the hills, and it is put out when the sun stands above the roof of the old church\footnote{The church lost its tower in a storm long ago.}.
+
+\begin{table}[h!]\centering\caption{Price of the oil that the lamps of the southern hills burn in one winter.}\begin{tabular}{lll}hill&price&year\\Dora&71&old\\Emil&82&new\\Fritz&93&new\\\end{tabular}\end{table}
+
+A dry summer makes the oil dear, so the keepers buy it early in the year and store it in the cellar below the market, where it stays cold until the days get short.
+
+Nobody knows who built the cellar, but its walls are thick, and its door has three locks whose keys are kept by three families that do not talk to each other.
+
+\newpage The rowers go home late when the harbour is full, and their children wait at the end of the street with bread, cheese and a jug of milk for them.
+
+In the last week of the year the lists are bound into a book, and the oldest keeper signs it on the first page with a pen that is used for nothing else.
+\begin{thebibliography}{9}\bibitem{one} A. Pier. Lists of the boats in the northern harbours. Journal of Harbours, 2003.\bibitem{two} B. Moor. Ropes and their knots in old and new times. Annals of Rowing, 1999.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    Q = td / "pdf_only"
+    (Q / "raw").mkdir(parents=True)
+    shutil.copy2(td / "paper/raw/paper.pdf", Q / "raw/paper.pdf"), shutil.copy2(td / "paper/raw/metadata.json", Q / "raw/metadata.json")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf"], capture_output=True)
+
+    def swap(a, b):
+        def change(md):
+            x, y = (re.search(p, md) for p in (a, b))
+            assert x and y and x.end() <= y.start(), (a, b, bool(x), bool(y))
+            return md[:x.start()] + y.group() + md[x.end():y.start()] + x.group() + md[y.end():]
+        return change
+    line = lambda start: rf"(?m)^[^\n]*{start}[^\n]*$"
+    changes = {"captions": swap(r"Weight of the boats[^\n]*spring\.", r"Price of the oil[^\n]*winter\."), "tables": swap(r"(?m)(?:^\|.*\n)+(?=(?:.*\n)*?.*Price of)", r"(?m)(?:^\|.*\n)+(?=\n*(?:\*Data[^\n]*\n+)?A dry)"),
+               "headings": swap("Boats of the North", "Lamps of the South"), "notes": swap("He came from[^\n]*", "The church lost[^\n]*"), "references": swap(r"Lists of the boats[^\n]*", r"Ropes and their knots[^\n]*"),
+               "doubled reference": lambda md: re.sub(line("Ropes and their knots"), lambda m: m.group() + "\n" + m.group(), md), "paragraphs": swap(line("A dry summer"), line("The rowers go home late")),
+               "sentences": swap("The second keeper[^.]*\\.", "The third keeper[^.]*\\."), "a paragraph moved away": lambda md: (m := re.search(line("The mole has a lamp"), md)) and
+               md.replace(m.group(), "").replace("In the last week", m.group() + "\n\nIn the last week")}
+    for P in (td / "paper", Q):
+        md = (P / "out/paper.md").read_text()
+        assert "**Verdict: PASS" in (P / "out/validation_report.md").read_text(), (P / "out/validation_report.md").read_text()[:1500]
+
+        def one(name):
+            C = td / f"copy_{P.name}_{name.replace(' ', '_')}"
+            shutil.copytree(P, C, symlinks=True)
+            wrong = changes[name](md)
+            assert wrong != md, name
+            (C / "out/paper.md").write_text(wrong)
+            said = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True).stdout
+            failed = re.search(r"(?m)^failures: (\[.*\])", said)
+            return "" if set(json.loads(failed[1].replace("'", '"'))) - {"index ranges", "slim view expansion"} else f"{P.name}: exchanged {name} pass"
+        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
+            bad = [x for x in pool.map(one, changes) if x]
+        assert not bad, bad
+
+
 def test_tilde_in_code_and_addresses(td):
     """In LaTeX ~ is a space, but in a listing, in \\verb and in \\url it is a character that the page prints: "EC & ~B" is not "EC & B"."""
     main = r"""\documentclass{article}\usepackage{url}\title{Signs of Code}\author{Ada Example}\date{}\begin{document}\maketitle
@@ -966,6 +1117,56 @@ FILLER
 """.replace("FILLER", FILLER)
     res, md, report = latex_paper(td, main)
     passes(res, md, report, "https://example.org/~ada/lists", "a = ~b", "bits of all boats", "last = seen & ~gone", "https://example.org/~pier/a.pdf")
+
+
+def test_printed_tags_from_a_pdf(td):
+    """What a PDF without LaTeX prints as "<img ...>" or "<EOS>" is text in paper.md, in a heading, a paragraph, a caption, a table and the words of a figure; "a < b" stays as it is, the
+    CSV file has the cell as printed, and the run still passes. The files of an agent are not touched."""
+    lines = _paragraph(150, FILLER.split(), 8)
+    end = lines[-1][1]
+    table = [("Mark", "First", "Second"), ("<EOS>", "1.5", "2.5"), ("<img src=x onerror=4>", "3.5", "4.5"), ("plain", "5.5", "6.5"), ("last", "7.5", "8.5")]
+    page = [(72, 80, "Boats in the Harbour", 18), (72, 120, "1 The <EOS> mark and <img src=x onerror=1>", 14), *lines, (72, end + 14, "The list ends with <img src=x onerror=2> or <EOS> when a < b and 3 < 4."),
+            (72, end + 60, "Table 1: The <EOS> mark and <img src=x onerror=3> in two lists.", 10)]
+    page += [(80 + 150 * c, end + 90 + 18 * r, t, 10) for r, row in enumerate(table) for c, t in enumerate(row)]
+    P, res, md, report = pdf_paper(td, [page, [*_paragraph(80, FILLER.split(), 8)]])
+    body = md[md.index("Boats in the Harbour"):]
+    assert res["verdict"] == "PASS", report[:1500]
+    assert body.count("onerror") >= 4 and not [t for t in _live(body, bare=False) if t.startswith(("<img", "<eos", "<EOS"))] and "<EOS>" not in body.replace("\\<EOS>", ""), body
+    assert "a < b and 3 < 4" in body
+    for f in (P / "out/parts").glob("*.md"):
+        assert not re.search(r"(?<!\\)<(?:img|EOS)", f.read_text()), f
+    csv_text = "".join(f.read_text() for f in (P / "out/tables").glob("*.csv"))
+    assert not csv_text or "<EOS>" in csv_text and "\\<" not in csv_text, csv_text
+    (P / "agent").mkdir()
+    (P / "agent/overview.md").write_text("## About this file\n\nThe mark <EOS> ends a list. See <b>below</b>.\n")
+    subprocess.run([PY, str(HARNESS / "assemble_pdf.py"), str(P)], capture_output=True)
+    md = (P / "out/paper.md").read_text()
+    assert "The mark <EOS> ends a list. See <b>below</b>." in md and "\\<EOS> mark and" in md
+    from tablecheck import split_row
+    assert split_row("| \\<EOS> | a \\| b | 3 < 4 |") == ["<EOS>", "a | b", "3 < 4"]
+
+
+def test_reading_order_of_two_columns(td):
+    """Two columns that have a gap at the same height are still read one after the other: the text of the left column does not come below the heading of the right one. A row of authors
+    above them stays on top, and a page whose file has another order is left as the layout model gives it."""
+    from columns import column_order, reading_order
+    #        title              authors left     authors right      left: text, heading, text                                        right: text, heading, text
+    boxes = [(50, 60, 560, 90), (90, 110, 230, 150), (380, 110, 540, 150), (36, 200, 290, 400), (36, 420, 160, 430), (324, 200, 578, 410), (324, 425, 460, 435), (36, 450, 290, 700), (324, 450, 578, 700)]
+    columns = [0, 1, 2, 3, 4, 7, 5, 6, 8]
+    inside = lambda b: ((b[0] + b[2]) / 2 - 5, (b[1] + b[3]) / 2 - 5, (b[0] + b[2]) / 2 + 5, (b[1] + b[3]) / 2 + 5)
+    assert reading_order(boxes, 612, [inside(boxes[k]) for k in columns]) == columns
+    assert reading_order(boxes, 612, [inside(b) for b in boxes]) == list(range(9))          # the file agrees with the given order
+    assert reading_order(boxes, 612, []) == list(range(9))          # no witness
+    assert column_order([(72, 100 * k, 540, 100 * k + 80) for k in range(6)], 612) is None
+    figure = [(36, 60, 290, 200), (324, 60, 578, 200), (60, 210, 550, 400), (36, 420, 290, 700), (324, 420, 578, 700), (36, 205, 290, 208), (324, 710, 578, 730)]
+    assert column_order(figure, 612) == [0, 5, 1, 2, 3, 4, 6]          # what goes over both columns cuts them
+    left, right = FILLER.split(), "Many a harbour has a tower whose light can be seen from far away at sea by those who come home late".split()
+    y1, y2 = _paragraph(120, left * 2, 6), _paragraph(120, right * 2, 6)
+    page = [(72, 60, "Two Harbours", 18), *[(x - 36, y, t, 9) for x, y, t in y1], (36, 330, "II. LEFT HARBOUR", 11), *[(36, y + 230, t, 9) for _, y, t in _paragraph(120, ["Boats", "in", "the", "left", "one."] * 8, 6)],
+            *[(330, y, t, 9) for _, y, t in y2], (330, 338, "III. RIGHT HARBOUR", 11), *[(330, y + 230, t, 9) for _, y, t in _paragraph(120, ["Ropes", "in", "the", "right", "one."] * 8, 6)]]
+    P, res, md, report = pdf_paper(td, [page])
+    places = [md.find(t) for t in ("The first reader", "LEFT HARBOUR", "Boats in the left", "Many a harbour", "RIGHT HARBOUR", "Ropes in the right")]
+    assert -1 not in places and places == sorted(places), (places, md[-2500:])
 
 
 def test_scan_with_old_text(td):
@@ -1008,6 +1209,7 @@ def test_report_in_plain_words(td):
     assert "Every word that the PDF prints was found" in only and "10.7935 (page 9)" in only, only
     fine = say("PASS", [], 100, [], [], [], [], [], no_figure_notes=2)
     assert "You can use it." in fine and "2 figures have no description" in fine, fine
+    assert all(t in fine for t in ("The checks do not see", "formula", "bracket", "punctuation", "moved past a figure", "description of a figure")), fine
     assert "tlmgr install own" in say("FAIL", ["unaccounted text"], 100, [(1, ["x"], "x", "")], [], [], [], [], install="LaTeX lacks own.sty: tlmgr install own.")
     # a real run that fails: a word of the paper is taken out of the published text
     pages = [[(72, 80, "Boats in the Harbour", 18), *_paragraph(120, FILLER.split())]]
