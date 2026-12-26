@@ -1094,6 +1094,21 @@ def test_a_legend_in_a_row_under_several_plots(td):
     assert not any(r["x_label"] for r in rows), rows
 
 
+def test_legends_and_numbers_cut_off(td):
+    """Of two entries with one look, one of them outside the plot, neither names the line. Numbers cut off by the edge of the page have no known middle."""
+    def draw(page):
+        p = Plot(page, (60, 30, 130, 240), [0, 1, 2], [0, 20, 40, 60, 80])
+        p.line([(0.2, 20), (0.9, 35), (1.7, 10)], BLACK)
+        for k, x in enumerate((68, 140)):
+            page.draw_line((x, 45), (x + 16, 45), color=BLACK, width=1)
+            p.text(("Perch", "Trout")[k], x + 20, 48)
+    rows, _ = read(td, draw)
+    assert len(rows) == 3 and not any(r["series"] for r in rows), rows
+
+    rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), (420, 251))
+    assert len(rows) == 5 and not sure(rows), rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

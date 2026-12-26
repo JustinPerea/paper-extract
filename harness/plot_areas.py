@@ -2614,6 +2614,10 @@ def panels(page, words):
     areas = find_areas(page, runs, swords, nums, ss, H, V)
     if not areas:
         return []
+    for a in areas:                                  # the middle of a number is not known when a part of it is off the page
+        for along in ("x", "y"):
+            if a.fit[along] and any(not _inside(w[:4], page.rect, 0.5) for _, w in a.labels[along]):
+                a.doubts.append(f"the numbers of the {along} axis are cut off by the edge of the picture, so its scale can be off by a tick mark")
     marks, rest = marks_of(ss)
     # an outline with a text or another mark inside is a frame
     within = lambda m, x, y: m.s.box[0] < x < m.s.box[2] and m.s.box[1] < y < m.s.box[3]
@@ -2625,6 +2629,13 @@ def panels(page, words):
     runs = [w for w in runs if id(w) not in used]
     groups = legends(ss, marks, rest, runs, [a.b for a in areas])
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+    # entries of one look in a row that runs out of the plot: which of them stands for a line is not known
+    row_of = lambda e, o: abs(e.y - o.y) < 1 and e.side == o.side and min(abs(e.x0 - o.words[0][2]), abs(o.x0 - e.words[0][2])) < 8 * e.h
+    within_ = lambda g: next((a for a in areas if any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for e in g[1])), None)
+    both = [z for g in groups for o in groups if o[0] and within_(o) is None and within_(g) is not None for e in g[1] for q in o[1]
+            for z in (e, q) if row_of(e, q) and (e.patch, e.line, e.mark and e.mark.look) == (q.patch, q.line, q.mark and q.mark.look)]
+    for e in both:
+        e.label = None
     outside = [g for g in groups if g[0] and not any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for a in areas for e in g[1])]
     inner = [g for g in groups if g[0] and not any(g is q for q in outside)]
     rows = []                                       # the entries of a row are one legend
