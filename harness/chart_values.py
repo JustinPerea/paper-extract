@@ -399,11 +399,17 @@ def rows(fig):
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
 
 
+def no_formula(t):
+    """A cell with text of the paper. A spreadsheet runs what starts with one of these signs as a formula, so an apostrophe goes before it; a printed number stays one."""
+    risky = isinstance(t, str) and re.match(r"\s*[=+\-@＝＋－＠]|[\t\r\n]", t) and not re.fullmatch(r"[+-]?(?:\d[\d,]*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s?%?", t)
+    return "'" + t if risky else t
+
+
 def as_csv(fig):
     out = io.StringIO()
     w = csv.DictWriter(out, COLUMNS, lineterminator="\n")
     w.writeheader()
-    w.writerows(rows(fig))
+    w.writerows({k: no_formula(v) for k, v in r.items()} for r in rows(fig))
     return out.getvalue()
 
 
@@ -452,7 +458,7 @@ def _same(a, b):
 def report(P, O, man):
     """(report lines, failures) for validation_report.md: which figures have values in out/charts/, and which charts have none."""
     figs, C = build(P, man), O / "charts"
-    name = lambda v: f"Figure {v['number']}" if v["number"] else f"unnumbered figure `{v['figure']}`"
+    name = lambda v: f"Figure {v['number']}" if v["number"] else f"unnumbered figure {code(v['figure'])}"
     lines, want = ["", "## 5b. Values measured in charts", ""], files(figs)
     have = [v for v in figs.values() if v["panels"]]
     if have:
@@ -464,7 +470,7 @@ def report(P, O, man):
                      + ", ".join(f"{n} {h}" for h, n in v["values"].items()))
     for v in figs.values():
         for q in v["panels_without_values"]:
-            where = f"panel {q['panel']}" + (f" ({q['name']})" if q.get("name") else "") if "panel" in q else f"`{q['source']}`"
+            where = f"panel {q['panel']}" + (f" ({q['name']})" if q.get("name") else "") if "panel" in q else code(q["source"])
             lines.append(f"- {name(v)}, {where}: no values {q['reason']}" if "panel" in q else f"- {name(v)}, {where}: no values; {q['reason']}")
         for q in v["values_left_out"]:
             lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f": {q['values']} value{'s' * (q['values'] != 1)} of lines or dots left out, {q['reason']}")
@@ -478,7 +484,7 @@ def report(P, O, man):
     if bad:
         lines.append(f"- FAIL: {len(bad)} file{'s' * (len(bad) != 1)} in `out/charts/` missing, left over or different from what `work/charts/` holds "
                      f"(convert again): {', '.join(bad[:12])}")
-    return lines, ["chart values"] if bad else []
+    return [harmless(t) for t in lines], ["chart values"] if bad else []          # names of panels and of figures are text of the paper
 
 
 def text(fig, csv_path, json_path):
