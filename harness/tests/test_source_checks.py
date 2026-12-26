@@ -896,6 +896,25 @@ def test_label_pages_of_the_published_pdf(td):
     assert ", ".join(names) in (P / "out/validation_report.md").read_text() and ", ".join(sorted(moved)) in said, said
 
 
+def test_reason_for_each_label_without_a_page(td):
+    """The report names every label without a page, each with its own reason."""
+    river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
+    figure = "\\begin{figure}[t]\\rule{6cm}{6cm}\\caption{Samples of the lake.}\\end{figure}"
+    source = ("\\documentclass{article}\\setlength\\textheight{%dpt}\\begin{document}\n\\section{Loads}The gauge stands on the left bank.\\label{sec:away}\n\n" + river * 8 + "Nobody knows how deep the channel was."
+              "\n\n" + figure + "\\label{map}\n\nSnow lies on the hills until May. " + river * 7 + "\\begin{equation}a=b\\label{eq:late}\\end{equation}\n\nIt ends.\n\n" + river * 4 + "\\makeatletter"
+              "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{9}}}\\makeatother\\end{document}\n")
+    _label_pages(td / "other", source % 380)
+    P = td / "ours"
+    _label_pages(P, source % 500)
+    shutil.copy(td / "other/build/main.pdf", P / "raw/paper.pdf")
+    pages, said = _label_pages(P, source % 500)
+    assert len(pymupdf.open(P / "build/main.pdf")) == len(pymupdf.open(P / "raw/paper.pdf")) and set(pages.values()) == {None}, (pages, said)
+    assert "not known for 4 of 4 labels" in said and "None was guessed: " in said, said
+    groups = said.split("None was guessed: ")[1].split("; ")
+    reason = {name: next(group for group in groups if group.startswith(name)) for name in pages}
+    assert "not at the object" in reason["sec:away"] and "figure next to" in reason["map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"], said
+
+
 def _published(P, ours, theirs):
     """({label: its page in our build}, {label: its page in the published PDF}, {label: the page that prepare_tex.py gives}, what it printed). Both have equally many pages."""
     a, _ = _label_pages(P, ours)

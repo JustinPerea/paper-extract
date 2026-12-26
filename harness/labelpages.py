@@ -817,8 +817,15 @@ def labels_not_there(ours, theirs, labels):
 
 
 def labels_said(record):
-    """The warning about labels without a page. `record` is `labels_without_page` of the manifest. It names every label."""
-    unconfirmed = len(record.get("not_confirmed", ()))
-    return (f"the page in the PDF is not known for {len(record['labels'])} of {record['of']} labels" + (f", because {record['why']}" if record.get("why") else "")
-            + (f"; the text at {unconfirmed} of them could not be confirmed on the same page of the published PDF" if unconfirmed else "")
-            + f". None was guessed: {', '.join(record['labels'])}")
+    """The warning about labels without a page. `record` is `labels_without_page` of the manifest. It names every label, with the reason when they do not all have the same."""
+    said = f"the page in the PDF is not known for {len(record['labels'])} of {record['of']} labels"
+    if record.get("why"):
+        return f"{said}, because {record['why']}. None was guessed: {', '.join(record['labels'])}"
+    groups, left = [], list(record["labels"])
+    for kind, reason in (("not_at_object", "not at the object that the name of the label or a heading after it speaks of"),
+                         ("beside_figure", "the text at the label or the figure next to it could not be confirmed on the same page of the published PDF"),
+                         ("not_confirmed", "the text at the label could not be confirmed on the same page of the published PDF"), (None, "LaTeX recorded no certain page")):
+        if names := [name for name in left if kind is None or name in record.get(kind, ())]:
+            groups.append(f"{', '.join(names)} ({reason})")
+            left = [name for name in left if name not in names]
+    return f"{said}. None was guessed: {'; '.join(groups)}"

@@ -186,7 +186,7 @@ The build can also fail the run or warn:
   in numbers alone (of objects, lines or citations) must be the same in both PDFs, because one theorem more in the published PDF makes our Theorem 3 its Theorem 4. The label of a
   long table needs the caption on its page as well; a label that the author wrote outside its object, next to a figure, needs that figure on its page, and one whose name does not fit its place (`fig:` in the text, `eq:` behind
   the formula, `sec:` in the text of the section or before its heading) has no page; a label at the end of another object that goes on over a page break has the page of that end. An object without text, such as a figure without a caption,
-  needs two PDFs that look the same, drawn at 150 dpi, up to the page after it. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the
+  needs two PDFs that look the same, drawn at 150 dpi, up to the page after it. Otherwise the label has no page, and the report warns and names every such label with its reason (`labels_without_page` in the
   manifest). How many there are depends on the computer's TeX, which can set lines a little differently.
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
   pass that is stopped does not, when the later ones finish.
