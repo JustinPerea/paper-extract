@@ -1597,13 +1597,33 @@ def cmd_read(args):
         return {name: doubt[name] for x in (man.get(kind, []) if doubt else []) if number_or_id == x.get("id")
                 for name in [x.get("label"), x.get("label_beside"), *x.get("labels", ())] if name in doubt}
 
+    def _printed(kind, q):
+        """The objects of the index with this id, or else with this printed number, which two of them can have."""
+        those = [o for o in idx.get("objects", []) if o["kind"] == kind]
+        return [o for o in those if o.get("id") == q] or [o for o in those if q in (o.get("number"), *(o.get("numbers") or ()))]
+
+    def _several(kind, q):
+        """Say so when a printed number belongs to several objects."""
+        if len(found := _printed(kind, q)) < 2:
+            return False
+        print(f"{len(found)} {kind}s are printed as {q}. Ask for one by its id:")
+        for o in found:
+            print(f"- {o.get('id') or 'no id (convert the paper again)'}: paper.md lines {o['line_start']} to {o['line_end']}, section {o.get('section') or '-'}")
+        return True
+
     if args.figure:
+        if _several("figure", args.figure):
+            return 0
         key = args.figure if args.figure.startswith("fig") else f"fig{args.figure}"
         if not (O / "parts" / f"{key}.md").exists() and _confined(O / "charts", f"{args.figure}.json").exists():
             key = args.figure          # an id without "fig" in front, such as unnumbered1
+        if (found := _printed("figure", args.figure)) and found[0].get("id"):
+            key = found[0]["id"]
         pf = _confined(O / "parts", f"{key}.md")
         if pf.exists():
             print(pf.read_text())
+        elif found and found[0].get("id"):            # nothing was written about it: its caption and the line under it
+            print("\n".join((O / "paper.md").read_text().split("\n")[found[0]["line_start"] - 1:found[0]["line_end"]]))
         jf = _confined(O / "figures", f"{key}.json")
         if jf.exists():
             print(f"\n--- sidecar: {jf} ---\n" + jf.read_text())
@@ -1614,7 +1634,7 @@ def cmd_read(args):
         doubt = _uncertain("figures", key)
         for name, reason in doubt.items():
             print(f"\nPage of the PDF not certain for label {name}: {reason}")
-        if not pf.exists() and not jf.exists() and not cf.exists() and not doubt:
+        if not pf.exists() and not jf.exists() and not cf.exists() and not doubt and not found:
             raise SystemExit(f"figure {args.figure!r} not found in {O}")
         return 0
 
@@ -1622,7 +1642,9 @@ def cmd_read(args):
         raw_t = args.table
         if "/" in raw_t or "\\" in raw_t or ".." in raw_t:
             raise SystemExit(f"read: invalid table identifier {raw_t!r}")
-        cands = [raw_t]
+        if _several("table", raw_t):
+            return 0
+        cands = [raw_t, *(o["id"] for o in _printed("table", raw_t) if o.get("id"))]
         if raw_t.isdigit():
             cands.append(f"table{int(raw_t):02d}")
         elif not raw_t.startswith("table"):
@@ -1642,7 +1664,12 @@ def cmd_read(args):
     if args.equation:
         eqs = json.loads((O / "equations.json").read_text()) if (O / "equations.json").exists() else []
         q = args.equation.strip()
-        hit = next((e for e in eqs if e.get("id") == q or str(e.get("number")) == q), None)
+        hits = [e for e in eqs if e.get("id") == q] or [e for e in eqs if q in (str(e.get("number")), *(e.get("numbers") or ()))]
+        if len(hits) > 1:                 # each with its id, which finds that one alone
+            places = {o.get("id"): {"lines": [o["line_start"], o["line_end"]], "section": o.get("section")} for o in idx.get("objects", []) if o["kind"] == "equation"}
+            print(json.dumps({"ambiguous": f"{len(hits)} equations are printed as ({q}); ask for one by its id", "matches": [{**e, **places.get(e["id"], {})} for e in hits]}, indent=2, ensure_ascii=False))
+            return 0
+        hit = hits[0] if hits else None
         if not hit:
             raise SystemExit(f"equation {q!r} not found (ids: {[e.get('id') for e in eqs[:15]]})")
         doubt = _uncertain("equations", hit.get("id"))
@@ -1693,7 +1720,9 @@ def cmd_read(args):
         for o in idx.get("objects", []):
             part = f" -> {o['part']}" if o.get("part") else ""
             side = f" sidecars={o['sidecars']}" if o.get("sidecars") else ""
-            print(f"- {o['kind']} {o.get('number') or o.get('id')} (L{o['line_start']}-L{o['line_end']}, {o['tokens']} tok){part}{side}")
+            name = o.get("number") or o.get("id")
+            name = f"{name} [{o['id']}]" if o.get("id") and len(_printed(o["kind"], o.get("number"))) > 1 else name
+            print(f"- {o['kind']} {name} (L{o['line_start']}-L{o['line_end']}, {o['tokens']} tok){part}{side}")
         if idx.get("labels_without_page"):
             print("\n## Labels whose page of the PDF is not certain")
             for name, reason in idx["labels_without_page"].items():

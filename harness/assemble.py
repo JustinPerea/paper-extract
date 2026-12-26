@@ -361,15 +361,14 @@ def refs_block(_):
 md = re.sub(r"(?m)(?<=\S)[ \t]*(ZZEQUATION\d+ZZ)", r"\n\n\1", re.sub(r"(ZZEQUATION\d+ZZ)[ \t]*(?=\S)", r"\1\n\n", md))          # a displayed formula is a paragraph
 # a block inside a list stands at the margin: only its first line would be indented, and tools look for it at the start of a line
 md = re.sub(r"(?m)^[ \t]+(?=ZZ(?:FIGURE|TABLE|EQUATION|PROMPT)\w+ZZ)", "", md)
-md = re.sub(r"ZZFIGURE(\w+)ZZ", fig_block, md)
-md = re.sub(r"ZZTABLE(\w+)ZZ", table_block, md)
-md = re.sub(r"ZZEQUATION(\d+)ZZ", eq_block, md)
+md = re.sub(r"ZZFIGURE(\w+)ZZ", lambda m: V.owned("figure", m.group(1), fig_block(m)), md)
+md = re.sub(r"ZZTABLE(\w+)ZZ", lambda m: V.owned("table", m.group(1), table_block(m)), md)
+md = re.sub(r"ZZEQUATION(\d+)ZZ", lambda m: V.owned("equation", man["equations"][int(m.group(1)) - 1]["id"], eq_block(m)), md)
 md = re.sub(r"ZZPROMPT(\d+)ZZ", prompt_block, md)
 md = re.sub(r"ZZREFERENCESZZ", refs_block, md)
 for fid, ref in float_notes.items():             # a caption footnote's reference goes back where its mark was printed
     e = next(x for x in man["figures"] + man["tables"] if x["id"] == fid)
-    head = f"**{'Figure' if e in man['figures'] else 'Table'} {e['number']}.**"
-    i = md.find(head)
+    i = md.find(f"ZZOBJ{'figure' if e in man['figures'] else 'table'}_{fid}ZZ")
     line_end = md.find("\n", i) if i >= 0 else -1
     tail = e.get("caption_mark_after", "")[-40:]
     j = md.find(tail, i, line_end) if tail and i >= 0 else -1

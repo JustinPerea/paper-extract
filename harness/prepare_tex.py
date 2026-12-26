@@ -2078,9 +2078,13 @@ def float_number(kind, cap, lab):
     return form.replace("#", str(float_counter[kind]))
 
 
+taken_ids = set()
+
+
 def float_id(kind, num):
-    if num and num.isdigit():
-        return f"fig{num}" if kind == "fig" else f"table{int(num):02d}"
+    if num and num.isdigit() and (name := f"fig{num}" if kind == "fig" else f"table{int(num):02d}") not in taken_ids:          # a supplement can count from 1 again
+        taken_ids.add(name)
+        return name
     unnumbered[kind] += 1
     return f"{kind}U{unnumbered[kind]}"
 
@@ -2355,7 +2359,8 @@ def table_handler(env, body):
             cap, lab, part = None, None, ""
         num = float_number("table", cap, lab) if not part else num_shared
         num_shared = num
-        tid = float_id("table", num) + part if not part else f"table{int(num):02d}{part}" if num and num.isdigit() else float_id("table", None)
+        tid = float_id("table", num) if not part else name if num and num.isdigit() and (name := f"table{int(num):02d}{part}") not in taken_ids else float_id("table", None)
+        taken_ids.add(tid)
         i = tm.end()
         if tm.group(1) in ("tabularx", "tabular*"):
             _, i = find_group(body, body.index("{", i))

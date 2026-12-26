@@ -468,10 +468,9 @@ def main(paper):
     ix = O / "index.json"
     if ix.exists():
         index = json.loads(ix.read_text())
-        ids = {f.get("number"): f["id"] for f in json.loads((P / "work/manifest.json").read_text())["figures"] if f.get("number")}
         for o in index.get("objects") or []:
             if o["kind"] == "figure":
-                fid = ids.get(o.get("number"))
+                fid = o["id"]
                 o["sidecars"] = [s for s in o["sidecars"] if not s.startswith("charts/")] + [f"charts/{fid}.{e}" for e in ("csv", "json") if f"{fid}.{e}" in out]
         ix.write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
     print(f"chart_values: {len(out) // 2} figures with measured values in out/charts/")

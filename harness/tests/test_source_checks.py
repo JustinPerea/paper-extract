@@ -1666,6 +1666,50 @@ def test_each_label_of_a_revtex_paper(td):
         assert "did not record" in reasons["LastPage"] and "running text" in reasons["sec:away"] and all("could not be confirmed" in reasons[label] for label in moved), (name, reasons)
 
 
+WORDS = "first second third fourth fifth sixth seventh eighth ninth tenth old new high low north south east west long short".split()
+
+
+def _reading(n, k=0):
+    """n sentences in ordinary words, which stand nowhere else in a paper that asks for other k."""
+    return "".join(f"The river carries sand past the {WORDS[(i + k) % 20]} gauge in the {WORDS[(i * 7 + k // 20) % 20]} week of May. " for i in range(n))
+
+
+def test_range_of_each_object(td):
+    """Each figure, table and display of index.json has the range that the assembler wrote, with notes and without: a figure without a part ends before the next object or at the end of the
+    paper, and two displays (1) that read the same are two objects with two ids."""
+    from test_first_run import latex_paper
+    if not can_run(shutil.which("pandoc"), "papers through the command line", "pandoc is not installed"):
+        return
+    figure = lambda caption, label: f"\\begin{{figure}}[h]\\centering\\rule{{4cm}}{{2cm}}\\caption{{{caption}}}\\label{{{label}}}\\end{{figure}}\n\n"
+    display = lambda label: f"\\begin{{equation}}a = b + c\\label{{{label}}}\\end{{equation}}\n"
+    source = ("\\documentclass{article}\n\\usepackage{amsmath,graphicx}\n\\setlength\\textheight{420pt}\n\\begin{document}\n\\section{Rivers}\n" + _reading(4) + figure("Net of the river", "fig:a") + _reading(3, 20) + display("eq:one") + _reading(2, 40)
+              + "\\begin{align}x &= 1\\\\ y &= 2\\end{align}\n" + _reading(2, 60) + "\\[ z = 3 \\]\n" + _reading(2, 80) + "\\begin{equation*}w = 5\\tag{P}\\end{equation*}\n" + _reading(3, 100)
+              + "\\clearpage\\setcounter{equation}{0}\\section{Supplement}\n" + _reading(4, 120) + display("eq:two") + _reading(3, 140) + "\n\n" + figure("Bed of the lake", "fig:b") + "\\end{document}\n")
+    note = "**Eq. (1): the balance**\n\n```text\na = b + c  (1)\n```\n\n*Explanation added during extraction (not paper text):* a is the flow.\n\n- b: the rain.\n- c: the snow."
+    for notes in False, True:
+        P = td / f"paper{notes}"
+        if notes:
+            (P / "agent/equations").mkdir(parents=True), (P / "agent/figures").mkdir()
+            (P / "agent/equations/eq5.md").write_text(note + "\n"), (P / "agent/figures/fig1.md").write_text("A black bar.\n")
+        res, md, report = latex_paper(td, source, name=P.name)
+        assert res["verdict"] == "PASS" and "reproduces paper.md exactly: OK" in report, (res, notes)
+        objects = json.loads((P / "out/index.json").read_text())["objects"]
+        assert [(o["kind"], o["number"], o["id"]) for o in objects] == [("figure", "1", "fig1"), ("equation", "1", "eq1"), ("equation", "2", "eq2"), ("equation", None, "eq3"), ("equation", "P", "eq4"),
+                                                                       ("equation", "1", "eq5"), ("figure", "2", "fig2")], objects
+        raw, last = md.encode(), 0
+        for o in objects:
+            text = raw[o["byte_start"]:o["byte_end"]].decode()
+            assert last <= o["byte_start"] < o["byte_end"] and text.count("**Eq. (") + text.count("**Unnumbered equation (") + text.count("**Figure ") == 1, (notes, o, text)
+            assert text == "\n".join(md.split("\n")[o["line_start"] - 1:o["line_end"]]) and text.startswith("**"), (notes, o, text)
+            last = o["byte_end"]
+        ends = [raw[o["byte_start"]:o["byte_end"]].decode() for o in objects]
+        assert ends[5] == (note if notes else "**Eq. (1).**\n\n```text\na = b + c (1)\n```") and ("A black bar." in ends[0]) == notes and md.rstrip().rstrip("-").rstrip().endswith(ends[-1]), (notes, ends)
+        assert objects[2]["numbers"] == ["2", "3"] and objects[0]["part"] == ("parts/fig1.md" if notes else None) and (objects[1]["section"], objects[5]["section"]) == ("1 Rivers", "2 Supplement")
+        read = lambda number: json.loads(subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "read", str(P), "--equation", number], capture_output=True, text=True).stdout)
+        assert [(x["id"], x["label"], x["lines"][0]) for x in read("1")["matches"]] == [("eq1", "eq:one", objects[1]["line_start"]), ("eq5", "eq:two", objects[5]["line_start"])], read("1")
+        assert (read("eq1")["label"], read("eq5")["label"], read("3")["id"], read("P")["id"], read("eq3")["id"]) == ("eq:one", "eq:two", "eq2", "eq4", "eq3")
+
+
 def test_objects_that_look_alike(td):
     """Two objects that look the same can have changed pages, and both PDFs still look the same. Nobody can tell then which one is on which page, so neither label has a page.
     With one difference, however small, both have it."""
