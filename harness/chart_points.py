@@ -1013,6 +1013,9 @@ def _outlined_panels(page):
         out.append(p)
     return out
 
+READS = ["two y axes"]          # what this version looks for and older ones did not: chart_values.py says it of work files that do not name it
+
+
 def analyse(path, caption=""):
     page = pymupdf.open(path)[0]
     _vertical(page)
@@ -1094,7 +1097,7 @@ def analyse(path, caption=""):
                 if ends := [n for n, rs in (("y", over), ("x", behind)) if rs]:
                     p["axis_ends"] = ends
     segments, boxes = segments_and_boxes(page, words, marker_like, [pymupdf.Rect(p["bbox_pt"]) for p in pans if p["x_axis"] or p["y_axis"]])
-    res = {"file": path, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
+    res = {"file": path, "reads": READS, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
            "markers": markers, "paths": paths, "segments": segments, "filled_boxes": boxes,
            "panels": pans,
            "text_blocks": _text_blocks(page)}

@@ -244,6 +244,8 @@ def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
     outlined, panels = ch.get("axis_calibration") == "ocr_vector", ch.get("panels") or []
+    # a file of an older version, published again without measuring again: such a version gave every line on the left scale
+    old = "page_size_pt" in ch and "two y axes" not in (ch.get("reads") or []) and not any(p.get("side") for p in panels)
     if not panels and ch.get("x_axis") and ch.get("y_axis"):      # rows and columns of numbers, but no plot area they belong to
         panels = [{"x_axis": ch.get("x_axis"), "y_axis": ch.get("y_axis"), "no_area": True}]
     pieces = {}
@@ -263,6 +265,8 @@ def _from_drawing(P, rel, source):
             why = "its data is an image inside the drawing"
         series, left = ([] if why else _clean(_drawn_series(p, pieces.get(k, 0)))), 0
         pieces[k] = max([pieces.get(k, 0), *(q["segment"] for s in series for q in s["points"] if "segment" in q)])
+        for q in (q for s in series for q in s["points"]) if old else ():
+            q["note"] = "; ".join(n for n in ("measured by an older version, which did not look for a second y axis", q.get("note")) if n)
         if level and not axes["y"]["calibrated"]:
             left = sum(len(s["points"]) for s in series if s["mark"] != "horizontal bar")
             series = [s for s in series if s["mark"] == "horizontal bar"]
@@ -275,11 +279,12 @@ def _from_drawing(P, rel, source):
             why = "nothing in its plot area could be read as data: " + "; ".join([*([p["boxes_unread"]] if p.get("boxes_unread") else []), *([_what(rest)] if rest else [])])
         yield {"name": p.get("title"), "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": DRAWING, "side": p.get("side"), "axes": axes, "series": series, "left_out": left if series else 0,
                "not_measured": more, "remarks": [*([p["sides_from"]] if p.get("sides_from") else []), *(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
-               "gaps": [p[k] for k in SAID if p.get(k)],
+               "gaps": [*([OLD_FILE] if old else []), *(p[k] for k in SAID if p.get(k))],
                "exactness": _exactness(p),
                **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
 
 
+OLD_FILE = "this measurement was made by an older version, which did not look for a second y axis: if the plot has one, some of its values can stand on the wrong scale (run chart_points.py again)"
 MODEL_GAP = "a model read one value for each mark: error bars, intervals and bands around them are not given"
 IMAGE = "this plot is an image: only its marks and lines are measured, no error bars, bands or bars without a printed value"
 BEYOND = "value beyond the numbers of the x axis (of the plot beside it)"

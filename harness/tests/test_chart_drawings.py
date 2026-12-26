@@ -2416,6 +2416,29 @@ def test_the_legend_entry_of_a_colour(td):
     assert {(r["colour"], r["legend_text"]) for r in rows if r["mark"] == "line"} == {("#ff0000", None), ("#0000ff", "Perch")}, rows[0]
 
 
+def test_a_work_file_of_an_older_version(td):
+    """work/charts/ of an older version, published again: its lines all stand on the left scale, also those of a right axis. The CSV says so at the plot. Controls: the file measured again has the right
+    scale and no such sentence, and so has a plot with one axis."""
+    draw = _two_scales("LaRb")
+    rows, _ = read(td, draw, (540, 360))
+    assert len(rows) == 8 and not any("older version" in (r["panel_left_out"] or "") for r in rows), rows
+    f = sorted((td / "work/charts").glob("chart*.json"), key=lambda p: int(p.stem[5:]))[-1]
+    old = json.loads(f.read_text())
+    right = old["panels"][0].pop("right")
+    # what such a version wrote: one list of lines, all on the left scale
+    left = lambda v: 300 - 0.24 * v
+    old["panels"][0]["lines"] += [{**l, "points": [[x, (300 - left(y)) / 2.4] for x, y in l["points"]]} for l in right["lines"]]
+    for key in ("reads",):
+        old.pop(key)
+    for key in ("side", "sides_from"):
+        old["panels"][0].pop(key, None)
+    f.write_text(json.dumps(old))
+    fig = chart_values.build(td, {"figures": [{"id": "fig1", "number": "1", "sources": [f.stem + ".pdf"]}]})["fig1"]
+    rows = list(chart_values.rows(fig))
+    assert [round(r["y"]) for r in rows if r["colour"] == "#0000ff"] == [80, 65, 85, 70] and "made by an older version" in rows[0]["panel_left_out"] and all("did not look for a second y axis" in r["note"] for r in rows), rows
+    assert "made by an older version" in chart_values.text(fig, "a.csv", "a.json")
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
