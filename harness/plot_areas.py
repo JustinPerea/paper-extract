@@ -1144,7 +1144,7 @@ def legends(ss, marks, rest, words, boxes):
             first = last = e.words[0]
             whole = len(g[1]) >= 2 or g[2]           # a single text in no frame can have any other text under it
             for _ in range(2):
-                more = [w for w in words if id(w) not in taken and not w[6] and abs(w[0] - first[0]) < 0.8 and abs(size(w) - size(first)) < 0.15 * size(first) and 0.6 * size(first) < w[1] - last[1] < 1.35 * size(first)]
+                more = [w for w in words if id(w) not in taken and not w[6] and abs(w[0] - first[0]) < 0.3 and abs(size(w) - size(first)) < 0.03 * size(first) and 0.6 * size(first) < w[1] - last[1] < 1.35 * size(first)]
                 step = min((o.words[0][1] - last[1] for o in g[1] if o is not e and o.words[0][1] > last[1] + 1 and abs(o.words[0][0] - first[0]) < 3), default=1e9)
                 if len(more) != 1 or more[0][1] - last[1] > 0.95 * step:
                     break

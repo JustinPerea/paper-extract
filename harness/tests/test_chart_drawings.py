@@ -1277,6 +1277,20 @@ def test_the_clip_of_a_line_beside_the_numbers(td):
     assert {(r["panel"], r["series"]) for r in rows} == {(1, "Perch"), (1, "Trout")}, rows
 
 
+def test_a_note_under_a_legend(td):
+    """A note in larger type that stands right under the last entry by chance is no second line of its name; a second line in the same type is."""
+    def draw(page, size, off):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(MIDDLE), p.line([(x, 78 - y) for x, y in MIDDLE], BLUE)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_line((296, 44 + 12 * k), (316, 44 + 12 * k), color=colour, width=1), p.text(("Perch", "Trout")[k], 321, 47 + 12 * k)
+        p.text("n = 24", 321 + off, 69, size=size)
+    rows, _ = read(td, lambda page: draw(page, 9, 0))
+    assert {r["series"] for r in rows} == {"Perch", "Trout n = 24"}, rows
+    rows, _ = read(td, lambda page: draw(page, 10, -0.7))
+    assert "Trout n = 24" not in {r["series"] for r in rows} and len(rows) == 6, rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
