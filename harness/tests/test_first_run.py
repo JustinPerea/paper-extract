@@ -1077,7 +1077,8 @@ def test_paper_of_a_few_words(td):
     bad = _noticed(td, main, [("540 samples", "450 samples", "text not in the PDF"), ("Harbor.", "Harbor. Deleted 369.", "text not in the PDF"), ("in Harbor", "", "unaccounted text"),
                               ("Cedar observed 540 samples in Harbor.", "Cedar observed 540 samples in Harbor.\n\nCedar observed 540 samples in Harbor.", "copied text")])
     assert not bad, bad
-    assert "6 of the 6 words of the paper" in latex_paper(td / "again", main)[2]
+    report = latex_paper(td / "again", main)[2]
+    assert "6 of the 6 words of the paper" in report and "the title in paper.md comes from arXiv's data" in report, report[:1500]
 
 
 def test_front_matter_and_short_lines(td):

@@ -1798,6 +1798,7 @@ if not man.get("scan"):
 
 # percent signs, minus signs and relations are no words, so nothing above sees them
 sign_places, _signs_seen, number_places = [], 0, []
+title_from_metadata = False
 if not man.get("scan"):
     _own_text = [(n, re.sub(r"\[\^[^\]]*\]", "", l)) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith("|")]
     number_places, _numbers_seen = signs.compare_numbers(pages, _own_text)
@@ -1977,7 +1978,8 @@ if not man.get("scan"):
     if title_differs:
         inserted_runs.append((next(n for n, l in enumerate(md_lines, 1) if l.startswith("# ")), dict(Counter(_title_words)), " ".join(_title_words)))
         failures.append("another title")
-    if _title_words and "".join(_title_words) not in _raw_text.replace(" ", "") and not title_differs:
+    title_from_metadata = bool(_title_words) and "".join(_title_words) not in _raw_text.replace(" ", "") and not title_differs
+    if title_from_metadata:
         report[-1] = "- The title stands in raw/metadata.json; the PDF does not print it like this. A title that the PDF prints stands in the title block, if it was found"
     misplaced = structure.captions(structure.floats(md_lines, FLOAT_LINES), man, _printed_at)
     misplaced += [(n, f"the section {md_lines[n].lstrip('# ')[:60]!r} is out of the PDF's order") for n in structure.in_order(_heads)]
@@ -2553,6 +2555,8 @@ _cv_rep, _cv_fail = chart_values.report(P, O, man)
 report += _cv_rep
 failures += _cv_fail
 warnings = list(meaning.WARNINGS) + _tbl_warn
+if title_from_metadata:
+    warnings.append(f"the title in paper.md comes from arXiv's data, and the PDF does not print it like this: {code(' '.join(_title_words))}")
 _stopped = json.loads((P / "work/stage_errors.json").read_text()) if (P / "work/stage_errors.json").exists() else []
 if _stopped:
     report += ["", "## 5. Stages that stopped", ""] + [f"- stage {e['stage']}: {code(e['error'])}" for e in _stopped]
