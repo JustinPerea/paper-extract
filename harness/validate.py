@@ -1539,7 +1539,7 @@ _pw_alpha = [w for w in pw if w.isalpha()]
 _pw_bigrams = {(_pw_alpha[i], _pw_alpha[i + 1]) for i in range(max(0, len(_pw_alpha) - 1))}
 _prose_toks = [k for k in range(len(mw)) if _prose_line[ml[k]]]
 _prose_exact = sum(1 for k in _prose_toks if md_cov[k])
-_prose_prec = (_prose_exact / len(_prose_toks)) if _prose_toks else 1.0
+_prose_prec = f"**{_prose_exact / len(_prose_toks):.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens)" if _prose_toks else "not measured, because paper.md has no line that counts as running text"
 _link_uris = {l["uri"] for page in _doc for l in page.get_links() if l.get("uri")}
 _pdf_alnum = " ".join(re.sub(r"[^a-z0-9]", "", plain(t).lower()) for t in [pdf, *sorted(_link_uris)])
 
@@ -1695,7 +1695,7 @@ if _foreign:          # our own sentences are read from the code only when there
 for _li, _t in _foreign:
     inserted_runs.append((_li + 1, dict(Counter(norm(strip_md(_t)))), _t[:120]))
 
-report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); runs with words the PDF does not print there (body, captions, notes, references): {len(inserted_runs)}"]
+report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): {_prose_prec}; runs with words the PDF does not print there (body, captions, notes, references): {len(inserted_runs)}"]
 if _unplaced_toks:
     report.append(f"  - {_unplaced_toks} words have no exact match before or after them to compare with")
 for _lnno, _ex, _snip in inserted_runs[:20]:

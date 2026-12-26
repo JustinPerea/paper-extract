@@ -1159,6 +1159,15 @@ def test_zero_is_a_measurement(td):
     assert measure.median([99.87, 99.88]) == "99.875" and measure.median([0, None]) == "0" and measure.median([None]) is None and measure.median([99.84, 99.85, 0]) == "99.84"
 
 
+def test_nothing_measured_is_no_hundred_percent(td):
+    """A paper of one short line has no running text to measure: the report says so and prints no percentage, while the sentences that were compared are still counted."""
+    res, md, report = latex_paper(td, _say("Cedar observed 540 samples in Harbor."))
+    line = next(l for l in report.splitlines() if "8-gram precision" in l)
+    assert "not measured" in line and "%" not in line and "0/0 prose" not in report and "6 of the 6 words" in report, line
+    res, md, report = latex_paper(td / "long", _say(r"\section{Boats}" + FILLER))
+    assert re.search(r"8-gram precision \(output -> PDF\): \*\*100\.00%\*\* \([1-9]\d*/[1-9]\d* prose tokens\)", report), report[:3000]
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
