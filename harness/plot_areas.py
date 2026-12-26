@@ -2381,7 +2381,10 @@ class Contents:
         edge = lambda q: min(abs(q[0] - b[0]), abs(q[0] - b[2])) < 0.3 or min(abs(q[1] - b[1]), abs(q[1] - b[3])) < 0.3
         on = {(round(m.x, 1), round(m.y, 1)) for m in self.marks}
         cut = [] if flat else [k for k, q in enumerate(keep) if edge(q) and not any(abs(q[0] - x) <= 1.5 and abs(q[1] - y) <= 1.5 for x, y in on)]
-        self.lines.append({"s": s, "pts": keep, "note": [note] if note else [], "cut": cut, "series": None, "err": {}, "curved": bool(s.curved[0])})
+        # where the line leaves the plot and comes back, the two points around the gap are not joined in the picture
+        held = [i for i, q in enumerate(p) if (b[0] - ON <= q[0] <= b[2] + ON and b[1] - ON <= q[1] <= b[3] + ON if s.home else self.inside(*q))]
+        breaks = [k for k, (i, j) in enumerate(zip(held, held[1:])) if j > i + 1]
+        self.lines.append({"s": s, "pts": keep, "breaks": breaks, "note": [note] if note else [], "cut": cut, "series": None, "err": {}, "curved": bool(s.curved[0])})
 
     def _zero_lines(self):
         """A line of many points that all lie at 0, over the whole width and without a name, is the axis line of bars that go up and down: one line, not 177 values."""
@@ -3222,6 +3225,8 @@ def _panel(a, c, areas, runs, skip):
             d["point_notes"] = per
         if l["cut"]:
             d["clipped_vertices"] = l["cut"]
+        if l.get("breaks"):
+            d["breaks_after"] = l["breaks"]
         if l["err"]:
             d["error_bars"] = [{"at": k, "x": X(l["pts"][k][0]), "y": Y(l["pts"][k][1]), **dict(zip(("lo", "hi"), low(*v[:2]))), **({"note": v[2]} if v[2] else {})} for k, v in sorted(l["err"].items())]
         if l.get("across") and fx:

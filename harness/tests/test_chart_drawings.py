@@ -1799,6 +1799,39 @@ def test_slanted_categories_and_level_axis_labels(td):
     assert not any(r["category"] for r in rows) and all("which category" in r["note"] for r in rows), rows
 
 
+def test_a_line_that_leaves_the_plot_is_broken_there(td):
+    """2611.31334 Figure 10: a line goes out of the plot and comes back 80 points further on. The two points around the gap are not joined in the picture, and the CSV must not let
+    a reader join them. A line that only leaves, a dashed one and two lines of one colour keep one number each."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for q, ink, dash in (([(0.5, 40), (1, 60), (1.5, 110), (3, 130), (4, 95), (4.5, 70), (5, 50)], RED, ""), ([(0.5, 20), (2, 30), (3, 40), (7, 60), (8.6, 70)], BLUE, ""),
+                             ([(1, 10), (3, 15), (5, 12), (7, 8)], GREEN, "[4 3] 0 d"), ([(5.5, 40), (6, 35), (7, 30)], RED, "")):
+            append(page, f"q 60 60 340 210 re W n {ink[0]} {ink[1]} {ink[2]} RG 1 w {dash} " + " ".join(f"{x} {300 - y} {'l' if k else 'm'}" for k, (x, y) in enumerate(p.at(q))) + " S Q\n")
+    rows, fig = read(td, draw)
+    of = lambda ink: [(round(r["x"], 1), r["segment"]) for r in rows if r["colour"] == ink]
+    red, blue, green = of("#ff0000"), of("#0000ff"), next(of(r["colour"]) for r in rows if r["colour"] not in ("#ff0000", "#0000ff"))
+    assert [x for x, _ in red] == [0.5, 1, 4.5, 5, 5.5, 6, 7] and [k for _, k in red] == [red[0][1]] * 2 + [red[2][1]] * 2 + [red[4][1]] * 3 and len({k for _, k in red}) == 3, red
+    assert len({k for _, k in blue}) == len({k for _, k in green}) == 1 and len({r["segment"] for r in rows}) == 5, rows
+    note = {round(r["x"], 1): r["note"] for r in rows if r["colour"] == "#ff0000"}
+    assert "not joined to the next one" in note[1] and "not joined to the one before" in note[4.5] and not note[0.5] and not note[5], note
+    text = chart_values.text(fig, "a.csv", "a.json")
+    assert "in 2 pieces that are not joined" in text and "| segment |" in text and "not joined to the next one" in text, text
+
+
+def test_a_plot_without_values_is_named_in_the_csv(td):
+    """shared_y: the plot on the right has no scale of its own and gives nothing. Who has only the CSV sees that, at the first row of the plot that has values."""
+    def draw(page):
+        p = Plot(page, (60, 30, 200, 240), [0, 1, 2], [0, 1, 2])
+        p.dots([(1, 1)])
+        q = Plot(page, (240, 30, 380, 240), [0, 1, 2], [], ylim=(0, 2))
+        for v in (0.3, 0.9, 1.3):
+            page.draw_line((236, q.Y(v)), (240, q.Y(v)), color=BLACK, width=0.8)
+        q.dots([(1, 1.5)], BLUE)
+    rows, fig = read(td, draw)
+    assert [r["panel"] for r in rows] == [1] and "this file has no values of panel 2" in rows[0]["panel_left_out"] and "no y scale is printed at it" in rows[0]["panel_left_out"], rows
+    assert "this file has no values of panel 2" in chart_values.as_csv(fig)
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
