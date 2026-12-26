@@ -1157,8 +1157,8 @@ def legends(ss, marks, rest, words, boxes):
     users = collections.defaultdict(list)
     rows = collections.defaultdict(dict)                       # a legend in one row: every sample has a text on the one side, all but the outer one on the other too
     for g in out:
-        for e in g[1] if g[0] else ():
-            rows[round(e.y)].setdefault(round(e.x0, 1), {})[e.side] = e
+        for e in g[1]:
+            rows[round(e.y), house[id(e)]].setdefault(round(e.x0, 1), {})[e.side] = e
     lost = set()
     for row in rows.values():
         full = [q for q in ("right", "left") if len(row) >= 2 and all(q in s for s in row.values())]

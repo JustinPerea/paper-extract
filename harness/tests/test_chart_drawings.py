@@ -1109,6 +1109,22 @@ def test_legends_and_numbers_cut_off(td):
     assert len(rows) == 5 and not sure(rows), rows
 
 
+def test_the_tick_of_the_next_plot_is_no_part_of_a_legend_row(td):
+    """A sample between two texts has the name that stands on the side the other sample of its row has it, whatever stands at that height beside the next plot."""
+    def draw(page):
+        p = Plot(page, (40, 30, 240, 200), [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        Plot(page, (300, 30, 440, 200), [0, 2, 4], [0, 20, 40])
+        for pts, colour in ((MIDDLE, "0 0 0"), ([(x, 78 - y) for x, y in MIDDLE], "0 0 1")):         # cut to the plot, as matplotlib does it
+            q = [(x, 300 - y) for x, y in p.at(pts)]
+            append(page, f"q 40 100 200 170 re W n {colour} RG 1 w {q[0][0]} {q[0][1]} m " + " ".join(f"{x} {y} l" for x, y in q[1:]) + " S Q\n")
+        p.dots(MIDDLE, BLACK)
+        page.draw_line((60, 45), (80, 45), color=BLACK, width=1), page.draw_circle((70, 45), 3, color=None, fill=BLACK), p.text("Perch", 87, 48)
+        page.draw_line((118, 45), (138, 45), color=BLUE, width=1), p.text("Trout", 145, 48)
+        page.draw_line((440, 45), (443.5, 45), color=BLACK, width=0.6), p.text("Pike", 436, 48, "end")
+    rows, _ = read(td, draw, (520, 300))
+    assert {r["series"] for r in rows if r["colour"] == "#0000ff"} <= {"Trout", None} and len(rows) >= 6, rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
