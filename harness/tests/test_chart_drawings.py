@@ -1107,6 +1107,8 @@ def test_legends_and_numbers_cut_off(td):
 
     rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), (420, 251))
     assert len(rows) == 5 and not sure(rows), rows
+    rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2000, 4000, 6000, 8000], [0, 20, 40, 60, 80]).line([(1000 * x, y) for x, y in UP]), (408, 300))
+    assert len(sure(rows)) == 5, "one number that is cut: the others say where the scale is"
 
 
 def test_the_tick_of_the_next_plot_is_no_part_of_a_legend_row(td):

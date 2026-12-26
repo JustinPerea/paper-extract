@@ -2651,7 +2651,7 @@ def panels(page, words):
         return []
     for a in areas:                                  # the middle of a number is not known when a part of it is off the page
         for along in ("x", "y"):
-            if a.fit[along] and any(not _inside(w[:4], page.rect, 0.5) for _, w in a.labels[along]):
+            if a.fit[along] and sum(not _inside(w[:4], page.rect, 0.5) for _, w in a.labels[along]) >= 0.5 * len(a.labels[along]):
                 a.doubts.append(f"the numbers of the {along} axis are cut off by the edge of the picture, so its scale can be off by a tick mark")
     marks, rest = marks_of(ss)
     # an outline with a text or another mark inside is a frame
