@@ -1493,12 +1493,13 @@ def test_label_outside_its_object(td):
              "of a formula in the item after it": ("\n\n" + formula % "" + "\\begin{enumerate}\\item The gauge stands on the left bank.\\label{eq:f}\\end{enumerate}" + after, "article", False),
              "of the item after the list": ("\n\n\\begin{enumerate}\\item The gauge.\\end{enumerate}The bank is low.\\label{item:f}" + after, "article", False),
              "of a line of text": ("\n\nThe gauge stands on the left bank.\\label{line:f}" + after, "article", True),
+             "after a heading of titlesec": ("\n\n\\section{Loads}\\label{sec:f}" + after, "[10pt]{article}\\usepackage{titlesec}", True),
              "in a heading": ("\n\n\\section{Loads\\label{sec:f}}" + after, "article", True), "after a heading on the line": ("\n\n\\paragraph{Loads}\\label{sec:f}The gauge stands on the left bank." + after, "article", True),
              "in the text after a heading on the line": ("\n\n\\paragraph{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "article", False),
              "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
              "caption without a float": ("\n\n\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Samples.}\\label{fig:f}\\end{center}" + after, "article", False)}
 
-    stay = "after a heading", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text"
+    stay = "after a heading", "after a heading of titlesec", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text"
 
     def pair(name):
         body, cls, stays = kinds[name]
