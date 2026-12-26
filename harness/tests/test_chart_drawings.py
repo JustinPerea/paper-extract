@@ -1249,6 +1249,24 @@ def test_what_is_left_out_is_said(td):
     assert "could not be read" not in json.dumps(fig)
 
 
+def test_the_clip_of_a_line_beside_the_numbers(td):
+    """1512.03385 Figure 6: a line is cut to a rectangle that starts a few points right of the axis and reaches from the top to the bottom. The rectangle is no second plot, and
+    the legend names the lines."""
+    def draw(page):
+        p = Plot(page, BOX, [], [], xlim=(0, 8), ylim=(0, 80))
+        for v in range(0, 9, 2):
+            page.draw_line((p.X(v), 240), (p.X(v), 236), color=BLACK, width=0.8), page.draw_line((60, p.Y(10 * v)), (64, p.Y(10 * v)), color=BLACK, width=0.8)
+            p.text(str(v), p.X(v), 245.5, "middle", 5), p.text(str(10 * v), 60, p.Y(10 * v) + 1, "end", 5)
+        for pts, colour in ((UP[1:], "1 0 0"), ([(x, 85 - y) for x, y in UP[1:]], "0 0 1")):
+            q = [(x, 300 - y) for x, y in p.at(pts)]
+            append(page, f"q 66 59.4 331 210.6 re W n {colour} RG 1 w {q[0][0]} {q[0][1]} m " + " ".join(f"{x} {y} l" for x, y in q[1:]) + " S Q\n")
+        page.draw_rect((290, 36, 380, 66), color=BLACK, fill=(1, 1, 1), width=0.5)
+        for k, colour in enumerate((RED, BLUE)):
+            page.draw_line((296, 44 + 12 * k), (316, 44 + 12 * k), color=colour, width=1), p.text(("Perch", "Trout")[k], 321, 47 + 12 * k)
+    rows, _ = read(td, draw)
+    assert {(r["panel"], r["series"]) for r in rows} == {(1, "Perch"), (1, "Trout")}, rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

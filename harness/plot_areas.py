@@ -1480,6 +1480,9 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     large = max(((b[2] - b[0]) * (b[3] - b[1]) for b in numbered), default=0)
     boxes = [b for b in boxes if any(got[id(b)]) or (b[2] - b[0]) * (b[3] - b[1]) > 0.25 * large or len(_edge_ticks(b, H, V, "left")[0]) >= 2 or len(_edge_ticks(b, H, V, "below")[0]) >= 2
              or any(abs(b[1] - o[1]) < 2 and abs(b[3] - o[3]) < 2 or abs(b[0] - o[0]) < 2 and abs(b[2] - o[2]) < 2 for o in numbered)]
+    # the clip of a line that ends a few points before the edge of its plot has the numbers of the plot beside it: it is no plot of its own
+    mine = {id(b): {id(w) for q in got[id(b)] for _, w in q} for b in boxes}
+    boxes = [b for b in boxes if not (mine[id(b)] and any(o is not b and _inside(b, o, 1) and (o[2] - o[0]) * (o[3] - o[1]) > 1.02 * (b[2] - b[0]) * (b[3] - b[1]) and mine[id(b)] <= mine[id(o)] for o in boxes))]
     areas = []
     for b in boxes:
         a = Area(b)
