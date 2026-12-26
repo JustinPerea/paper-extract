@@ -250,7 +250,7 @@ def _from_pixels(P, rel, source, labels):
             series, left = _needs_x(series)
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
                "exactness": "in images of charts whose data is known (random_charts.py), three of five such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
-                            "two of five did not: they belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note",
+                            "two of five did not: they belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note. A plot of the image whose axes were not found is not listed",
                "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()),
                **({"why": trouble.get("y") or ("the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "it looks like a heat map or a photo" if p.get("heat_map")
                                                else trouble.get("x") or NO_X if left else "nothing in its plot area is sure enough to publish: " + _what([{"what": w, "count": n} for w, n in sorted(gone.items())]) if gone

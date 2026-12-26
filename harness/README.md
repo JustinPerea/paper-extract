@@ -331,15 +331,17 @@ command that it does not know. Nothing that the page does not print is added thi
   4. *Names*: a series gets one only when exactly one entry of a legend has its whole look (colour, dashes, width, opacity, mark with its outline and size). The label is the
      text as it was written in one go, so that a text printed over it does not mix with it. The same holds for axis labels and titles: one that lost a part (a
      letter with an accent of its own, a symbol drawn as a shape), a caption, or one of several texts in a row is left out.
+     When series stay without a name, `names_unread` says whether a legend was found (`remarks` in `out/charts/`).
 
   In the JSON: `markers` (with `lo` and `hi` when they have an error bar), `lines` (every vertex; `error_bars` with `at`, the number of the vertex), `bars`
   (`value`, `baseline_value`, `category_word`, `at` on an axis with numbers: the middle of the group when bars stand side by side, `level` when they lie), `bands`, `reference_lines`, `point_cloud` (dots under
   2 pt), and what is no data: `legend_symbols`, `axis_frames`, `arrowheads`. An error bar is a stroke of its own through a point, and most points of its series
   have one; the stem of a mark, a line to a fit and the mark `|` are none. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. What stays doubtful has a `note`: a second
-  y axis, only two numbers on an axis, no tick marks at the numbers, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
+  y axis, only two numbers on an axis, no tick marks at the numbers, numbers cut off by the edge of the page, a line exactly under another, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
   `>32` that the scale does not explain, a bar or an error bar that ends at the edge. A panel whose data is an embedded image says `image_only`.
-  Not read: pies, box plots, violins, level error bars, contour maps (their lines are given as lines), curves with fewer than four nodes, and figures whose text is
-  drawn as shapes. Bars with slanted labels, or with a label under some of them only, get no category. For figures with drawn text the scales in `work/charts/` are read with OCR and are not published.
+  Not read: pies, boxes of box plots, violins, level error bars, contour maps (their lines are given as lines), surfaces, curves with fewer than four nodes, and figures
+  whose text is drawn as shapes. Bars with slanted labels, or with a label under some of them only, get no category. For figures with drawn text the scales in
+  `work/charts/` are read with OCR and are not published.
 - **How right the values are** is measured with charts whose data is known: `tests/random_charts.py` draws hundreds of random charts with matplotlib, pgfplots, gnuplot
   and R (`draw_charts.py`, `draw_charts_other.py`; the tool itself needs none of them) and compares every row of the CSV with the data. Run it after a change to
   `plot_areas.py`, `chart_points.py`, `raster_chart.py` or `chart_values.py`, with seeds that were never used:
