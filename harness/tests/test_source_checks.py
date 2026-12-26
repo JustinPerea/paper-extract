@@ -2440,7 +2440,9 @@ def test_chart_values_say_how_they_were_obtained(td):
     assert "777" not in json.dumps(data["panels"]), "a value from a panel whose y axis was not read"
     report, failures = chart_values.report(td, td / "out", man)
     said = "\n".join(report)
-    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 2 panels; 1 from pixels, 3 read by a model" in said, said
+    assert not failures and "- Figure 2: `charts/fig2.csv` and `.json`; 2 panels; 3 values (1 from pixels, 2 read by a model), 1 withheld because the readings of the model differ" in said, said
+    assert [bool(r["readings"]) for r in rows if r["how_obtained"] == "read by a model"] == [False, True, False] and sum(r["how_obtained"] == "read by a model" for r in rows) == 3, ("three points were read, and two of them have a value", [(r["how_obtained"], r["y"], r["readings"]) for r in rows])
+    assert data["values"] == {"from pixels": 1, "read by a model": 2} and data["withheld"] == {"read by a model": 1}, (data["values"], data.get("withheld"))
     assert "- Figure 2, panel 2 (b): no values from pixels: nothing in its plot area is sure enough to publish: 1 line beside bars, 2 rectangles" in said and "panel 1 (a): drawn but not measured: 1 short piece of a line" in said, said
     assert "- Figure 2, panel 3: no values from pixels: the scale of its y axis could not be read" in said and "found in Figure 1:" in said, said
 
@@ -2581,6 +2583,41 @@ def test_plots_whose_numbers_are_shapes(td):
     two = plot(0)
     two["y_axis"] = {**two["y_axis"], "ticks": two["y_axis"]["ticks"][:2], "snapped_to_lines": 2}
     assert "could not be read for certain" in given(two)[0]
+
+
+def test_what_is_withheld_is_no_value(td):
+    """Readings that differ are records and no measurements: the counts, the range of a series, the line in paper.md and `read` keep the two apart, for upright and for level charts, for a part of a
+    series, a whole one and a whole figure. Two readings are one point."""
+    def pt(x, *runs, status="runs agree", **k):
+        return {"x": x, "y": sum(runs) / len(runs), "runs": list(runs), "status": status, **k}
+    differ = lambda x, a, b: pt(x, a, b, status="check", why=[f"runs differ by {abs(a - b):g}% of the y span"])
+    line = lambda name, *points: {"name": name, "style": "solid", "points": list(points)}
+    readings = {"fig1": [{"panel": 1, "runs": 2, "series": [line("mixed", pt(1, 10, 10), differ(9, 20, 60), pt(3, 30, 30, status="confirmed"), pt(4, 35, 35, interpolated_runs=1)), line("none", differ(5, 1, 50), differ(6, 2, 70))]}],
+                "fig2": [{"panel": 1, "runs": 2, "series": [line("all", differ(1, 10, 90), differ(2, 20, 80))]}],
+                "fig3": [{"panel": 1, "runs": 2, "value_axis": "x", "series": [line("level", pt("Perch", 5, 5), differ("Trout", 5, 55))]}]}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "raw").mkdir(), (td / "out/parts").mkdir(parents=True)
+    man = {"figures": [{"id": k, "number": k[3:], "caption": "", "sources": ["a.png"]} for k in readings], "tables": [], "equations": []}
+    (td / "work/manifest.json").write_text(json.dumps(man)), (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
+    for k, panels in readings.items():
+        (td / f"work/charts/{k}_reading.json").write_text(json.dumps({"figure": k, "name": k, "panels": panels}))
+    V = Views(td / "out", {"id": "x", "title": "Fish"}, man)
+    V.write("\n\n".join(["# Fish", *(f"**Figure {k}.** Trout.\n\n*Image: `figures/fig{k}.png` (page {k} of the PDF). The transcription below was written during extraction; it is not text from the paper.*" for k in "123"), ""]))
+    chart_values.main(td)
+    one, two, three = (json.loads((td / f"out/charts/{k}.json").read_text()) for k in readings)
+    assert [(v["values"], v["withheld"]) for v in (one, two, three)] == [({"read by a model": 3}, {"read by a model": 3}), ({}, {"read by a model": 2}), ({"read by a model": 1}, {"read by a model": 1})], (one["values"], two["values"])
+    said = chart_values.text(one, "a.csv", "a.json")
+    assert "3 values (3 read by a model), 3 withheld" in said and "3 values, 1 withheld (two readings differ" in said and "x 1 to 4, y 10 to 35" in said, said
+    assert "none, " in said and "no values, 2 withheld" in said.split("none, ", 1)[1].split("|")[0] and " to " not in said.split("none, ", 1)[1].split("\n")[0].split("withheld", 1)[1].split("rows")[0], said
+    level = chart_values.text(three, "a.csv", "a.json")
+    assert "1 value (1 read by a model), 1 withheld" in level and "x 5 to 5" in level and "5; 55" in level, level
+    # every record is there: two readings, one row
+    rows = _chart_rows(td, "fig2")
+    assert [(r["x"], r["y"], r["readings"]) for r in rows] == [("1", "", "10; 90"), ("2", "", "20; 80")], rows
+    report = "\n".join(chart_values.report(td, td / "out", man)[0])
+    assert "2 of 3 figures have measured values" in report and "- Figure 2: `charts/fig2.csv` and `.json`; 1 panel; 0 values, 2 withheld" in report, report
+    full = (td / "out/paper.md").read_text()
+    assert "Measured values: `charts/fig1.csv`" in full and "Measured values: none: the readings of the model differ at all 2 points, and both stand in charts/fig2.csv" in full and "Measured values: `charts/fig2.csv`" not in full, full
 
 
 def test_labels_of_a_model_reading(td):
@@ -2845,13 +2882,13 @@ def test_read_prints_chart_values(td):
     (td / "out/parts/fig2.md").write_text("The note about fish.\n")
     read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True)
     out = read("2").stdout
-    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 2 panels, 504 values (501 from pixels, 3 read by a model) ---"), out[:600]
+    assert out.startswith("The note about fish.\n\n\n--- chart values of fig2: 2 panels, 503 values (501 from pixels, 2 read by a model), 1 withheld because the readings of the model differ (both stand in the row) ---"), out[:600]
     assert str(td / "out/charts/fig2.csv") in out and str(td / "out/charts/fig2.json") in out
     assert "How, read by a model: crop_read.py" in out and "How exact, from pixels" in out, out
     assert "Stock" not in out and "(12 of 500 rows, evenly spaced)" in out and "16 of 504 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
-    assert "504 values" in read("unnumbered1").stdout and read("7").returncode != 0
+    assert "503 values" in read("unnumbered1").stdout and read("7").returncode != 0
     # a figure without any file of its own, whose omission the report records: the reason, and no "not found"
     (td / "out/validation_report.md").write_text("# Validation report\n\n## 5b. Values measured in charts\n\n- Figure 8, panel 1: no values from the drawing: only one number is printed\n\n## 6. More\n")
     eight = read("8")

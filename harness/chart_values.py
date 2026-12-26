@@ -34,7 +34,7 @@ METHODS = {
              "Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note",
     PIXELS: "raster_chart.py: positions in the image, converted with a scale fitted to the printed tick labels, which were read with OCR. Symbols of a "
             "legend and the drawn axes are left out where that is certain; where it is not, the value has a note",
-    MODEL: "crop_read.py: a model looked at a crop of the image and estimated each value; with several runs the value is their median. "
+    MODEL: "crop_read.py: a model looked at a crop of the image and estimated each value; with several runs the value is their median, and there is no value where they differ too much: that row has both readings instead. "
            "agreement: confirmed = the runs and the pixel measurement agree; runs agree = no pixel measurement at that x; one run = only "
            "one run gave the value; check = the runs or the pixels disagree, so look at the figure before using it",
 }
@@ -599,17 +599,35 @@ def figure_values(P, man, f):
     without = [{"panel": q["panel"], "name": q["name"], **({"y_axis": m["y_axis"]} if m.get("y_axis") else {}), "reason": f"{m['how_obtained']}: {m['why']}"} for q in panels.values() for m in q["measurements"] if m.get("why")]
     with_values = [{**q, "measurements": [m for m in q["measurements"] if m["series"]]} for q in panels.values()]
     with_values = [q for q in with_values if q["measurements"]]
-    counts = {}
+    counts, held = {}, {}
     for q in with_values:
         for m in q["measurements"]:
-            counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"])
+            n = sum(withheld(p) for s in m["series"] for p in s["points"])
+            counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"]) - n
+            if n:
+                held[m["how_obtained"]] = held.get(m["how_obtained"], 0) + n
+    twice = sum("same_point" in p for q in with_values for m in q["measurements"] for s in m["series"] if s["mark"] == "line" for p in s["points"])
     return {"figure": fid, "number": f.get("number"), "caption": f.get("caption"), "page": f.get("page"),
             "about": "Values measured in the figure during extraction, not statements of the paper. how_obtained and exactness say how far to trust each one.",
-            "csv": f"charts/{fid}.csv", "values": counts, "methods": {h: METHODS[h] for h in counts},
+            "csv": f"charts/{fid}.csv", "values": {h: n for h, n in counts.items() if n}, **({"withheld": held} if held else {}), **({"points_given_twice": twice} if twice else {}), "methods": {h: METHODS[h] for h in counts},
             "panels": with_values, "panels_without_values": without + missing,
             "values_left_out": [{"panel": q["panel"], "name": q["name"], "values": m["left_out"], "reason": f"{m['how_obtained']}: {NO_X}"}
                                 for q in with_values for m in q["measurements"] if m.get("left_out")],
             "drawn_but_not_measured": [{"panel": q["panel"], "name": q["name"], "what": _what(m["not_measured"])} for q in with_values for m in q["measurements"] if m.get("not_measured")]}
+
+
+def withheld(p):
+    """Whether a row has two readings that differ and no value: a record of what was read, and no measurement."""
+    return "readings" in p
+
+
+def how_many(v):
+    """"12 values (8 from the drawing, 4 read by a model), 3 withheld": the values of a figure, the readings without a value, and the points that have two rows."""
+    n = sum(v["values"].values())
+    held, twice = sum((v.get("withheld") or {}).values()), v.get("points_given_twice") or 0
+    return (f"{n} value{'s' * (n != 1)}" + (f" ({', '.join(f'{k} {h}' for h, k in v['values'].items())})" if n else "")
+            + (f", {held} withheld because the readings of the model differ (both stand in the row)" if held else "")
+            + (f"; {twice} point{'s have' if twice != 1 else ' has'} two rows, as a vertex of a line and as a mark (same_point)" if twice else ""))
 
 
 def _disputed(P, fid):
@@ -699,6 +717,8 @@ def build(P, man=None):
 def why_none(v):
     """Why a figure in which plots with axes were found has no values at all, in one sentence; None for a figure with values and for one that is no chart."""
     without = [q for q in v["panels_without_values"] if "panel" in q]
+    if v["panels"] and not v["values"]:
+        return f"the readings of the model differ at all {sum(v['withheld'].values())} points, and both stand in charts/{v['figure']}.csv"
     if v["panels"] or not without:
         return None
     by = {}
@@ -736,13 +756,13 @@ def report(P, O, man):
     name = lambda v: f"Figure {v['number']}" if v["number"] else f"unnumbered figure {code(v['figure'])}"
     lines, want = ["", "## 5b. Values measured in charts", ""], files(figs)
     have = [v for v in figs.values() if v["panels"]]
-    if have:
-        lines.append(f"{len(have)} of {len(man['figures'])} figures have measured values in `out/charts/`. They are measurements, not text of the paper.")
+    if any(v["values"] for v in have):
+        lines.append(f"{sum(bool(v['values']) for v in have)} of {len(man['figures'])} figures have measured values in `out/charts/`. They are measurements, not text of the paper.")
     else:
         lines.append(f"- no measured values: none of the {len(man['figures'])} figures gave any" + (". The reasons, plot by plot:" if any(v["panels_without_values"] for v in figs.values()) else ""))
     for v in have:
         lines.append(f"- {name(v)}: `charts/{v['figure']}.csv` and `.json`; {len(v['panels'])} panel{'s' * (len(v['panels']) != 1)}; "
-                     + ", ".join(f"{n} {h}" for h, n in v["values"].items()))
+                     + (how_many(v) if v.get("withheld") or v.get("points_given_twice") else ", ".join(f"{n} {h}" for h, n in v["values"].items())))
     for v in figs.values():
         for q in v["panels_without_values"]:
             where = f"panel {q['panel']}" + (f" ({q['name']})" if q.get("name") else "") + (f", {q['y_axis']} y axis" if q.get("y_axis") else "") if "panel" in q else code(q["source"])
@@ -767,9 +787,8 @@ def text(fig, csv_path, json_path):
     lengths = [len(s["points"]) for q in fig["panels"] for m in q["measurements"] for s in m["series"]]
     # as many rows per series as keep the whole at about 150: short series such as bars come out complete first
     most = next((n for n in range(12, 1, -1) if sum(min(n, k) for k in lengths) <= 150), 0)
-    total = sum(fig["values"].values())
-    out = [f"--- chart values of {fig['figure']}: {len(fig['panels'])} panel{'s' * (len(fig['panels']) != 1)}, {total} values "
-           f"({', '.join(f'{n} {h}' for h, n in fig['values'].items())}) ---",
+    total = sum(lengths)
+    out = [f"--- chart values of {fig['figure']}: {len(fig['panels'])} panel{'s' * (len(fig['panels']) != 1)}, {how_many(fig)} ---",
            "Measured in the figure during extraction; not statements of the paper.",
            f"All values: {csv_path}", f"With axes and exactness: {json_path}"]
     out += [f"How, {h}: {t}." for h, t in fig["methods"].items()]
@@ -791,12 +810,13 @@ def text(fig, csv_path, json_path):
             for s in m["series"]:
                 pts, cols = s["points"], [c for c in ("segment", "same_point", "category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "readings", "note")
                                           if any(c in p for p in s["points"])]
-                span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in pts if isinstance(p.get(c), (int, float))])]
+                good = [p for p in pts if not withheld(p)]
+                span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in good if isinstance(p.get(c), (int, float))])]
                 noted = [p["note"] for p in pts if p.get("note")]          # before the range: a reader takes the numbers from it
                 doubt = f" ({'each' if len(noted) == len(pts) else len(noted)} with a note{': ' + noted[0] if len(set(noted)) == 1 else ', see the rows'})" if noted else ""
                 parts = len({p["segment"] for p in pts if "segment" in p})
-                out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}: {len(pts)} value{'s' * (len(pts) != 1)}{doubt}"
-                        + (f", in {parts} pieces that are not joined (segment)" if parts > 1 else "") + f", {', '.join(span)}"]
+                out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
+                        + (f", in {parts} pieces that are not joined (segment)" if parts > 1 else "") + (f", {', '.join(span)}" if span else "")]
                 keep = range(len(pts)) if len(pts) <= most else sorted({round(k * (len(pts) - 1) / (most - 1)) for k in range(most)}) if most else []
                 if keep:
                     out += ["", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
@@ -823,7 +843,7 @@ def main(paper):
         C.mkdir(parents=True)
     for name, text in out.items():
         (C / name).write_text(text)
-    link_values(P, {name[:-4]: f"charts/{name}" for name in out if name.endswith(".csv")}, {fid: w for fid, v in figs.items() if (w := why_none(v))})
+    link_values(P, {fid: f"charts/{fid}.csv" for fid, v in figs.items() if v["values"]}, {fid: w for fid, v in figs.items() if (w := why_none(v))})
     # index.json is written before this stage: name the files with their figure, as it does with a table's CSV
     ix = O / "index.json"
     if ix.exists():
@@ -834,7 +854,8 @@ def main(paper):
                 fid = ids.get(o.get("number"))
                 o["sidecars"] = [s for s in o["sidecars"] if not s.startswith("charts/")] + [f"charts/{fid}.{e}" for e in ("csv", "json") if f"{fid}.{e}" in out]
         ix.write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
-    print(f"chart_values: {len(out) // 2} figures with measured values in out/charts/")
+    some = sum(bool(v["values"]) for v in figs.values())
+    print(f"chart_values: {some} figures with measured values in out/charts/" + (f", and {len(out) // 2 - some} with nothing but readings that differ" if len(out) // 2 > some else ""))
 
 
 if __name__ == "__main__":
