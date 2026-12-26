@@ -2499,6 +2499,35 @@ def test_bars_of_an_image_with_their_printed_values(td):
     assert not [r for r in run(55.0) if r["mark"] == "bar"], "one bar that does not end at its number: the scale or the pairs are wrong"
 
 
+def test_plots_whose_numbers_are_shapes(td):
+    """1602.03837: the numbers of the axes are drawn as shapes and read with OCR. Three that stand at tick marks of their own are a scale (Figure 3); one taken from the plot beside it
+    (Figure 4: 9.5% too high), a factor beside the axis that was not read, a curve stored as its outline and what stands in a frame are not. Every value has a note."""
+    axis = lambda vals, at, **k: {"slope": (vals[-1] - vals[0]) / (at[-1] - at[0]), "intercept": vals[0] - (vals[-1] - vals[0]) / (at[-1] - at[0]) * at[0], "max_residual": 1e-6, "snapped_to_lines": len(vals),
+                                  "ticks": [{"value": v, "pos": p} for v, p in zip(vals, at)], **k}
+    red = [[k, k] for k in range(30)]
+    plot = lambda x0, **k: {"bbox_pt": [x0, 0, x0 + 100, 100], "x_axis": axis([0.0, 10.0, 20.0], [x0, x0 + 30, x0 + 60]), "y_axis": axis([0.0, 20.0, 40.0], [100, 60, 20]), "bars": [], "markers": [],
+                            "lines": [{"stroke": [1, 0, 0], "kind": "polyline", "points": red}], **k}
+    mark = lambda x, y: {"shape": "circle", "fill": [0, 0, 1], "center_pt": [x, y], "x": 1.0, "y": 2.0}
+    given = lambda *ps: [[len(s["points"]) for s in q["series"]] or q["why"] for q in (dict(m) for m in _drawn(td, ps))]
+
+    def _drawn(td, ps):
+        (td / "work/charts").mkdir(parents=True, exist_ok=True)
+        (td / "work/charts/a.json").write_text(json.dumps({"axis_calibration": "ocr_vector", "panels": list(ps)}))
+        return list(chart_values._from_drawing(td, "work/charts/a.json", "a.pdf"))
+    ok = plot(0, markers=[mark(5 + 9 * k, 50) for k in range(6)])
+    q = _drawn(td, [ok])[0]
+    assert [len(s["points"]) for s in q["series"]] == [30, 6] and all("read with OCR" in p["note"] for s in q["series"] for p in s["points"]), q
+    assert "the last number that was read" in q["series"][0]["points"][-1]["note"] and "the last number" not in q["series"][0]["points"][20]["note"], q["series"][0]["points"][-1]
+    a, b = given(ok, plot(150))
+    assert a == [30, 6] and "taken from the plot beside it" in b, b
+    assert "can be a factor" in given(plot(0, axis_ends=["y"]))[0]
+    assert "filled outlines" in given(plot(0, lines=[{"fill": [1, 0, 0], "kind": "outlined_stroke", "points": red}]))[0]
+    assert given(plot(0, frames_inside=[[0, 40, 60, 60]], markers=[mark(5 + 9 * k, 50) for k in range(6)]))[0] != [30, 6], "what stands in a frame"
+    two = plot(0)
+    two["y_axis"] = {**two["y_axis"], "ticks": two["y_axis"]["ticks"][:2], "snapped_to_lines": 2}
+    assert "could not be read for certain" in given(two)[0]
+
+
 def test_chart_values_of_files_with_one_name(td):
     """work/charts/ holds one file for a/plot.pdf and b/plot.pdf. Its values go only to the figure whose file was measured."""
     axis = {"slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 0.0, "pos": 0}, {"value": 9.0, "pos": 9}]}

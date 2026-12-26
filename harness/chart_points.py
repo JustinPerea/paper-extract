@@ -1054,6 +1054,25 @@ def analyse(path):
     if not xfit and not yfit and not any(p["x_axis"] or p["y_axis"] for p in pans) and len(nums) < 4:
         if outlined := _outlined_panels(page):
             pans, axis_cal = outlined, "ocr_vector"
+            glyphs = [d["rect"] for d in page.get_drawings() if d.get("type") == "f" and 0.5 < d["rect"].height < 14 and d["rect"].width < 40]
+            for p in pans:                               # shapes over the y axis or behind the x axis, where a program prints 1e6
+                b = p.get("bbox_pt")
+                if not b:
+                    continue
+                over = [r for r in glyphs if b[0] - 32 <= r.x0 and r.x1 <= b[0] + 40 and b[1] - 16 <= r.y0 and r.y1 <= b[1] - 1]
+                behind = [r for r in glyphs if b[2] - 32 <= r.x0 and r.x1 <= b[2] + 40 and b[3] + 13 <= r.y0 and r.y1 <= b[3] + 34]
+                box = pymupdf.Rect(b)
+                inner = lambda q: box.x0 + 2 < q.x < box.x1 - 2 and box.y0 + 2 < q.y < box.y1 - 2
+                strokes = [(i[1], i[2]) for d in page.get_drawings() if d.get("type") == "s" for i in d["items"] if i[0] == "l" and inner(i[1]) and inner(i[2])]
+                ups = [(a, q) for a, q in strokes if abs(a.x - q.x) < 0.05 and abs(a.y - q.y) > 0.12 * box.height]
+                lines_ = [(a, q) for a, q in strokes if abs(a.y - q.y) < 0.05 and abs(a.x - q.x) > 0.12 * box.width]
+                corners = [[min(a.x, q.x, u.x, v.x), min(a.y, q.y, u.y, v.y), max(a.x, q.x, u.x, v.x), max(a.y, q.y, u.y, v.y)] for a, q in ups for u, v in lines_          # two axis lines that meet
+                           if min(abs(p1 - p2) for p1 in (a, q) for p2 in (u, v)) < 1]
+                if frames := corners + [list(d["rect"]) for d in page.get_drawings() if len(d["items"]) <= 4 and box.contains(d["rect"]) and 0.015 * box.get_area() < d["rect"].get_area() < 0.6 * box.get_area() and
+                       (d["items"][0][0] == "re" or len(d["items"]) == 4 and all(i[0] == "l" for i in d["items"]) or len(d["items"]) == 3 and d.get("closePath"))]:
+                    p["frames_inside"] = [[round(v, 1) for v in r] for r in frames]          # an inset or a legend: its symbols and curves are not on this scale
+                if ends := [n for n, rs in (("y", over), ("x", behind)) if rs]:
+                    p["axis_ends"] = ends
     segments, boxes = segments_and_boxes(page, words, marker_like, [pymupdf.Rect(p["bbox_pt"]) for p in pans if p["x_axis"] or p["y_axis"]])
     res = {"file": path, "page_size_pt": [W, Hh], "x_axis": xfit, "y_axis": yfit,
            "markers": markers, "paths": paths, "segments": segments, "filled_boxes": boxes,

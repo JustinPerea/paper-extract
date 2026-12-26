@@ -20,7 +20,7 @@ out/charts/ is made again from nothing on every run, so a figure that is gone le
 (views.link_values), and so does index.json.
 usage: chart_values.py <paper_dir>
 """
-import csv, io, json, pathlib, posixpath, re, shutil, sys
+import csv, io, json, math, pathlib, posixpath, re, shutil, sys
 from figsource import chart_stem
 from safetext import code, harmless
 from views import link_values
@@ -175,6 +175,49 @@ def _exactness(p):
     return out
 
 
+OCR_NOTE = "the numbers of the axes are drawn as shapes and were read with OCR: compare the scale with the figure"
+
+
+def _read_with_ocr(p, panels):
+    """(the plot with what is certain enough, or why nothing is). The numbers of its axes are shapes, and OCR read them. A scale counts when three or more of them stand at tick marks of
+    their own, each within a tenth of a point; one taken from the plot beside it does not (1602.03837 Figure 4: 9.5% too high). A curve stored as its outline has two edges and no middle."""
+    said = "its text is drawn as shapes, so its scale could not be read for certain"
+    proven = lambda A: A and len(A.get("ticks") or []) >= 3 and (A.get("snapped_to_lines") or 0) >= 3 and A.get("slope") and (A.get("max_residual") or 0) <= 0.1 * abs(A["slope"])
+    places = lambda q: [round(t["pos"], 1) for t in (q.get("y_axis") or {}).get("ticks") or []]
+    borrowed = any(q is not p and places(q) == places(p) and (q.get("bbox_pt") or [0])[0] < (p.get("bbox_pt") or [0])[0] for q in panels)
+    if not (proven(p.get("x_axis")) and proven(p.get("y_axis"))):
+        return p, said
+    if borrowed:
+        return p, "its text is drawn as shapes, and its y scale could only be taken from the plot beside it"
+    if p.get("y2_axis"):
+        return p, "its text is drawn as shapes, and which of its two y axes a line belongs to is not known"
+    if p.get("axis_ends"):
+        return p, f"its text is drawn as shapes, and something is drawn at the end of its {' and its '.join(p['axis_ends'])} axis that can be a factor such as 1e6"
+    # what stands in a frame in the plot is the symbol of a legend or the data of an inset
+    X, Y = p["x_axis"], p["y_axis"]
+    back = lambda A, v: ((math.log10(v) if A.get("scale") == "log10" else v) - A["intercept"]) / A["slope"] if A.get("scale") != "log10" or v > 0 else -1e9
+    framed = lambda x, y: any(r[0] - 1 <= x <= r[2] + 1 and r[1] - 1 <= y <= r[3] + 1 for r in p.get("frames_inside") or [])
+    lines = [{**l, "note": OCR_NOTE} for l in p.get("lines") or [] if not any(framed(back(X, x), back(Y, y)) for x, y in l["points"]) and l.get("stroke") and l.get("kind") == "polyline" and len(l["points"]) >= 20]
+    # behind the last number that was read the axis can be broken or end in a label such as ">32" (1602.03837 Figure 4)
+    ts = sorted(t["value"] for t in X["ticks"])
+    last = ts[-1] + 0.6 * (ts[-1] - ts[-2]) if X.get("scale") != "log10" else None
+    for l in lines:
+        if last is not None and (far := {str(k): f"behind {ts[-1]:g}, the last number that was read on the x axis: the scale can end before this point" for k, (x, _) in enumerate(l["points"]) if x > last}):
+            l["point_notes"] = {**(l.get("point_notes") or {}), **far}
+    alike = {}
+    for m in p.get("markers") or []:
+        alike.setdefault((m.get("shape"), str(m.get("fill")), str(m.get("stroke"))), []).append(m)
+    # marks of an inset can stand out of its frame a little: a look that stands mostly in a frame belongs to it
+    alike = {k: [m for m in ms if not framed(*m["center_pt"])] for k, ms in alike.items() if sum(framed(*m["center_pt"]) for m in ms) < 0.4 * len(ms)}
+    marks = [{**m, "note": OCR_NOTE} for ms in alike.values() if len(ms) >= 5 and "triangle" not in str(ms[0].get("shape")) for m in ms]          # a single circle can be a letter
+    rest = len(p.get("lines") or []) - len(lines)
+    if not lines and not marks:
+        return p, said + (" and its curves are stored as filled outlines, as short pieces or as nodes of a smooth curve" if rest else "")
+    more = [{"what": "curve stored as a filled outline or in short pieces", "count": rest}] if rest else []
+    return {"bbox_pt": p.get("bbox_pt"), "title": p.get("title"), "x_label": p.get("x_label"), "y_label": p.get("y_label"), "x_axis": p["x_axis"], "y_axis": p["y_axis"], "lines": lines,
+            "markers": marks, "not_measured": [*more, *([{"what": "band or bar", "count": n}] if (n := len(p.get("bars") or []) + len(p.get("bands") or [])) else [])]}, None
+
+
 def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
@@ -189,8 +232,7 @@ def _from_drawing(P, rel, source):
         why = None
         level = any(b.get("level") for b in p.get("bars") or [])
         if outlined:
-            # chart_points.py reads such labels with OCR; in charts whose data is known most of the values were wrong (random_charts.py)
-            why = "its text is drawn as shapes, so its scale could not be read for certain"
+            p, why = _read_with_ocr(p, panels)
         elif p.get("no_area"):
             why = "no plot area was found around its numbers"
         elif not axes["y"]["calibrated"] and not level:
