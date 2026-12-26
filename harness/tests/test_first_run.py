@@ -1315,6 +1315,36 @@ def test_zero_is_a_measurement(td):
     assert measure.median([99.87, 99.88]) == "99.875" and measure.median([0, None]) == "0" and measure.median([None]) is None and measure.median([99.84, 99.85, 0]) == "99.84"
 
 
+def test_integral_and_prime(td):
+    """An equation written by an agent, against its LaTeX: an integral sign that is gone and a prime that is gone from a letter with scripts fail; every usual way to write them passes. An
+    equation that the program rendered itself has to be that rendering, sign by sign."""
+    import meaning
+    P = td / "paper"
+    (P / "agent/equations").mkdir(parents=True), (P / "out").mkdir()
+    latex = r"E = \int (r + 3)\,\mathrm{d} u'_k - \operatorname{var}(z)"
+    def said(block, tex=latex, agent=True):
+        f = P / "agent/equations/eq1.md"
+        f.unlink(missing_ok=True)
+        if agent:
+            f.write_text(f"```text\n{block}\n```\n")
+        (P / "out/paper.md").write_text(f"**Eq. (1).**\n\n```text\n{block}\n```\n")
+        return meaning.check_equations(P, P / "out", {"equations": [{"id": "eq1", "number": "1", "numbers": ["1"], "latex": tex}]})
+    good = "E = ∫ (r + 3) d u′_k − var(z)"
+    for block in (good, good.replace("′", "'"), good.replace("u′_k", "u_k′"), good.replace("u′_k", "u^{′}_k"), good.replace("u′_k", "u_{k}^′")):
+        assert not said(block)[1], (block, said(block)[0])
+    for wrong, name in (("∫ ", "∫"), ("′", "u'_k")):
+        rep, fails = said(good.replace(wrong, "", 1))
+        assert fails == ["equation 1 meaning"] and name in rep[-1], (wrong, rep)
+    assert said(good.replace("u′_k", "u_{k′}"))[1] and said(good.replace("u′_k", "u″_k"))[1] and said(good.replace("∫", "∮"))[1]
+    for tex, block in ((r"x''_i + y_{k'} = \oint f'^2", "x″_i + y_{k′} = ∮ f′^2"), (r"\hat{u}'_{k,j} + g_{n'}'", "û′_{k,j} + g′_{n′}"), (r"y_{k'} + v_{\max}", "y_k′ + v_{max}")):
+        assert not said(block, tex)[1], said(block, tex)[0]
+        assert said(block.replace("′", "", 1).replace("″", "′", 1), tex)[1], block
+    own = meaning.tex_to_text(latex).strip() + " (1)"
+    assert not said(own, agent=False)[1] and "as rendered from the LaTeX" in said(own, agent=False)[0][-1]
+    for wrong, right in (("'", ""), ("∫ ", ""), ("r + 3", "r - 3"), ("(r", "[r")):
+        assert said(own.replace(wrong, right, 1), agent=False)[1] == ["equation 1 meaning"], wrong
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle

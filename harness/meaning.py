@@ -23,7 +23,7 @@ from texmath import tex_to_text
 
 FUNCS = {"log", "exp", "max", "min", "Eval", "softmax", "argmax", "argmin", "sin", "cos", "lim", "ln", "tan", "det",
          "sup", "inf"}
-OPS = set("=+-/<>≤≥≠≈≡±∓¬∂∇∞←→↔⇒⇔∈∉⊆⊂⊃⊇∪∩∀∃∝√Σ∏∑|·×…") - {"·", "…"}
+OPS = set("=+-/<>≤≥≠≈≡±∓¬∂∇∞←→↔⇒⇔∈∉⊆⊂⊃⊇∪∩∀∃∝√Σ∏∑∫∬∭∮|·×…") - {"·", "…"}
 WARNINGS = []     # findings that do not fail the run; validate.py lists them under the verdict
 CANON = {"−": "-", "′": "'", "∑": "Σ", "∼": "~", "\u2009": " ", "\u00a0": " "}
 
@@ -38,12 +38,14 @@ _SUP_MAP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
 _SUB_MAP = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+-")
 
 
-def atoms(text, one_letter_scripts=False):
+def atoms(text, one_letter_scripts=False, prime_on_script=False):
     """Atoms of a Unicode math string: base symbol + scripts, numbers, operators, function names, words.
 
     one_letter_scripts reads n_OR_1 as TeX does, n_O times R_1; otherwise a script without braces is a whole word
-    (w_span)."""
+    (d_model). A prime belongs to its letter, whichever side of the scripts it is written on: u′_k and u_k′ are one, u_k and
+    u_{k′} are others. prime_on_script reads u_k′ as u_{k′}, which some write without the braces."""
     s = _canon(unicodedata.normalize("NFC", text))   # "β" + combining bar and precomposed letters tokenise alike
+    s = re.sub(r"\^\{\s*('+)\s*\}", r"\1", s.replace("‴", "'''").replace("″", "''"))
     s = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+", lambda m: "^" + m.group(0).translate(_SUP_MAP), s)
     s = re.sub(r"[₀₁₂₃₄₅₆₇₈₉₊₋]+", lambda m: "_" + m.group(0).translate(_SUB_MAP), s)
     if one_letter_scripts:
@@ -57,14 +59,19 @@ def atoms(text, one_letter_scripts=False):
     s = re.sub(r"([ΣΠ](?:[_^](?:\{[^{}]*\}|\w))+)\s+(?=[^\W\d_](?![^\W\d_]))", r"\1", s)
     script = r"(?:[_^](?:\{[^{}]*\}|\([^()]*\)|[+-]?\d+(?:\.\d+)?|[\w'∗*]+))"
     out = Counter()
-    for m in re.finditer(rf"([A-Za-z]{{2,}})|([^\W\d_]{script}*'?{script}*)|(\d+(?:\.\d+)?)|(\S)", s):
+    for m in re.finditer(rf"([A-Za-z]{{2,}})|([^\W\d_](?:{script}|')*)|(\d+(?:\.\d+)?)|(\S)", s):
         word, sym, num, op = m.groups()
         if word:
             out[("fn" if word in FUNCS else "word", word)] += 1
         elif sym:
             base, scr = sym[0], sym[1:]
-            subs = sorted(re.findall(r"([_^])(\{[^{}]*\}|\([^()]*\)|[+-]?\d+(?:\.\d+)?|[\w'∗*]+)", scr))
-            norm = base + "".join(k + re.sub(r"\s+", "", v.strip("{}")) for k, v in subs) + ("'" if scr.rstrip().endswith("'") and not subs else "")
+            subs, primes = [], 0
+            for mark, value, behind, alone in re.findall(r"([_^])(\{[^{}]*\}|\([^()]*\)|[+-]?\d+(?:\.\d+)?|[\w∗*]+)('*)|('+)", scr):
+                on_script = "'" * len(behind) if prime_on_script and value[:1] != "{" else ""
+                primes += len(alone) + len(behind) - len(on_script)
+                if mark:
+                    subs.append((mark, re.sub(r"\s+", "", value.strip("{}")) + on_script))
+            norm = base + "'" * primes + "".join(k + v for k, v in sorted(subs))
             out[("sym", norm)] += 1
         elif num:
             out[("num", num)] += 1
@@ -125,12 +132,38 @@ def glyph_check(rendering, glyphs, tags=(), unmapped=0):
             missing[f"word «{w}»"] = 1
     return not missing and sum(extra.values()) <= unmapped, dict(missing), dict(extra)
 
+def rendered(e, text):
+    """How the block that assemble.py renders for this equation stands in paper.md: "" when it is the rendering of the LaTeX, else what differs; None when it was not found. Every sign counts:
+    nobody but the program has written the block, so there is only one right one."""
+    nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
+    head = (f"**Eq. ({nums[0]}).**" if len(nums) == 1 else f"**Eq. ({nums[0]}) to ({nums[-1]}).**") if nums else f"**Unnumbered equation ({e['id']}).**"
+    blocks = re.findall(re.escape(head) + r"\n\n```text\n(.*?)\n```", text, re.S)
+    if not blocks:
+        return None
+    clean = re.sub(r"\\(?:nonumber|notag)\b|\\tag\*?\{[^{}]*\}", "", e["latex"])
+    flat = lambda t: re.sub(r"\s+", "", t)
+    if len(nums) < 2:
+        want = flat(tex_to_text(clean).strip() + (f" ({e['number']})" if e["number"] else ""))
+        if any(flat(b) == want for b in blocks):
+            return ""
+        have = flat(blocks[0])
+        k = next((k for k, (x, y) in enumerate(zip(want, have)) if x != y), min(len(want), len(have)))
+        return f"behind {want[max(0, k - 12):k]!r} the LaTeX has {want[k:k + 12]!r}, paper.md has {have[k:k + 12]!r}"
+    want = atoms(tex_to_text(clean))
+    off = min((want - atoms(re.sub(r"(?m) \([^()\s]*\)$", "", b)) for b in blocks), key=lambda c: sum(c.values()))
+    return f"missing {[k[1] for k in off][:6]}" if off else ""
+
+
 def check_equations(P, O, man):
     rep, fails = ["### Equations (Unicode block vs LaTeX)", ""], []
+    text = (O / "paper.md").read_text() if (O / "paper.md").exists() else ""
     for e in man["equations"]:
         f = P / "agent/equations" / f"{e['id']}.md"
         if not f.exists():
-            rep.append(f"- {e['id']}: automatic rendering (no agent block) — skipped")
+            wrong = rendered(e, text) if e.get("latex") and man.get("route") != "pdf" else None
+            rep.append(f"- {e['id']}: automatic rendering (no agent block)" + (" — skipped" if wrong is None else f"; FAIL: {wrong}" if wrong else ": OK, as rendered from the LaTeX"))
+            if wrong:
+                fails.append(f"equation {e['number'] or e['id']} meaning")
             continue
         _m = re.search(r"```text\n(.*?)```", f.read_text(), re.S)
         if not _m:
@@ -154,8 +187,8 @@ def check_equations(P, O, man):
         # a brace label written as a bare \text{..} (\underbrace{..}_\text{label}) keeps its braces when \text goes
         src = re.sub(r"(?<=\})([_^])\s*\\text\{([^{}]*)\}", r"\1{\2}", e["latex"])
         src = re.sub(r"\\text\{([^{}]*)\}", lambda m: " " + m.group(1) + " ", src)
-        for one_letter in (False, True):
-            want, have = atoms(tex_to_text(src), one_letter), atoms(block, one_letter)
+        for one_letter, on_script in ((False, False), (True, False), (False, True), (True, True)):
+            want, have = atoms(tex_to_text(src), one_letter, on_script), atoms(block, one_letter, on_script)
             # a case split may repeat the left-hand side, so extra copies of an atom are fine; absences are not
             missing = {f"{k[1]}": n - have[k] for k, n in want.items() if have[k] < n and k[0] != "word"}
             missing_words = sorted({k[1] for k in want if k[0] == "word" and have[k] < want[k]})
