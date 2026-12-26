@@ -3353,9 +3353,10 @@ def panels(page, words, caption=""):
                         for q, fit in ((out_, a.second[0]), (out_.get("right"), a.fit["y"])):
                             if q:
                                 _both_readings(q, got["by_order"], fit)
-                    hexed = lambda cs: ", ".join("#%02x%02x%02x" % tuple(round(255 * v) for v in c) for c in cs)
-                    if got["open"]:
-                        out_["sides_open"] = f"the plot has two y axes, and neither the print nor the drawing shows which of them what is drawn in {hexed(got['open'])} belongs to: it has no values"
+                    if got["open"]:                  # said at both halves: either of them can be the only one with values
+                        for q in (out_, out_.get("right")):
+                            if q:
+                                q["sides_open"] = f"the plot has two y axes, and neither the print nor the drawing shows which of them what is drawn in {', '.join(got['open'])} belongs to: it has no values"
                     said = [t for t, n in (("the printed colours, legend, titles or caption", got["printed"]), ("the order of the drawing alone, which each value says", len(got["by_order"]))) if n]
                     out_["sides_from"] = f"the plot has two y axes: which lines and marks belong to which is taken from {' and from '.join(said)}"
                 continue
@@ -3390,31 +3391,42 @@ def _close(p, q):
 
 
 def _printed_sides(a, ss, groups, texts, caption):
-    """{"left": [ink], "right": [ink]}: the colours that the print itself gives to one of two y axes: the colour of its numbers, its title or its tick marks, a legend entry that says "left"
-    or "right" or has the words of one title, and a caption that names a colour behind the words of one title ("cumulative incidence (red)"). A colour that both axes show counts for neither."""
-    b, inks, titles = a.b, {"left": [], "right": []}, {"left": "", "right": ""}
+    """What the print says about the sides of two y axes: {"left": [ink], "right": [ink], "entries": [(ink, look or None, sides, only by the unit)], "says": function}. left and right are the colours of an axis: of its numbers,
+    its title or its tick marks; a colour that both axes have counts for neither. An entry is a legend text or a colour named in the caption that says "left" or "right", has the words of one title, or
+    prints the unit of one of them, "Pump A (W)". Sides that contradict each other are both listed."""
+    b, axis, titles = a.b, {"left": [], "right": []}, {"left": "", "right": ""}
     numbers = {"left": [w for _, w in a.labels["y"]], "right": [w for _, w in a.second[1]]}
     lefts, rights = min([w[0] for w in numbers["left"]], default=b[0]), max([w[2] for w in numbers["right"]], default=b[2] + 4)
     # the numbers of the next plot at either side bound the room for a title
     before = max([o[2] for o in a.others if o[2] < b[0] and o[1] < b[3] and o[3] > b[1]], default=-1e9)
     after = min([o[0] for o in a.others if o[0] > b[2] and o[1] < b[3] and o[3] > b[1]], default=1e9)
     coloured = lambda c: max(c) - min(c) > 0.15
+
+    def level_title(box, side):
+        """Whether a text printed level behind the numbers is a title: at the middle of the axis, and with no sample of a legend before or behind it."""
+        y, h = (box[1] + box[3]) / 2, box[3] - box[1]
+        return abs(y - (b[1] + b[3]) / 2) < 0.25 * (b[3] - b[1]) and not any(
+            s.h < 14 and 2 < s.w < 60 and abs(s.y - y) < 0.6 * h and max(s.box[0] - box[2], box[0] - s.box[2]) < 70 and not (s.box[0] >= b[0] - 1 and s.box[2] <= b[2] + 1)
+            and not (s.h < 0.05 and s.w <= 9 and min(abs(s.box[2] - b[0]), abs(s.box[0] - b[2])) < 1.3) for s in ss)
     for box, colour, text in texts:
         x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
         if not text or not b[1] - 4 <= y <= b[3] + 4 or b[0] <= x <= b[2]:
             continue
         side = "left" if x < b[0] else "right"
-        if side == "left" and (box[0] < lefts - 34 or x - before < 0.55 * (b[0] - before) and before > -1e8) or side == "right" and (box[2] > rights + 34 or x - b[2] > 0.45 * (after - b[2])):
-            continue
         # a number of the axis, or what stands behind its numbers and is written along the axis; the text of a legend that reaches out of the plot is neither
         number = any(w[0] - 1 <= x <= w[2] + 1 and w[1] - 1 <= y <= w[3] + 1 for w in numbers[side])
-        behind = (box[2] <= lefts + 1 if side == "left" else box[0] >= rights - 1) and box[3] - box[1] > (box[2] - box[0]) * (1.0 if len(text) > 2 else 0)
+        behind = box[2] <= lefts + 1 if side == "left" else box[0] >= rights - 1
+        along = box[3] - box[1] > (box[2] - box[0]) * (1.0 if len(text) > 2 else 0)
+        room = 34 if along or number else 34 + box[2] - box[0]
+        if side == "left" and (box[0] < lefts - room or x - before < 0.55 * (b[0] - before) and before > -1e8) or side == "right" and (box[2] > rights + room or x - b[2] > 0.45 * (after - b[2])):
+            continue
+        behind = behind and (along or level_title(box, side))
         if behind and not number and len(re.findall(r"[^\W\d_]", text)) < 2:
             continue                                 # one sign: a mark of the next plot that is printed as a character ("l" of a symbol font is a dot)
         if any(w[0] - 1 <= x <= w[2] + 1 and w[1] - 1 <= y <= w[3] + 1 for g in groups for e in g[1] for w in e.words) or not (number or behind):
             continue
         if coloured(colour):
-            inks[side].append(colour)
+            axis[side].append(colour)
         if behind and not number:
             titles[side] += " " + text
     # tick marks in a colour of their own, at two or more numbers of the axis: the cap of an error bar can stand at the edge too
@@ -3423,41 +3435,38 @@ def _printed_sides(a, ss, groups, texts, caption):
         for s in ss:
             if s.kind == "s" and s.h < 0.05 and 0.5 < s.w <= 9 and s.ink is not None and coloured(s.ink) and (abs(s.box[2] - x) < 1.3 if side == "left" else abs(s.box[0] - x) < 1.3):
                 at[tuple(round(v, 3) for v in s.ink)] |= {t["pos"] for t in (fit or {}).get("ticks") or [] if abs(t["pos"] - s.y) < 0.6}
-        inks[side] += [c for c, places in at.items() if len(places) >= 2]
-    for side in inks:
-        inks[side] = [c for c in inks[side] if not any(_close(c, d) for d in inks["right" if side == "left" else "left"])]
+        axis[side] += [c for c, places in at.items() if len(places) >= 2]
+    inks = {side: [c for c in axis[side] if not any(_close(c, d) for d in axis["right" if side == "left" else "left"])] for side in axis}          # both from the lists as they were read
     stems = lambda text: {w.lower()[:4] for w in re.findall(r"[^\W\d_]{4,}", text)}
+    units = lambda text: {u.strip() for q in re.findall(r"[(\[]([^()\[\]]+)[)\]]", text) for u in q.split(",") if u.strip()}
+    of_axis = {side: units(text) | ({text.strip()} if 0 < len(text.strip()) <= 3 else set()) for side, text in titles.items()}          # a title can be the unit alone
     own = {"left": stems(titles["left"]) - stems(titles["right"]), "right": stems(titles["right"]) - stems(titles["left"])}
+    own_unit = {"left": of_axis["left"] - of_axis["right"], "right": of_axis["right"] - of_axis["left"]}
 
-    def says(text):
-        """The side that a text names, by the word or by the words of the title that only this axis has."""
-        sides = {k for k in ("left", "right") if re.search(rf"\b{k}\b", text, re.I)}
-        if not sides:
-            here = stems(text)
-            sides = {k for k in own if own[k] and len(own[k] & here) >= max(1, 0.6 * len(own[k]))}
-        return next(iter(sides)) if len(sides) == 1 else None
-    more = {"left": [], "right": []}
+    def says(text, by_unit=True):
+        """The sides that a text names: by the word, by the words of a title that only this axis has, or by its unit in brackets or behind a number."""
+        named = {k for k in ("left", "right") if re.search(rf"\b{k}\b", text, re.I)}
+        here, unit = stems(text), units(text) | set(re.findall(r"\d\s?([^\W\d_]{1,3}|%)(?!\w)", text))
+        return named | {k for k in own if own[k] and len(own[k] & here) >= max(1, 0.6 * len(own[k]))} | {k for k in own_unit if by_unit and own_unit[k] & unit}
+    entries = []
     for g in groups:
         for e in g[1]:
+            look = e.line or (("mark", *e.mark.look) if e.mark else None)
             ink = e.line[1] if e.line else e.mark.look[1] if e.mark else e.patch[1] if e.patch else None
-            text = " ".join(w[4] for w in e.words)
-            if ink is not None and b[0] - 60 <= e.x0 <= b[2] + 60 and (side := says(text)):
-                more[side].append(ink)
-    words = {}
+            if ink is not None and b[0] - 60 <= e.x0 <= b[2] + 60 and (sides := says(text := " ".join(w[4] for w in e.words))):
+                entries.append((ink, look, sides, not says(text, by_unit=False)))
+    words = collections.defaultdict(set)
     for text, name in re.findall(r"([^.;,()]{3,80})\(\s*(" + "|".join(HUES) + r")(?:\s+(?:solid|dashed|dotted|line|lines|curve|curves|symbols|bars))?\s*\)", caption or "", re.I):
-        if side := says(text):
-            words.setdefault(name.lower(), set()).add(side)
+        words[name.lower()] |= says(text)
     for ink in {tuple(s.ink) for s in ss if s.ink is not None and s.box[0] >= b[0] - 2 and s.box[2] <= b[2] + 2 and s.box[1] >= b[1] - 2 and s.box[3] <= b[3] + 2}:
-        for name, sides in words.items():
-            if len(sides) == 1 and HUES[name](*ink):
-                more[next(iter(sides))].append(ink)
-    return {side: inks[side] + more[side] for side in inks}
+        entries += [(ink, None, sides, False) for name, sides in words.items() if sides and HUES[name](*ink)]
+    return {**inks, "entries": entries, "says": says}
 
 
 def _two_axes(a, ss, marks, rest, groups, texts=(), caption=""):
-    """Which of two y axes the marks and lines of a plot belong to: {"left": test, "right": test} (whether an object is NOT given on that axis), "by_order": the colours for which only the order of
-    the drawing says it, "open": those for which nothing does. The print goes first (_printed_sides); when it leaves one colour and one axis, they belong together. The order in which the file
-    draws things is no evidence that a reader of the figure has: two files with the same picture can differ in it."""
+    """Which of two y axes the marks and lines of a plot belong to: {"left": test, "right": test} (whether an object is NOT given on that axis), "by_order": (colour, kind of line) for which only the
+    order of the drawing says it, "open": those for which nothing does, in words. Only what is printed about a line (_printed_sides) decides without a note; that an axis is left over is no evidence
+    about the line that is left over. The order in which the file draws things is no evidence that a reader of the figure has: two files with the same picture can differ in it."""
     b = a.b
     n_of = lambda o: (o.s if isinstance(o, Mark) else o)
     inside = lambda s: b[0] - 1 <= s.x <= b[2] + 1 and b[1] - 1 <= s.y <= b[3] + 1
@@ -3492,48 +3501,98 @@ def _two_axes(a, ss, marks, rest, groups, texts=(), caption=""):
         elif order and min(ns) > max(first) and any(n < min(second) for n in ns) and any(n > max(second) for n in ns) and not any(min(second) < n < max(second) for n in ns):
             bound = max(n for n in ns if n < min(second))
     drawn = lambda s: None if bound is None else order[0] if s.n <= bound else order[1]
-    # ----- the print
-    looks, printed = [], _printed_sides(a, ss, groups, texts, caption)
-    for s in [*data, *(s for s in rest if inside(s) and grid(s) and not edge(s) and not pale(ink(s)) and s.n not in keys)]:
-        if not white(ink(s)) and not any(_close(c, ink(s)) for c in looks):
-            looks.append(ink(s))
-    sides, by_order, open_, split = [], [], [], []
-    for c in looks:
-        said = {k for k in printed if any(_close(c, d) for d in printed[k])}
-        # the colour of one axis alone does not decide between two kinds of lines in it: the other axis can have a red line too (its own colour is none)
-        if len(said) == 1 and not printed["right" if "left" in said else "left"]:
-            lines = [s for s in data if s.kind == "s" and max(s.w, s.h) > 0.25 * (b[2] - b[0]) and _close(c, ink(s))]
-            ends = [p for s in lines for sub in s.subs if sub for p in sub]
-            loose = any(_close(c, ink(o.s)) and not any(math.hypot(o.x - p[0], o.y - p[1]) < 1 for p in ends) for o in marks if inside(o.s) and id(o.s) not in keys and o.s.n not in keys)
-            if len({(str(s.dash), round(s.width or 0, 1)) for s in lines}) + (bool(lines) and loose) > 1:
-                split.append((c, next(iter(said))))
-                said = set()
-        sides.append(next(iter(said)) if len(said) == 1 else "both" if said else None)
-    alone = [k for k, side in enumerate(sides) if side is None]
-    taken = {side for side in sides if side in ("left", "right")}
-    if len(alone) == 1 and len(taken) == 1 and "both" not in sides and not split:          # one colour is left over, and one axis: an axis that nothing is drawn on has no reason to be there
-        sides[alone[0]], alone = "right" if taken == {"left"} else "left", []
-    says = lambda c: {drawn(s) for s in data if _close(c, ink(s))} or {drawn(s) for s in rest if grid(s) and _close(c, ink(s))}
-    trusted = bound is not None and all(says(c) == {side} for c, side in zip(looks, sides) if side in ("left", "right"))
-    for k, c in enumerate(looks):
-        if sides[k] in ("left", "right"):
+    # ----- the print, for each colour and kind of line: a series, a reference line and another series can have one colour
+    printed = _printed_sides(a, ss, groups, texts, caption)
+    across = lambda s: grid(s) and not edge(s)
+    things = [*data, *(s for s in rest if inside(s) and across(s) and not pale(ink(s)) and s.n not in keys)]
+    things = [s for s in things if not white(ink(s))]
+    a_line = lambda s: s.kind == "s" and max(s.w, s.h) > 0.25 * (b[2] - b[0])
+    line_look = lambda s: ("across" if across(s) else "line", str(s.dash), round(s.width or 0, 1))
+    points = collections.defaultdict(list)           # the vertices of the lines, to see which marks stand on a line
+    for s in things:
+        if a_line(s) and not across(s):
+            points[line_look(s)] += [(p, ink(s)) for sub in s.subs if sub for p in sub]
+    signs = {id(o.s): o for o in marks}
+
+    def kind(s):
+        """The look that tells series of one colour apart, or None for what goes with them: error bars, caps, bands."""
+        if across(s) or a_line(s):
+            return line_look(s)
+        if o := signs.get(id(s)):
+            on = {k for k, ps in points.items() if any(_close(c, ink(s)) and math.hypot(o.x - p[0], o.y - p[1]) < 1 for p, c in ps)}
+            return next(iter(on)) if len(on) == 1 else ("mark", str(o.look[0]))
+        return ("bar",) if s.rects else None
+    colours = []
+    for s in things:
+        if not any(_close(c, ink(s)) for c in colours):
+            colours.append(ink(s))
+    of = lambda c: [s for s in things if _close(c, ink(s))]
+
+    def label_of(s):
+        """What is written at a line across the plot, near to it and to no other one."""
+        near = lambda w: min(abs(w[3] - s.y), abs(w[1] - s.y)) if w[1] >= s.y - 1 or w[3] <= s.y + 1 else 99
+        lines = [o for o in things if across(o) and o.h < 0.05 and o is not s]
+        return " ".join(w[4] for w in a.all_runs if not w[6] and b[0] - 2 <= w[0] and w[2] <= b[2] + 2 and near(w) < 9 and not any(min(abs(w[3] - o.y), abs(w[1] - o.y)) < near(w) for o in lines))
+    side_for, by_order, open_, notes = {}, [], [], 0
+    for c in colours:
+        kinds = {}
+        for s in of(c):
+            kinds.setdefault(kind(s), []).append(s)
+        main = [k for k in kinds if k is not None] or [None]
+        axis = {side for side in ("left", "right") if any(_close(c, d) for d in printed[side])}
+        both_coloured = printed["left"] and printed["right"]
+        for k in main:
+            lines = [_line_look(s) for s in kinds[k] if s.kind == "s"]
+            said, weak = set(), True
+            for e_ink, look, sides, unit_only in printed["entries"]:
+                if _close(e_ink, c) and (look is None or len(main) == 1 or look in lines or look[0] == "mark" and any(("mark", *signs[id(s)].look) == look for s in kinds[k] if id(s) in signs)):
+                    said, weak = said | sides, weak and unit_only
+            if k and k[0] == "across":
+                texts_ = [printed["says"](label_of(s)) for s in kinds[k] if s.h < 0.05]
+                said = set().union(*texts_) if any(texts_) else said
+            # the colour of one axis alone does not decide between two kinds of lines in it: the other axis can have a red line too. And a legend that names the side goes before the colour of an axis;
+            # when only its unit speaks for the other side, the two contradict each other
+            if axis and (both_coloured or len(main) == 1) and (not said or weak and not (k and k[0] == "across")):
+                said = said | axis
+            side_for[c, k] = next(iter(said)) if len(said) == 1 else "contradiction" if said else None
+    trusted = bound is not None and all(drawn(s) == side_for[c, kind(s)] for c in colours for s in of(c) if side_for.get((c, kind(s))) in ("left", "right"))
+    known = {key for key, side in side_for.items() if side in ("left", "right")}
+    for (c, k), side in list(side_for.items()):
+        if (c, k) in known:
             continue
-        got = says(c)
-        axis = next((side for d, side in split if d is c), None)
-        if trusted and sides[k] is None and None not in got and (axis in got if axis else len(got) == 1):
-            sides[k] = "each" if len(got) > 1 else next(iter(got))          # "each": lines of one colour on both axes, told apart by the order alone
-            by_order.append(c)
+        got = {drawn(s) for s in of(c) if kind(s) == k}
+        # a line in the colour of one axis goes by the order only when that agrees with the colour for some line of it
+        axis = {side_ for side_ in ("left", "right") if any(_close(c, d) for d in printed[side_])}
+        fits = not axis or axis <= {drawn(s) for s in of(c)} | {side_for[key] for key in known if key[0] is c}
+        if side is None and trusted and len(got) == 1 and None not in got and fits:
+            side_for[c, k] = next(iter(got))
+            by_order.append((c, k))
         else:
-            sides[k] = None
-            open_.append(c)
-    if len(open_) == len(looks):
+            side_for[c, k] = None
+            open_.append((c, k))
+    if len(open_) == len(side_for):
         return None
-    side_of = lambda s: next((side if side != "each" else drawn(s) for c, side in zip(looks, sides) if _close(c, ink(s))), drawn(s) or "left")
-    known = [(c, side) for c, side in zip(looks, sides) if side in ("left", "right") and max(c) - min(c) > 0.15]
+
+    def side_of(s):
+        c = next((c for c in colours if _close(c, ink(s))), None)
+        if c is None:
+            return drawn(s) or "left"
+        if (c, k := kind(s)) in side_for:
+            return side_for[c, k]
+        there = {side for (d, k), side in side_for.items() if d is c and (not k or k[0] != "across")} or {side for (d, _), side in side_for.items() if d is c}
+        return next(iter(there)) if len(there) == 1 else drawn(s)          # an error bar or a band goes with the line of its colour
+    sure = [(c, {side for (d, _), side in side_for.items() if d is c}) for c in colours if max(c) - min(c) > 0.15]
     # the cap of an error bar at the edge looks like a tick mark; in the colour of a series of one axis it is nothing of the other
-    apart = lambda s, side: ticks(s) and not edge(s) and ink(s) is not None and any(_close(c, ink(s)) and there != side for c, there in known)
+    apart = lambda s, side: ticks(s) and not edge(s) and ink(s) is not None and any(_close(c, ink(s)) and side not in there for c, there in sure)
     other = lambda side: lambda o: (not kept(n_of(o)) or apart(n_of(o), side)) and side_of(n_of(o)) != side
-    return {"left": other("left"), "right": other("right"), "by_order": by_order, "open": open_, "printed": len(looks) - len(by_order) - len(open_)}
+    mixed = lambda c: sum(d is c for d, _ in side_for) > 1
+
+    def words(c, k):
+        """A colour for a sentence; with the kind of line where the colour alone does not say which one is meant."""
+        look = "" if not mixed(c) or not k else " (a level line)" if k[0] == "across" else f" ({'solid' if k[1] in ('[] 0', 'None', '') else 'dashed'} line)" if k[0] == "line" else f" ({k[0]}s)"
+        return "#%02x%02x%02x" % tuple(round(255 * v) for v in c) + look
+    return {"left": other("left"), "right": other("right"), "by_order": [(c, k if mixed(c) else None) for c, k in by_order], "open": [words(c, k) for c, k in open_], "printed": len(known),
+            "used": {side for side in side_for.values() if side}}
 
 
 def _both_readings(q, colours, other):
@@ -3549,7 +3608,8 @@ def _both_readings(q, colours, other):
         return SIDE_BY_ORDER.format(*names) + (f": there it reads {there:.6g}" if there is not None and there == there else "")
     for kind in ("markers", "bars", "lines", "bands", "reference_lines"):
         for d in q.get(kind) or []:
-            if of(d) is None or not any(_close(c, of(d)) for c in colours):
+            looks = [k for c, k in colours if of(d) is not None and _close(c, of(d))]
+            if not looks or kind in ("lines", "reference_lines") and None not in looks and not any(k[0] == ("line" if kind == "lines" else "across") and k[1] == str(d.get("dashes")) for k in looks):
                 continue
             if kind == "lines":
                 notes = d.setdefault("point_notes", {})

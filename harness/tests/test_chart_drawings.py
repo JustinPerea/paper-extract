@@ -2116,7 +2116,7 @@ def test_a_point_at_the_place_of_a_legend_symbol(td):
     assert len(rows) == 16 and len(extra) == 2 and {r["colour"] for r in extra} == {"#ff0000"}, [(r["x"], r["y"], r["colour"], r["note"]) for r in rows]
 
 
-def _two_scales(order, left=range(0, 101, 20), right=range(0, 1001, 250), print_=True, extra=None):
+def _two_scales(order, left=range(0, 101, 20), right=range(0, 1001, 250), print_=True, extra=None, second="Delay (ms)"):
     """The chart of the independent review: load (red, left, 0 to 100) and delay (blue, right, 0 to 1000), the same picture in any order of drawing. order: L, R the two axes, a, b the lines, A, B their
     marks. print_=False: all text black and no legend, so that only the order tells the two apart."""
     X, L, R = lambda x: 80 + 76 * x, lambda v: 300 - 2.4 * v, lambda v: 300 - 0.24 * v
@@ -2131,7 +2131,7 @@ def _two_scales(order, left=range(0, 101, 20), right=range(0, 1001, 250), print_
                 page.draw_line((x - 4, y) if side == "L" else (x, y), (x, y) if side == "L" else (x + 4, y), color=colour, width=0.8)
                 t = f"{v:g}"
                 page.insert_text((x - 7 - pymupdf.get_text_length(t, fontsize=10), y + 3.5) if side == "L" else (x + 7, y + 3.5), t, fontsize=10, color=colour)
-            page.insert_text((44 if side == "L" else 510, 205), "Load (W)" if side == "L" else "Delay (ms)", fontsize=10, rotate=90, color=colour)
+            page.insert_text((44 if side == "L" else 510, 205), "Load (W)" if side == "L" else second, fontsize=10, rotate=90, color=colour)
         page.draw_rect((80, 60, 460, 300), color=BLACK, width=0.8)
         for k in range(6):
             page.draw_line((X(k), 300), (X(k), 304), color=BLACK, width=0.8), page.insert_text((X(k) - 3, 316), str(k), fontsize=10)
@@ -2178,8 +2178,11 @@ def test_a_legend_that_reaches_out_of_the_plot_is_no_title(td):
         page.draw_rect((300, 64, 520, 82), color=GREY, width=0.5)
         for x, colour, name in ((306, RED, "Trout"), (420, BLUE, "Perch")):
             page.draw_line((x, 73), (x + 24, 73), color=colour, width=1), page.insert_text((x + 60 if name == "Perch" else x + 28, 76), name, fontsize=9)
-    rows, _ = read(td, _two_scales("LabR", print_=False, extra=legend_out), (540, 360))
-    assert not [r for r in rows if r["y_axis"] == "right"] and all("only the order" in (r["note"] or "") for r in rows if r["mark"] == "line"), rows
+    for second in ("Delay (ms)", "ms"):
+        rows, _ = read(td, _two_scales("LabR", print_=False, extra=legend_out, second=second), (540, 360))
+        lines = [r for r in rows if r["mark"] == "line"]
+        assert _by_line(lines) == {("line", "#ff0000", "left"): [20, 35, 25, 40], ("line", "#0000ff", "left"): [80, 65, 85, 70]}, (second, rows)
+        assert all("only the order" in r["note"] and "there it reads" in r["note"] for r in lines), (second, rows)
 
 
 def test_a_side_that_only_the_order_tells(td):
@@ -2525,9 +2528,11 @@ def test_caps_at_the_right_edge_are_no_tick_marks(td):
 def test_marks_of_the_next_plot_are_no_title(td):
     """embed_7096: the plot at the right prints its marks as characters, and has its numbers at its left side. The numbers were taken for a second axis, and the coloured characters for its title. No line may
     be given on that axis. And with a real second axis, the caps of error bars at both edges stay with their line; they were lines of the other axis."""
-    def draw(real):
+    def draw(real, blue=True):
         def go(page):
             p = Plot(page, (60, 30, 230, 240), [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for v in (0, 20, 40, 60, 80) if real and blue else ():          # the left axis is the blue one
+                page.draw_line((56, p.Y(v)), (60, p.Y(v)), color=BLUE, width=0.8)
             for k in range(6):
                 y = 236 - 40 * k
                 page.insert_text((262, y), str(30 + 10 * k), fontsize=8)
@@ -2546,6 +2551,111 @@ def test_marks_of_the_next_plot_are_no_title(td):
     assert not any(r["y_axis"] == "right" for r in rows), rows
     rows, _ = read(td, draw(True))
     assert [(r["colour"], r["y_axis"]) for r in rows if r["mark"] == "line"] == [("#0000ff", "left")] * 3 + [("#ff0000", "right")] * 4 and len(rows) == 7, rows
+    rows, _ = read(td, draw(True, blue=False))          # nothing printed speaks for the blue line: that one axis is left over does not either
+    assert [(r["colour"], r["y_axis"]) for r in rows] == [("#ff0000", "right")] * 4 and "drawn in #0000ff belongs to" in rows[0]["panel_left_out"], rows
+
+
+def _units(order="LRab", left=RED, right=BLACK, keys=("Pump A (W)", "Pump B (W)"), titles="up", extra=None, lines=((RED, "L", (20, 35, 25, 40)), (BLUE, "L", (80, 65, 85, 70)))):
+    """The second drawing of the independent review: the plot from (80, 60) to (460, 300), W at the left and ms at the right; lines are (colour, whose scale, values)."""
+    X, L, R = lambda x: 80 + 76 * x, lambda v: 300 - 2.4 * v, lambda v: 300 - 0.24 * v
+
+    def draw(page):
+        def axis(side):
+            x, colour = (80, left) if side == "L" else (460, right)
+            for v in range(0, 101, 20) if side == "L" else range(0, 1001, 250):
+                y = (L if side == "L" else R)(v)
+                page.draw_line((x - 4, y) if side == "L" else (x, y), (x, y) if side == "L" else (x + 4, y), color=BLACK if titles != "up" else colour, width=0.8)
+                page.insert_text((x - 7 - pymupdf.get_text_length(str(v), fontsize=10), y + 3.5) if side == "L" else (x + 7, y + 3.5), str(v), fontsize=10, color=BLACK if titles != "up" else colour)
+            text = "Load (W)" if side == "L" else "Delay (ms)"
+            if titles == "up":
+                page.insert_text((44 if side == "L" else 510, 205), text, fontsize=10, rotate=90, color=colour)
+            else:                                        # level titles behind the numbers
+                page.insert_text((55 - pymupdf.get_text_length(text, fontsize=7) if side == "L" else 489, 182), text, fontsize=7, color=colour)
+        page.draw_rect((80, 60, 460, 300), color=BLACK, width=0.8)
+        for k in range(6):
+            page.draw_line((X(k), 300), (X(k), 304), color=BLACK, width=0.8), page.insert_text((X(k) - 3, 316), str(k), fontsize=10)
+        page.insert_text((250, 332), "Time (s)", fontsize=10)
+        for c in order:
+            if c in "LR":
+                axis(c)
+            else:
+                colour, side, ys = lines["abc".index(c)]
+                page.draw_polyline([(X(x), (L if side == "L" else R)(y)) for x, y in zip((1, 2, 3, 4), ys)], color=colour, width=1)
+        if extra:
+            extra(page, X, L, R)
+        for (colour, _, _), text, x in zip(lines, keys or (), (130, 290)):
+            page.draw_line((x, 45), (x + 22, 45), color=colour, width=1), page.insert_text((x + 28, 48.5), text, fontsize=10, color=BLACK)
+    return draw
+
+
+def _by_line(rows):
+    got = {}
+    for r in rows:
+        got.setdefault((r["mark"], r["colour"], r["y_axis"]), []).append(round(r["y"], 2))
+    return got
+
+
+def test_a_second_axis_is_no_proof_for_what_is_left_over(td):
+    """An independent review: one axis is red, the other black, and both lines are watts. The red line was given to the red axis, and the blue one to the axis that was left: 800 for 80, without a word. The printed units
+    decide; where nothing is printed, the line has no value or the note of the order. Mirrored, with a limit that belongs to the other axis, with "left" in the legend, and with both entries exchanged."""
+    red, blue, limit = ("line", "#ff0000"), ("line", "#0000ff"), ("reference line", "#0000ff")
+    watts = {(*red, "left"): [20, 35, 25, 40], (*blue, "left"): [80, 65, 85, 70]}
+    for order in ("LRab", "LaRb", "RbLa", "LbRa"):
+        rows, _ = read(td, _units(order), (540, 360))
+        assert _by_line(rows) == watts and not any(r["note"] for r in rows) and {r["y_unit"] for r in rows} == {"W"}, (order, _by_line(rows), rows and rows[0])
+
+    def bound(text):
+        return lambda page, X, L, R: (page.draw_line((80, 132), (460, 132), color=BLUE, width=1, dashes="[5 3] 0"), page.insert_text((300, 126), text, fontsize=9, color=BLUE))
+    for text in ("Delay limit 700 ms (right)", "limit 700 (ms)"):
+        rows, _ = read(td, _units(extra=bound(text)), (540, 360))
+        assert _by_line(rows) == {**watts, (*limit, "right"): [700]} and not any(r["note"] for r in rows), (text, _by_line(rows))
+    ms = ((RED, "R", (200, 350, 250, 400)), (BLUE, "R", (800, 650, 850, 700)))
+    rows, _ = read(td, _units(left=BLACK, right=BLUE, keys=("Pump A (ms)", "Pump B (ms)"), lines=ms), (540, 360))
+    assert _by_line(rows) == {(*red, "right"): [200, 350, 250, 400], (*blue, "right"): [800, 650, 850, 700]} and not any(r["note"] for r in rows), _by_line(rows)
+    rows, _ = read(td, _units(keys=("Pump A (left)", "Pump B (left, W)")), (540, 360))
+    assert _by_line(rows) == watts, _by_line(rows)
+    # the legend says the opposite of the colours of the axes: two printed statements against each other
+    rows, fig = read(td, _units(left=RED, right=BLUE, keys=("Pump A (ms)", "Pump B (W)")), (540, 360))
+    assert not rows, rows
+    # nothing printed about the blue line: no value, and the red one stays
+    rows, _ = read(td, _units(keys=None), (540, 360))
+    assert _by_line(rows) == {(*red, "left"): [20, 35, 25, 40]} and "what is drawn in #0000ff belongs to" in rows[0]["panel_left_out"], (_by_line(rows), rows[0])
+    rows, _ = read(td, _units("LaRb", keys=None, lines=((RED, "L", (20, 35, 25, 40)), (BLUE, "R", (800, 650, 850, 700)))), (540, 360))
+    assert [bool(r["note"]) for r in rows] == [False] * 4 + [True] * 4 and all("only the order" in r["note"] for r in rows[4:]) and round(rows[4]["y"]) == 800, rows
+
+
+def test_a_colour_that_both_axes_have(td):
+    """Both axes red and no legend: red was struck from the left axis and then, the left list being empty, stayed with the right one. Eight values without a note. Nothing shows a side there."""
+    rows, fig = read(td, _units(left=RED, right=RED, keys=None), (540, 360))
+    assert not rows and "neither the print nor the drawing shows" in fig["panels_without_values"][0]["reason"], (_by_line(rows), fig)
+    rows, _ = read(td, _units(left=RED, right=RED, keys=("Pump A (W)", "Pump B (ms)"), lines=((RED, "L", (20, 35, 25, 40)), (BLUE, "R", (800, 650, 850, 700)))), (540, 360))
+    assert _by_line(rows) == {("line", "#ff0000", "left"): [20, 35, 25, 40], ("line", "#0000ff", "right"): [800, 650, 850, 700]}, _by_line(rows)
+
+
+def test_level_titles_behind_the_numbers(td):
+    """Titles printed level behind the numbers, in the colours of the axes: the plot had no value at all, because a title had to stand upright. The text of a legend there is still no title."""
+    lines = ((RED, "L", (20, 35, 25, 40)), (BLUE, "R", (800, 650, 850, 700)))
+    want = {("line", "#ff0000", "left"): [20, 35, 25, 40], ("line", "#0000ff", "right"): [800, 650, 850, 700]}
+    for how in ("level", "up"):
+        rows, _ = read(td, _units(right=BLUE, keys=None, titles=how, lines=lines), (540, 360))
+        assert _by_line(rows) == want and not any(r["note"] for r in rows), (how, _by_line(rows), rows and rows[0])
+
+    def key(page, X, L, R):                              # a sample stands before the text: an entry of a legend
+        page.draw_line((464, 100), (482, 100), color=BLUE, width=1), page.insert_text((489, 103), "Perch", fontsize=7, color=BLUE)
+    rows, _ = read(td, _units(left=BLACK, right=BLACK, keys=None, extra=key, lines=lines), (540, 360))
+    assert not any(r["y_axis"] == "right" and not r["note"] for r in rows), rows
+
+
+def test_the_colours_without_a_side_are_named_at_either_axis(td):
+    """Three lines, and the print settles one. The two others were named when the left axis kept its line, and not when the right one did: there the reader saw only "no marks were found"."""
+    three = lambda a, b, c: ((RED, a, (20, 35, 25, 40) if a == "L" else (200, 350, 250, 400)), (BLUE, b, (80, 65, 85, 70) if b == "L" else (800, 650, 850, 700)), ((0, 0.6, 0), "L", (50, 57, 45, 53)))
+    for left, right, keeps, gone in ((RED, BLACK, "#ff0000", "#0000ff, #009900"), (BLACK, BLUE, "#0000ff", "#ff0000, #009900")):
+        rows, fig = read(td, _units("LRabc", left=left, right=right, keys=None, lines=three("L", "L" if left == RED else "R", "L")), (540, 360))
+        assert {r["colour"] for r in rows} == {keeps} and len(rows) == 4, rows
+        said = f"what is drawn in {gone} belongs to: it has no values"
+        for view in (rows[0]["panel_left_out"], json.dumps(fig), chart_values.text(fig, "a.csv", "a.json"), chart_values.as_csv(fig)):
+            assert said in view, (keeps, view[:700])
+        assert "no marks were found" not in json.dumps(fig), fig["panels_without_values"]
 
 
 def test_numbers_that_are_no_text(td):

@@ -278,6 +278,8 @@ def _from_drawing(P, rel, source):
             series, left = _needs_x(series)
             why = (p.get("why") or {}).get("x") or NO_X if left and not series else None
         more = p.get("not_measured") or []
+        if not series and not why and p.get("sides_open"):
+            why = p["sides_open"] + (f"; {_what(more)}" if more else "")
         if not series and not why and more:
             rest = [w for w in more if not (p.get("boxes_unread") and w["what"].startswith("box of a box plot"))]
             why = "nothing in its plot area could be read as data: " + "; ".join([*([p["boxes_unread"]] if p.get("boxes_unread") else []), *([_what(rest)] if rest else [])])
