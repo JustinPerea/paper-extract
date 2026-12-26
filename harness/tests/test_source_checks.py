@@ -2539,6 +2539,22 @@ def test_plots_whose_numbers_are_shapes(td):
     assert "could not be read for certain" in given(two)[0]
 
 
+def test_labels_of_a_model_reading(td):
+    """A label printed on two lines is one label (2611.32326 Figure 3); two spellings of one row say so (2611.33634 Figure S1); a mark without a name is no "None"; intervals are named as not given."""
+    pt = lambda x, y, **k: {"x": x, "y": y, "runs": [y], "status": "one run", "printed": True, **k}
+    reading = {"figure": "fig1", "name": "fig1", "panels": [{"panel": 1, "runs": 2, "series": [
+        {"name": "A", "style": "markers", "points": [pt("Before drink\n(first scan)", 3.0), pt("Fritziana goeldii", 86.0), pt("Frizziana goeldii", 86.0), pt("Fritziana ohausi", 87.0), pt("None", 108.0)]},
+        {"name": "B", "style": "markers", "points": [pt("Before drink (first scan)", 4.0)]}]}]}
+    for rel, what in (("work/manifest.json", {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}), ("work/charts/fig1_reading.json", reading)):
+        (td / rel).parent.mkdir(parents=True, exist_ok=True)
+        (td / rel).write_text(json.dumps(what))
+    chart_values.main(td)
+    rows = _chart_rows(td, "fig1")
+    assert [r["category"] for r in rows] == ["Before drink (first scan)", "Fritziana goeldii", "Frizziana goeldii", "Fritziana ohausi", "(no name)", "Before drink (first scan)"], rows
+    assert ["can be one row of the figure" in r["note"] for r in rows] == [False, True, True, False, False, False], rows
+    assert "error bars, intervals and bands around them are not given" in rows[0]["panel_left_out"], rows[0]
+
+
 def test_chart_values_of_files_with_one_name(td):
     """work/charts/ holds one file for a/plot.pdf and b/plot.pdf. Its values go only to the figure whose file was measured."""
     axis = {"slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 0.0, "pos": 0}, {"value": 9.0, "pos": 9}]}

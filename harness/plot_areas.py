@@ -2490,7 +2490,8 @@ class Contents:
         # where the line leaves the plot and comes back, the two points around the gap are not joined in the picture
         held = [i for i, q in enumerate(p) if (b[0] - ON <= q[0] <= b[2] + ON and b[1] - ON <= q[1] <= b[3] + ON if s.home else self.inside(*q))]
         breaks = [k for k, (i, j) in enumerate(zip(held, held[1:])) if j > i + 1]
-        self.lines.append({"s": s, "pts": keep, "breaks": breaks, "note": [note] if note else [], "cut": cut, "series": None, "err": {}, "curved": bool(s.curved[0])})
+        ends = [k for k, out in ((0, held and held[0] > 0), (len(keep) - 1, held and held[-1] < len(p) - 1)) if out and k not in cut] if len(held) == len(keep) else []
+        self.lines.append({"s": s, "pts": keep, "breaks": breaks, "goes_on": ends, "note": [note] if note else [], "cut": cut, "series": None, "err": {}, "curved": bool(s.curved[0])})
 
     def _zero_lines(self):
         """A line of many points that all lie at 0, over the whole width and without a name, is the axis line of bars that go up and down: one line, not 177 values."""
@@ -3380,6 +3381,8 @@ def _panel(a, c, areas, runs, skip):
             d["clipped_vertices"] = l["cut"]
         if l.get("breaks"):
             d["breaks_after"] = l["breaks"]
+        if l.get("goes_on"):
+            d["goes_on_at"] = l["goes_on"]           # the first or the last vertex, from which the line runs out of the plot
         if l["err"]:
             d["error_bars"] = [{"at": k, "x": X(l["pts"][k][0]), "y": Y(l["pts"][k][1]), **dict(zip(("lo", "hi"), low(*v[:2]))), **({"note": v[2]} if v[2] else {})} for k, v in sorted(l["err"].items())]
         if l.get("across") and fx:

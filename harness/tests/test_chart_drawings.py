@@ -2086,6 +2086,17 @@ def test_a_constant_profile(td):
     assert {(r["mark"], r["x"]) for r in rows if r["colour"] == "#009900"} == {("reference line", 1.0)}, [(r["mark"], r["colour"], r["x"], r["y"], r["panel_left_out"]) for r in rows]
 
 
+def test_where_a_line_leaves_the_plot_for_good(td):
+    """m332024: the last point inside is not the end of the line. The point says so. Control: a line that ends inside."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line([(1, 10), (2, 30), (3, 60), (4, 95), (5, 130)])
+        p.line([(1, 50), (4, 40), (7, 30)], BLUE)
+    rows, _ = read(td, draw)
+    assert [(r["colour"], round(r["y"]), "that piece is not given" in (r["note"] or "")) for r in rows] == [("#ff0000", 10, False), ("#ff0000", 30, False), ("#ff0000", 60, True),
+                                                                                              ("#0000ff", 50, False), ("#0000ff", 40, False), ("#0000ff", 30, False)], rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

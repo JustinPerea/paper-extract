@@ -87,6 +87,7 @@ NO_X = "the scale of its x axis could not be read"
 PIXEL_NOTE = "measured in the pixels of an image, where about two values in five were wrong in tests: compare it with the figure before use"
 MODEL_NOTE = "read by a model and not confirmed by a measurement: compare it with the figure before use"
 LEAVES = "the line leaves the plot behind this point: it is not joined to the next one"
+GOES_ON = "from this point the line runs on to the edge of the plot and out of it: that piece is not given"
 RETURNS = "the line comes back into the plot before this point: it is not joined to the one before"
 CUT = "the line is cut at the edge of the plot here: this is the limit of the axis, not a value"
 
@@ -138,7 +139,7 @@ def _drawn_series(p, segment=0):
             f = across.get(k) or {}
             pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"), "x_low": f.get("lo"), "x_high": f.get("hi"),
                         "y_right_axis": right[k][1] if k < len(right) else None, "segment": segment, "same_point": same(li, k) if (li, k) in twice else None,
-                        "note": said(CUT if k in cut else None, LEAVES if k in breaks else None, RETURNS if k - 1 in breaks else None, per.get(k), e.get("note"), f.get("note"), l.get("note"))})
+                        "note": said(CUT if k in cut else None, LEAVES if k in breaks else None, RETURNS if k - 1 in breaks else None, GOES_ON if k in (l.get("goes_on_at") or []) else None, per.get(k), e.get("note"), f.get("note"), l.get("note"))})
         out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dash=_dash(l.get("dashes")), line_width=l.get("width"), drawn_as=l.get("kind")))
     by = {}
     for m in p.get("markers") or []:
@@ -258,6 +259,7 @@ def _from_drawing(P, rel, source):
                **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
 
 
+MODEL_GAP = "a model read one value for each mark: error bars, intervals and bands around them are not given"
 IMAGE = "this plot is an image: only its marks and lines are measured, no error bars, bands or bars without a printed value"
 BEYOND = "value beyond the numbers of the x axis (of the plot beside it)"
 
@@ -373,6 +375,9 @@ def _from_model(P, rel, source, axes_of):
         for s in p.get("series") or []:
             pts = []
             for q in s["points"]:
+                if isinstance(q["x"], str):          # a label of two lines is one label, however a run wrote it
+                    q = {**q, "x": " ".join(q["x"].split())}
+                    q["x"] = "(no name)" if q["x"] in ("None", "null", "") else q["x"]
                 # a horizontal chart's reading is [category, value]: its values lie on the x axis
                 val = {"category": str(q["x"]), "x": q["y"]} if sideways else {"category": q["x"], "y": q["y"]} if isinstance(q["x"], str) else {"x": q["x"], "y": q["y"]}
                 why = [w for w in [*(q.get("why") or []), f"{q['interpolated_runs']} of the readings lies between two points that the model read" if q.get("interpolated_runs") else None] if w]
@@ -382,6 +387,7 @@ def _from_model(P, rel, source, axes_of):
                     why = [f"no value: the model read {' and '.join(f'{v:.6g}' for v in q['runs'])}", *why]
                 pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"), "printed_in_figure": q.get("printed"),
                             "note": "; ".join(why) or ("the value is printed in the figure" if q.get("printed") else None if q["status"] == "confirmed" else MODEL_NOTE)})
+            _one_label_twice(pts, s["points"], "x" if sideways else "y")
             name = " / ".join(map(str, s["name"])) if isinstance(s["name"], list) else s["name"]
             series.append(_series(name, s.get("colour"), s.get("style") or "series", pts, follows_in_pixels=s.get("pixel_track")))
         axes = axes_of.get(k)
@@ -390,10 +396,22 @@ def _from_model(P, rel, source, axes_of):
             axes = {a: _axis(labels.get(a), None, [], **({"label_read_by": "a model"} if labels.get(a) else {})) for a in ("x", "y")}
         axes = {a: {f: v for f, v in A.items() if f != "one_pixel"} for a, A in axes.items()}
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": MODEL, "axes": axes,
-               "readers": p.get("runs"), "series": _clean(series),
+               "readers": p.get("runs"), "series": _clean(series), **({"gaps": [MODEL_GAP]} if series else {}),
                "exactness": "an estimate by eye. confirmed values are within 0.5% of the length of the y axis (or 2 pixels) of the pixel measurement; "
                             "runs agree means the runs are that close to each other, which a shared mistake survives; for the others there is no bound",
                **({"why": "the model gave no values for it"} if not any(s["points"] for s in series) else {})}
+
+
+def _one_label_twice(pts, points, value):
+    """Two runs that spell a label in two ways give one row of the figure as two, each from one run (2611.33634 Figure S1: Fritziana and Frizziana goeldii). They stay, and say so."""
+    import difflib
+    lone = [k for k, q in enumerate(points) if q.get("status") == "one run" and isinstance(q["x"], str)]
+    for i in lone:
+        for j in lone:
+            if i < j and pts[i].get(value) is not None and pts[i].get(value) == pts[j].get(value) and difflib.SequenceMatcher(None, pts[i]["category"], pts[j]["category"]).ratio() > 0.85:
+                for a, b in ((i, j), (j, i)):
+                    said = f"one run wrote this label, another one \"{pts[b]['category']}\" with the same value: they can be one row of the figure"
+                    pts[a]["note"] = "; ".join(t for t in (said, pts[a].get("note")) if t)
 
 
 def _bars_that_agree(pixels, read):
