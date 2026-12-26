@@ -338,24 +338,55 @@ def lost(ours, theirs, labels):
     return [name for name in dict.fromkeys(name.removeprefix("text:") for name in labels) if ("text:" + name if name in twins else name) in out]
 
 
+def numbers_given(source):
+    """{(family, printed number): how many objects get it}, by following the counters through the source of one of our documents: a family is figure, table, equation or theorem. A
+    number that is not followed, such as (iv), has no entry."""
+    out, at = collections.Counter(), collections.Counter()
+    prefix, open_ = {}, []
+    for m in re.finditer(r"\\setcounter\{(\w+)\}\{0\}|\\renewcommand\{\\the(\w+)\}\{(\w*)\\arabic|\\begin\{(\w+)\*?\}|\\end\{(\w+)\*?\}|\\(ContinuedFloat|caption|nonumber)\b|\\tag\{([^{}]*)\}|(\\\\)", source):
+        reset, form, letter, begin, end, word, tag, row = m.groups()
+        if reset:
+            at[reset] = 0
+        elif form:
+            prefix[form] = letter
+        elif begin or end:
+            open_.append(begin) if begin else open_ and open_.pop()
+        family = {_FIGURE: "figure", _TABLE: "table", _FORMULA: "equation", None: None}.get(SAID.get(begin or (open_[-1] if open_ else "")), "thm")
+        if tag:
+            out["equation", tag] += 1
+        elif word == "caption" and family in ("figure", "table") or begin and family in ("equation", "thm") or row and family == "equation":
+            at[family] += 1
+            out[family, prefix.get(family, "") + str(at[family])] += 1
+        elif word == "ContinuedFloat" and family:              # the next caption repeats the number
+            at[family] -= 1
+    return out
+
+
 def printed_object(source, label, number, pages):
-    """The page that prints the object with a label's number, by the words and the number that a reader looks for, or None when there is no such number or several pages print it.
-    `pages`: the text of each page, from pdftotext. The source says what the label is in."""
+    """(the page that prints the object with a label's number, by the words and the number that a reader looks for, or None; why nothing can be said). `pages`: the text of each
+    page, from pdftotext. The source says what the label is in."""
     at = source.find(f"\\label{{{label}}}")
-    inside = [m.group(1) for m in re.finditer(r"\\(?:begin|end)\{(\w+)\*?\}", source[:at])]
     open_ = []
-    for m in re.finditer(r"\\(begin|end)\{(\w+)\*?\}", source[:at]) if inside else ():
+    for m in re.finditer(r"\\(begin|end)\{(\w+)\*?\}", source[:at]) if at >= 0 else ():
         open_.append(m.group(2)) if m.group(1) == "begin" else open_ and open_.pop()
     kind = next((env for env in reversed(open_) if env in SAID), None)
+    if at >= 0 and re.search(r"\\\[(?:(?!\\\]).)*$", source[:at], re.S):               # \\[ ... \\tag{3} \\]
+        kind = "equation"
+    if at < 0:
+        return None, "a package wrote the label"
+    if not number:
+        return None, "it has no number"
+    if not kind:
+        return None, "it is in no figure, table, formula or theorem"
     # before the caption of its float, or in one without a caption, a label has the number of the section
-    if SAID.get(kind) in (_FIGURE, _TABLE) and "\\caption" not in source[source.rfind(f"\\begin{{{kind}", 0, at):at]:
-        return None
-    # a counter that starts again, or a \\tag, gives a number to two objects
-    counter = {_FIGURE: "figure", _TABLE: "table", _FORMULA: "equation"}.get(SAID.get(kind), "thm")
-    if not number or at < 0 or not kind or f"\\setcounter{{{counter}}}{{0}}" in source or counter == "equation" and f"\\tag{{{number}}}" in source:
-        return None
+    if SAID[kind] in (_FIGURE, _TABLE) and "\\caption" not in source[source.rfind(f"\\begin{{{kind}", 0, at):at]:
+        return None, "its number is that of the section, not of its float"
+    family = {_FIGURE: "figure", _TABLE: "table", _FORMULA: "equation"}.get(SAID[kind], "thm")
+    times = numbers_given(source)[family, number]
+    if times != 1:
+        return None, "two objects have its number" if times else "its number is not in digits, or a box was set twice"
     found = [n for n, text in enumerate(pages, 1) if re.search(SAID[kind].replace("#", re.escape(number)), text, re.M)]
-    return found[0] if len(found) == 1 else None
+    return (found[0], "") if len(found) == 1 else (None, "several pages print its number" if found else "no line of the page shows its number by itself")
 
 
 def true_pages(lab, printed=None):
@@ -401,8 +432,8 @@ def one(job):
         if not moved:
             count["stayed: " + name.split(":")[0]] += 1
         # the same by what is printed
-        stands = printed_object(sources[1], name, numbers.get(name), text)
-        count["object: not to be found by its number" if stands is None else "object: no page" if name in lost else "object: right page" if stands == lab["page"] else "object: WRONG PAGE"] += 1
+        stands, why = printed_object(sources[1], name, numbers.get(name), text)
+        count[f"object: not judged, {why}" if stands is None else "object: no page" if name in lost else "object: right page" if stands == lab["page"] else "object: WRONG PAGE"] += 1
         if stands is not None and name not in lost and stands != lab["page"]:
             wrong.append(f"{name}: page {lab['page']}, but its object is printed on page {stands}")
     return seed, count, wrong

@@ -98,7 +98,7 @@ def printed_on(pages, words):
 
 
 def one(job):
-    """{(way, what a label got): how many}, and the wrong and unexplained ones."""
+    """{(way, what a label got): how many}, the wrong and unexplained ones, and {label: its page, or None and whether it is named}."""
     seed, root, cli = job
     w = Writer(seed)
     before, after = w.document()
@@ -109,7 +109,7 @@ def one(job):
         ours, labels = random_labels.build(folder / "build", f"{before}{height}{after}")
         theirs, _ = random_labels.build(folder / "published", f"{before}{other}{after}")
     except RuntimeError as ex:
-        return seed, None, [str(ex)]
+        return seed, None, [str(ex)], {}
     pages = [labelpages.letters(x) for x in subprocess.run(["pdftotext", str(theirs), "-"], capture_output=True, text=True).stdout.split("\f")[:-1]]
     if cli:
         P = folder / "paper"
@@ -135,24 +135,26 @@ def one(job):
         count["moved" if moved else "stayed", how] += 1
         if how.isupper():
             bad.append(f"{w.where[name]}, {name}: {how} {page}, its object is on {there}")
-    return seed, count, bad
+    return seed, count, bad, {name: (got.get(name), name in named) for name in w.objects}
 
 
 def run(first, number, root, cli=False, workers=4):
-    total, bad, failed = collections.Counter(), [], []
+    """(the counts, the wrong and unexplained labels, the documents that LaTeX does not build, {(seed, label): what it got})."""
+    total, bad, failed, each = collections.Counter(), [], [], {}
     with ThreadPoolExecutor(workers) as pool:
-        for seed, count, notes in pool.map(one, [(seed, root, cli) for seed in range(first, first + number)]):
+        for seed, count, notes, got in pool.map(one, [(seed, root, cli) for seed in range(first, first + number)]):
             if count is None:
                 failed.append((seed, *notes))
                 continue
             total += count
+            each |= {(seed, name): what for name, what in got.items()}
             bad += [(seed, note) for note in notes]
-    return total, bad, failed
+    return total, bad, failed, each
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="pe_objects_") as scratch:
-        total, bad, failed = run(int(sys.argv[1]), int(sys.argv[2]), scratch, "--cli" in sys.argv)
+        total, bad, failed, _ = run(int(sys.argv[1]), int(sys.argv[2]), scratch, "--cli" in sys.argv)
     for line in bad + failed:
         print(*line)
     ends = "right page", "WRONG PAGE", "no page, named", "NO PAGE, NOT NAMED", "not to be judged"

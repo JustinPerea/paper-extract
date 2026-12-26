@@ -1000,16 +1000,24 @@ def test_random_labels(td):
 
 
 def test_grader_of_random_labels(td):
-    """random_labels.py finds the object of a label by the number that the page prints, and says nothing when that number is not the object's own or two objects have it."""
+    """random_labels.py finds the object of a label by the number that the page prints, and says why when it cannot: the number is not the object's own, or two objects have it. A
+    counter that starts again or a tag takes away only the numbers that are really given twice."""
     import random_labels
-    pages = ["Figure 2: Sand.\nq = w      (2)\n", "Theorem 2. Silt.\nTable 2. Loads.\n"]
-    figure = "\\begin{figure}%s\\caption{Sand.}%s\\end{figure}"
+    pages = ["Figure 2: Sand.\nq = w      (2)\nx = y   (P)\n", "Theorem 2. Silt.\nTable 2. Loads.\n"]
+    box = "\\begin{figure}%s\\caption{Sand.}%s\\end{figure}"
+    formula = "\\begin{equation}q%s\\end{equation}"
+    label, one, two = "\\label{a}", box % ("", ""), box % ("", "\\label{a}")
     found = lambda source, number="2": random_labels.printed_object(source, "a", number, pages)
-    assert found(figure % ("", "\\label{a}")) == 1 and found(figure.replace("figure", "table") % ("", "\\label{a}")) == 2 and found("\\begin{thm}\\label{a}Silt.\\end{thm}") == 2
-    assert found("\\begin{equation}q\\label{a}\\end{equation}") == 1 and found(figure % ("", "\\label{a}"), "3") is None
-    assert found(figure % ("\\label{a}", "")) is None and found(figure % ("", "") + figure % ("\\label{a}", "")) is None, "before its caption a label has the number of the section"
-    assert found("\\begin{equation}q\\label{a}\\end{equation}\\setcounter{equation}{0}") is None and found("\\[x\\tag{2}\\]\\begin{equation}q\\label{a}\\end{equation}") is None
-    assert found("\\begin{itemize}\\item\\label{a}Sand.\\end{itemize}") is None and found("Sand.\\label{a}") is None
+    assert found(one + two) == (1, "") and found((one + two).replace("figure", "table")) == (2, "") and found("\\begin{thm}Sand.\\end{thm}\\begin{lem}\\end{lem}".replace("lem", "thm") + "") [0] is None
+    assert found("\\begin{thm}Sand.\\end{thm}\\begin{thm}\\label{a}Silt.\\end{thm}") == (2, "") and found(formula % "" + formula % label) == (1, "")
+    assert found("\\begin{align}a\\\\ b\\label{a}\\end{align}") == (1, "") and found("\\[x\\tag{P}\\label{a}\\]", "P") == (1, "")
+    assert "of the section" in found(one + box % (label, ""))[1] and "no figure" in found("Sand.\\label{a}")[1] and "package" in found("Sand.")[1] and "no number" in found(one + two, "")[1]
+    # the counter starts again: only a number that both runs reach is given twice
+    again = "\\setcounter{equation}{0}"
+    assert found(formula % "" + formula % label + again + formula % "") == (1, "") and found(formula % "" + formula % label + again + formula % "" * 2)[1] == "two objects have its number"
+    assert found(formula % "" + formula % label + "\\setcounter{figure}{0}") == (1, "") and found("\\[x\\tag{2}\\]" + formula % "" + formula % label)[1] == "two objects have its number"
+    assert found(one + two + "\\setcounter{figure}{0}\\renewcommand{\\thefigure}{S\\arabic{figure}}" + one * 2) == (1, "") and "not in digits" in found(one + two, "ii")[1]
+    assert "no line" in random_labels.printed_object(one + two, "a", "2", ["Sand."])[1] and "several" in random_labels.printed_object(one + two, "a", "2", pages[:1] * 2)[1]
 
 
 def test_label_number_elsewhere_on_the_page(td):
@@ -1637,12 +1645,12 @@ def test_objects_of_labels(td):
     """Random documents in which the object of each label is known beforehand (label_objects.py), graded by the words that the published PDF prints. The real stages give the same
     pages as the helper of the tests, and name each label that has none."""
     import label_objects
-    (total, bad, failed), (stages, bad_too, _) = label_objects.run(1, 24, td / "helper"), label_objects.run(1, 5, td / "stages", cli=True)
+    (total, bad, failed, each), (_, bad_too, failed_too, stages) = label_objects.run(1, 24, td / "helper"), label_objects.run(1, 8, td / "stages", cli=True)
     right, none, moved = (sum(v for (way, how), v in total.items() if way in ("moved", "stayed")[k:k + 1] + ("stayed",) * (k == 2) and how == what) for k, what in ((1, "right page"), (1, "no page, named"), (0, "no page, named")))
-    assert not bad and not bad_too and not failed and moved > 50 and right > 80, (bad, bad_too, failed, total)
-    assert stages == label_objects.run(1, 5, td / "again")[0], "the helper and the stages do not agree"
+    assert not bad and not bad_too and not failed and not failed_too and moved > 50 and right > 100, (bad, bad_too, failed, failed_too, total)
+    assert len(stages) > 80 and stages == {key: what for key, what in each.items() if key in stages}, "the helper and the stages do not agree about every label"
     ways = {way for way, _ in total}
-    assert len(ways) == 17 and all(total[way, "right page"] for way in ways if way not in ("moved", "in the proof", "in the text of a section", "after a group of formulas")), total
+    assert len(ways) == 17 and all(total[way, "right page"] for way in ways if way not in ("moved", "in the proof", "after a group of formulas")), total
 
 
 def test_each_label_of_a_revtex_paper(td):
