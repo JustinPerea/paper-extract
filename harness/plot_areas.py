@@ -147,7 +147,13 @@ def shapes(page):
 def tiled(page):
     """Whether the file fills shapes with a pattern."""
     doc = page.parent
-    return any("/PatternType 1" in doc.xref_object(x, compressed=True) for x in range(1, min(doc.xref_length(), 4000)))
+
+    def pattern(x):
+        try:
+            return "/PatternType 1" in doc.xref_object(x, compressed=True)
+        except RuntimeError:                         # a hole in the table of objects: such files open and print
+            return False
+    return any(pattern(x) for x in range(1, min(doc.xref_length(), 4000)))
 
 
 def _untiled(ss, pattern):

@@ -243,6 +243,10 @@ def _read_with_ocr(p):
 def _from_drawing(P, rel, source):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
+    if ch.get("failed"):
+        yield {"name": None, "letter": None, "source": source, "file": rel, "index": 0, "how": DRAWING, "side": None, "axes": {k: _axis(None, None, []) for k in "xy"}, "series": [], "left_out": 0, "not_measured": [],
+               "remarks": [], "gaps": [], "exactness": "", "why": f"its measurement stopped with an error ({ch['failed']}), so nothing is known about its plots"}
+        return
     outlined, panels = ch.get("axis_calibration") == "ocr_vector", ch.get("panels") or []
     # a file of an older version, published again without measuring again: such a version gave every line on the left scale
     old = "page_size_pt" in ch and "two y axes" not in (ch.get("reads") or []) and not any(p.get("side") for p in panels)

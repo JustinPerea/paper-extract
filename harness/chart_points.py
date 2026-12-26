@@ -1178,6 +1178,11 @@ def crop_drawn(P, f, out_pdf):
     return None
 
 
+def not_measured(name, error):
+    """What is saved for a figure whose measurement stopped. Without it the file of an earlier run would stay, and be published as if it were current."""
+    return {"file": name, "reads": READS, "failed": type(error).__name__, "x_axis": None, "y_axis": None, "markers": [], "paths": [], "segments": [], "filled_boxes": [], "panels": []}
+
+
 def paper_mode(paper):
     from pathlib import Path
     P = Path(paper)
@@ -1197,7 +1202,7 @@ def paper_mode(paper):
                 res = analyse(str(source), f.get("caption") or "")
             except Exception as e:  # one odd figure must not stop the run
                 print(f"WARNING chart_points {s}: {e}")
-                continue
+                res = not_measured(s, e)
             (out_dir / f"{chart_stem(s)}.json").write_text(json.dumps(
                 res, indent=1, ensure_ascii=False, default=lambda o: list(o) if hasattr(o, "__iter__") else str(o)))
     # a figure drawn in the LaTeX itself (TikZ, pgfplots) has no figure file: its printed area is cropped from the PDF
@@ -1214,7 +1219,7 @@ def paper_mode(paper):
             res = analyse(str(crop), f.get("caption") or "")
         except Exception as e:
             print(f"WARNING chart_points {f['id']}: {e}")
-            continue
+            res, where = not_measured(f["id"], e), None
         res["file"] = f"work/figsrc/{f['id']}.pdf"
         res["crop_of"] = where
         (out_dir / f"{f['id']}.json").write_text(json.dumps(

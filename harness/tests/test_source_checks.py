@@ -2967,6 +2967,47 @@ def test_a_figure_named_like_our_own_files(td):
     assert len(_chart_rows(td, "fig1")) == 3 and len(_chart_rows(td, "fig2")) == 3, "and the figures have their values"
 
 
+def test_a_measurement_that_stops_leaves_no_old_file(td):
+    """2001.08361 Figure 8: one of its two files has a hole in its table of objects, which the test for hatching ran into. The measurement stopped, the file of an earlier run stayed in work/charts/ and was
+    published as if it were current. Such a file is measured now; and when a measurement does stop, the old numbers go, and the report and the CSV of the figure say so."""
+    for d in ("work/charts", "raw/src"):
+        (td / d).mkdir(parents=True)
+    dots = lambda page, X, Y: [page.draw_circle((X(x), Y(y)), 3, color=None, fill=(1, 0, 0)) for x, y in ((1, 10), (3, 30), (5, 20))]
+    for name in ("sound", "hole"):
+        _plot(td / f"raw/src/{name}.pdf", dots)
+    # leave one object out of the table: "xref 0 N" becomes two sections
+    f = td / "raw/src/hole.pdf"
+    doc = pymupdf.open(f)
+    x = doc.get_new_xref()
+    doc.update_object(x, "<</A 1>>"), doc.update_object(doc.get_new_xref(), "<</B 1>>")
+    data = doc.tobytes()
+    at = data.rfind(b"\nxref\n") + 1
+    head, first, *lines = data[at:].split(b"\n")
+    n = int(first.split()[1])
+    f.write_bytes(data[:at] + b"\n".join([head, b"0 %d" % x, *lines[:x], b"%d %d" % (x + 1, n - x - 1), *lines[x + 1:]]))
+    try:
+        pymupdf.open(f).xref_object(x)
+        raise AssertionError("the file of this test has no hole")
+    except RuntimeError:
+        pass
+    man = {"src_root": "raw/src", "figures": [{"id": "fig1", "number": "1", "sources": ["sound.pdf", "hole.pdf"]}]}
+    (td / "work/manifest.json").write_text(json.dumps(man))
+    chart_points.paper_mode(td), chart_values.main(td)
+    assert len(_chart_rows(td, "fig1")) == 6, _chart_rows(td, "fig1")
+    whole = chart_points.analyse
+    try:
+        def stops(path, caption=""):
+            if "hole" in path:
+                raise RuntimeError("no such object in /fixture-root/somebody")
+            return whole(path, caption)
+        chart_points.analyse = stops
+        chart_points.paper_mode(td), chart_values.main(td)
+    finally:
+        chart_points.analyse = whole
+    rows = _chart_rows(td, "fig1")
+    assert len(rows) == 3 and "stopped with an error" in rows[0]["panel_left_out"] and "somebody" not in (td / "out/charts/fig1.csv").read_text() + (td / "work/charts/hole.json").read_text(), rows
+
+
 def test_words_of_a_paper_are_no_formula_and_no_markup(td):
     """A cell that a spreadsheet would run, and a title with a tag or a link in it. Printed numbers stay numbers, and the JSON keeps the words as they are."""
     evil = '=HYPERLINK("https://example.org","x")'
