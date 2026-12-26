@@ -184,7 +184,8 @@ The build can also fail the run or warn:
   before the label has to be right before it there. Each line and drawing of a formula has to look the same. In a float, the line at the label and the picture beside it have to be on the page too, not only the caption. So a formula or a table
   row that is printed alike on two pages has no page, nor has a figure whose whole caption another figure has too, and neither has a formula whose number is alone on its line when that number is printed elsewhere. Texts that differ
   in numbers alone (of objects, lines or citations) must be the same in both PDFs, because one theorem more in the published PDF makes our Theorem 3 its Theorem 4. The label of a
-  long table needs the caption on its page as well; a label at the end of another object that goes on over a page break has the page of that end. An object without text, such as a figure without a caption,
+  long table needs the caption on its page as well; a label that the author wrote outside its object, next to a figure, needs that figure on its page, and one whose name does not fit its place (`fig:` in the text, `eq:` behind
+  the formula, `sec:` in the text of the section or before its heading) has no page; a label at the end of another object that goes on over a page break has the page of that end. An object without text, such as a figure without a caption,
   needs two PDFs that look the same, drawn at 150 dpi, up to the page after it. Otherwise the label has no page, and the report warns and names every such label (`labels_without_page` in the
   manifest). How many there are depends on the computer's TeX, which can set lines a little differently.
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
