@@ -37,7 +37,7 @@ def drawn(t):
         ys, bars = s.get("Y") or [t.y(v) for v in s.get("y") or []], lambda a, b, conv: [(conv(p), conv(q)) if p is not None and q is not None else None for p, q in zip(s.get(a) or [], s.get(b) or [])]
         up, across = bars("lo", "hi", t.y), bars("xlo", "xhi", t.x)
         for i, y in enumerate(ys):
-            x = s["X"][i] if s.get("X") else None
+            x = t.x(s["group"][i]) if s.get("group") else s["X"][i] if s.get("X") else None          # a bar of a group is published at the number under its group (README)
             if y is None or s.get("x") and x is None or not t.inside(x, y, 0.5):
                 continue
             whole = lambda b: b if b and None not in b and abs(b[0] - b[1]) >= 2 else None

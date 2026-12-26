@@ -1910,6 +1910,25 @@ def test_one_point_drawn_twice_and_values_at_zero(td):
     assert [("cannot be told from 0" in r["note"]) for r in sorted(rows, key=lambda r: r["x"])] == [True, False, False, False], rows
 
 
+def test_numbers_that_are_no_text(td):
+    """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
+    def draw(page, shapes=True):
+        for a, b in (((60, 40), (60, 240)), ((60, 240), (400, 240))):
+            page.draw_line(a, b, color=BLACK, width=0.8)
+        for k in range(5):
+            x, y = 60 + 80 * k, 240 - 45 * k
+            page.draw_line((x, 240), (x, 244), color=BLACK, width=0.8), page.draw_line((56, y), (60, y), color=BLACK, width=0.8)
+            if shapes:
+                for q in ((x - 2, 248), (44, y - 3)):          # a 4 of three edges
+                    page.draw_polyline([q, (q[0] + 4, q[1] + 4), (q[0] + 2, q[1] + 7), q], color=None, fill=BLACK)
+        for k in range(8):
+            page.draw_circle((90 + 35 * k, 220 - 20 * k), 3, color=None, fill=RED)
+    rows, fig = read(td, draw)
+    assert not rows and "numbers beside its y axis are drawn as shapes" in fig["panels_without_values"][0]["reason"], fig
+    rows, fig = read(td, lambda page: draw(page, False))
+    assert not rows and "no y scale is printed at it" in fig["panels_without_values"][0]["reason"], fig
+
+
 def test_labels_at_uneven_distances_from_their_marks(td):
     """gnuplot leaves a space before a positive number, so that -10 and 10 stand at different distances from their tick marks (g331008): the marks count, not the middle of the labels.
     And a mark on the left edge does not make the mirrored tick marks at the right a second axis. Control: a number too far from any mark."""

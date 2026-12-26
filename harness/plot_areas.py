@@ -1473,6 +1473,18 @@ def _edge_ticks(b, H, V, side):
     return Ticks(longest), sorted(set(grid))
 
 
+def _why_no_numbers(b, along, runs, ss):
+    """Why the numbers that stand beside an axis were not found: they are drawn as shapes, or they are printed sideways or slanted. None when nothing like a number stands there."""
+    near = (lambda q: b[0] - 40 <= q[0] and q[2] <= b[0] + 1 and b[1] - 6 <= (q[1] + q[3]) / 2 <= b[3] + 6) if along == "y" else (lambda q: b[3] - 1 <= q[1] and q[3] <= b[3] + 30 and b[0] - 12 <= (q[0] + q[2]) / 2 <= b[2] + 12)
+    numbers = [w for w in runs if near(w) and re.search(r"\d", w[4])]
+    if len(numbers) >= 2:
+        return f"numbers stand beside its {along} axis ({', '.join(w[4] for w in numbers[:4])}), but they could not be matched with its tick marks"
+    if runs and any(b[0] - 40 <= w[0] <= b[2] + 40 and b[1] - 30 <= w[1] <= b[3] + 40 for w in runs):
+        return None                                  # the text of this plot is text
+    glyphs = [s for s in ss if s.kind != "s" and s.fill is not None and not white(s.fill) and near(s.box) and 1 < s.h < 16 and 0.4 < s.w < 16]
+    return f"the numbers beside its {along} axis are drawn as shapes and not as text, so they were not read" if len(glyphs) >= 3 else None
+
+
 class Ticks(list):
     """The places of tick marks in order; long is {place: length of the stroke}."""
 
@@ -1677,7 +1689,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
         s.home = min((a.b for a in areas for c in s.clips if _same(c, a.b, 1.5)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None) \
             or min((a.b for a in areas for c in s.clips if touches(c, a.b)), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), default=None)
         s.away = s.home is None and any(not any(_inside(a.b, c, 1.5) for a in areas) for c in s.clips)          # cut to something that is no plot area here
-    borrow(areas, runs)
+    borrow(areas, runs, ss)
     unread_factor(areas, runs)
     keep = [a for a in areas if a.fit["x"] or a.fit["y"] or a.why or is_clip(a.b)]
     keep = [a for a in keep if a.fit["x"] or a.fit["y"] or not any(o is not a and _inside(o.b, a.b) and o.fit["x"] and o.fit["y"] for o in keep)]
@@ -1689,7 +1701,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
     return keep
 
 
-def borrow(areas, words):
+def borrow(areas, words, ss):
     """A plot area without numbers of its own takes the scale printed at the end of its row or column, when its own tick marks stand at the same places."""
     for along, (lo, hi), (e0, e1) in (("y", (1, 3), (0, 2)), ("x", (0, 2), (1, 3))):
         for a in areas:
@@ -1719,7 +1731,7 @@ def borrow(areas, words):
                     a.shared = getattr(a, "shared", []) + [f"the {along} scale is printed at the plot {where} this one"]
                     break
             else:
-                a.why[along] = f"no {along} scale is printed at it" + (", and its tick marks differ from those of the plot in its row or column" if lenders else "")
+                a.why[along] = _why_no_numbers(a.b, along, words, ss) or f"no {along} scale is printed at it" + (", and its tick marks differ from those of the plot in its row or column" if lenders else "")
 
 
 # ---------- everything drawn in a plot area ----------
