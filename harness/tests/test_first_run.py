@@ -1350,6 +1350,26 @@ def test_every_printed_word_of_a_drawing_once(td):
         assert "text not in the PDF" in failed, (name, failed)
 
 
+def test_words_of_another_figure(td):
+    """Two figures: a word of the second is no word of the first. The same label in two parts, a rotated label, single symbols and a power are right as they are, and a changed one is named."""
+    main = r"""\documentclass{article}\usepackage{graphicx,subcaption}\title{Two Drawings}\author{Ada Example}\date{}\begin{document}\maketitle\section{Sites}FILLER
+\begin{figure}[h!]\centering\begin{subfigure}{4cm}\fbox{\parbox{3cm}{Panel 628\par\vspace{8mm}$\alpha$\par\vspace{8mm}\rotatebox{90}{Depth}}}\caption{North}\end{subfigure}
+\begin{subfigure}{4cm}\fbox{\parbox{3cm}{Panel 628\par\vspace{8mm}$*$ \hfill $x^2$}}\caption{East}\end{subfigure}\caption{First sites.}\end{figure}
+
+The survey goes on.
+\begin{figure}[h!]\centering\fbox{\parbox{3cm}{South 7\par\vspace{8mm}$-5$}}\caption{Other sites.}\end{figure}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "**Figure 1.** First sites.", "**Figure 2.** Other sites.")
+    P = td / "paper"
+    points = [l for l in md.split("\n") if l.startswith("- ")]
+    assert points.count("- Panel 628") == 2 and {"- α", "- Depth", "- South 7"} <= set(points), points
+    for k, (old, new, figure) in enumerate((("- α", "- α\n- South 7", 1), ("- α", "- β", 1), ("- Depth", "- Death", 1), ("- α", "- α\n- α", 1), ("- South 7", "- South 7\n- Panel 628", 2))):
+        failed, said = _rewritten(P, td / f"copy{k}", **{"part": [(old, new)]})
+        assert "drawing text" in failed and re.search(rf"  - L\d+: `Figure {figure}: ", said), (old, new, failed, said[:2500])
+
+
 def test_the_list_is_no_witness_for_itself(td):
     """drawn.py: the saved reading of a drawing is compared with the drawing itself; without the drawing the report says that nobody looked."""
     import drawn
