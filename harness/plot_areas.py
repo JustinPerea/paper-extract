@@ -2788,13 +2788,27 @@ def categories(area, bars, runs):
         kinds = collections.Counter(w[6] for w in near)
         turned = max(kinds, key=kinds.get) if kinds else 0
         near = [w for w in near if w[6] == turned]
-        if turned == 2 or not near:                  # slanted text: which end stands at the bar is not known
+        if not near:
             return False
         top = min(w[1] for w in near)
         first = [w for w in near if turned or w[1] <= top + 4]
         if any(w[8] for w in first):
             return False
         lab = [((w[0] + w[2]) / 2, w[7]) for w in first]
+        if turned == 2:                              # slanted text: the end that stands at the tick marks keeps one distance to them, the other one goes with the length of the word
+            ticks = sorted({round(t, 1) for t in [*area.ticks["x"][0], *area.ticks["x"][1]] if b[0] + 1.5 < t < b[2] - 1.5})          # without the lines of the axes
+            if len(ticks) != len(first) or len(first) < 3 or not all(a[0] < c[0] and a[2] < c[2] for a, c in zip(sorted(first), sorted(first)[1:])):
+                return False
+            gap, order, at = min(np.diff(ticks)), sorted(first), None
+            for end in (lambda w: w[2], lambda w: w[0], lambda w: (w[0] + w[2]) / 2):
+                off = [end(w) - t for w, t in zip(order, ticks)]
+                if max(off) - min(off) < max(1, 0.12 * gap) and abs(off[0]) < 0.3 * gap:
+                    at = off
+                    break
+            widths = [w[2] - w[0] for w in first]
+            if at is None or max(widths) - min(widths) < 0.12 * gap and max(widths) > 0.6 * gap:
+                return False                         # words of one length: both ends keep their distance
+            lab = [(t, w[7]) for w, t in zip(order, ticks)]
         if not turned:                               # labels of two or three lines
             for _ in range(2):
                 low = max(w[3] for w in first)
@@ -2925,6 +2939,13 @@ def axis_words(area, runs, others, skip):
         ws = [w for w in free if w[6] == 1 and left - 30 <= w[2] <= left + 2 and abs((w[1] + w[3]) / 2 - cy) <= max(3, 0.05 * (b[3] - b[1]))]
         near = [o.b[2] for o in others if o is not area and o.b[2] < b[0] and o.b[1] < b[3] and o.b[3] > b[1]]
         yl = nearest(ws, lambda w: max(0.5, left - w[2] + 1), lambda w: max(0.1, w[0] - max(near, default=-1e9)), "left")
+        # level text in two to four lines, set against the axis at the middle of its height, with nothing else to the left
+        flat = sorted((w for w in runs if not w[6] and w[4].strip() and left - 30 <= w[2] <= left + 2 and b[1] <= (w[1] + w[3]) / 2 <= b[3]), key=lambda w: w[1])
+        if yl is None and not ws and not near and 2 <= len(flat) <= 4 and not any(w[8] for w in flat) and re.search(r"[^\W\d_]{2}", flat[0][4]):
+            em = height(flat[0])
+            if all(0.9 * em < q[1] - p[1] < 1.9 * em and abs(height(q) - em) < 0.12 * em for p, q in zip(flat, flat[1:])) and (np.ptp([w[2] for w in flat]) < 1.5 or np.ptp([w[0] + w[2] for w in flat]) < 3) \
+                    and abs((flat[0][1] + flat[-1][3]) / 2 - cy) < 0.08 * (b[3] - b[1]) + 3 and not any(r[2] > flat[0][0] - 60 and r[0] < min(w[0] for w in flat) - 1 and r[3] > flat[0][1] and r[1] < flat[-1][3] and not any(r is w for w in flat) for r in runs):
+                yl = " ".join(w[7] for w in flat)
     if xl and (re.fullmatch(FACTOR, xl.replace("−", "-")) or re.match(r"\(?\w\)|[a-zA-Z][.:]\s", xl)):
         xl = None                                    # a factor, or the letter of the panel
     if yl and re.match(r"\(?\w\)|[a-zA-Z][.:]\s", yl):

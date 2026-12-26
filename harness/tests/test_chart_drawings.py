@@ -1746,6 +1746,31 @@ def test_highlighted_points_that_are_not_clipped(td):
     assert [(round(r["x"], 2), round(r["y"], 1)) for r in got] == rings and all("not cut to the plot area" in r["note"] for r in got), rows
 
 
+def test_slanted_categories_and_level_axis_labels(td):
+    """2611.34798 Figure 2: slanted words end at the tick marks of the groups. 2611.34722 Figure 1: the label of the y axis is printed level, in three lines, beside the axis."""
+    names = ["prop.", "PCC_spot", "cos", "spat_pcc"]
+
+    def draw(words, shift=0):
+        def go(page):
+            p = Plot(page, BOX, [], [0, 0.2, 0.4, 0.6, 0.8], xlim=(0, 8))
+            for k, word in enumerate(words):
+                x = p.X(1 + 2 * k)
+                page.draw_line((x, 240), (x, 244), color=BLACK, width=0.8)
+                for j, ink in enumerate((RED, BLUE)):
+                    page.draw_rect((x - 24 + 24 * j, p.Y(0.2 + 0.1 * k + 0.05 * j), x + 24 * j, p.Y(0)), color=None, fill=ink)
+                w = pymupdf.get_text_length(word, fontsize=9)
+                at = pymupdf.Point(x - w * math.cos(math.radians(30)) + shift * k, 249 + w / 2)
+                page.insert_text(at, word, fontsize=9, morph=(at, pymupdf.Matrix(30)))
+            page.draw_line((60.4, 30), (60.4, 244), color=BLACK, width=0.8)             # the axis line goes on below the plot and looks like a tick mark
+            for k, line in enumerate(("Supply", "Shock", "(%)")):
+                page.insert_text((34 - pymupdf.get_text_length(line, fontname="hebo", fontsize=9), 126 + 12 * k), line, fontname="hebo", fontsize=9)
+        return go
+    rows, _ = read(td, draw(names))
+    assert [r["category"] for r in sorted(rows, key=lambda r: r["y"])] == [n for n in names for _ in (0, 1)] and {r["y_label"] for r in rows} == {"Supply Shock (%)"}, rows
+    rows, _ = read(td, draw(names, shift=12))                   # the words drift away from the marks: whose they are is not known
+    assert not any(r["category"] for r in rows) and all("which category" in r["note"] for r in rows), rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

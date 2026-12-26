@@ -362,7 +362,7 @@ command that it does not know. Nothing that the page does not print is added thi
   y axis, only two numbers on an axis, no tick marks at the numbers, numbers printed sideways beside many tick marks, a line exactly under another, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
   `>32` that the scale does not explain, a bar or an error bar that ends at the edge. A panel whose data is an embedded image says `image_only`.
   Not read: pies, boxes of box plots (median, quartiles and whiskers), violins, contour maps (their lines are given as lines), surfaces, curves with fewer than four nodes, and figures
-  whose text is drawn as shapes. Bars with slanted labels, or with a label under some of them only, get no category. For figures with drawn text the scales in
+  whose text is drawn as shapes. Bars get a slanted label as category only when one end of every word stands at its tick mark; with a label under some of the bars only they get none. For figures with drawn text the scales in
   `work/charts/` are read with OCR and are not published.
 - **How right the values are** is measured with charts whose data is known: `tests/random_charts.py` draws hundreds of random charts with matplotlib, pgfplots, gnuplot
   and R (`draw_charts.py`, `draw_charts_other.py`; the tool itself needs none of them) and compares every row of the CSV with the data. Run it after a change to
