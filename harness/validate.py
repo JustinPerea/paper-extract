@@ -1882,6 +1882,14 @@ if not man.get("scan"):
     if all(x <= y for k in ("Figure", "Table") for ps in [[p for b, p in sorted(zip(_blocks, _float_places), key=lambda z: int(z[0]["number"]) if z[0]["number"].isdigit() else 0)
                                                           if b["kind"] == k and b["number"].isdigit() and p is not None]] for x, y in zip(ps, ps[1:])):
         misplaced += structure.moved_floats(_blocks)
+    # LaTeX moves a figure away from its paragraph, so this is no error, only something to know
+    _away = []
+    for b, at in zip(_blocks, _float_places):
+        around = [pg[k[0]] for n, _, _, k in _pars if n < b["line"]][-1:] + [pg[k[0]] for n, _, _, k in _pars if n > b["line"]][:1]
+        if at is not None and around and min(abs(pg[at] - x) for x in around) > 2:
+            _away.append(f"{b['kind']} {b['number']} (L{b['line'] + 1}) is printed on page {pg[at]}, the text around it on page {around[0]}")
+    if _away:
+        report += ["", "- Figures and tables that stand in paper.md where the paper's source has them, three pages or more from where the PDF prints them (not an error): " + "; ".join(_away)]
     misplaced += structure.moved_marks(md_lines, _marked, lambda t: norm(strip_md(t)), {n for n, l in enumerate(md_lines) if n < _after_title or l.startswith(("[^", "|", "#")) or l.strip() in _agent_md_lines}, _raw_text)
     misplaced += structure.reference_keys([(n, md_lines[n]) for n in range(_at_refs, _after_refs)], lambda t: norm(strip_md(t)),
                                           lambda t, joined=_raw_text.replace(" ", ""): joined.count(t))
