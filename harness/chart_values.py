@@ -354,6 +354,7 @@ def _pixel_series(p):
         out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in given], **more))
         drop(BEYOND, sum(away(m.get("x")) for m in s.get("markers") or []) if not has_bars else 0)
         drop("mark beside bars", len(s.get("markers") or []) if has_bars else 0)
+        drop("pale piece without a solid spot, beside a line or mark in a stronger ink of its hue (their blurred edge)", (s.get("edge_dots") or 0) + (s.get("edge_lines") or 0))
         drop("dot of a dotted line", len(s.get("dotted_line_dots") or []))
         dots, X = len(s.get("markers") or []), p.get("x_axis")
         for t in s.get("curves") or []:

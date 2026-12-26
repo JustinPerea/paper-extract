@@ -3090,6 +3090,65 @@ def test_numbers_of_an_earlier_run_are_not_published_as_new(td):
     assert len(_chart_rows(td, "fig1")) == 6 and "stale" not in json.loads((td / "work/charts/two.json").read_text())
 
 
+def test_pale_edges_of_a_line_are_no_marks(td):
+    """2611.32326 Figure 6: along the edges of a dark blue line an image has pale blue pixels, and 17 of them were given as marks. The 25 dots of the line are its marks. Control: real pale dots beside the line, and
+    the same pale dots without any dark ink."""
+    import numpy as np
+    import raster_chart
+    dark, pale = (54, 120, 203), (168, 211, 255)
+
+    def picture(line, dots):
+        arr = np.full((200, 300, 3), 255, np.uint8)
+        px = []
+        if line:
+            for x in range(20, 280):                     # a steep line with an edge of one or two pale pixels
+                y = 150 - x // 3
+                arr[y - 2:y + 3, x] = dark
+                if x % 9 < 2:
+                    arr[y - 3, x], arr[y + 3, x] = pale, pale
+                    px.append([x + 0.0, y - 3.0])
+        for x, y in dots:
+            arr[y - 3:y + 4, x - 3:x + 4] = pale
+            px.append([x + 0.0, y + 0.0])
+        series = [{"color": "#a8d3ff", "markers": [{"x": 0, "y": 0, "px": p} for p in px]}]
+        if line:
+            series.append({"color": "#3678cb", "markers": [{"x": 0, "y": 0, "px": [100.0, 117.0]}]})
+        raster_chart.edges_are_no_marks(arr, series)
+        return series
+    s = picture(True, [])
+    assert not s[0]["markers"] and s[0]["edge_dots"] > 40 and len(s[1]["markers"]) == 1, s
+    real = [(50, 40), (90, 124), (200, 170)]              # one of them touches the line
+    for line in (True, False):
+        s = picture(line, real)
+        assert [tuple(int(v) for v in m["px"]) for m in s[0]["markers"]][-3:] == real and len(s[0]["markers"]) == 3, (line, s)
+    # the edge as a line, and a pale line of its own: scales of 2 units for a pixel in x, and of -1 with 200 at the top in y
+    arr = np.full((200, 300, 3), 255, np.uint8)
+    for x in range(20, 280):
+        y = 150 - x // 3
+        arr[y - 2:y + 3, x], arr[y - 3, x], arr[30:33, x] = dark, pale, pale
+    X, Y = {"a": 2, "b": 0}, {"a": -1, "b": 200}
+    edge, own = [[2 * x, 200 - (147 - x // 3)] for x in range(20, 280, 10)], [[2 * x, 200 - 31] for x in range(20, 280, 10)]
+    series = [{"color": "#a8d3ff", "markers": [], "curves": [edge, own]}, {"color": "#3678cb", "markers": [], "curves": [own]}]
+    raster_chart.edges_are_no_marks(arr, series, X, Y)
+    assert series[0]["curves"] == [own] and series[0]["edge_lines"] == 1 and series[1]["curves"] == [own], series
+    # 2611.32084 Figure S7: a real line in a paler blue, 3 pixels wide, that runs right beside the dark one
+    for x in range(20, 280):
+        y = 150 - x // 3
+        arr[y - 5:y - 2, x] = pale
+    beside = [[2 * x, 200 - (146 - x // 3)] for x in range(20, 280, 10)]
+    series = [{"color": "#a8d3ff", "markers": [], "curves": [beside]}, {"color": "#3678cb", "markers": [], "curves": []}]
+    raster_chart.edges_are_no_marks(arr, series, X, Y)
+    assert series[0]["curves"] == [beside] and "edge_lines" not in series[0], series
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    raster = {"figure": "fig1", "panels": [{"panel": 1, "x_axis": axis([0, 10, 20]), "y_axis": axis([2, 1, 0]), "plot_box_px": [0, 0, 40, 40], "series": [
+        {"color": "#3678cb", "curves": [], "markers": [{"x": 5.0, "y": 1.0, "px": [1, 1]}]}, {"color": "#a8d3ff", "curves": [], "markers": [], "edge_dots": 17}]}]}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/manifest.json").write_text(json.dumps({"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]})), (td / "work/charts/fig1_raster.json").write_text(json.dumps(raster))
+    chart_values.main(td)
+    rows = _chart_rows(td, "fig1")
+    assert len(rows) == 1 and "17 pale pieces without a solid spot" in rows[0]["panel_left_out"], rows
+
+
 def test_words_of_a_paper_are_no_formula_and_no_markup(td):
     """A cell that a spreadsheet would run, and a title with a tag or a link in it. Printed numbers stay numbers, and the JSON keeps the words as they are."""
     evil = '=HYPERLINK("https://example.org","x")'

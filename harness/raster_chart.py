@@ -38,6 +38,7 @@ Writes work/charts/<fig>_raster.json and an overlay <fig>_raster.png (plot boxes
 usage: raster_chart.py <paper_dir> <figure id> [--color '#rrggbb' ...]
        raster_chart.py --paper <paper_dir>   (every raster figure; writes only those whose axes it could read)
 """
+import colorsys
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 import numpy as np
 import pymupdf
@@ -1412,6 +1413,38 @@ def looks_like_heat_map(area):
     return bool((n > 0.01 * n.sum()).sum() >= 6 and n.max() < 0.6 * n.sum())
 
 
+def edges_are_no_marks(arr, series, X=None, Y=None):
+    """Where a dark line or dot ends in the white around it, an image has pale pixels of the same hue. They were a series of their own, and pieces of them its marks (2611.32326 Figure 6: 17 marks along the edges
+    of a blue line). Where the plot has a stronger ink of the same hue, a pale mark counts only with a spot of its own colour, 2 by 3 pixels, and a pale line that runs along the stronger ink only when it has
+    such a spot at one of its points: a real line in a second blue has them, also where it runs beside the first. X, Y: the scales, value = a * pixel + b."""
+    rgb = lambda s: tuple(int(s["color"][k:k + 2], 16) for k in (1, 3, 5))
+    for s in series:
+        if s.get("neutral") or not s["markers"] and not s.get("curves"):
+            continue
+        c = rgb(s)
+        h, _, _ = colorsys.rgb_to_hls(*(v / 255 for v in c))
+        stronger = [d for o in series if o is not s and not o.get("neutral") for d in [rgb(o)]
+                    if min(d) < min(c) - 40 and abs((colorsys.rgb_to_hls(*(v / 255 for v in d))[0] - h + 0.5) % 1 - 0.5) < 0.045]
+        if not stronger or max(c) - min(c) < 20:
+            continue
+
+        def around(x, y, reach):
+            return arr[max(0, y - reach):y + reach + 1, max(0, x - reach):x + reach + 1].astype(int)
+
+        def solid(x, y, reach):
+            own = np.abs(around(x, y, reach) - np.array(c)).max(2) <= 16
+            return any(own[i:i + h_, j:j + w_].all() for h_, w_ in ((2, 3), (3, 2)) for i in range(own.shape[0] - h_ + 1) for j in range(own.shape[1] - w_ + 1))
+        kept = [m for m in s["markers"] if solid(*(int(round(v)) for v in m["px"]), 4)]
+        if len(kept) < len(s["markers"]):
+            s["edge_dots"], s["markers"] = len(s["markers"]) - len(kept), kept
+        if Y and s.get("curves"):
+            place = lambda q: [int(round((v - A["b"]) / A["a"] if A else v)) for v, A in zip(q, (X, Y))]
+            beside = lambda x, y: any((np.abs(around(x, y, 4) - np.array(d)).max(2) <= 30).any() for d in stronger)
+            real = [q for q in s["curves"] if sum(beside(*place(p)) for p in q) <= 0.5 * len(q) or any(solid(*place(p), 2) for p in q)]
+            if len(real) < len(s["curves"]):
+                s["edge_lines"], s["curves"] = len(s["curves"]) - len(real), real
+
+
 def analyse(arr, tol, want=()):
     """Axes, panels and series of one chart image: (result dict, overlay image)."""
     words = ocr_words(arr)
@@ -1465,6 +1498,7 @@ def analyse(arr, tol, want=()):
                 s = measure(arr, words, p, None, tol, band, ignore)
                 if any(s[kk] for kk in ("bars", "markers", "dotted_line_dots", "curves")):
                     series.append(dict(s, neutral=True))
+        edges_are_no_marks(arr, series, p["x"], p["y"])
         # a number printed right over a bar that says what was measured: the bar and its value are certain
         for q in ([] if not p["y"] else [q for s in series for q in s["bars"]]):
             x0, y0, x1, _ = q["px"]
