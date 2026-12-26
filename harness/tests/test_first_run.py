@@ -1484,6 +1484,25 @@ def test_which_copy_is_too_many(td):
     assert not passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0]) or [x[0] for x in passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0])] == [2]
 
 
+def test_box_beside_a_sentence(td):
+    """A box of four lines beside a sentence, and a kern whose unit touches the next word. From the LaTeX the words are right. The PDF has the sentence at the height of the box's third line, and the
+    PDF route puts it between "last" and "one.": that is a wrong reading, and it has to fail and be named."""
+    main = r"""\documentclass{article}\begin{document}
+The lists of the harbour were kept by hand until the new office was built beside the mole.
+\begin{verbatim}
+\sys
+\end{verbatim}
+\parbox{4.4cm}{\hyphenation{Har-bor}Boats 691\kern0ptHarborage Harborage Harborage was the last one.} The survey ends here.
+\end{document}
+"""
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "691Harborage Harborage Harborage was the last one.", "\\sys")
+    P = td / "paper"
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--route", "pdf"], capture_output=True)
+    md, report = (P / "out/paper.md").read_text(), (P / "out/validation_report.md").read_text()
+    assert ("was the last one." in md) == ("**Verdict: PASS" in report) and "last The survey ends here. one." in md and "other words in place" in report[:300], (report[:900], md[-600:])
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle

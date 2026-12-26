@@ -79,7 +79,9 @@ PAGE_SETTING = re.compile(PAGE_SETTING.pattern + r"|\\(?:looseness|hyphenpenalty
                           rf"|\\(?:emergencystretch|spaceskip|xspaceskip|parfillskip|fboxsep|fboxrule|columnsep|textheight|topsep|itemsep|parsep|partopsep)\s*=?\s*{_LENGTH}"
                           rf"(?:\s*(?:plus|minus)\s*{_LENGTH})*[ \t]*")
 # \hskip 1em plus 1fil: a space; \vskip 2ex, \kern-2pt: nothing that is seen
-GLUE = re.compile(rf"\\(hskip|vskip|kern|mskip|mkern)\s*({_LENGTH.replace('fil+', 'fil+|mu')}|\\[A-Za-z]+)(?:\s*(?:plus|minus)\s*{_LENGTH})*[ \t]*")
+# TeX takes the two letters of the unit and goes on, also in "\kern0ptHarborage"
+_GLUE_LENGTH = r"[-+]?\s*[\d.]+\s*(?:pt|em|ex|cm|mm|in|pc|bp|sp|mu|fil+(?![A-Za-z]))"
+GLUE = re.compile(rf"\\(hskip|vskip|kern|mskip|mkern)\s*({_GLUE_LENGTH}|\\[A-Za-z]+)(?:\s*(?:plus|minus)\s*{_LENGTH})*[ \t]*")
 BOLD = {"mathbf", "textbf"}
 SCRIPT = {c: s for c, s in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
           "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵")}
