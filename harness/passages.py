@@ -85,9 +85,10 @@ def cut_in_two(w, page, most=600):
     return False
 
 
-def repeated(found, page, front=(), cells=()):
+def repeated(found, page, front=(), cells=(), abstract=None):
     """Pieces that stand in paper.md more often than in the PDF, also as a part of another piece ("Figure 1: Gain" among the authors and "Gain" as the caption): (line of the copy that is one
-    too many, text, times here, times printed). front: the lines of the title block; there the cells of tables count as well."""
+    too many, text, times here, times printed). front: the lines of the title block; there the cells of tables count as well. abstract: the
+    place of the abstract's first letter in page.joined, when paper.md has one: what the page prints before it belongs to the title block, and what it prints behind it does not."""
     rows = ["".join(w) for _, _, w in found]
     ours, table = "|".join(rows), "|".join(["", *cells, ""])
     out, copies = [], {}
@@ -107,7 +108,10 @@ def repeated(found, page, front=(), cells=()):
                 def fits(x):
                     before, behind = rows[x - 1][-12:] if x else "", rows[x + 1][:12] if x + 1 < len(rows) else ""
                     return bool(before and page.count(before + j)) + bool(behind and page.count(j + behind))
-                odd = min(at, key=lambda x: (fits(x), found[x][0] not in front, -x))
+                # also as a part of a longer line, "[7] Saslow", and without the raised number in front, which one reading of the page has elsewhere
+                at = [x for x in range(len(rows)) if j in rows[x]] if len(j) > 5 else at
+                in_block = abstract is not None and next((q[0] for t in (j, j[1:], j[len(j) // 2:]) if (q := page.places(t, 1))), abstract) < abstract
+                odd = min(at, key=lambda x: ((found[x][0] in front) == in_block if abstract is not None else fits(x), found[x][0] not in front, -x))
                 out.append((*found[odd][:2], k, p))
     return sorted(out)
 
@@ -429,13 +433,14 @@ def unprinted_words(found, page):
     return [(n, u) for n, c, w in found if _FORMULA.search(c) for u in w if len(u) > 5 and u.isalpha() and u not in known and not page.count(u)]
 
 
-def bare_labels(lines, page, norm):
-    """Figures and tables that paper.md calls unnumbered while the PDF prints a caption with a number that paper.md has nowhere: (line, the printed label). lines: without the title block."""
+def bare_labels(lines, pages, norm):
+    """Figures and tables that paper.md calls unnumbered while the PDF prints a caption with a number that paper.md has nowhere: (line, the printed label). lines: without the title block; pages: the PDF's
+    text. A caption starts its line; "given in table." above the label 2.5 of an axis is none."""
     said = " ".join(" ".join(norm(l)) for _, l in lines)
     out = []
     for kind in ("Figure", "Table"):
         bare = [n for n, l in lines if l.startswith(f"**{kind} (unnumbered).**")]
-        printed = {page.words[k + 1] for k in range(len(page.words) - 1) if page.words[k] in (kind.lower(), kind[:3].lower()) and re.fullmatch(r"\d{1,2}", page.words[k + 1])}
+        printed = {m for t in pages for m in re.findall(rf"(?im)^[ \t]*{kind[:3]}(?:{kind[3:]}|\.)?[ \t\xa0]*(\d{{1,2}})\b(?!\.\d)", t)}
         lost = sorted((x for x in printed if not re.search(rf"\b(?:{kind.lower()}|{kind[:3].lower()})s? {x}\b", said)), key=int)
         out += [(n, f"{kind} {number}") for n, number in zip(bare, lost)]
     return out

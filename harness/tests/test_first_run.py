@@ -1240,6 +1240,9 @@ def test_a_copy_too_many_is_named(td):
     twice = text("> We sampled both banks near Cedar.", "We sampled both banks near Cedar.", "## A Checks", "Retained 708.", "The end.", "We sampled both banks near Cedar.", "Nothing else.")
     assert [x[0] for x in passages.repeated(twice, page, {0})] == [0] and not passages.repeated(twice[1:], page)
     assert [x[0] for x in passages.repeated(text("Retained 708.", "The end.", "We sampled both banks near Cedar.", "Nothing else.", "Retained 708.", "The end."), page)] in ([4, 5], [0, 5], [4, 1])
+    titled = passages.Page(norm("Ada Pier Harbour House Abstract We count boats every day here. Bo Moor wrote it. 7 Lists of ropes"))
+    names = text("> Ada Pier", "> Lists of ropes", "We count boats every day here.", "Ada Pier", "Bo Moor wrote it.", "Lists of ropes")
+    assert [x[0] for x in passages.repeated(names, titled, {0, 1}, abstract=titled.places("wecountboats")[0])] == [1, 3], "printed above the abstract: the copy below is too many; printed below: the one above"
     words = norm("We saw them. Harbor was Panel 6 a North Figure 1: Sites the final station. The end.")
     shown = passages.Page(words)
     assert passages.cut_in_two(norm("Harbor was the final station"), shown) and not passages.cut_in_two(norm("We saw them the final station"), passages.Page(norm("We saw them by night near the final station")))
@@ -1263,6 +1266,16 @@ def test_caption_of_a_part_once(td):
     failed, said = _rewritten(td / "paper", td / "copy", **where)
     n = next(k for k, l in enumerate((td / "copy/out/paper.md").read_text().split("\n"), 1) if l == "- (a) North")
     assert "copied text" in failed and f"  - L{n}: `Figure 1: (a) North`: 2 times in paper.md, 1 in the PDF" in said, (failed, said[:2500])
+
+
+def test_label_that_is_gone(td):
+    """A figure without a number in paper.md, whose caption the page prints with one, is found; the word "table" above the numbers of an axis is no caption."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    lines = [(1, "**Figure (unnumbered).**"), (3, "**Table (unnumbered).**"), (5, "The fits are given in table.")]
+    assert passages.bare_labels(lines, ["Lake\nFigure 1: No gain\nThe fits are given in table.\n2.5\n3.0"], norm) == [(1, "Figure 1")]
+    assert passages.bare_labels(lines, ["Fig. 1. No gain\nTable 2 Rates"], norm) == [(1, "Figure 1"), (3, "Table 2")]
+    assert not passages.bare_labels([*lines, (7, "**Figure 1.** No gain")], ["Figure 1: No gain"], norm)
 
 
 def test_role_mark_and_number(td):

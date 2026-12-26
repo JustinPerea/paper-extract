@@ -1807,7 +1807,9 @@ if not man.get("scan"):
     _drawn_lines = [(n, _full[n].replace("- around the panels (typed in the LaTeX): ", "- ", 1)) for n in sorted(FIGURE_LISTS) if n < len(_full) and _full[n].startswith("- ") and _full[n].strip() not in _agent_md_lines]
     _in_figure = lambda n: next((re.match(r"\*\*(Figure [^*]*?)\.\*\*", l).group(1) for l in reversed(_full[:n + 1]) if re.match(r"\*\*Figure [^*]*?\.\*\*", l)), "a figure")
     odd_drawings = [(n, f"{_in_figure(n)}: {t}") for n, t in passages.drawing_lines(_drawn_lines, _drawn_texts, _page, _words_of)]
-    doubled = passages.repeated(_found, _page, {n for n, _ in _authored if n < _front_end}, [c for l in _full if l.startswith("|") for x in re.split(r"(?<!\\)\|", l) if (c := "".join(_words_of(x)))])
+    _abstract_line = next((n for n, l in enumerate(_full) if l.strip() == "## Abstract"), None)
+    _abstract_at = next((_page.places("".join(w), 1) for n, _, w in _found if _abstract_line is not None and n > _abstract_line and len(w) > 4), [])
+    doubled = passages.repeated(_found, _page, {n for n, _ in _authored if n < _front_end}, abstract=_abstract_at[0] if _abstract_at else None, cells=[c for l in _full if l.startswith("|") for x in re.split(r"(?<!\\)\|", l) if (c := "".join(_words_of(x)))])
     cut_words = passages.boundaries(_found, _page, "\n".join(pages))
     odd_captions = passages.captions(_authored, _page, _words_of) + [(n, t) for n, t in passages.headings(_authored, [p.get_text("words") for p in _doc], _words_of)]
     _order = passages.reordered(_authored, _page, _words_of)
@@ -1824,7 +1826,7 @@ if not man.get("scan"):
     _lone = [(n, "## " + l) for n, l in _authored if not re.match(r"[#>*]|- |\[\^|    ", l) and len(l.split()) <= 8 and not re.search(r"[.,:;]\s*$", l) and tuple(_words_of(l)[-3:]) not in _heads]
     odd_captions += passages.headings(_lone, [p.get_text("words") for p in _doc], _words_of) + passages.in_the_title_block(_authored, range(_front_end))
     odd_captions += passages.merged_headings(_authored, [p.get_text("words") for p in _doc], _words_of)
-    odd_captions += passages.bare_labels([(n, l) for n, l in enumerate(_full) if n >= _front_end], _page, _words_of)
+    odd_captions += passages.bare_labels([(n, l) for n, l in enumerate(_full) if n >= _front_end], pages, _words_of)
     _bare_signs += passages.other_letters(_found, pages)
     _not_there += passages.unprinted_words(_found, _page)
     if len(pw) < 200:          # a formula is often printed in another order; in a paper of a few lines it is looked at all the same
