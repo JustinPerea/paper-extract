@@ -482,6 +482,8 @@ def places(aux):
         after, follows, of = lab.pop("after"), before.get(lab["at"]), lab.pop("of")
         kind = next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
         outside = not of or bool(re.fullmatch(SECTIONS, of))
+        if kind == "float" and of == "equation":              # the label of a figure in the next formula
+            lab["apart"] = True
         if lab["at"] and not lab["float"] and lab["mode"] != "m" and not lab.get("long_table") and (outside or after):
             figures = [after] * bool(after) + [follows] * (outside and follows not in (None, "heading") and kind in ("", "float"))
             if outside and (follows == "heading" or kind == "formula" or kind == "float" and not figures):
