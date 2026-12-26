@@ -1003,7 +1003,7 @@ def _outlined_panels(page):
         out.append(p)
     return out
 
-def analyse(path):
+def analyse(path, caption=""):
     page = pymupdf.open(path)[0]
     _vertical(page)
     words = page.get_text("words")
@@ -1057,7 +1057,7 @@ def analyse(path):
             paths.append({"kind": "dashed_polyline", "points_data": [[tx(p.x), ty(p.y)] for p in pts[::2] + [pts[-1]]],
                           "stroke": d.get("color"), "dashes": d.get("dashes")})
     marker_like = lambda d: 2 < d["rect"].width < 40 and abs(d["rect"].width - d["rect"].height) < 1.5
-    pans = plot_areas.panels(page, words)
+    pans = plot_areas.panels(page, words, caption)
     no_data = [q["center_pt"] for p in pans for q in p.get("legend_symbols", []) + p.get("arrowheads", [])]
     markers = [m for m in markers if not any(abs(m["center_pt"][0] - x) < 0.4 and abs(m["center_pt"][1] - y) < 0.4 for x, y in no_data)]
     axis_cal = None
@@ -1181,7 +1181,7 @@ def paper_mode(paper):
                 print(f"WARNING chart_points {s}: not there, or it leads out of the paper's folder")
                 continue
             try:
-                res = analyse(str(source))
+                res = analyse(str(source), f.get("caption") or "")
             except Exception as e:  # one odd figure must not stop the run
                 print(f"WARNING chart_points {s}: {e}")
                 continue
@@ -1198,7 +1198,7 @@ def paper_mode(paper):
             if where is None:
                 print(f"WARNING chart_points {f['id']}: caption \"Figure {f['number']}:\" not found in raw/paper.pdf")
                 continue
-            res = analyse(str(crop))
+            res = analyse(str(crop), f.get("caption") or "")
         except Exception as e:
             print(f"WARNING chart_points {f['id']}: {e}")
             continue

@@ -707,7 +707,7 @@ def test_a_second_axis_in_other_words(td):
     for case in (("1 ms", "2 ms", "3 ms"), None), ((), "Memory use"):
         rows, said = read(td, draw(*case))
         why = said["panels_without_values"][0]["reason"]          # on which scale a line was drawn is not known: no number
-        assert not rows and "second y axis" in why and "nothing in the drawing shows" in why, (case, rows, why)
+        assert not rows and "second y axis" in why and "neither the print nor the drawing shows" in why, (case, rows, why)
 
     def twin(page, text="%d ms", caps=False):
         """matplotlib's twinx: tick marks across the frame, data, frame; then the same for the axis at the right."""
@@ -2114,6 +2114,101 @@ def test_a_point_at_the_place_of_a_legend_symbol(td):
     rows, _ = read(td, draw(True))
     extra = [r for r in rows if "two marks stand almost at one place" in (r["note"] or "")]
     assert len(rows) == 16 and len(extra) == 2 and {r["colour"] for r in extra} == {"#ff0000"}, [(r["x"], r["y"], r["colour"], r["note"]) for r in rows]
+
+
+def _two_scales(order, left=range(0, 101, 20), right=range(0, 1001, 250), print_=True, extra=None):
+    """The chart of the independent review: load (red, left, 0 to 100) and delay (blue, right, 0 to 1000), the same picture in any order of drawing. order: L, R the two axes, a, b the lines, A, B their
+    marks. print_=False: all text black and no legend, so that only the order tells the two apart."""
+    X, L, R = lambda x: 80 + 76 * x, lambda v: 300 - 2.4 * v, lambda v: 300 - 0.24 * v
+    load, delay = [(1, 20), (2, 35), (3, 25), (4, 40)], [(1, 800), (2, 650), (3, 850), (4, 700)]
+
+    def draw(page):
+        def axis(side):
+            x, colour = (80, RED) if side == "L" else (460, BLUE)
+            colour = colour if print_ else BLACK
+            for v in left if side == "L" else right:
+                y = (L if side == "L" else R)(v)
+                page.draw_line((x - 4, y) if side == "L" else (x, y), (x, y) if side == "L" else (x + 4, y), color=colour, width=0.8)
+                t = f"{v:g}"
+                page.insert_text((x - 7 - pymupdf.get_text_length(t, fontsize=10), y + 3.5) if side == "L" else (x + 7, y + 3.5), t, fontsize=10, color=colour)
+            page.insert_text((44 if side == "L" else 510, 205), "Load (W)" if side == "L" else "Delay (ms)", fontsize=10, rotate=90, color=colour)
+        page.draw_rect((80, 60, 460, 300), color=BLACK, width=0.8)
+        for k in range(6):
+            page.draw_line((X(k), 300), (X(k), 304), color=BLACK, width=0.8), page.insert_text((X(k) - 3, 316), str(k), fontsize=10)
+        page.insert_text((250, 332), "Time (s)", fontsize=10)
+        for c in order:
+            if c in "LR":
+                axis(c)
+            pts, colour, scale = (load, RED, L) if c in "aA" else (delay, BLUE, R)
+            if c in "ab":
+                page.draw_polyline([(X(x), scale(y)) for x, y in pts], color=colour, width=1)
+            if c in "AB":
+                for x, y in pts:
+                    page.draw_circle((X(x), scale(y)), 3, color=None, fill=colour)
+        if extra:
+            extra(page, X, L, R)
+        if print_:
+            for x, colour, text in ((130, RED, "Load (left, W)"), (290, BLUE, "Delay (right, ms)")):
+                page.draw_line((x, 45), (x + 22, 45), color=colour, width=1), page.insert_text((x + 28, 48.5), text, fontsize=10, color=colour)
+    return draw
+
+
+def test_the_print_and_not_the_order_says_which_axis(td):
+    """An independent review: charts with one and the same picture gave 200 for 20 when the file drew the lines in another order. The colour of the axes, the legend and the caption say whose a line is."""
+    want = {("left", "#ff0000", "Load (W)"): [20, 35, 25, 40], ("right", "#0000ff", "Delay (ms)"): [800, 650, 850, 700]}
+    seen = None
+    for order in ("LaRb", "RbLa", "LbRa", "LRab", "bLRa", "LaARbB", "LaRbAB", "LRbaBA"):
+        rows, fig = read(td, _two_scales(order), (540, 360))
+        got = {}
+        for r in rows:
+            got.setdefault((r["y_axis"], r["colour"], r["y_label"]), []).append(round(r["y"], 2))
+        times = 2 if "A" in order else 1
+        assert got == {k: v * times for k, v in want.items()} and not any(r["note"] for r in rows), (order, got, rows and rows[0], fig.get("panels_without_values"))
+        assert {(r["series"], r["y_axis"]) for r in rows} <= {("Load (left, W)", "left"), ("Delay (right, ms)", "right"), (None, "left"), (None, "right")}, (order, rows)
+        # the pictures are the same, pixel by pixel
+        picture = pymupdf.open(sorted(td.glob("chart*.pdf"), key=lambda p: int(p.stem[5:]))[-1])[0].get_pixmap(dpi=144).samples
+        if times == 1:
+            assert seen in (None, picture), order
+            seen = picture
+
+
+def test_a_side_that_only_the_order_tells(td):
+    """All text black and no legend: the order of the drawing is all there is. Each value says so and gives the reading on the other axis; where the order says nothing, there is no value. The words
+    of a caption are print: "load (red) and delay (blue)" settles it."""
+    rows, fig = read(td, _two_scales("LaRb", print_=False), (540, 360))
+    assert len(rows) == 8 and all("only the order in which the file draws things" in r["note"] for r in rows), rows
+    assert "there it reads 200" in rows[0]["note"] and [r["y_axis"] for r in rows] == ["left"] * 4 + ["right"] * 4, rows
+    assert "there it reads 80" in rows[4]["note"], rows[4]
+    rows, fig = read(td, _two_scales("LRab", print_=False), (540, 360))
+    assert not rows and "neither the print nor the drawing shows" in fig["panels_without_values"][0]["reason"], (rows, fig)
+    path = sorted(td.glob("chart*.pdf"), key=lambda p: int(p.stem[5:]))[-1]
+    got = chart_points.analyse(str(path), "Daily load (red) and delay (blue) of the pump.")["panels"][0]
+    y = lambda q: [round(p[1], 2) for l in q["lines"] for p in l["points"]]
+    assert y(got) == [20, 35, 25, 40] and y(got["right"]) == [800, 650, 850, 700], got
+
+
+def test_a_reference_line_alone_on_the_right_axis(td):
+    """A labelled 700 ms line, the only thing on the right axis, was gone without a word. With a second blue line it was there."""
+    def limit(page, X, L, R):
+        page.draw_line((80, R(700)), (460, R(700)), color=BLUE, width=1, dashes="[5 3] 0")
+        page.insert_text((200, R(700) - 6), "Delay limit 700 ms (right)", fontsize=10)
+    rows, _ = read(td, _two_scales("LaR", extra=limit), (540, 360))
+    assert [(r["mark"], r["y_axis"], r["x"], round(r["y"], 3)) for r in rows if r["colour"] == "#0000ff"] == [("reference line", "right", None, 700.0)], rows
+    assert [round(r["y"], 2) for r in rows if r["colour"] == "#ff0000"] == [20, 35, 25, 40], rows
+
+
+def test_two_or_one_numbers_on_one_of_two_axes(td):
+    """Two printed numbers show no even scale: the note stands at the values of that axis and not at those of the other. One number is one number, and not "no numbers"."""
+    two = "has only two printed numbers"
+    for left, right, doubtful in ((range(0, 101, 20), (10, 1000), "right"), ((0, 100), range(0, 1001, 250), "left")):
+        rows, _ = read(td, _two_scales("LaRb", left, right), (540, 360))
+        assert len(rows) == 8 and {(r["y_axis"], two in (r["note"] or "")) for r in rows} == {(doubtful, True), ("right" if doubtful == "left" else "left", False)}, (left, right, [(r["y_axis"], r["note"]) for r in rows])
+
+    def ticks(page, X, L, R):
+        for v in (125, 375, 625, 875):
+            page.draw_line((460, R(v)), (464, R(v)), color=BLUE, width=0.8)
+    rows, fig = read(td, _two_scales("LaRb", right=(500,), extra=ticks), (540, 360))
+    assert [round(r["y"], 2) for r in rows] == [20, 35, 25, 40] and "only one number (500) is printed at it" in fig["panels_without_values"][0]["reason"], (rows, fig["panels_without_values"])
 
 
 def test_numbers_that_are_no_text(td):
