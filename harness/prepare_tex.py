@@ -1763,7 +1763,10 @@ def front_lines(pdf, openings, known):
         want = _plain_letters(opening)[:6]
         at = next((k for k in range(len(words) - len(want) + 1) if words[k:k + len(want)] == want), None) if len(want) >= 4 else None
         if at is not None:
-            return [t for t in lines[:stream[at][1]] if not re.fullmatch(r"(?i)\W*(?:abstract|summary)\W*|\s*\d{1,3}\s*", t)]
+            before = lines[:stream[at][1]]
+            # a list of contents stands between the title and the text and belongs to neither
+            contents = next((n for n, t in enumerate(before) if n and re.fullmatch(r"(?i)\W*(?:table of )?contents\W*|\W*inhalt(?:sverzeichnis)?\W*|\W*table des matières\W*", t)), len(before))
+            return [t for t in before[:contents] if not re.fullmatch(r"(?i)\W*(?:abstract|summary)\W*|\s*\d{1,3}\s*", t)]
     return None
 
 

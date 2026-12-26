@@ -1375,6 +1375,27 @@ def test_error_in_the_second_pass(td):
     assert "undefinedlater" in report, report[:1500]
 
 
+def test_contents_are_no_authors(td):
+    """Without an abstract the list of contents stands right behind the authors. It is not taken into the title block; when it is, as before, the check names each line."""
+    main = r"""\documentclass{article}\title{Boats Again}\author{Ada Example}\begin{document}\IfFileExists{\jobname.toc}{\undefinedlater}{}\maketitle
+\tableofcontents\section{Counting}\label{s}FILLER
+\section{Sailing}In Section~\ref{s} we counted boats. FILLER\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "In Section 1 we counted", "**Contents**")
+    block = md[md.index("**Author block"):md.index("**Contents**")]
+    assert "> Ada Example" in block and "Counting" not in block and "> Contents" not in md, block
+    P = td / "paper"
+    man = json.loads((P / "work/manifest.json").read_text())
+    man["title_block"]["author"] += ["Contents", "Counting", "Sailing"]          # what the converter wrote before
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    subprocess.run([PY, str(HARNESS / "assemble.py"), str(P)], capture_output=True)
+    out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+    report = (P / "out/validation_report.md").read_text()
+    front = [n for n, l in enumerate((P / "out/paper.md").read_text().split("\n"), 1) if l.strip() in ("> Contents", "> Counting", "> Sailing")]
+    assert "copied text" in out and len(front) == 3 and all(f"  - L{n}: " in report for n in front), (front, report[:2500])
+
+
 def test_numbers_of_captions(td):
     """PDF without LaTeX: "Table 1.A" of an appendix is not Table 1, and two tables with one number keep a file each."""
     table = lambda y, cap, rows: [(72, y, cap)] + [(72 + 130 * c, y + 24 + 15 * r, v) for r, row in enumerate(rows) for c, v in enumerate(row)]
