@@ -3713,6 +3713,13 @@ def _panel(a, c, areas, runs, skip):
     empty = [k for k, got_ in (("x", xl), ("y", yl)) if not got_ and k not in unread and a.labels[k] and not (k == "x" and named)]
     if empty:
         p["labels_absent"] = f"no label was found at the {' and the '.join(empty)} axis"
+    # a colour that one entry of the legend has, and that has one entry: what is drawn in it belongs to that entry, also when its dash, its width or a lost part of the text leave its own name open
+    broken = lambda t: t.count("(") != t.count(")") or re.search(r"[/=+*·−-]$", t.strip())
+    of_colour = {ink: text + (" … (a part of this text was not read)" if broken(text) else "") for text, ink in c.legend_inks.items() if not re.fullmatch(r"[\d.,\s%kKM±×^{}−-]+", text)}
+    for d in [*markers, *lines, *bars, *bands]:
+        ink = d.get("fill") if d.get("fill") and not white(d["fill"]) else d.get("stroke") or d.get("fill")
+        if not d.get("series") and ink and max(ink) - min(ink) > 0.05 and (text := of_colour.get("#%02x%02x%02x" % tuple(round(255 * v) for v in ink))):
+            d["legend_text"] = text
     told = any(d.get("series") for d in [*markers, *lines, *bars, *bands])
     read_ = len({id(e.words[0]) for g in a.groups for e in g[1] if re.search(r"[^\W\d_]", e.words[0][4])}) >= 2
     if c.box_places:

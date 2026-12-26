@@ -26,7 +26,7 @@ from safetext import code, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
-COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "layer", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
+COLUMNS = ["panel", "panel_name", "series", "legend_text", "colour", "dash", "line_width", "mark", "layer", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "x_unit", "y_label", "y_unit"]
 SAID = ("elsewhere", "sides_open", "layers_open", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
 METHODS = {
@@ -140,24 +140,24 @@ def _drawn_series(p, segment=0):
             pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"), "x_low": f.get("lo"), "x_high": f.get("hi"),
                         "y_right_axis": right[k][1] if k < len(right) else None, "segment": segment, "same_point": same(li, k) if (li, k) in twice else None,
                         "note": said(CUT if k in cut else None, LEAVES if k in breaks else None, RETURNS if k - 1 in breaks else None, GOES_ON if k in (l.get("goes_on_at") or []) else None, per.get(k), e.get("note"), f.get("note"), l.get("note"))})
-        out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dash=_dash(l.get("dashes")), line_width=l.get("width"), drawn_as=l.get("kind")))
+        out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dash=_dash(l.get("dashes")), line_width=l.get("width"), drawn_as=l.get("kind"), legend_text=l.get("legend_text")))
     by = {}
     for m in p.get("markers") or []:
-        by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape")), []).append(
+        by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape"), m.get("legend_text")), []).append(
             {"x": m.get("x"), "y": m.get("y"), "y_low": m.get("lo"), "y_high": m.get("hi"), **dict(zip(("x_low", "x_high"), m.get("across") or ())), "same_point": same(*m["vertex_of"]) if m.get("vertex_of") else None, "note": m.get("note")})
-    out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (name, colour, shape), pts in by.items()]
+    out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts, legend_text=text) for (name, colour, shape, text), pts in by.items()]
     by = {}
     for b in p.get("bars") or []:
         level = bool(b.get("level"))
         layer = f"{b['layer']} of {b['layers']}" if b.get("layer") else None
         if b.get("layer_from") == "order":
             b = {**b, "note": said(b.get("note"), "its layer is taken from the order in which the bars of this colour stand over each other")}
-        by.setdefault((b.get("series"), _hex(b.get("fill")), level, layer), []).append(
+        by.setdefault((b.get("series"), _hex(b.get("fill")), level, layer, b.get("legend_text")), []).append(
             {"category": b.get("category_word"), "x": b.get("value") if level else b.get("at"), "y": b.get("at") if level else b.get("value"),
              "y_low": b.get("lo"), "y_high": b.get("hi"), **dict(zip(("x_low", "x_high"), b.get("edges") or ())), "baseline": b.get("baseline_value"), "note": b.get("note")})
-    out += [_series(name, colour, "horizontal bar" if level else "bar", pts, layer=layer) for (name, colour, level, layer), pts in by.items()]
+    out += [_series(name, colour, "horizontal bar" if level else "bar", pts, layer=layer, legend_text=text) for (name, colour, level, layer, text), pts in by.items()]
     for b in p.get("bands") or []:
-        out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"], "note": said(q.get("note"), b.get("note"))} for q in b["points"]]))
+        out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"], "note": said(q.get("note"), b.get("note"))} for q in b["points"]], legend_text=b.get("legend_text")))
     for l in p.get("reference_lines") or []:
         out.append(_series(None, _hex(l.get("stroke")), "reference line", [{"x": l.get("x"), "y": l.get("y"), "note": l.get("note")}], dash=_dash(l.get("dashes"))))
     if p.get("point_cloud"):
@@ -670,7 +670,7 @@ def rows(fig):
                 for k, p in enumerate(s["points"]):
                     note = [p.get("note"), f"right-hand y axis: {p['y_right_axis']}" if "y_right_axis" in p else None,
                             f"reaches to x = {p['x_end']}" if "x_end" in p else None]
-                    yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
+                    yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "legend_text": s.get("legend_text"), "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
                            "layer": s.get("layer"), **{k: p.get(k) for k in ("segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
                            "y_axis": None if s["mark"] == "reference line" and p.get("y") is None else m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "readings": p.get("readings"), "note": "; ".join(t for t in note if t),
@@ -830,7 +830,7 @@ def text(fig, csv_path, json_path):
                 noted = [p["note"] for p in pts if p.get("note")]          # before the range: a reader takes the numbers from it
                 doubt = f" ({'each' if len(noted) == len(pts) else len(noted)} with a note{': ' + noted[0] if len(set(noted)) == 1 else ', see the rows'})" if noted else ""
                 parts = len({p["segment"] for p in pts if "segment" in p})
-                out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}{', layer ' + s['layer'] + ' of this colour' if s.get('layer') else ''}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
+                out += ["", f"{s['name'] or 'unnamed'}{' (the legend has ' + s['legend_text'] + ' in this colour)' if s.get('legend_text') else ''}, {s['colour'] or 'colour not known'}, {s['mark']}{', layer ' + s['layer'] + ' of this colour' if s.get('layer') else ''}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
                         + (f", in {parts} pieces that are not joined (segment)" if parts > 1 else "") + (f", {', '.join(span)}" if span else "")]
                 keep = range(len(pts)) if len(pts) <= most else sorted({round(k * (len(pts) - 1) / (most - 1)) for k in range(most)}) if most else []
                 if keep:

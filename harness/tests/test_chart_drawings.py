@@ -2397,6 +2397,25 @@ def test_an_error_bar_at_a_tick_mark(td):
     assert at["y_low"] is not None or "perhaps its error bar" in at["note"], rows
 
 
+def test_the_legend_entry_of_a_colour(td):
+    """2611.31334 Figure 9: each colour has one entry in the legend, and three lines with other widths and dashes. Their own names stay open; the entry of their colour stands in a column of its own.
+    Controls: a colour that two entries have, and a number that stands beside a mark."""
+    def draw(second):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for k, (w, dash) in enumerate(((1, None), (2.5, None), (1, "[4 2] 0"))):
+                p.line([(1, 10 + 8 * k), (4, 20 + 8 * k), (7, 50 + 8 * k)], RED, dashes=dash, width=w), p.line([(1, 70 - 8 * k), (4, 40 - 8 * k), (7, 28 - 8 * k)], BLUE, dashes=dash, width=w)
+            for k, (name, colour) in enumerate((("Trout", RED), ("Perch", BLUE), *((("Pike", RED),) if second else ()))):
+                page.draw_circle((92, 44 + 14 * k), 3, color=None, fill=colour), page.insert_text((108, 47 + 14 * k), name, fontsize=9)
+            page.draw_rect((74, 34, 150, 90), color=GREY, width=0.5)
+        return go
+    rows, _ = read(td, draw(False))
+    lines = [r for r in rows if r["mark"] == "line"]
+    assert len(lines) == 18 and not any(r["series"] for r in lines) and {(r["colour"], r["legend_text"]) for r in lines} == {("#ff0000", "Trout"), ("#0000ff", "Perch")}, lines[0]
+    rows, _ = read(td, draw(True))
+    assert {(r["colour"], r["legend_text"]) for r in rows if r["mark"] == "line"} == {("#ff0000", None), ("#0000ff", "Perch")}, rows[0]
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
