@@ -23,7 +23,6 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import replace
-from pathlib import Path
 
 import pymupdf
 

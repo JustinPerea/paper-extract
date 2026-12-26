@@ -2783,7 +2783,7 @@ def _panel(a, c, areas, runs, skip):
             d["kind"] = "smooth curve: the points are the nodes it is drawn through"
         lines.append(put(d, l["note"]))
     # the bars of a histogram touch each other: the edges of each are the bounds of its bin
-    looks, bins = collections.defaultdict(list), set()
+    looks, bins, beside = collections.defaultdict(list), set(), set()
     for q in c.bars:
         if not q["level"] and not named and fx and "group" not in q and apart:
             looks[q["s"].fill or q["s"].ink].append(q)
@@ -2797,7 +2797,10 @@ def _panel(a, c, areas, runs, skip):
             else:
                 runs_of.append(1)
             last = hi
-        if len(few) >= 3 and sum(touch) >= 0.6 * len(few) and not (len(runs_of) >= 2 and runs_of[0] <= 8 and sum(n == max(runs_of) for n in runs_of) >= 0.7 * len(runs_of)):
+        grouped = len(runs_of) >= 2 and 2 <= max(runs_of) <= 8 and sum(n == max(runs_of) for n in runs_of) >= 0.7 * len(runs_of)
+        if grouped:
+            beside |= {id(q) for q in few}
+        elif len(few) >= 3 and sum(touch) >= 0.6 * len(few):
             bins |= {id(q) for q in few}
     for q in sorted(c.bars, key=lambda q: q["at"]):
         level = q["level"]
@@ -2816,7 +2819,7 @@ def _panel(a, c, areas, runs, skip):
              "fill": list(q["s"].fill or q["s"].ink), "category_word": q["category"], "series": q["series"], **({"level": True} if level else {})}
         if other and "group" in q:
             at = q["group"]
-        elif other and not apart:
+        elif other and (not apart or id(q) in beside):
             ns.append("bars of several series stand side by side: this is the place of the bar, not of its group")
         if other and not named:
             d["at"] = (Y if level else X)(at)

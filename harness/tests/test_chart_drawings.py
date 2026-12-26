@@ -1221,7 +1221,7 @@ def test_the_bins_of_a_histogram(td):
         for j in (1, 3, 5, 7):
             p.bar(j - 0.4, 10 * j, 0.8), p.bar(j + 0.4, 70 - 5 * j, 0.8)
     rows, _ = read(td, groups)
-    assert len(rows) == 8 and not any(r["x_low"] for r in rows), rows
+    assert len(rows) == 8 and not any(r["x_low"] for r in rows) and all("side by side" in r["note"] for r in rows), rows
 
 
 def test_powers_whose_exponent_is_as_large_as_the_number(td):
