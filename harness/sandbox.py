@@ -68,9 +68,18 @@ _DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_V
 
 
 def _agents_in(cmd) -> set[str]:
-    """Which of the agents we know a command starts: the program itself, or our reader for it (`python .../claude_reader.py`)."""
-    stems = {pathlib.PurePath(str(t)).stem for t in list(cmd or ())[:3] if len(str(t)) < 1000 and "\n" not in str(t)}
-    return {name for name in _SIGN_IN_NAMES if stems & {name, f"{name}_reader"}}
+    """Which of the agents we know a command starts: the program itself, or our own reader for it behind a Python (`python .../claude_reader.py`). The other words of a
+    command say nothing: a paper's folder can be called "claude"."""
+    words = [str(t) for t in cmd or ()]
+    if not words:
+        return set()
+    program = pathlib.PurePath(words[0]).name
+    if program in _SIGN_IN_NAMES:
+        return {program}
+    if re.fullmatch(r"python[\d.]*", program):
+        script = next((w for w in words[1:] if not re.fullmatch(r"-[BEIOPSsu]+", w)), "")
+        return {name for name in _SIGN_IN_NAMES if script and os.path.realpath(script) == str(HARNESS_DIR / f"{name}_reader.py")}
+    return set()
 
 
 def agent_env(*commands, base=None, **own) -> dict:

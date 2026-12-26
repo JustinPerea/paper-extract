@@ -327,15 +327,12 @@ def test_first_run(td):
     assert not wrong, (wrong, (P / "out/validation_report.md").read_text()[:7000])
 
 
-def test_crash_leaves_no_report(td):
-    """After a validator crash there is no report of the last run with its PASS, and the run writes one that says what stopped."""
+def test_crash_leaves_no_old_report(td):
+    """After a validator crash there is no report of the last run with its PASS, but one that says what stopped, also when validate.py was started alone."""
     P = clone("2611.34624", td)
     (P / "work/manifest.json").write_text("{")
     cp = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True)
-    assert cp.returncode and not (P / "out/validation_report.md").exists(), cp.stdout
-    assert cli_mod._parse_report(P)["verdict"] == "MISSING"
-    with contextlib.redirect_stderr(io.StringIO()):
-        cli_mod._stopped_report(P, "6 validate", cp.returncode, cp.stdout + cp.stderr, "tex", True)
+    assert cp.returncode and "**Verdict: FAIL**" in cp.stdout, cp.stdout
     report = (P / "out/validation_report.md").read_text()
     assert cli_mod._parse_report(P)["verdict"] == "FAIL" and "stopped in stage 6 validate" in report and "nothing in it has been checked" in report, report
 
@@ -2446,7 +2443,7 @@ def test_drawing_in_raw_postscript(td):
         for code, expected in ((simple, 1), ("ps: 0 0 moveto 50 50 rlineto stroke", 1), ("ps: /strokes 5 def", 0)):
             (work / "main.tex").write_text(main % ("", code))
             subprocess.run(build_tex.tex_command("lualatex", "main.tex"), cwd=work, env=build_tex._tex_env(openin_mode="r", tmp_dir=td), capture_output=True, timeout=120)
-            assert build_tex.raw_postscript(work, "main") == expected, code
+            assert build_tex.raw_postscript(work, "main") == (expected, 0), code
 
 
 def test_drawing_that_the_log_cuts_off(td):
@@ -2842,6 +2839,7 @@ def test_command_names_from_a_linked_bbl_file(td):
 def test_agents_see_only_the_names_they_need(td):
     """A stand-in agent writes down the names in its environment, as `decompose`, `--audit`, a chart reader and the two readers of ours start it: no secret of
     the shell and no other agent's key is among them, and what it needs and what the user lists is."""
+    import sandbox
     secrets = {"OPENROUTER_API_KEY": "made-up", "MADE_UP_SECRET": "made-up", "GH_TOKEN": "made-up", "AWS_SECRET_ACCESS_KEY": "made-up"}
     keys = {"ANTHROPIC_API_KEY": "made-up", "CODEX_API_KEY": "made-up", "FACTORY_API_KEY": "made-up"}
     (td / "bin").mkdir()
@@ -2872,6 +2870,9 @@ def test_agents_see_only_the_names_they_need(td):
         runs = (td / f"seen_{name}").read_text().splitlines()
         assert len(runs) == times, (name, runs)
         for seen in map(set, map(str.split, runs)):
+            more = {n for n in seen if n not in (*sandbox._BASE_NAMES, *sandbox._SIGN_IN_NAMES.get(name, ()), "LISTED_BY_USER") and not n.startswith(sandbox._BASE_PREFIXES)}
+            # macOS adds this one to every program that starts: a number for the user and one for the language
+            assert more <= ({"__CF_USER_TEXT_ENCODING"} if sys.platform == "darwin" else set()), (name, sorted(more))
             assert not seen & set(secrets) and seen & set(keys) == {wanted[name]} - {None}, (name, sorted(seen))
             assert {"PATH", "LC_TIME", "HTTPS_PROXY", "SSL_CERT_FILE", "LISTED_BY_USER", "PAPER_EXTRACT_SANDBOX"} <= seen, (name, sorted(seen))
 

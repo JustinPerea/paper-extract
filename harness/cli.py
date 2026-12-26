@@ -23,7 +23,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import unicodedata
 
 HARNESS = pathlib.Path(__file__).resolve().parent
 REPO = HARNESS.parent
@@ -37,6 +39,7 @@ sys.path.insert(0, str(HARNESS))
 import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
+import guard  # noqa: E402
 import plain_words  # noqa: E402
 import safetext  # noqa: E402
 
@@ -163,14 +166,14 @@ def _run_stage(cmd, cwd, env, quiet=False):
     if quiet:
         cp = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
         if cp.returncode != 0:
-            sys.stderr.write((cp.stdout or "") + (cp.stderr or ""))
+            sys.stderr.write(safetext.clean((cp.stdout or "") + (cp.stderr or "")))
             return cp.returncode, (cp.stdout or "") + (cp.stderr or "")
         return 0, (cp.stdout or "")
     sys.stdout.flush()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stderr=subprocess.PIPE, text=True, errors="replace")
     kept = []
     for line in p.stderr:
-        sys.stderr.write(line)
+        sys.stderr.write(safetext.clean(line))          # an error can quote the paper, also the characters that steer a terminal
         kept = (kept + [line])[-400:]
     return p.wait(), "".join(kept)
 
@@ -179,44 +182,7 @@ def _run_stage(cmd, cwd, env, quiet=False):
 CHART_STAGES = ("4 chart points", "4b raster charts", "4c chart readings", "5b chart values")
 
 
-def _stage_error(rc, out):
-    """(last line a stopped stage printed, whether it is a fault in our code rather than a message to the user)."""
-    lines = [l.strip() for l in (out or "").strip().splitlines() if l.strip()]
-    crashed = any(l.startswith("Traceback (most recent call last)") for l in lines) or rc < 0
-    return (lines[-1][:300] if lines else f"no message, exit code {rc}"), crashed
-
-
-def _stopped_report(P, label, rc, out, route, had_paper):
-    """A stage without which there is no checked paper.md stopped: write the verdict and what to do into out/validation_report.md."""
-    error, crashed = _stage_error(rc, out)
-    log = P / "work/stage_error.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(out or f"exit code {rc}, no message\n")
-    text = P / "out/paper.md"
-    if label == "6 validate":
-        state = "`paper.md` was written, but nothing in it has been checked against the PDF. Do not rely on it."
-    elif had_paper and text.exists():
-        state = "The `paper.md` in this folder is from an earlier run and does not belong to this one."
-    else:
-        state = "There is no finished `paper.md`."
-    todo = []
-    if crashed:
-        todo.append("This is a fault in paper-extract, not in your PDF or your set-up. Please report it with the paper's id and the error line above; "
-                    "`work/stage_error.log` has the full message.")
-        if route == "tex":
-            todo.append("Until it is fixed, `paper-extract run <paper> --route pdf` reads the paper from its PDF instead of its LaTeX.")
-        elif label == "1c OCR check":
-            todo.append("Until it is fixed, `--ocr off` skips this stage. A page that is only an image then has no text.")
-    else:
-        todo.append("The line above says what is missing. After that, run the same command again: finished steps are kept.")
-        if route == "tex" and label in ("1b build TeX", "2 prepare TeX"):
-            todo.append("Or leave out `--route tex`: the paper is then read from its PDF when its LaTeX does not build.")
-    failure = f"stage {label} stopped"
-    (P / "out").mkdir(parents=True, exist_ok=True)
-    (P / "out/validation_report.md").write_text(safetext.harmless("\n".join([
-        "# Validation report", "", f"**Verdict: FAIL** (failures: {failure})", "", f"The run stopped in stage {label}. {state}", "",
-        f"- Error: {safetext.code(error)}", *(f"- {t}" for t in todo), ""])))
-    print(f"\nThe run stopped in stage {label}: {error}\n{state}\n" + "\n".join(todo), file=sys.stderr)
+_stage_error, _stopped_report = guard.stage_error, guard.stopped_report
 
 
 ENOUGH_TEXT = 98.0          # below this share of the printed words, a conversion from the LaTeX is compared with one from the PDF
@@ -359,7 +325,7 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
             print(f"== {label}")
         rc, out_v = _run_stage(cmd, HARNESS, env, quiet=quiet)
         if rc == 0 or label == "6 validate" and (P / "out/validation_report.md").exists():
-            val_rc = rc
+            val_rc, stopped = rc, label if rc == guard.STOPPED else None
             continue
         if label in CHART_STAGES:
             chart_errors.append({"stage": label, "error": _stage_error(rc, out_v)[0]})
@@ -695,24 +661,38 @@ def _report_diagnostics(P):
     return out[:40]
 
 
-def _in_folder(P, text):
+def _in_folder(P, text, keep=""):
     """A prompt with every path relative to the paper's folder, where the agent starts. A full path often has the user's name in it, and a prompt goes to the
-    agent's maker."""
-    for folder in dict.fromkeys((str(P), str(P.resolve()))):
-        text = re.sub(re.escape(folder) + r"/(?=[\w.])", "", text)
-        text = re.sub(re.escape(folder) + r"/?(?![\w-]|\.\w)", ".", text)
+    agent's maker. The error of a stage can also name our own folder, the folder for temporary files and the home folder: they get a short name. keep: a line of ours that
+    stays as it is."""
+    if keep and keep in text:
+        return keep.join(_in_folder(P, part) for part in text.split(keep))
+    forms = lambda *paths: {unicodedata.normalize(form, str(p)) for q in paths for p in (q, q.absolute(), q.resolve()) for form in ("NFC", "NFD")}
+    named = {p: "" for p in forms(P)}
+    for name, *paths in (("harness", HARNESS), ("paper-extract", REPO), ("TMPDIR", pathlib.Path(tempfile.gettempdir())), ("~", pathlib.Path.home())):
+        named |= {p: name for p in forms(*paths) if p not in named}
+    # the longest first: on a Mac /var/x is also /private/var/x, and the paper's folder is often in the home folder
+    for folder, name in sorted(named.items(), key=lambda x: -len(x[0])):
+        full, rx = folder.startswith("/"), re.escape(folder)
+        if folder in ("/", "."):
+            continue
+        before = r"(?<![\w.~-])" if full else r"(?<![\w./~-])"
+        text = re.sub(before + rx + r"/(?=[\w.])", lambda m: name + "/" if name else "", text)
+        if full or "/" in folder:          # a folder that is only called "paper" is also a word
+            text = re.sub(before + rx + r"/?(?![\w-]|\.\w)", lambda m: name or ".", text)
     return text
 
 
 def _write_decompose_prompt(P, wl, round_num):
-    readme = HARNESS / "README.md"          # the one full path in the prompt: this file is not in the paper's folder, so the agent could not find it otherwise
+    # the one full path in the prompt: this file is not in the paper's folder, so the agent could not find it otherwise
+    readme = f"- Read `{HARNESS / 'README.md'}` only if you need format reminders; every required evidence file is listed below."
     lines = [
         f"You are completing the agent-authored extraction files for the paper bundle in the folder where you start (round {round_num}). Paths are relative to it.",
         "",
         "## Hard rules",
         "- Write ONLY inside `agent/` (create subdirectories like `figures/`, `equations/`, `data/` as needed).",
         "- NEVER edit `raw/`, `work/`, `out/`, or any file outside this paper directory.",
-        f"- Read `{readme}` only if you need format reminders; every required evidence file is listed below.",
+        readme,
         "- Do NOT use `#` or `##` headings inside `agent/figures/*.md` or `agent/equations/*.md` (Markdown headings are reserved for paper sections and `agent/header.md`).",
         "- For `agent/equations/eqN.md`: line 1 MUST be `**Eq. (N): <short title>**` (numbered), `**Eq. (A) to (B): <short title>**` (multi-numbered), or `**Unnumbered equation (eqN): <short title>**` (unnumbered), followed by a ```` ```text ```` fenced code block holding the Unicode display equation (every printed symbol from `out/equations.json`; for numbered equations end the display line with `  (N)`, and for unnumbered equations omit `(N)`), then `*Explanation added during extraction (not paper text):*` defining each symbol.",
         "- For `agent/claims.json` (when required): write a JSON array of objects with exact keys `{\"claim\": str, \"where\": str, \"stated\": number|list, \"expr\": str|list, \"op\": \"==\", \"tol\": 0.01}` using 1-based `cell('table01', row, col)` / `col('table01', col)` helpers (`col()` returns numeric values in that column).",
@@ -752,7 +732,7 @@ def _write_decompose_prompt(P, wl, round_num):
     ]
     pf = P / "work/decompose_prompt.md"
     pf.parent.mkdir(parents=True, exist_ok=True)
-    pf.write_text(_in_folder(P, "\n".join(lines) + "\n"))
+    pf.write_text(_in_folder(P, "\n".join(lines) + "\n", keep=readme))
     return pf
 
 
@@ -1048,7 +1028,7 @@ def _build_builtin_worker(name, P, prompt_file, model=None, external_sandbox=Fal
     return None
 
 
-def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False, sandbox="auto"):
+def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, quiet=False, sandbox=None):
     import sandbox as sb_mod  # local import
 
     tpl = agent_cmd or os.environ.get("PAPER_EXTRACT_AGENT")
@@ -1342,7 +1322,7 @@ def cmd_decompose(args):
         pf = _write_decompose_prompt(P, wl, rounds)
         before = _agent_snapshot(P)
         prot_before = _protected_snapshot(P)
-        sb_mode = getattr(args, "sandbox", "auto")
+        sb_mode = getattr(args, "sandbox", None)
         rc, w_meta = _run_agent_worker(
             P, pf, agent=args.agent, agent_cmd=args.agent_cmd, model=args.model, quiet=args.json, sandbox=sb_mode
         )
@@ -1400,7 +1380,7 @@ def cmd_decompose(args):
             pf = _write_audit_prompt(P, focus, wl_a)
             before = _agent_snapshot(P)
             prot_before = _protected_snapshot(P)
-            sb_mode = getattr(args, "sandbox", "auto")
+            sb_mode = getattr(args, "sandbox", None)
             rc, a_meta = _run_agent_worker(
                 P, pf, agent=audit_agent, agent_cmd=args.agent_cmd, model=audit_model, quiet=args.json, sandbox=sb_mode
             )
@@ -1950,8 +1930,8 @@ def main(argv=None):
                        help="Optional independent headless agent CLI for audit passes (defaults to --agent)")
     p_dec.add_argument("--audit-model", default=None,
                        help="Optional model ID for audit passes (defaults to --model)")
-    p_dec.add_argument("--sandbox", choices=("auto", "seatbelt", "docker", "none"), default="auto",
-                       help="OS sandbox backend for agent workers (default: auto: seatbelt on macOS, docker if configured)")
+    p_dec.add_argument("--sandbox", choices=("auto", "seatbelt", "docker", "none"), default=None,
+                       help="OS sandbox backend for agent workers (default: PAPER_EXTRACT_SANDBOX, else auto: seatbelt on macOS, docker if configured)")
     p_dec.add_argument("--json", action="store_true")
     p_dec.set_defaults(func=cmd_decompose)
 

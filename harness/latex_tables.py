@@ -9,6 +9,7 @@ Writes <paper>/out/tables/tableNN.{csv,json} and returns markdown via render_mar
 Per-table overrides: <paper>/agent/table_overrides.json  {"<number>": {"header_rows": 3, "columns": [...], "notes": "..."}}
 """
 import csv, json, re, shutil, sys, pathlib
+from safetext import esc, rich
 from texmath import find_group, cell_to_text
 
 RULES = re.compile(r"\\(hline|toprule|midrule|bottomrule|addlinespace)\b(?:\s*\[[^\]]*\])?|\\cline\s*\{[^}]*\}|\\cmidrule\s*(?:\[[^\]]*\])?\s*(\([^)]*\))?\s*\{[^}]*\}"
@@ -159,20 +160,19 @@ def span_note(cols, rows, spans):
     """One line per data cell printed across several columns, which the flat table keeps in its first column."""
     if not spans:
         return ""
-    name = lambda j: cols[j] or f"column {j + 1}"
-    label = lambda i: f'row "{strip_md(rows[i][0])}"' if rows[i][0] else f"row {i + 1}"
-    items = [f'{label(i)}: "{strip_md(rows[i][a])}" spans {name(a)} through {name(b)}' for i, a, b in spans]
+    name = lambda j: rich(cols[j]) or f"column {j + 1}"
+    label = lambda i: f'row "{esc(strip_md(rows[i][0]))}"' if rows[i][0] else f"row {i + 1}"
+    items = [f'{label(i)}: "{esc(strip_md(rows[i][a]))}" spans {name(a)} through {name(b)}' for i, a, b in spans]
     return "*Merged cells (one printed value covering several columns, kept in the first of them):* " + "; ".join(items) + "."
 
 
 def render_markdown(t, cols, rows, notes=None, spans=()):
-    esc = lambda v: v.replace("|", "\\|")
     title = f"Table {t['number']}" + (f", part {t['part']}" if t.get("part") else "") if t["number"] else "Table (unnumbered)"
-    lines = [f"**{title}.** {t['caption']}".rstrip(), ""]
-    lines.append("| " + " | ".join(esc(c) for c in cols) + " |")
+    lines = [f"**{title}.** {rich(t['caption'])}".rstrip(), ""]
+    lines.append("| " + " | ".join(rich(c, cell=True) for c in cols) + " |")
     lines.append("|" + "|".join("---" for _ in cols) + "|")
     for r in rows:
-        lines.append("| " + " | ".join(esc(v) for v in r) + " |")
+        lines.append("| " + " | ".join(rich(v, cell=True) for v in r) + " |")
     if spans:
         lines += ["", span_note(cols, rows, spans)]
     if notes:

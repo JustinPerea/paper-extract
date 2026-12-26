@@ -17,11 +17,21 @@
 Writes out/validation_report.md and exits non-zero on failures.
 usage: validate.py <paper_dir>
 """
-import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re, sys, unicodedata
+import sys
+import guard
+
+if __name__ == "__main__" and guard.INSIDE not in sys.argv:
+    sys.exit(guard.run(__file__, sys.argv[1]))          # the check runs in a program of its own, so that there is a report when it breaks or takes too long
+
+if guard.INSIDE in sys.argv:
+    guard.limit()
+
+import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re, unicodedata
 import pymupdf
 import agentnums
 import chart_values
 import inplace
+import judge
 import meaning
 import drawn as drawings
 import passages
@@ -32,10 +42,10 @@ import raster_chart
 import scan
 import tablecheck
 from labelpages import labels_said
-from safetext import code, harmless, no_html
+from safetext import clean, code, esc, fence, harmless, settle
 from pdftext import MATHFONT, STAMP, Margins, footnote_marks, running_heads, text_dict
 from texmath import FUNC_NAMES, tex_to_text
-from views import VALUES_LINK, without_explanations
+from views import VALUES_LINK, links_of, without_explanations
 from collections import Counter, defaultdict
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -60,6 +70,8 @@ UNKNOWN_RULE = "word pieces joined to a glyph the PDF maps to no character (⍰)
 # like free-form into "freeform") and merges side-by-side captions; PyMuPDF keeps both as printed.
 
 _doc = pymupdf.open(PDF)
+if guard.INSIDE in sys.argv:
+    guard.limit(len(_doc))
 _marks = footnote_marks(_doc)
 n_marks = sum(len(v) for v in _marks.values())
 sidecars = " ".join(p.read_text() for p in (O / "tables").glob("*.csv"))
@@ -160,11 +172,19 @@ report, failures = ["# Validation report", ""], []
 # ---------- 1. text accounting ----------
 # Text written during extraction (overview, figure transcriptions, explanations) is not evidence that a paper
 # word survived. Words printed inside a figure are credited through that figure's object (section c below).
-overview = (P / "agent/overview.md").read_text().strip() if (P / "agent/overview.md").exists() else ""
+LINKS = links_of(P)
+
+
+def as_published(text):
+    """An agent's text as it stands in paper.md: HTML in it, and a link to an address that the paper does not have, are text there."""
+    return settle(text, LINKS)
+
+
+overview = as_published((P / "agent/overview.md").read_text().strip()) if (P / "agent/overview.md").exists() else ""
 evidence = md.replace(overview, "\n" * overview.count("\n")) if overview else md     # keeps paper.md line numbers
 transcriptions = sorted((P / "agent/figures").glob("*.md")) if (P / "agent/figures").is_dir() else []
 for _tf in transcriptions:
-    _body = _tf.read_text().strip("\n")
+    _body = as_published(_tf.read_text().strip()).strip("\n")
     if _body.strip():
         evidence = evidence.replace(_body, "\n" * _body.count("\n"))
 _h = evidence.find("\n## ")
@@ -571,26 +591,33 @@ for _k, _l in enumerate(ml):
 @functools.lru_cache(maxsize=None)
 def _word_tokens(li):
     """The paper.md token index at which each whitespace word of evidence line li starts (and one past the last)."""
-    words, t0 = md_lines[li].split(), _line_tok0.get(li, 0)
-    return [t0 + len(norm(strip_md(" ".join(words[:w])))) for w in range(len(words) + 1)]
+    return [_line_tok0.get(li, 0) + n for n in inplace.words_before([w + " " for w in md_lines[li].split()], lambda t: norm(strip_md(t)))]
 
 
-def math_groups(a, b, spans=False):
-    """The inline math spans in the paper.md lines holding tokens [a, b): runs of words that hold a math character,
-    with the one- and two-letter words between them. spans=True: (text, first token, end token) of each."""
-    if not mw:
-        return
-    for li in range(ml[max(0, min(a, len(mw)) - 1)], ml[min(b, len(mw) - 1)] + 1):
-        words, at = md_lines[li].split(), _word_tokens(li)
-        group, has, w0 = [], False, 0
-        for w, ch in enumerate(words + [None]):
-            if ch is not None and (MATHCH.search(unicodedata.normalize("NFD", ch)) or len(ch.strip(".,;:()")) <= 2):
-                w0 = w if not group else w0
-                group.append(ch); has = has or bool(MATHCH.search(unicodedata.normalize("NFD", ch)))
-                continue
-            if has:
-                yield (" ".join(group), at[w0], at[w]) if spans else " ".join(group)
-            group, has = [], False
+@functools.lru_cache(maxsize=None)
+def _line_math(li):
+    """The inline math spans of a paper.md line, (text, first token, end token) of each: runs of words that hold a math character, with the one- and two-letter words between them."""
+    words, at, out = md_lines[li].split(), _word_tokens(li), []
+    group, has, w0 = [], False, 0
+    for w, ch in enumerate(words + [None]):
+        if ch is not None and ((is_math := bool(MATHCH.search(unicodedata.normalize("NFD", ch)))) or len(ch.strip(".,;:()")) <= 2):
+            w0 = w if not group else w0
+            group.append(ch); has = has or is_math
+            continue
+        if has:
+            out.append((" ".join(group), at[w0], at[w]))
+        group, has = [], False
+    return out
+
+
+def _lines_at(a, b):
+    """The paper.md lines holding tokens [a, b)."""
+    return range(ml[max(0, min(a, len(mw)) - 1)], ml[min(b, len(mw) - 1)] + 1) if mw else ()
+
+
+def math_groups(a, b):
+    """The inline math spans in the paper.md lines holding tokens [a, b)."""
+    return [x for li in _lines_at(a, b) for x in _line_math(li)]
 
 
 def math_variants(a, b):
@@ -600,27 +627,35 @@ def math_variants(a, b):
     PDF text there matched them, so a word deleted inside cannot be found again in a twin next to it (1/2 Δt
     diffusion, 1/2 Δt settling)."""
     bag = Counter()
-    for g, s, e in math_groups(a, b, spans=True):
+    for g, s, e in math_groups(a, b):
         if s <= b and e >= a:
-            bag += both(g) - Counter(mw[k] for k in range(s, e) if not a <= k < b)
+            bag += _both_of(g) - Counter(mw[k] for k in range(s, e) if not a <= k < b)
     return bag
 
 
+_both_of = functools.lru_cache(maxsize=None)(lambda g: both(g))
 SUB_SUP_SWAP = re.compile(r"(_(?:\{[^{}]*\}|[^\W_]))(\^(?:\{[^{}]*\}|[^\W_]))")
+
+
+@functools.lru_cache(maxsize=None)
+def _line_glued(li):
+    """The part of math_glued() that comes from one line."""
+    # an operator glyph also prints glued to what follows it: √(2 n_s E/m) → "p2 nsE m"
+    # stacked limits print superscript before subscript: LSE_{k=0}^{K_d-1} → "lsekd 1 k 0"
+    res = []
+    for g, _, _ in _line_math(li):
+        sw = SUB_SUP_SWAP.sub(r"\2\1", g)
+        res.append(["".join(norm(strip_md(g))), "".join(norm(strip_md(sw))),
+                    "".join(norm(re.sub(r"[_^{}]", "", cmex_uni(g))))]
+                   + ["".join(norm(strip_md(g.replace(sym, gl)))) for sym, gls in CMEX_UNI.items() if sym in g for gl in gls.split()])
+    return res
 
 
 def math_glued(a, b):
     """The inline math spans in the paper.md lines holding tokens [a, b), each as one run of letters and digits.
     The PDF splits and glues scripts by their print position (B^x H_t → "B xHt", Q_{Aj} → "QA j"), so a PDF word
     found inside one of these runs is that math, printed with other breaks."""
-    # an operator glyph also prints glued to what follows it: √(2 n_s E/m) → "p2 nsE m"
-    # stacked limits print superscript before subscript: LSE_{k=0}^{K_d-1} → "lsekd 1 k 0"
-    res = []
-    for g in math_groups(a, b):
-        sw = SUB_SUP_SWAP.sub(r"\2\1", g)
-        res.append(["".join(norm(strip_md(g))), "".join(norm(strip_md(sw))),
-                    "".join(norm(re.sub(r"[_^{}]", "", cmex_uni(g))))]
-                   + ["".join(norm(strip_md(g.replace(sym, gl)))) for sym, gls in CMEX_UNI.items() if sym in g for gl in gls.split()])
+    res = [x for li in _lines_at(a, b) for x in _line_glued(li)]
     # adjacent token pairs in the window (narrow inter-word space before italic math: "uses K" → "usesk"):
     # tagged as exact-join tuples ("join", a, b) so a substring inside a single word cannot falsely match
     lo, hi = max(0, a), min(len(mw), b)
@@ -1139,10 +1174,24 @@ for _k, _l in enumerate(md_lines):
         _on = not _on and "math" in _l
     elif _on:
         LATEX_LINES.add(_k)
-noted_words = defaultdict(set)
-for _a, _b in re.findall(r"(\d+)\[\^(\d+)\]", md):
-    for _k in range(1, int(_b) + 1):
-        noted_words[_a + str(_k)].add(_a)
+
+
+def with_marks(marks, printed):
+    """{number as printed: the numbers of paper.md that it is with the mark of a note behind it}, for [(number, note)] of paper.md. 2010[^3] can print as 20103, or as 20101 where a mark of the
+    title page shifts the count, but only with the mark of a note that exists."""
+    notes = {int(n) for n in re.findall(r"(?m)^\[\^(\d{1,6})\]:", md)}
+    highest, last = defaultdict(int), max(notes, default=0)
+    for a, b in marks:
+        highest[a] = max(highest[a], min(int(b) if len(b) < 7 else last, last))
+    out = defaultdict(set)
+    for w in printed:
+        for cut in range(max(1, len(w) - len(str(last))), len(w)):
+            if w[cut] != "0" and w[cut:].isdecimal() and int(w[cut:]) <= highest.get(w[:cut], 0):
+                out[w].add(w[:cut])
+    return out
+
+
+noted_words = with_marks(re.findall(r"(\d+)\[\^(\d+)\]", md), {w for w in pw if w.isdecimal()})
 # some fonts have no character for an accented letter, and the text layer leaves it out: Rodríguez extracts as "rodrguez"
 shed = {}
 for _w in {x for x in re.findall(r"[^\W\d_]+", unicodedata.normalize("NFC", md.replace("ı\u0301", "\u00ed").replace("ı", "i"))) if not x.isascii()}:
@@ -1205,7 +1254,7 @@ def cut_elsewhere(printed, on_page, here, elsewhere):
                             del x[len(x) - 1 - x[::-1].index(c) if back else x.index(c)]
                 forms.append("".join(x))
         for x in forms:
-            places = [k for k in range(len(chars) - len(x) + 1) if chars.startswith(x, k) and fits(x, k)] if x else [-1]
+            places = [m.start() for m in re.finditer(f"(?={re.escape(x)})", chars) if fits(x, m.start())] if x else [-1]
             if places:          # as a word of its own when it can be, so that it leaves the pieces to others
                 at = min(places, key=lambda k: k >= 0 and not (k in starts and k + len(x) in starts))
                 if at >= 0:
@@ -1525,15 +1574,17 @@ raw_texts = ["\n".join("".join(s["text"] for s in l["spans"]) for b in text_dict
 raw_pages = [norm(t, vocab) for t in raw_texts]          # with every mark and number
 raw_words, raw_page = [w for ws in raw_pages for w in ws], [p for p, ws in enumerate(raw_pages, 1) for w in ws]
 _raw_text = f" {' '.join(raw_words)} "
+_raw_flat, _pw_text = _raw_text.replace(" ", ""), f" {' '.join(pw)} "
+_most_alike = functools.lru_cache(maxsize=None)(lambda t: inplace.most_alike(raw_words, Counter(t), len(t)))
 for _n, _l in enumerate(md_lines, 1):
     if not re.match(r"#{2,6} ", _l) or re.search(r"[\^_{}]", _l) or _n - 1 >= _at_refs:
         continue
     _t = norm(strip_md(re.sub(r"\[\^[^\]]*\]", "", _l)))
-    if len(_t) < 2 or f" {' '.join(_t)} " in _raw_text or f" {' '.join(_t)} " in f" {' '.join(pw)} " or "".join(_t) in _raw_text.replace(" ", ""):
+    if len(_t) < 2 or f" {' '.join(_t)} " in _raw_text or f" {' '.join(_t)} " in _pw_text or "".join(_t) in _raw_flat:
         continue
     # the stretch of the PDF that is most like it: other words, one more or one less, or another order
-    _need, _w = Counter(_t), len(_t)
-    _score, _k = max((sum((_need & Counter(raw_words[k:k + _w])).values()), -k) for k in range(max(1, len(raw_words) - _w + 1)))
+    _w = len(_t)
+    _score, _k = _most_alike(tuple(_t))
     if _score >= 0.5 * _w:
         swapped.append((raw_page[-_k], " ".join(raw_words[-_k:-_k + _w]), _n, " ".join(_t)))
 swapped = list({(p, n): (p, x, n, y) for p, x, n, y in swapped}.values())
@@ -1549,7 +1600,7 @@ _LABELLED_RE = re.compile(r"^(?:\*\*(?:Figure|Table)\b|\*?Table notes?(?:\s*\([^
 _agent_md_lines = set()
 if (P / "agent").is_dir():
     for _af in (P / "agent").rglob("*.md"):
-        for _al in _af.read_text(errors="ignore").splitlines():
+        for _al in as_published(_af.read_text(errors="ignore")).splitlines():
             _as = LINK_TARGET.sub("", _al).strip()          # as in the evidence
             if _as:
                 _agent_md_lines.add(_as)
@@ -1586,7 +1637,6 @@ _link_uris = {l["uri"] for page in _doc for l in page.get_links() if l.get("uri"
 _pdf_alnum = " ".join(re.sub(r"[^a-z0-9]", "", plain(t).lower()) for t in [pdf, *sorted(_link_uris)])
 
 
-_pw_text = " " + " ".join(pw) + " "
 _CITED = re.compile(r"([^\W\d_][\w'’.-]*(?: [\w'’.-]+){0,4}? (?:et al\.?|(?:and|&) [^\W\d_][\w'’ -]*?)),? [(\[]?(?:19|20)\d\d")
 
 
@@ -1641,6 +1691,15 @@ def run_together(w, k, j, l, r):
     return found + (0 if w in NEGATIONS else sum("".join(pw[s:e]) == w for s in range(l, r) if w.startswith(pw[s]) for e in range(s + 2, min(r, s + 5) + 1)))
 
 
+@functools.lru_cache(maxsize=None)
+def _unlike(windows, more):
+    """Of the windows of the PDF, the first of those that have the same words, also `more` words to each side: a phrase that comes back M times has M windows for each of its M places."""
+    out = {}
+    for l, r in windows:
+        out.setdefault((min(l, more), min(len(pw) - r, more), *pw[max(0, l - more):r + more]), (l, r))
+    return list(out.values())
+
+
 _k = 0
 while _k < len(mw):
     if md_cov[_k] or not _paper_line[ml[_k]] or ml[_k] in _typed_figures:
@@ -1678,6 +1737,7 @@ while _k < len(mw):
     windows = windows or [(l, l + _near) for l in ls] + [(max(0, r - _near), r) for r in rs]
     if not windows:
         _unplaced_toks += len(_run)
+    windows = _unlike(tuple(windows), N + len(_run))
     extra = None
     # all of it stands there in one piece, a few words outside the window: the words typed in a figure, right before its caption. Not when paper.md says it more often than the PDF
     _phrase = f" {' '.join(_run)} "
@@ -1754,7 +1814,7 @@ if not (P / "agent/header.md").exists() and (P / "raw/metadata.json").exists():
     _about = json.loads((P / "raw/metadata.json").read_text())
     _head = auto_header(P, _about, man, author_source="page 1 of the PDF", venue=False) if man.get("route") == "pdf" else \
         auto_header(P, _about, man, *(["the PDF"] if man["title_block"].get("source") == "pdf" else []))
-    _wanted = Views(O, _about, man).with_note(no_html(_head) + "\n").rstrip("\n").split("\n")
+    _wanted = Views(O, _about, man, LINKS).with_note(as_published(_head) + "\n").rstrip("\n").split("\n")
     _as_written, title_block_differs = passages.header(_top, _wanted)
     _from_data = [n for n in sorted(_as_written) if _top[n].startswith(("# ", "**Authors:**", "**Title in the arXiv"))]
     _names = [a for a in _about.get("authors") or [] if norm(a)]
@@ -1814,7 +1874,7 @@ if not man.get("scan"):
     # the words drawn in a figure: every list against its own drawing, line by line
     _in_figure = lambda n: next((re.match(r"\*\*(Figure [^*]*?)\.\*\*", l).group(1) for l in reversed(_full[:n + 1]) if re.match(r"\*\*Figure [^*]*?\.\*\*", l)), "a figure")
     _drawn_lines = [(n, "- " + t) for _, _, _items in drawings.lists(_full) for n, t in _items]
-    _odd_drawn, _gone_drawn, drawings_unread = drawings.check(P, man, _top if len(_top) == len(_full) else _full, no_html)
+    _odd_drawn, _gone_drawn, drawings_unread = drawings.check(P, man, _top if len(_top) == len(_full) else _full, lambda t: as_published(esc(t)))
     odd_drawings = [(n, f"{label}: {t}", why) for n, label, t, why in _odd_drawn] + [(n, f"{label}: {t}", "is in the drawing and not in the list") for n, label, t in _gone_drawn]
     _abstract_line = next((n for n, l in enumerate(_full) if l.strip() == "## Abstract"), None)
     _abstract_at = next((_page.places("".join(w), 1) for n, _, w in _found if _abstract_line is not None and n > _abstract_line and len(w) > 4), [])
@@ -1947,15 +2007,16 @@ if not man.get("scan"):
 
     @functools.lru_cache(maxsize=None)
     def _pieces(li):
-        """A line's words, cut after = and < too, so that the 0.3 of R_{rise}=0.3 is no script, and the place of each in mw."""
-        cuts = [m.end() for m in re.finditer(r"\s+|[=<>≤≥≈](?=[^\s=])", md_lines[li])]
-        starts = [0, *cuts]
+        """A line's words, cut after = and < too, and the place of each in mw."""
+        ws, before = inplace.pieces(md_lines[li], lambda t: norm(strip_md(t)))
         first = bisect.bisect_left(ml, li)
-        return [md_lines[li][x:y] for x, y in zip(starts, [*cuts, None])], [*(first + len(norm(strip_md(md_lines[li][:x]))) for x in starts), bisect.bisect_left(ml, li + 1)]
+        return ws, [*(first + n for n in before[:-1]), bisect.bisect_left(ml, li + 1)]
 
     def _has_scripts(a, b):
         ws, at = _pieces(ml[a])
-        return any(re.search(r"^\[\^|(?<!\[)\^|[_{}\\\u0370-\u03ff\u2100-\u2bff\U0001d400-\U0001d7ff]", ws[k]) for k in range(len(ws)) if at[k] < b and at[k + 1] > a)
+        # the first piece that ends behind a, to the last one that starts before b
+        return any(re.search(r"^\[\^|(?<!\[)\^|[_{}\\\u0370-\u03ff\u2100-\u2bff\U0001d400-\U0001d7ff]", ws[k])
+                   for k in range(max(0, bisect.bisect_right(at, a) - 1), min(len(ws), bisect.bisect_left(at, b))) if at[k + 1] > a)
 
     _moved, _n_compared, _n_alone = inplace.compare(pw, mw, _spans := [(bisect.bisect_left(ml, n), bisect.bisect_left(ml, n + 1)) for n in _own], _has_scripts, _raw_text, lambda x, y: f"{x}-{y}" in md_flat,
                                                    {**noted_words, **{k: {v} for k, v in shed.items()}})
@@ -2014,11 +2075,19 @@ if not man.get("scan"):
     _tells = [(n, k[0]) for n, _, _, k in _pars if re.match(r"(?:Fig(?:ure|\.)|Table) \w+ [a-z]", md_lines[n])]
     moved_pars += [(_tells[i - 1][0] if i else _tells[i][0], _tells[i][0], _tells[min(i + 1, len(_tells) - 1)][0]) for i in inplace.out_of_order([k for _, k in _tells]) if _tells[i][0] not in _said_already]
     _by_start = {" ".join(mw[s:s + 5]): n for n, s, _, _ in _pars}          # and a paragraph that stands below the heading of another one
+    _starts = set(_by_start.values())
+    _word_at = [0, *itertools.accumulate(len(w) + 1 for w in pw)]          # where each word begins in _pw_text, less one
+
+    @functools.lru_cache(maxsize=None)
+    def _behind_title(title):
+        """The paragraphs whose first words the PDF prints right behind these words."""
+        ks = [bisect.bisect_left(_word_at, m.end() - 1) for m in re.finditer(rf" {re.escape(title)} ", _pw_text)] if title else []
+        return {_by_start[x] for k in ks if (x := " ".join(pw[k:k + 5])) in _by_start}
+
     for h, (s, e) in zip(_own, _spans):
-        if md_lines[h].startswith("##") and h < _at_refs and (y := next((n for n in _own if n > h), None)) in _by_start.values():
+        if md_lines[h].startswith("##") and h < _at_refs and (y := next(iter(_own[bisect.bisect_right(_own, h):][:1]), None)) in _starts:
             _title = [w for k, w in enumerate(mw[s:e]) if not all(x.isdigit() for x in mw[s:s + k + 1])]
-            _behind = {_by_start[" ".join(pw[k:k + 5])] for m in re.finditer(rf" {re.escape(' '.join(_title))} ", _pw_text) if _title
-                       for k in [_pw_text.count(" ", 0, m.end()) - 1] if " ".join(pw[k:k + 5]) in _by_start}
+            _behind = _behind_title(" ".join(_title))
             if _behind and y not in _behind:
                 moved_pars.append((h, min(_behind), y))
     report += ["", f"- Paragraphs that the PDF prints right behind each other: {len(_follows)}; {len(moved_pars)} of them have another one behind them in paper.md"]
@@ -2192,7 +2261,7 @@ md_nums = set(re.findall(r"\d+(?:\.\d+)?", out_n)) | set(re.findall(r"\d+", out_
 # a range whose dash the PDF does not store: 17–39 extracts as 1739
 md_nums |= {a + b for a, b in re.findall(r"(\d+)[–—](\d+)", out_n)}
 # the mark of a note stands glued to a number before it: 2010[^1] prints as 20101
-noted = {a + str(k) for a, b in re.findall(r"(\d+(?:\.\d+)?)\[\^(\d+)\]", out_n) for k in range(1, int(b) + 1)}         # a mark of the title page can shift the count
+noted = set(with_marks(re.findall(r"(\d+(?:\.\d+)?)\[\^(\d+)\]", out_n), pdf_nums))
 noted |= {a + b for a, b in re.findall(r"(\d+\.\d+) ?([01])(?![\d.])", out_n)}          # 0.5 before a vector of ones: 0.51
 noted |= {re.sub(r"\s", "", x) for x in re.findall(r"(?<![\d.])\d{1,3}(?:[ \u2009\u202f\u00a0]\d{3})+(?!\d)", out_n)}         # 39 872 with a thin space, which a text layer can leave out
 md_nums |= noted
@@ -2328,7 +2397,7 @@ for _i, _l in enumerate(_md_nonblank):
 
 def _agent_text_published(path):
     """The agent file's lines form one block of paper.md; the header may have automatic lines between its own."""
-    want = [l.strip() for l in path.read_text().splitlines() if l.strip()]
+    want = [l.strip() for l in as_published(path.read_text()).splitlines() if l.strip()]
     if not want or any(_md_nonblank[i:i + len(want)] == want for i in _md_at[want[0]]):
         return True
     rest = iter(_md_nonblank)
@@ -2376,6 +2445,16 @@ for k, v in leftovers.items():
         report += [f"  - `{m.group()}` ({where(m.start())})" for m in _latex_cmd_matches[:20]]
     if v:
         failures.append(k)
+# pandoc reads the finished files: nothing in them may work as HTML or as a link that we did not write
+_works = [(name, judge.works((O / name).read_text(), LINKS)) for name in ("paper.md", "paper.slim.md", "source_comments.md") if (O / name).exists()]
+if any(w is None for _, w in _works):
+    report.append("- HTML and links in the finished files: not checked, because pandoc is not installed")
+else:
+    _n = sum(len(w) for _, w in _works)
+    report.append(f"- HTML, pictures and links in the finished files that the converter did not write, by pandoc's reading: {_n} {'OK' if not _n else 'FAIL'}")
+    report += [f"  - {name}: {what}: {code(t[:200])}" for name, w in _works for what, t in w[:10]]
+    if _n:
+        failures.append("HTML or links from the paper")
 cited = set(re.findall(r"\(([^()]*?\d{4}[a-z]?)\)", md))
 labels = {b["label"] for b in man["bibliography"]}
 used = {l for l in labels if l in md}
@@ -2745,8 +2824,14 @@ head += plain_words.explain(
 if warnings:
     head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
-(O / "validation_report.md").write_text(harmless("\n".join(report) + "\n"))
-print("\n".join(head))
+_one_line = lambda ls: "\n".join(" ".join(clean(l).split("\n")) for l in ls)          # a line break in a piece of the paper begins no line of ours
+_final = harmless(_one_line(report) + "\n")
+if _live := judge.works(_final, addresses=False):          # the report is the file that people trust
+    failures.append("HTML or links in the report")
+    _final = (f"# Validation report\n\n**Verdict: FAIL** (failures: {', '.join(failures)})\n\nSomething in this report would work as HTML or as a link ({len(_live)}, the first is "
+              f"{_live[0][0]}). That is a fault in paper-extract, so please report it. The report as text:\n\n{fence(_final)}\n")
+(O / "validation_report.md").write_text(_final)
+print(harmless(_one_line(head)))
 print("\n".join(l for l in report if re.match(r"- (PDF words|Exact 8-gram|Accounted for|Unaccounted)", l)))
 print("failures:", failures)
 sys.exit(1 if failures else 0)

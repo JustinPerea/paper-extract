@@ -4,7 +4,7 @@ validate.py puts these lines at the top of out/validation_report.md, and `paper-
 import html
 import re
 
-from safetext import code
+from safetext import code, unescaped
 
 HEADING = "## In plain words"
 _ADDRESS = re.compile(r"https?|www|doi|(?:[a-z0-9]+ )+(?:com|org|net|io|edu|gov|ai|co)\b")
@@ -24,6 +24,7 @@ _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX 
           "numbered equations": "The number of an equation is missing", "unnumbered equations": "A displayed equation is missing",
           "chart stage stopped": "The charts could not be measured, because a stage of paper-extract stopped with an error", "glyph labels": "A label for an unknown symbol does not fit",
           "fonts not checked": "The fonts of the PDF could not be read, so single letters and symbols can be wrong without a notice",
+          "HTML or links from the paper": "Something in paper.md works as HTML or as a link that paper-extract did not write. Do not open it in a program that shows Markdown",
           "claims": "A calculation in agent/claims.json does not hold", "placeholders": "A place holder was left where an object should be"}
 
 
@@ -147,4 +148,4 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
 def from_report(text):
     """The lines of this section in a report, without Markdown's signs, for the terminal."""
     m = re.search(re.escape(HEADING) + r"\n+(.*?)(?=\n## |\n\*\*Warnings|\Z)", text, re.S)
-    return html.unescape(re.sub(r"\*\*|`", "", m.group(1))).strip() if m else ""
+    return html.unescape(unescaped(re.sub(r"\*\*|(?<!\\)`", "", m.group(1)))).strip() if m else ""

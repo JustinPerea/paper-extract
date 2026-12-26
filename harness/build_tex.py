@@ -333,6 +333,11 @@ def convert_eps(folder, backend):
     return failed
 
 
+def uncommented(source):
+    r"""LaTeX source without its comments. \% is a percent sign, but behind a line break, \\%, it starts a comment."""
+    return re.sub(r"(?<!\\)((?:\\\\)*)%.*", r"\1", source)
+
+
 def ignored_figures(build, stem):
     r"""Figures placed with a PostScript command of dvips (\epsfbox, \psfig, \special{psfile=...}). pdfLaTeX and LuaLaTeX leave them out
     and only write a line into the log: pdfLaTeX with the start of the command, LuaLaTeX with nothing, so there the LaTeX source is read."""
@@ -342,7 +347,7 @@ def ignored_figures(build, stem):
     found = re.findall(rf"special ignored!?\s*<special>\s*{command}", log, re.I) + re.findall(r"special ignored!?\s*<special>\s*psfile=(\"[^\"\n]+\.\.\.)", log, re.I)
     if re.search(r"special ignored!(?!\s*<special>)", log):
         for f in sorted(build.rglob("*.tex")):
-            source = re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))
+            source = uncommented(f.read_text(errors="ignore"))
             found += re.findall(rf"\\(?:epsfbox|epsffile|psfig)\s*(?:\[[^\]]*\])?\s*\{{\s*(?:file\s*=\s*|figure\s*=\s*)?{name}", source)
             found += [n for n in re.findall(command, source, re.I) if "#" not in n]
     names = set()
@@ -356,8 +361,8 @@ def ignored_figures(build, stem):
 
 
 # PostScript code in a \\special: after a quote it is a picture of its own; after "ps:" or "ps::" it draws only when it paints something (PSTricks and
-# others use such commands also to load and set things)
-PS_CODE = r'(?:"|ps:.*?\b(?:e?o?fill|stroke|show)\b)'
+# others use such commands also to load and set things). The words are the painting operators of the PostScript Language Reference, 8.1 and 8.2
+PS_CODE = r'(?:"|ps:.*?\b(?:u?(?:eo)?fill|u?stroke|rectfill|rectstroke|shfill|image|imagemask|colorimage|[akcxy]?show|xyshow|widthshow|awidthshow|glyphshow|execform)\b)'
 
 
 def specials(build):
@@ -366,35 +371,51 @@ def specials(build):
     for f in sorted(build.rglob("*")):
         if f.suffix.lower() not in (".tex", ".sty", ".cls", ".def", ".ltx", ".clo", ".inc") or not f.is_file():
             continue
-        source = re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore"))
+        source = uncommented(f.read_text(errors="ignore"))
         for m in re.finditer(r"\\special\s*\{", source):
             depth, k = 1, m.end()
             while k < len(source) and depth:
-                depth += {"{": 1, "}": -1}.get(source[k], 0) if source[k - 1] != "\\" else 0
+                if source[k] == "\\":          # \{ and \} are no braces, and in \\} the second backslash is taken
+                    k += 2
+                    continue
+                depth += {"{": 1, "}": -1}.get(source[k], 0)
                 k += 1
-            out.append(" ".join(source[m.end():k - 1].split()))
+            out.append(" ".join(source[m.end():k if depth else k - 1].split()))
     return out
+
+
+HIDES = r"\\(?=[A-Za-z@])|#+\d"          # a macro, or the argument of one, stands for text that is not there to read
+
+
+def _paints(command):
+    """Whether the text of a \\special paints something: "yes", "no", or "may" when a macro of the paper in it can bring the word that does."""
+    return "yes" if re.match(PS_CODE, command, re.S) else "may" if re.search(HIDES, command) else "no"
 
 
 def raw_postscript(build, stem):
     """Drawings in PostScript code of the paper (\\special{" ...}, \\special{ps: ...}) that are not in the PDF: pdfLaTeX and LuaLaTeX leave them out, and xdvipdfmx
-    after XeLaTeX draws only simple ones. How many the logs show, with 1 where they do not say. pdfLaTeX's log has the first 64 characters of each command: what paints can
-    come after them, so for a longer one the paper's files are read."""
+    after XeLaTeX draws only simple ones. (how many the logs show, how many more may be one), with 1 where they do not say. pdfLaTeX's log has the first 64 characters of each
+    command, with its macros written out: what paints can come after them, so for a longer one the paper's files are read, where a macro can hide the word."""
     log = re.sub(r"(?m)^(.{79})\n", r"\1", (build / f"{stem}.log").read_text(errors="ignore"))      # TeX breaks its lines after 79 characters
-    left_out, paints = 0, None
+    left_out, may, paints = 0, 0, None
     for m in re.finditer(r"special ignored!?\s*<special>\s*(.*)", log):
         said = " ".join(m.group(1).split())
         if re.match(PS_CODE, said):
             left_out += 1
         elif said.endswith("...") and said.startswith("ps:"):
-            if paints is None:
-                paints = [(s, bool(re.match(PS_CODE, s, re.S))) for s in specials(build) if s.startswith("ps:")]
-            same = [p for s, p in paints if s.startswith(said[:-3].rstrip())]
-            left_out += any(same or [p for _, p in paints])          # written with commands, its start reads differently: any drawing can be this one
-    if not left_out and re.search(r"special ignored!(?!\s*<special>)", log):      # LuaLaTeX does not say what it ignored
-        left_out = int(any(re.match(PS_CODE, s, re.S) for s in specials(build)))
+            start = said[:-3].rstrip()
+            if paints is None:          # (what stands before the first macro, the command, whether it paints)
+                paints = [(re.split(HIDES, s)[0].rstrip(), s, _paints(s)) for s in specials(build)]
+                paints = [x for x in paints if x[1].startswith("ps:") or x[0] != x[1] and "ps:".startswith(x[0])]
+            same = {p for before, s, p in paints if s.startswith(start) or before != s and (start.startswith(before) or before.startswith(start))}
+            same = same or {p for _, _, p in paints}          # written with commands, its start reads differently: any drawing can be this one
+            left_out += "yes" in same
+            may += "yes" not in same and "may" in same
+    if not left_out + may and re.search(r"special ignored!(?!\s*<special>)", log):      # LuaLaTeX does not say what it ignored
+        said = {_paints(s) for s in specials(build) if s.startswith(('"', "ps:", "\\"))}
+        left_out, may = int("yes" in said), int("yes" not in said and "may" in said)
     driver = (build / "x.log").read_text(errors="ignore") if (build / "x.log").exists() else ""
-    return left_out + driver.count("Interpreting PS code failed")
+    return left_out + driver.count("Interpreting PS code failed"), may
 
 
 def missing_eps_figures(build, stem):
@@ -510,8 +531,8 @@ def drop_names_of_ours(build, stem):
     ours = {f"{stem}{x}".lower() for x in (".pdf", ".aux", ".out", ".log", ".bcf", ".run.xml", ".blg", ".xdv")}
     ours |= {"paper_extract.json", "error.txt", "l1.log", "l2.log", "l3.log", "b.log", "bv.log", "x.log"}
     read = {pathlib.PurePath(m.group(1).strip()).name.lower() + ".aux" for f in build.rglob("*.tex") if f.is_file()
-            for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", f.read_text(errors="ignore"))}
-    sources = "\n".join(re.sub(r"(?<!\\)%.*", "", f.read_text(errors="ignore")) for f in build.rglob("*.tex") if f.is_file())
+            for m in re.finditer(r"\\external(?:cite)?document\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}", uncommented(f.read_text(errors="ignore")))}
+    sources = "\n".join(uncommented(f.read_text(errors="ignore")) for f in build.rglob("*.tex") if f.is_file())
     if only := re.findall(r"\\includeonly\s*\{([^{}]*)\}", sources):
         built = {x.strip() for part in only for x in part.split(",")}
         read |= {pathlib.PurePath(x).name.lower() + ".aux" for x in map(str.strip, re.findall(r"\\include\s*\{([^{}]*)\}", sources)) if x and x not in built}
@@ -749,8 +770,10 @@ def main(paper_dir, force=False):
     missing = [f"{name}: {eps_failed[name]}" if name in eps_failed else f"{name}: converted, but LaTeX did not put it into the PDF"
                for name in missing_eps_figures(BUILD, stem)]
     missing += [f"{name}: placed with a PostScript command such as \\epsfbox, which {engine} leaves out" for name in ignored_figures(BUILD, stem)]
-    if count := raw_postscript(BUILD, stem):
-        missing.append(f"a drawing in PostScript code (\\special{{\" ...}}), which {engine} leaves out ({count} such place{'s' if count > 1 else ''})")
+    drawn, may_draw = raw_postscript(BUILD, stem)
+    for count, what in ((drawn, "a drawing in PostScript code"), (may_draw, "a command in PostScript code that may draw something (a macro in it can hide what it does)")):
+        if count:
+            missing.append(f"{what} (\\special{{\" ...}}), which {engine} leaves out ({count} such place{'s' if count > 1 else ''})")
     def pages(path):
         if not path.exists():
             return None

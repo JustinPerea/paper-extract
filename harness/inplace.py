@@ -6,6 +6,8 @@ between the nearest three that do, on each side, are compared with what the PDF 
 between them) or the words belong to a formula with raised or lowered parts, which print in many orders, the place is left alone and counted."""
 import bisect
 import difflib
+import functools
+import itertools
 import os
 import re
 from collections import Counter, defaultdict
@@ -28,6 +30,67 @@ def _same(a, b, other=None):
 def _names(u, v):
     """Two names that differ in their lowered part only: bertbase and bertlarge."""
     return u.isalpha() and v.isalpha() and len(os.path.commonprefix([u, v])) > 2
+
+
+_PLAIN = re.compile(r"[A-Za-z]{2,}[.,;]?\s*")
+
+
+def words_before(texts, words):
+    """How many of words(line) stand before each of these pieces of a line, and in the whole line. words() reads a script as one with its letter, so it gets what stands before the
+    piece: not all of the line for every piece, but from the last place where nothing is open, between two plain words with every bracket closed."""
+    before, base, done, depth = [0], 0, 0, 0
+    quote = "> " if texts and texts[0].startswith(">") else ""          # words() reads a quoted line in its own way
+    for k in range(1, len(texts) + 1):
+        before.append(done + len(words((quote if base else "") + "".join(texts[base:k]))))
+        depth += sum((c in "{[(") - (c in "}])") for c in texts[k - 1])
+        # a line without such a place is cut anyway after 200 pieces: one word may then count as two
+        if k < len(texts) and (depth == 0 and _PLAIN.fullmatch(texts[k - 1]) and _PLAIN.fullmatch(texts[k]) or k - base > 200):
+            base, done, depth = k, before[-1], 0
+    return before
+
+
+def pieces(line, words):
+    """A line's words, cut after = and < too, so that the 0.1 of P_{drop}=0.1 is no script, and words_before() of them."""
+    starts = [0, *(m.end() for m in re.finditer(r"\s+|[=<>≤≥≈](?=[^\s=])", line))]
+    texts = [line[x:y] for x, y in zip(starts, [*starts[1:], None])]
+    return texts, words_before(texts, words)
+
+
+def _windows(ws, need, n, starts):
+    """Of the places `starts`, in order, those where the next n words are the words of `need` in some order. The count goes along with the window."""
+    out, last, off = [], None, None
+    for y in starts:
+        if y < 0 or y + n > len(ws):
+            continue
+        if last is not None and y == last + 1:
+            for w, d in ((ws[last], 1), (ws[last + n], -1)):
+                off[w] += d
+                if not off[w]:
+                    del off[w]
+        else:
+            off = Counter(need)
+            off.subtract(ws[y:y + n])
+            off = Counter({w: c for w, c in off.items() if c})
+        last = y
+        if not off:
+            out.append(y)
+    return out
+
+
+def most_alike(ws, need, n):
+    """(how many of the words of `need`, - the place): the first stretch of n words that has the most of them. The count goes along with the window."""
+    has = Counter(ws[:n])
+    score = sum((need & has).values())
+    best = (score, 0)
+    for k in range(1, len(ws) - n + 1):
+        gone, new = ws[k - 1], ws[k + n - 1]
+        if gone != new:
+            score -= has[gone] <= need[gone]
+            has[gone] -= 1
+            has[new] += 1
+            score += has[new] <= need[new]
+        best = max(best, (score, -k))
+    return best
 
 
 def _cut_words(pw, mw, found, lo, hi, printed, in_text, hyphen):
@@ -58,9 +121,10 @@ def copied(pw, mw, spans, raw=""):
         has[g] += 1
     fours, own_fours = Counter(zip(pw, pw[1:], pw[2:], pw[3:])), Counter(tuple(mw[k:k + 4]) for s, e in spans for k in range(s, e - 3))
     out, last, raw, together = [], -1, raw.replace(" ", ""), "".join(pw)
+    times = functools.lru_cache(maxsize=None)(lambda t: max(raw.count(t), together.count(t)))          # a text that says the same again and again asks for it every time
     for k, g in places:
         # a page's foot can cut one of the printed copies in two: nearly all of its pieces have to be rarer in the PDF
-        if 0 < prints[g] < has[g] and sum(fours[g[i:i + 4]] < own_fours[g[i:i + 4]] for i in range(n - 3)) >= n - 4 and max(raw.count("".join(g)), together.count("".join(g))) < has[g] and sum(any(c.isalpha() for c in w) and len(w) > 2 for w in g) >= 4 \
+        if 0 < prints[g] < has[g] and sum(fours[g[i:i + 4]] < own_fours[g[i:i + 4]] for i in range(n - 3)) >= n - 4 and times("".join(g)) < has[g] and sum(any(c.isalpha() for c in w) and len(w) > 2 for w in g) >= 4 \
                 and not any(len(w) == 1 and w.isalpha() and w != "a" for w in g) and not re.fullmatch(r"(?:19|20)\d\d[a-z]?", g[-1]):          # no formula, and no long name with its year
             if out and k <= last + 1:
                 out[-1] = (out[-1][0], k + n)
@@ -80,6 +144,33 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
     for k, w in enumerate(pw):
         where[w].append(k)
     differ, compared, alone, ours_all = [], 0, 0, f" {' '.join(mw)} "
+    in_raw, in_ours = (functools.lru_cache(maxsize=None)(lambda ws, t=t: f" {' '.join(ws)} " in t) for t in (raw, ours_all))
+
+    # A phrase that the paper repeats M times stands at M places of paper.md and at M of the PDF. What is said about a place depends on its words and on the word on each side alone,
+    # so of places that are the same there only the first is kept, and what was found for some words is kept too.
+    def once(stretches):
+        kept = {}
+        for x, y in stretches:
+            kept.setdefault((x == 0, y == len(pw), *pw[max(0, x - 1):y + 1]), (x, y))
+        return list(kept.values())
+
+    @functools.lru_cache(maxsize=None)
+    def between(first, last, n):
+        """The stretches of the PDF from the words `first` to the words `last`, of n words or up to three more or less."""
+        return once((x, y + G) for x in at.get(first, ()) for y in range(max(x + 1, x + n - G - 3), min(x + n - G + 3, len(pw) - G) + 1) if tuple(pw[y:y + G]) == last)
+
+    @functools.lru_cache(maxsize=None)
+    def beside(words_, n, behind):
+        """The stretches of n words that begin with these words, or end with them."""
+        return once((x, x + n) if behind else (x + G - n, x + G) for x in at.get(words_, ()) if (x + n <= len(pw) if behind else x + G - n >= 0))
+
+    @functools.lru_cache(maxsize=None)
+    def by_words(words_, n, behind):
+        """Those stretches by the words in them, in any order."""
+        out = defaultdict(list)
+        for x, y in beside(words_, n, behind):
+            out[tuple(sorted(pw[x:y]))].append((x, y))
+        return out
     for s, e in spans:
         good = [tuple(mw[k:k + G]) in at for k in range(s, e - G + 1)]
         k = 0
@@ -98,7 +189,8 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                     lo += 1
                 ours, n = mw[lo:hi], hi - lo
                 need = Counter(ours)
-                near = [(y, y + n) for w in [min(need, key=lambda w: printed[w])] for z in where.get(w, ())[:50] for y in range(max(0, z - n + 1), z + 1) if y + n <= len(pw) and Counter(pw[y:y + n]) == need]
+                near = [(y, y + n) for w in [min(need, key=lambda w: printed[w])]
+                        for y in _windows(pw, need, n, sorted(set(itertools.chain.from_iterable(range(max(0, z - n + 1), z + 1) for z in where.get(w, ())[:50]))))] if n >= 4 else []
                 if n < 4 or not near or any(_same(pw[x:y], ours, other) for x, y in near) or formula(lo, hi):
                     alone += 1
                 else:
@@ -111,8 +203,8 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                 for more in range(9):
                     for x0, y0 in dict.fromkeys(((a, b + more), (a - more, b), (a - more, b + more))):
                         if x0 >= s and y0 <= e and not found:
-                            ends, n = at.get(tuple(mw[y0 - G:y0]), ()), y0 - x0
-                            found = [(x, y + G) for x in at.get(tuple(mw[x0:x0 + G]), ()) for y in ends if y > x and abs(y + G - x - n) <= 3]
+                            n = y0 - x0
+                            found = between(tuple(mw[x0:x0 + G]), tuple(mw[y0 - G:y0]), n)
                             if more:          # further away only when all but a number or two single letters are the same, or the same words stand in another order
                                 found = [(x, y) for x, y in found if y - x == n and (sum((2 + u.isalpha() if len(u) > 2 or len(v) > 2 else 1) if u != v else 0 for u, v in zip(pw[x:y], mw[x0:y0])) <= 2 or Counter(pw[x:y]) == Counter(mw[x0:y0]))]
                             if found:
@@ -121,14 +213,13 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                         break
                 scripts = formula(lo, hi)
             elif a is not None:
-                found = [(x, x + n) for x in at[tuple(mw[a:a + G])] if x + n <= len(pw)]
+                found = beside(tuple(mw[a:a + G]), n, True)
             else:
-                found = [(y + G - n, y + G) for y in at[tuple(mw[b - G:b])] if y + G - n >= 0]
+                found = beside(tuple(mw[b - G:b]), n, False)
             # the first or the last words of a paragraph: the same words in another order, up to twenty of them
             def edge(x0, y0):
-                need, m = Counter(mw[x0:y0]), y0 - x0
-                ends = [(z, z + m) for z in at.get(tuple(mw[x0:x0 + G]), ()) if y0 == e] if y0 == e else [(z + G - m, z + G) for z in at.get(tuple(mw[y0 - G:y0]), ())]
-                return [(x, y) for x, y in ends if x >= 0 and y <= len(pw) and Counter(pw[x:y]) == need]
+                behind = y0 == e
+                return by_words(tuple(mw[x0:x0 + G] if behind else mw[y0 - G:y0]), y0 - x0, behind).get(tuple(sorted(mw[x0:y0])), [])
             if not any(_same(pw[x:y], ours, other) or Counter(pw[x:y]) == Counter(ours) for x, y in found) and (not found or a is None or b is None):
                 for more in range(9):
                     for x0, y0 in ((s, (e if b is None else b) + more), ((s if a is None else a) - more, e)):
@@ -144,7 +235,7 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
             n = hi - lo
             scripts = formula(lo, hi)
             compared += 1
-            if any(_same(pw[x:y], ours, other) for x, y in found) or f" {' '.join(ours)} " in raw:
+            if any(_same(pw[x:y], ours, other) for x, y in found) or in_raw(tuple(ours)):
                 if not scripts and (cut := _cut_words(pw, mw, found, lo, hi, printed, in_text, hyphen)):
                     differ.append(cut)
                 continue
@@ -183,7 +274,7 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
             core_t, core_o = theirs[max(0, i - 1):len(theirs) - t + 1], ours[max(0, i - 1):len(ours) - t + 1]
             # a number that only paper.md has can be one that was taken for the mark of a note: one word on each side is enough then
             near = 1 if i + t >= len(theirs) and all(w.isdigit() for w in ours[i:len(ours) - t]) else 2
-            if f" {' '.join(ours[max(0, i - near):len(ours) - t + near])} " in raw:
+            if in_raw(tuple(ours[max(0, i - near):len(ours) - t + near])):
                 continue
             here, there = Counter(core_o), Counter(core_t)
             only = (there - here) + (here - there)
@@ -194,7 +285,7 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                 continue
             # a note or a label that the PDF prints between two words of the text, and paper.md in its own place
             extra = theirs[i:len(theirs) - t]
-            if len(extra) > 1 and i + t >= len(ours) and f" {' '.join(extra)} " in ours_all:
+            if len(extra) > 1 and i + t >= len(ours) and in_ours(tuple(extra)):
                 alone += 1
                 continue
             differ.append((x, y, lo, hi))

@@ -14,6 +14,7 @@ import csv, io, json, os, pathlib, re, shutil, subprocess, sys, unicodedata
 from collections import Counter
 import pymupdf
 from pymupdf4llm.helpers.document_layout import parse_document
+from safetext import esc, fence
 from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
 import scan
@@ -713,14 +714,26 @@ ocr_of = {}      # published block -> (kind, id, page, the OCR text's own versio
 def agent_file(rel):
     f = A / rel
     if f.exists():
-        return f.read_text().strip()
+        return V.settled(f.read_text().strip())
     if rel not in missing:
         missing.append(rel)
     return None
 
 
-def esc(c):
-    return " ".join((c or "").split()).replace("|", "\\|")
+def flat(c):
+    return " ".join((c or "").split())
+
+
+def table_md(rows):
+    """A Markdown table of cells that hold the text as printed."""
+    row = lambda r: "| " + " | ".join(esc(c, cell=True, marks=True) for c in r) + " |"
+    return "\n".join([row(rows[0]), "|" + "---|" * len(rows[0]), *map(row, rows[1:])])
+
+
+def shown(text):
+    """A paragraph as printed, with our marks of its notes, as Markdown."""
+    note = re.match(r"\[\^\d+\]:", text)
+    return note[0] + esc(text[note.end():], marks=True) if note else esc(text, start=True, marks=True)
 
 
 owners = {}            # block of the text -> [(kind, id) of each figure, table or equation that reads like that, in their order]
@@ -787,13 +800,12 @@ def figure_block(cap, objs):
     legend_md, legend_src = "", []
     for lg in cap.get("legends", []):
         lp = doc[lg["page"] - 1]
-        grid = [[esc(c) for c in r] for r in regrid(lg["box"].table or {}, lp)]
+        grid = [[flat(c) for c in r] for r in regrid(lg["box"].table or {}, lp)]
         if grid:
             w = max(len(r) for r in grid)
             grid = [r + [""] * (w - len(r)) for r in grid]
             legend_md += ("\n\n*Table printed with the figure, between the image and the caption (cells from the PDF "
-                          "text layer):*\n\n" + "\n".join(["| " + " | ".join(grid[0]) + " |", "|" + "---|" * w]
-                                                       + ["| " + " | ".join(r) + " |" for r in grid[1:]]))
+                          "text layer):*\n\n" + table_md(grid))
         legend_src += clip_lines(lp, lg["rect"])
     man["figures"].append({"id": fid, "number": n, "caption": rest, "page": str(cap["page"]),
                            "bbox": [round(v, 1) for v in region] if not region.is_empty else None,
@@ -808,14 +820,14 @@ def figure_block(cap, objs):
     else:
         note = "> **Extraction note:** no transcription written for this figure yet."
         auto = ("Text printed inside the figure, machine-extracted from the PDF text layer in block order "
-                "(positions and meaning not interpreted):\n\n" + "\n".join(f"- {l}" for l in inner)) if inner else None
+                "(positions and meaning not interpreted):\n\n" + "\n".join(f"- {esc(l)}" for l in inner)) if inner else None
         body = note + ("\n\n" + V.part(fid, auto, "figure text") if auto else "")
         if unreadable[0]:
             k = unreadable[0]
             body += (f"\n\n> {k} text line{'s are' if k > 1 else ' is'} printed inside this figure in a font with no "
                      f"character map in the PDF, so {'they' if k > 1 else 'it'} cannot be extracted; read the image.")
     shots = ", ".join(f"`{i}`" for i in images) or "none (no picture found for this caption)"
-    return (f"**Figure {n}.** {rest}".rstrip() + f"\n\n*Printed label: \"{label}\". Image: {shots} (page {cap['page']} of "
+    return (f"**Figure {n}.** {esc(rest, marks=True)}".rstrip() + f"\n\n*Printed label: \"{esc(label)}\". Image: {shots} (page {cap['page']} of "
             f"the PDF, cropped). The transcription below was written during extraction; it is not text from the paper.*"
             f"\n\n{body}{legend_md}")
 
@@ -1015,7 +1027,7 @@ def apply_overrides(rows, ov):
     elif ov.get("header_rows") == 0:      # no header printed: an empty header row, so the first row stays data
         rows = [[""] * max(len(r) for r in rows)] + rows
     if ov.get("columns"):
-        rows[0] = [esc(c) for c in ov["columns"]] + rows[0][len(ov["columns"]):]
+        rows[0] = [flat(c) for c in ov["columns"]] + rows[0][len(ov["columns"]):]
     return rows
 
 
@@ -1043,8 +1055,8 @@ def agent_table(tid, crops, number, label, caption, ocr_block):
     how = ("read from the page image during extraction and replaces the OCR text (both are in `ocr_repairs.json`)" if SCAN else
            "arranged from the page image during extraction; its words are checked against the PDF's text")
     body = V.part(tid, text, f"table ({len(rows) - 1} rows), read from the page image", f" · CSV: `tables/{tid}.csv`")
-    block = (f"**Table {number or '(unnumbered)'}.** {caption}".rstrip()
-             + "\n\n*" + (f"Printed label: \"{label}\". " if label else "")
+    block = (f"**Table {number or '(unnumbered)'}.** {esc(caption, marks=True)}".rstrip()
+             + "\n\n*" + (f"Printed label: \"{esc(label)}\". " if label else "")
              + f"Image: {shots}. The table below was {how}.*\n\n{body}\n\n*Data: `tables/{tid}.csv`*")
     if SCAN:
         ocr_of[block] = ("table", tid, crops[0][0] + 1, ocr_block)
@@ -1070,10 +1082,10 @@ def table_block(cap, objs):
             raw = regrid(t, page)
         repeat = None    # the header row printed again on a continuation page: given once, listed as excluded
         if rows and raw and len(raw[0]) == len(rows[0]) and any("\n" in (c or "") for c in raw[0]) and \
-                all(esc((c or "").split("\n")[0]) == h for c, h in zip(raw[0], rows[0])):
+                all(flat((c or "").split("\n")[0]) == h for c, h in zip(raw[0], rows[0])):
             repeat = [(c or "").split("\n")[0] for c in raw[0]]
             raw[0] = ["\n".join((c or "").split("\n")[1:]) for c in raw[0]]   # fused into the first data row
-        grid = [[esc(c) for c in r] for r in raw]
+        grid = [[flat(c) for c in r] for r in raw]
         if rows and grid and grid[0] == rows[0]:
             repeat = raw[0]
             grid = grid[1:]
@@ -1087,32 +1099,32 @@ def table_block(cap, objs):
             region = pymupdf.Rect()
             for x in o["absorbed"]:
                 region |= x["rect"]
-            rows += [[esc(c) for c in r] for r in rows_from_words(page, region, [g[0] for g in geo])]
+            rows += [[flat(c) for c in r] for r in rows_from_words(page, region, [g[0] for g in geo])]
             src += clip_lines(page, region)
     pages = sorted({cap["page"]} | {o["page"] for o in objs})
     man["tables"].append({"id": tid, "number": num, "caption": rest, "page": str(cap["page"]),
                           "pages": [str(p) for p in pages], "source_text": "\n".join(cap["lines"] + src)})
     md = None
     if rows:
-        rows = [[esc(x)] for x in cap.get("lead", [])] + rows
+        rows = [[flat(x)] for x in cap.get("lead", [])] + rows
         width = max(len(r) for r in rows)
         rows = merge_wrapped([r + [""] * (width - len(r)) for r in rows])
         rows = apply_overrides(rows, ov) if ov else rows
         width = max(len(r) for r in rows)
         buf = io.StringIO()
-        csv.writer(buf).writerows([[c.replace("\\|", "|") for c in r] for r in rows])
+        csv.writer(buf).writerows(rows)
         (O / "tables" / f"{tid}.csv").write_text(buf.getvalue())
-        md = "\n".join(["| " + " | ".join(rows[0]) + " |", "|" + "---|" * width] + ["| " + " | ".join(r) + " |" for r in rows[1:]])
+        md = table_md(rows)
         body = V.part(tid, md, f"table ({len(rows) - 1} rows)", f" · CSV: `tables/{tid}.csv`")
         tail = f"\n\n*Data: `tables/{tid}.csv`*"
     else:
-        md = "```text\n" + "\n".join(src) + "\n```"
+        md = fence("\n".join(src))
         body = V.part(tid, md, "table text (no cell grid detected)")
         tail = ""
     span = f" Printed across pages {pages[0]}–{pages[-1]}; the header row repeated on later pages is given once." \
         if len(pages) > 1 else ""
     note = f"\n\n{ov['notes']}" if ov.get("notes") else ""
-    head = f"**Table {num}.** {rest}".rstrip() + f"\n\n*Printed label: \"{label}\".{span}*\n\n"
+    head = f"**Table {num}.** {esc(rest, marks=True)}".rstrip() + f"\n\n*Printed label: \"{esc(label)}\".{span}*\n\n"
     if objs and (SCAN or not rows):
         crops = {}
         for o in objs:
@@ -1344,7 +1356,7 @@ def equation_block(it):
                    + (f" ({n_extra} unchecked character{'s' if n_extra > 1 else ''} of the rendering stand for them)"
                       if n_extra else "")) if unmapped else ""
         fix = (f" after {len(check['repairs'])} correction{'s' if len(check['repairs']) > 1 else ''} taken from the printed "
-               f"glyphs ({'; '.join(check['repairs'])}; the engine's original LaTeX is in `equations.json`)") if check["repairs"] else ""
+               f"glyphs ({esc('; '.join(check['repairs']))}; the engine's original LaTeX is in `equations.json`)") if check["repairs"] else ""
         note = (f"*Automatic rendering{' (partly checked)' if unmapped else ''}: LaTeX proposed by {engine}{fix}; its letters, digits and operators match the glyphs "
                 f"the PDF prints for this display{partial}{'' if unmapped else ', and its words are printed in the same letter order'}. "
                 f"Crop: `{man['equations'][-1]['crop']}`.*")
@@ -1353,11 +1365,11 @@ def equation_block(it):
         note = (f"*Automatic rendering: {placed}. {unmapped} of this display's glyphs map to no character in the PDF "
                 f"text layer (shown as {UNKNOWN}), so the LaTeX proposed by {engine} could not be fully checked against "
                 f"it. Read the crop: `{man['equations'][-1]['crop']}`.*\n\n"
-                f"Unverified LaTeX proposal (not checked; compare with the crop before use):\n\n```latex\n{prop}\n```")
+                "Unverified LaTeX proposal (not checked; compare with the crop before use):\n\n" + fence(prop, "latex"))
     else:
         rendering, placed = display_text(pno, box, glyphs, checked, tags, unmapped)
         why = (f"the LaTeX proposed by {engine} did not match the PDF glyphs (missing "
-               + json.dumps(check["missing"], ensure_ascii=False) + ", extra " + json.dumps(check["extra"], ensure_ascii=False)
+               + esc(json.dumps(check["missing"], ensure_ascii=False)) + ", extra " + esc(json.dumps(check["extra"], ensure_ascii=False))
                + ")") if check else "there is no LaTeX proposal for this display"
         note = f"*Automatic rendering: {placed}. Not engine LaTeX: {why}. Crop: `{man['equations'][-1]['crop']}`.*"
     man["equations"][-1]["rendering"] = ("proposal" if check and check["ok"] else
@@ -1365,7 +1377,7 @@ def equation_block(it):
     if len(tags) > 1:           # one number to each line when there are as many lines, else each on a line of its own after the formulas
         rows = rendering.split("\n")
         rendering = "\n".join(f"{r} ({t})" for r, t in zip(rows, tags)) if len(rows) == len(tags) else "\n".join([*rows, *(f" ({t})" for t in tags)])
-    block = f"{head}\n\n```text\n{rendering}{tagtxt}\n```\n\n{note}"
+    block = f"{head}\n\n{fence(rendering + tagtxt)}\n\n{note}"
     if custom:
         ocr_of[custom] = ("equation", eid, pno + 1, block)
         return custom
@@ -1395,7 +1407,7 @@ REFHEAD = re.compile(r"^(?:\d+\.?\s*)?(References|REFERENCES|Bibliography|BIBLIO
 def flush():
     global para
     if para is not None:
-        out.append(para)
+        out.append(shown(para))
         para = None
     out.extend(notes)
     notes.clear()
@@ -1474,34 +1486,34 @@ for it in items:
                        f"no caption found). The transcription below was written during extraction; it is not text from the paper.*\n\n{body}")
         else:
             block = (f"**{what} (unnumbered).**\n\n*Image: `figures/{name}.png` (page {it['page']} of the PDF, cropped; "
-                     f"no caption found).*" + ("\n\n" + "\n".join(f"- {l}" for l in inner) if inner else ""))
+                     f"no caption found).*" + ("\n\n" + "\n".join(f"- {esc(l)}" for l in inner) if inner else ""))
             read = agent_table(name, [(it["page"] - 1, it["rect"])], None, None, "", block) if cls == "table" else None
             out.append(read or block)
         continue
     text = join_lines(lines)
     if cls == "footnote" or re.match(r"^\[\^\d+\]:", text):
-        notes.append(text)    # printed at the page foot: the paragraph it interrupts continues on the next page
+        notes.append(shown(text))    # printed at the page foot: the paragraph it interrupts continues on the next page
         continue
     if cls in ("section-header", "title") and re.fullmatch(r"(?:\([a-z]\)\s*)+", text):
         flush()
-        out.append(text)          # panel labels printed above a figure, not a heading
+        out.append(shown(text))          # panel labels printed above a figure, not a heading
         continue
     if cls in ("section-header", "title") and last_it is not None and last_it["cls"] in ("section-header", "title") \
             and last_it["page"] == it["page"] and out and out[-1].startswith("#") \
             and not re.match(r"^(?:\d|[A-Z]\.\d|[IVX]+\.\s)", text) and not re.search(r"[.:!?]$", out[-1]) \
             and len(last_it["lines"][-1]) >= 40 \
             and 0 <= it["rect"].y0 - last_it["rect"].y1 < 1.5 * last_it["rect"].height / max(len(last_it["lines"]), 1):
-        out[-1] += " " + text     # a long heading wrapped onto a second line is one heading
+        out[-1] += " " + esc(text, marks=True)     # a long heading wrapped onto a second line is one heading
         continue
     if cls in ("section-header", "title"):
         flush()
         in_refs = bool(REFHEAD.match(text))
         if in_refs and "ZZREFSZZ" not in out:
-            out += ["#" * 2 + " " + text, "ZZREFSZZ"]     # the list goes under its own heading, not at the end
+            out += ["#" * 2 + " " + esc(text), "ZZREFSZZ"]     # the list goes under its own heading, not at the end
             continue
         m = re.match(r"^(?:[A-Z]|\d+)((?:\.\d+)*)\.?\s+\S", text)
         depth = (1 + m.group(1).count(".")) if m and re.match(r"^\d|^[A-Z]\.\d", text) else 1
-        out.append("#" * min(depth + 1, 4) + " " + text)
+        out.append("#" * min(depth + 1, 4) + " " + esc(text, marks=True))
         continue
     if in_refs:
         flush()
@@ -1510,7 +1522,7 @@ for it in items:
         continue
     if cls == "list-item":
         flush()
-        out.append("- " + re.sub(r"^[•●▪◦‣∙·\-–]\s*", "", text))
+        out.append("- " + shown(re.sub(r"^[•●▪◦‣∙·\-–]\s*", "", text)))
         continue
     # a paragraph broken by a column or page change continues when the next box starts in lower case
     if para is not None and re.match(r"^[a-z(]", text) and not re.search(r"[.!?:]$", para):
@@ -1566,7 +1578,7 @@ while _k < len(out):
     if _e - _k >= 5:
         out[_k:_e] = ["- " + r for r in numbered_list_order([x[2:] for x in out[_k:_e]])]
     _k = max(_e, _k + 1)
-ref_block = V.part("references", "\n".join(f"- {r}" for r in refs), f"reference list ({len(refs)} entries)",
+ref_block = V.part("references", "\n".join(f"- {shown(r)}" for r in refs), f"reference list ({len(refs)} entries)",
                    " · data: `references.json`") if refs else None
 if "ZZREFSZZ" in out:
     k = out.index("ZZREFSZZ")
@@ -1643,11 +1655,11 @@ if glyph_fix["unmapped"]:
            f"{g['unknown']} not identified, shown as {UNKNOWN}" if g["unknown"] else ""]
     how = [h for h in how if h]
     route.append(f"> **Repaired text layer:** the PDF draws {g['unmapped']} distinct glyphs that its text layer maps to no "
-                 f"character (fonts: {', '.join(re.sub(r'^[A-Z]{6}[+]', '', f) for f in g['fonts'])}); extracted as printed "
+                 f"character (fonts: {esc(', '.join(re.sub(r'^[A-Z]{6}[+]', '', f) for f in g['fonts']))}); extracted as printed "
                  f"they read as stray symbols or wrong letters. Identified: {'; '.join(how)}. Every word below comes "
                  f"from `work/text.pdf`, the PDF with those characters added to its text layer.")
 if broken_math:
-    ex = "; ".join(f"page {p}: \"…{t}…\"" for p, t in broken_math[:3])
+    ex = "; ".join(f"page {p}: \"…{esc(t)}…\"" for p, t in broken_math[:3])
     route.append(f"> **Unknown glyphs:** {len(broken_math)} printed line{'s' if len(broken_math) > 1 else ''} contain glyphs "
                  f"the PDF maps to no character, shown as {UNKNOWN} (e.g. {ex}). Read such spots on the page image; "
                  f"display equations are flagged one by one. To fix them, label the glyphs on "
@@ -1668,6 +1680,11 @@ def whole(blocks):
 
 owned = [owners[x].pop(0) if owners.get(x) else None for x in out]
 if SCAN:
+    # the repairs are listed as they stand in the files, so the text gets its last form before them
+    out = [V.settled(b) for b in out]
+    ocr_of = {V.settled(k): (kind, oid, page, V.settled(was)) for k, (kind, oid, page, was) in ocr_of.items()}
+    V.parts = {k: (V.settled(text), V.settled(pointer)) for k, (text, pointer) in V.parts.items()}
+    header, route = V.settled(header), [V.settled(r) for r in route]
     fixed, was_ocr, repairs = scan.repair_blocks(out, ocr_of, fixes, V.expand)
     ocr_text = scan.place_repairs(V.expand(V.with_note(whole(was_ocr))), repairs)
     (W / "paper_ocr.md").write_text(ocr_text)

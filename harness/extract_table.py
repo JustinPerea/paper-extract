@@ -27,6 +27,7 @@ HARNESS = pathlib.Path(__file__).resolve().parent
 if str(HARNESS) not in sys.path:
     sys.path.insert(0, str(HARNESS))
 import numtrace  # noqa: E402
+from safetext import PUNCTUATION  # noqa: E402
 
 REPO = HARNESS.parent
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -198,8 +199,8 @@ def _normalize_with_map(text: str) -> tuple[str, list[int]]:
     n = len(t)
     while i < n:
         ch = t[i]
-        # Skip markdown bold/italic delimiters (** or __), inline backticks, and the escape of a printed tag (\\<EOS>)
-        if ch in ("*", "`") or ch == "\\" and t[i + 1:i + 2] == "<":
+        # Skip markdown bold/italic delimiters (** or __) and inline backticks
+        if ch in ("*", "`") or ch == "\\" and i + 1 < n and t[i + 1] in PUNCTUATION:          # also a backslash that only protects the next character: \<EOS> is <EOS>
             i += 1
             continue
         if ch.isspace():

@@ -9,6 +9,8 @@ import re
 import statistics
 import unicodedata
 
+import safetext
+
 NUM = re.compile(r"\d+(?:\.\d+)?|(?<![\d.])\.\d+")
 THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 WORD = re.compile(r"[^\W\d_]+|\d+")      # H₂O is h, 2, o: the page prints its lowered 2 as a run of its own
@@ -27,13 +29,13 @@ def cell_numbers(cell):
 
 
 def split_row(line):
-    """The cells of one Markdown table row; an escaped \\| does not end a cell, also between backticks."""
+    """The cells of one Markdown table row, as a reader sees them: without the backslashes that protect a character. An escaped | does not end a cell, also between backticks."""
     cells, cur, i = [], "", 0
     body = line.strip()
     body = body[1:] if body.startswith("|") else body
     while i < len(body):
         c = body[i]
-        if c == "\\" and body[i + 1:i + 2] in ("|", "<"):          # \\< is a "<" that would start a tag
+        if c == "\\" and body[i + 1:i + 2] and body[i + 1] in safetext.PUNCTUATION:
             cur += body[i + 1]; i += 2
             continue
         if c == "|":

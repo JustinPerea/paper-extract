@@ -10,6 +10,7 @@ import re
 
 import pymupdf
 
+from safetext import settle
 from tablecheck import markdown_tables
 
 
@@ -68,7 +69,7 @@ def load_fixes(P):
     counted = lambda f: type(f.get("count", 1)) is int and f.get("count", 1) > 0
     problems += [f"agent/ocr_fixes.json: the \"count\" of {f['ocr'][:60]!r} must be a whole number above 0" for f in fixes
                  if f["ocr"] and not counted(f)]
-    return [f for f in fixes if f["ocr"] and counted(f)], problems
+    return [{**f, "printed": settle(f["printed"])} for f in fixes if f["ocr"] and counted(f)], problems
 
 
 def apply_fixes(text, fixes, used=None):
@@ -139,6 +140,7 @@ def place_repairs(marked, repairs):
 
 def check_repairs(P, ocr_md, published):
     """(report lines, problems): rebuild paper.md from the OCR text and the listed repairs."""
+    from views import links_of
     path = P / "out/ocr_repairs.json"
     repairs = json.loads(path.read_text()) if path.exists() else []
     fixes, problems = load_fixes(P)
@@ -155,7 +157,7 @@ def check_repairs(P, ocr_md, published):
                 problems.append(f"a paragraph differs from the OCR text by more than agent/ocr_fixes.json lists: {r['published'][:80]!r}")
         else:
             f = P / "agent" / f"{r['kind']}s" / f"{r['id']}.md"
-            if not f.exists() or f.read_text().strip() not in r["published"]:
+            if not f.exists() or settle(f.read_text().strip(), links_of(P)) not in r["published"]:
                 problems.append(f"{r['id']}: the published {r['kind']} is not agent/{r['kind']}s/{r['id']}.md")
     blank = lambda s: re.sub(r"\n{3,}", "\n\n", s)      # a paragraph a fix empties leaves its blank lines
     if blank(built + ocr_md[pos:]) != blank(published):

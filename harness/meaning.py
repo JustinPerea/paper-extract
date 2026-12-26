@@ -529,7 +529,7 @@ def _check_points(P, man, n, fid, data, src, out_dir):
         page.draw_circle((px, py), 6, color=(0.85, 0, 0.6), width=1.2)
         page.insert_text((px + 7, py - 7), pid, fontsize=6, color=(0.85, 0, 0.6))
     page.get_pixmap(dpi=200).save(out_dir / f"fig{n}_overlay.png")
-    return line + f"\n  - overlay: `work/overlays/fig{n}_overlay.png` (magenta rings = published JSON values)", ok
+    return line + f"; overlay: `work/overlays/fig{n}_overlay.png` (magenta rings = published JSON values)", ok
 
 
 RASTER_BAR_TOL = 0.03   # share of the axis span: measured bars agree with printed values to 0.6%

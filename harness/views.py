@@ -6,7 +6,7 @@ header built from arXiv metadata. Both routes write the same formats, so validat
 import json, re, shutil, subprocess, unicodedata
 
 from labelpages import why_no_page
-from safetext import no_html
+from safetext import code, esc, known_addresses, link, settle
 from texmath import cell_to_text
 
 try:
@@ -51,10 +51,35 @@ def without_explanations(text):
 MARKS = re.compile(r"ZZOBJ[a-z]+_\w+?ZZ|ZZENDOBJZZ")          # around each figure, table and equation (Views.owned)
 
 
+def addresses_of(P, meta):
+    """The addresses that this paper has: in the links and the text of its PDF, and in arXiv's facts about it. Only they can stand behind the words of a link in paper.md."""
+    import pymupdf
+    doc = pymupdf.open(P / "raw/paper.pdf") if (P / "raw/paper.pdf").exists() else []
+    texts = [l.get("uri") or "" for page in doc for l in page.get_links()]
+    for page in doc:
+        t = page.get_text()
+        texts += [t, t.replace("\n", "")]          # an address can go on in the next line
+    ours = [f"https://arxiv.org/abs/{meta.get('id')}", f"https://doi.org/{meta.get('doi')}"]
+    return known_addresses(*texts, *ours, *re.findall(r'https?://[^\s"]+', json.dumps(meta, ensure_ascii=False)))
+
+
+def links_of(P):
+    """The addresses that a link in this paper's files may have: the list that the conversion wrote, or a new one."""
+    if (f := P / "work/links.json").exists():
+        return set(json.loads(f.read_text()))
+    meta = json.loads(f.read_text()) if (f := P / "raw/metadata.json").exists() else {}
+    return addresses_of(P, meta)
+
+
 class Views:
-    def __init__(self, O, meta, man):
+    def __init__(self, O, meta, man, links=None):
         self.O, self.meta, self.man = O, meta, man
         self.parts = {}  # key -> (full text, slim pointer)
+        self.links = addresses_of(O.parent, meta) if links is None else set(links)
+
+    def settled(self, text):
+        """The text as it goes to a file (safetext.settle)."""
+        return settle(text, self.links)
 
     def part(self, key, text, what, extra=""):
         """Register a block that the slim view replaces with a one-line pointer."""
@@ -88,24 +113,18 @@ class Views:
         """The text with every registered block written out in full."""
         return re.sub(r"ZZPART(\w+?)ZZ", lambda m: self.parts[m.group(1)][0], MARKS.sub("", doc))
 
-    def printed(self, text):
-        """The text with every tag that the paper prints escaped (<EOS>, <img ...>), in captions, tables and headings too, on both routes. An agent's files stay word for word: an agent
-        writes Markdown on purpose, and the validator looks for its text as it is."""
-        agent = self.O.parent / "agent"
-        kept = sorted({t for f in (agent.rglob("*.md") if agent.is_dir() else ()) if (t := f.read_text().strip()) and t in text}, key=len, reverse=True)
-        for n, t in enumerate(kept):
-            text = text.replace(t, f"\ue020{n}\ue021")
-        text = no_html(text)
-        return re.sub("\ue020(\\d+)\ue021", lambda m: kept[int(m.group(1))], text)
-
     def write(self, doc, keep=True):
         """paper.md (full), paper.slim.md (pointers) and index.json (line/byte ranges, token counts). What they are made from is kept in work/views.json,
         because the values measured in charts are linked after this (link_values)."""
-        O, parts, man, meta = self.O, self.parts, self.man, self.meta
+        O, man, meta = self.O, self.man, self.meta
+        # the last step before the files: nothing that a paper or an agent wrote is HTML or a link after it, whatever has put it here
+        # Settle each block without the index marks. A mark right after a closing code fence would hide the end of the equation.
+        pieces = re.split(f"({MARKS.pattern})", doc)
+        doc = "".join(piece if i % 2 else self.settled(piece) for i, piece in enumerate(pieces))
+        self.parts = parts = {k: (self.settled(text), self.settled(pointer)) for k, (text, pointer) in self.parts.items()}
         if keep and (O.parent / "work").is_dir():
+            (O.parent / "work/links.json").write_text(json.dumps(sorted(self.links), indent=0, ensure_ascii=False))
             (O.parent / "work/views.json").write_text(json.dumps({"doc": doc, "parts": parts}, ensure_ascii=False))
-        parts = {k: (self.printed(text), pointer) for k, (text, pointer) in parts.items()}
-        doc = self.printed(doc)
         doc = self.with_note(doc)
         rx = re.compile(r"ZZPART(?P<part>\w+?)ZZ|ZZOBJ(?P<kind>[a-z]+)_(?P<key>\w+?)ZZ|ZZENDOBJZZ")
         full, size, spans, pos = [], 0, [], 0          # spans: [kind, id, where it starts and ends in the full text]
@@ -194,7 +213,7 @@ def link_values(P, csvs):
     if not (W / "views.json").exists():
         return
     kept = json.loads((W / "views.json").read_text())
-    doc, V = kept["doc"], Views(O, json.loads((P / "raw/metadata.json").read_text()), json.loads((W / "manifest.json").read_text()))
+    doc, V = kept["doc"], Views(O, json.loads((P / "raw/metadata.json").read_text()), json.loads((W / "manifest.json").read_text()), links_of(P))
     V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
     lines, ocr = doc.split("\n"), W / "paper_ocr.md"
     for fid, csv in csvs.items():
@@ -265,18 +284,18 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     is_non_arxiv = meta.get("source_type") in ("local_pdf", "url_pdf")
     if is_non_arxiv:
         src_label = meta.get("source_url") or meta.get("source_file") or meta["id"]
-        facts = [f"<{src_label}>" if str(src_label).startswith("http") else f"`{src_label}`"]
+        facts = [f"<{src_label}>" if str(src_label).startswith("http") else code(src_label)]
     else:
-        facts = [f"[{meta['id']}](https://arxiv.org/abs/{meta['id']})"]
+        facts = [link(meta["id"], f"https://arxiv.org/abs/{meta['id']}")]
     if meta.get("published"):
         facts.append(f"submitted {meta['published'][:10]}" + (f", updated {meta['updated'][:10]}"
                                                                 if meta.get("updated", "")[:10] != meta["published"][:10] else ""))
     if meta.get("categories"):
-        facts.append("; ".join(meta["categories"]) if isinstance(meta["categories"], list) else str(meta["categories"]))
+        facts.append(esc("; ".join(meta["categories"]) if isinstance(meta["categories"], list) else str(meta["categories"])))
     if pdf_pages:
         facts.append(f"{pdf_pages.group(1)} PDF pages")
     if meta.get("comment"):
-        facts.append(f"arXiv comment: \"{meta['comment']}\"")
+        facts.append(f"arXiv comment: \"{esc(meta['comment'])}\"")
     if meta.get("license"):
         facts.append(f"licence: <{meta['license']}>")
     tb = man.get("title_block") or {}
@@ -287,30 +306,30 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     arxiv_title = cell_to_text(meta["title"], bold_markdown=False) if re.search(r"[\\$]", meta["title"]) else meta["title"]
     title = printed if man.get("route") != "pdf" and printed else arxiv_title
     src_hdr = "**Source:**" if is_non_arxiv else "**arXiv:**"
-    lines = [f"# {title}", ""]
+    lines = [f"# {esc(title)}", ""]
     if meta.get("authors") or not is_non_arxiv:
-        lines.append(f"**Authors:** {', '.join(meta.get('authors', []))}")
+        lines.append(f"**Authors:** {esc(', '.join(meta.get('authors', [])))}")
     lines.append(f"{src_hdr} {' · '.join(facts)}")
     if title != arxiv_title and key(title) != key(arxiv_title):
-        lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {arxiv_title}"]
+        lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {esc(arxiv_title)}"]
     said = " ".join(tb.get("title_lines") or [])
     words = lambda t: set(re.findall(r"[a-z]{3,}", unicodedata.normalize("NFKC", t).lower()))
     if words(said) - words(title):          # a subtitle that arXiv does not have
-        lines += ["", f"**Title as printed:** {said}"]
+        lines += ["", f"**Title as printed:** {esc(said)}"]
     if tb.get("author"):
-        lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {l}  " for l in tb["author"]]
+        lines += ["", f"**Author block as printed (from {author_source}):**", ""] + [f"> {esc(l)}  " for l in tb["author"]]
         lines[-1] = lines[-1].rstrip()
     for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("pacs", "Classification"), ("keywords", tb.get("keywords_label") or "Keywords")):
         if tb.get(key):
-            lines += ["", f"**{label} (as printed):** {tb[key]}"]
+            lines += ["", f"**{esc(label)} (as printed):** {esc(tb[key])}"]
     v = venue_lines(P / "raw/paper.pdf") if venue else []
     if v:
-        lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + " ".join(v)]
+        lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + esc(" ".join(v))]
     if tb.get("thanks"):
-        lines += ["", "**Title-block footnotes:**", ""] + [f"- {t}" for t in tb["thanks"]]
+        lines += ["", "**Title-block footnotes:**", ""] + [f"- {esc(t)}" for t in tb["thanks"]]
     # the line that a class prints at the foot of page 1 is read twice, as the margin's text and as a note: one printed line, published once
     flat = lambda t: re.sub(r"[\W_]+", "", t).lower()
     notes = [t for t in tb.get("page_notes") or [] if not flat(t) or flat(t) not in flat(" ".join(v))]
     if notes:
-        lines += ["", "**Also printed on page 1 (taken from the PDF):**", ""] + [f"- {t}" for t in notes]
+        lines += ["", "**Also printed on page 1 (taken from the PDF):**", ""] + [f"- {esc(t)}" for t in notes]
     return "\n".join(lines)

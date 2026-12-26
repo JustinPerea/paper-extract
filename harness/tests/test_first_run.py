@@ -770,9 +770,9 @@ FILLER
     # the paragraph reader for what pandoc cannot read, and the reader of pandoc's HTML tables
     import safetext
     import texmath
-    own_text, unescape, _, _ = _functions("assemble.py", "own_text", "unescape_prose", "table_of", "plain_html", re=re, LT="\ue010", no_links=safetext.no_links, no_html=safetext.no_html,
-                                          cell_to_text=texmath.cell_to_text, small_script=texmath.small_script)
-    done = lambda t: safetext.no_html(unescape(t).replace("\ue010", "<"))
+    own_text, unescape, _, _, _, put_back = _functions("assemble.py", "own_text", "unescape_prose", "table_of", "plain_html", "keep", "put_back", re=re, done=[], rich=safetext.rich, esc=safetext.esc,
+                                                       cell_to_text=texmath.cell_to_text, small_script=texmath.small_script)
+    done = lambda t: safetext.settle(put_back(unescape(t)))
     for t in (own_text(r"[a](https://example.org) \textless img src=x\textgreater{} and 5 \textless{} 6"), r"H<sub>\<img src=x\></sub> and x<sup>\[a\]\(https://example.org\)</sup>",
               "<table><tr><td>&lt;img src=x&gt;</td><td>[a](https://example.org) 5 &lt; 6</td></tr></table>", '<a href="#t" data-reference="t">1</a> and \\<img src=x\\>'):
         out = done(t)
@@ -2109,11 +2109,11 @@ def test_letters_of_symbol_fonts(td):
 
 def test_list_with_something_unreadable(td):
     """When pandoc cannot read a paper as a whole, and not one of its lists either, the list keeps its numbers."""
-    from safetext import no_links
+    from safetext import rich
     from texmath import cell_to_text
-    by_items, _ = _functions("assemble.py", "by_items", "own_text", re=re, cell_to_text=cell_to_text, no_links=no_links, LT="\ue010",
-                             pandoc=lambda t: (None, "") if "\\begin" in t or "broken" in t else (t.strip(), ""))
-    said = by_items("Before:\\begin{enumerate}\n \\item one boat\n\\item a \\emph{broken} one\n\\end{enumerate} After.")
+    by_items, _, _, put_back = _functions("assemble.py", "by_items", "own_text", "keep", "put_back", re=re, done=[], cell_to_text=cell_to_text, rich=rich,
+                                          pandoc=lambda t: (None, "") if "\\begin" in t or "broken" in t else (t.strip(), ""))
+    said = put_back(by_items("Before:\\begin{enumerate}\n \\item one boat\n\\item a \\emph{broken} one\n\\end{enumerate} After."))
     assert said == "Before:\n\n1. one boat\n\n2. a broken one\n\nAfter.", said
     assert by_items("No list.") is None
 
