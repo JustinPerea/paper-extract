@@ -426,6 +426,12 @@ def _interp_run(series, x):
     return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
 
 
+def against_readings(pix, readings, span):
+    """How far a measurement in the pixels lies from each of the different readings of a point. It chooses none of them."""
+    far = [f"{abs(pix - v):.4g} ({abs(pix - v) / span:.1%} of the axis span of {span:.6g}) from the reading {v:.6g}" for v in dict.fromkeys(readings)]
+    return f"pixel measurement {pix:.4g} lies {' and '.join(far)}"
+
+
 def compare_panel(answers, panel):
     """Per-point statuses for one panel from the parsed answers of its runs and the raster panel."""
     def axis_span(key):
@@ -536,7 +542,9 @@ def compare_panel(answers, panel):
                 why.append(f"only {len(d)} of {nruns} runs gave this point")
             if spread * yspan > tol:
                 why.append(f"runs differ by {spread:.1%} of the y span")
-            if pix is not None and abs(pix - value) > tol:
+            if pix is not None and spread * yspan > tol:          # the readings differ, so no value will be given: the measurement is compared with each of them, and not with their middle
+                why.append(against_readings(pix, ys, yspan))
+            elif pix is not None and abs(pix - value) > tol:
                 why.append(f"pixel measurement {pix:.4g} differs by {abs(pix - value) / yspan:.1%} of the y span")
             if why:
                 status = "check"

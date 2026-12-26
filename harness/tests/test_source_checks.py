@@ -3190,6 +3190,43 @@ def test_the_pdf_route_with_an_image(td):
     assert validated()[0], validated()
 
 
+def test_a_measurement_beside_two_readings(td):
+    """2611.33634 Figure S2: the model read 0 and 91.7, and the pixels gave 83.36. The row has no value, and its note said that the measurement differs by 37.5%: from 45.85, the middle of the two, which is
+    given nowhere. It lies 83.36 from the one and 8.34 from the other. Files written now, and older ones that are published again. Controls: a value that both runs gave and the pixels do not, and one that all
+    three agree on. Whether the measurement is in the file is told by its value: a line can be measured in several pieces."""
+    import crop_read
+    runs = [{"series": [{"name": "A", "colour": "grey", "style": "markers", "points": [[1, a], [2, 40.0], [3, 60.0], *([k, 5.0 * k] for k in range(4, 12))]}]} for a in (0.0, 91.7)]
+    axis = lambda ticks: {"units_per_pixel": 0.1, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    dots = lambda ys: [{"x": float(k + 1), "y": y, "px": [10 * k, 5]} for k, y in enumerate(ys)]
+    panel = {"panel": 1, "x_axis": axis([0, 6, 12]), "y_axis": axis([100, 50, 0]), "plot_box_px": [0, 0, 40, 40], "series": [{"color": "#868686", "curves": [], "markers": dots([83.36, 48.0, 60.0, *(5.0 * k for k in range(4, 12))]), "bars": []}]}
+    said = crop_read.against_readings(83.36, [0.0, 91.7], 100.0)
+    assert "83.36 (83.4% of the axis span of 100) from the reading 0" in said and "8.34 (8.3% of the axis span of 100) from the reading 91.7" in said, said
+    fresh = crop_read.compare_panel(runs, panel)[0][0]["points"]
+    assert [q["runs"] for q in fresh[:3]] == [[0, 91.7], [40, 40], [60, 60]] and fresh[0]["pixel"] == 83.36, fresh
+    assert said in fresh[0]["why"] and not any("37.5%" in w for w in fresh[0]["why"]) and fresh[1]["why"] == ["pixel measurement 48 differs by 8.0% of the y span"] and fresh[2]["status"] == "confirmed", fresh
+    old = json.loads(json.dumps(fresh))
+    old[0]["why"] = ["runs differ by 91.7% of the y span", "pixel measurement 83.36 differs by 37.5% of the y span"]
+    assert old[0]["y"] == 45.85
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/manifest.json").write_text(json.dumps({"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}))
+    for points in (fresh, old):
+        for track, there in (("#868686 markers", True), (["#868686 curve 0", "#868686 curve 1"], True), ("#868686 markers", False)):
+            shown = {**panel, "series": [{**panel["series"][0], "markers": panel["series"][0]["markers"] if there else dots([k + 0.5 for k in range(11)])}]}
+            (td / "work/charts/fig1_raster.json").write_text(json.dumps({"figure": "fig1", "panels": [shown]}))
+            (td / "work/charts/fig1_reading.json").write_text(json.dumps({"figure": "fig1", "name": "fig1", "panels": [{"panel": 1, "runs": 2, "y_span": 100.0, "x_span": 12.0, "series": [
+                {"name": "A", "colour": "grey", "style": "markers", "pixel_track": track, "points": points}]}]}))
+            chart_values.main(td)
+            rows = [r for r in _chart_rows(td, "fig1") if r["how_obtained"] == "read by a model"]
+            first, second, third = rows[:3]
+            assert first["y"] == "" and first["readings"] == "0; 91.7" and said in first["note"] and "37.5" not in first["note"] and first["note"].count("pixel measurement") == 1, first
+            assert ("the pixel rows of this plot show that measurement" if there else "that measurement is not in this file") in first["note"], (there, track, first)
+            assert float(second["y"]) == 40 and "pixel measurement 48 differs by 8.0% of the y span" in second["note"] and ("not in this file" in second["note"]) != there, (there, second)
+            assert float(third["y"]) == 60 and third["agreement"] == "confirmed" and ("not in this file" in third["note"]) != there and "pixel measurement 60" not in third["note"], (there, third)
+            text = (td / "out/charts/fig1.json").read_text()
+            shown_ = chart_values.text(json.loads(text), "a.csv", "a.json")          # what "read --figure" prints
+            assert all(said in t and "37.5" not in t and "45.85" not in t for t in (text, shown_, (td / "out/charts/fig1.csv").read_text())), shown_[:900]
+
+
 def test_words_of_a_paper_are_no_formula_and_no_markup(td):
     """A cell that a spreadsheet would run, and a title with a tag or a link in it. Printed numbers stay numbers, and the JSON keeps the words as they are."""
     evil = '=HYPERLINK("https://example.org","x")'

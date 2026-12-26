@@ -436,7 +436,10 @@ def _from_model(P, rel, source, axes_of):
                 if any(w.startswith("runs differ") for w in why):          # the middle of two different readings is no reading: it can lie between two curves, where nothing is drawn
                     del val["x" if sideways else "y"]
                     val["readings"] = "; ".join(f"{v:.10g}" for v in q["runs"])
-                    why = [f"no value: the model read {' and '.join(f'{v:.6g}' for v in q['runs'])}", *why]
+                    why = [f"no value: the model read {' and '.join(f'{v:.6g}' for v in q['runs'])}", *(w for w in why if not w.startswith("pixel measurement"))]
+                    if isinstance(q.get("pixel"), (int, float)) and p.get("y_span"):          # a file of an older version compared it with their middle, which is not given
+                        import crop_read
+                        why.append(crop_read.against_readings(q["pixel"], q["runs"], p["y_span"]))
                 pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"), "printed_in_figure": q.get("printed"),
                             "note": "; ".join(why) or ("the value is printed in the figure" if q.get("printed") else None if q["status"] == "confirmed" else MODEL_NOTE)})
             _one_label_twice(pts, s["points"], "x" if sideways else "y")
@@ -569,15 +572,35 @@ def _say_of_the_image(pixels, read):
         pixels[0]["why"] = "; ".join([pixels[0]["why"], *said] if pixels[0].get("why") else said)
 
 
+def _among_pixels(p, traces, span):
+    """Whether the pixel rows that are published show the value that a reading was compared with: a mark at its x, or a line between two points around it."""
+    v, x = p["pixel_value"], p.get("x") if p.get("category") is None else None
+    for s in traces:
+        at = [(q.get("x"), q["y"]) for q in s["points"] if isinstance(q.get("y"), (int, float))]
+        width = max((a for a, _ in at if a is not None), default=0) - min((a for a, _ in at if a is not None), default=0)
+        if any(abs(b - v) <= 0.002 * span and (x is None or a is None or abs(a - x) <= 0.05 * (width or 1)) for a, b in at):
+            return True
+        if x is not None and any(None not in (a, c) and a != c and min(a, c) <= x <= max(a, c) and abs(b + (d - b) * (x - a) / (c - a) - v) <= 0.01 * span for (a, b), (c, d) in zip(at, at[1:])):
+            return True
+    return False
+
+
 def _say_what_confirmed(pixels, read):
-    """A reading that was compared with a trace in the pixels says so when this trace is not published: "confirmed" then speaks of an earlier measurement that a reader cannot see."""
-    shown = {(m["index"], s["colour"]) for m in pixels for s in m["series"]}
+    """A reading that was compared with a value measured in the pixels says so when no pixel row shows this value: "confirmed" then speaks of an earlier measurement that a reader cannot see. Where two
+    readings differ, the row says in either case where the measurement is."""
     for m in read:
+        ticks = m["axes"]["y"].get("printed_ticks") or m["axes"]["x"].get("printed_ticks") or [0, 1]
         for s in m["series"]:
-            trace = str(s.get("follows_in_pixels") or "").split(" ")[0]
+            trace = s.get("follows_in_pixels")
+            colours = {str(t).split(" ")[0] for t in (trace if isinstance(trace, list) else [trace]) if t}          # one line can be measured in several pieces
+            mine = [q for z in pixels if z["index"] == m["index"] for q in z["series"] if q["colour"] in colours]
             for p in s["points"]:
-                if isinstance(p.get("pixel_value"), (int, float)) and (m["index"], trace) not in shown:
-                    p["note"] = "; ".join(t for t in (p.get("note"), f"during extraction it was compared with {p['pixel_value']:g} from a pixel measurement that is not in this file") if t)
+                if not isinstance(p.get("pixel_value"), (int, float)):
+                    continue
+                there = _among_pixels(p, mine, abs(max(ticks) - min(ticks)) or 1)
+                said = ("the pixel rows of this plot show that measurement" if there else "that measurement is not in this file") if withheld(p) else \
+                    None if there else f"during extraction it was compared with {p['pixel_value']:g} from a pixel measurement that is not in this file"
+                p["note"] = "; ".join(t for t in (p.get("note"), said) if t) or None
 
 
 # ---------- one figure ----------

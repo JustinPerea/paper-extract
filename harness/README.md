@@ -719,7 +719,7 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   it: the colour of the axis, its title or tick marks, the words or the unit in the legend, the label of a line across the plot, or a colour that the caption names. A colour that both axes have
   says nothing, and neither does it that an axis is left over: a line that no print speaks for goes by the order, or has no value. Where only the order in which the file draws
   things says it, each value has a note with its reading on the other axis; two files with the same picture can differ in that order. Where nothing says it, there is no value.
-  `readings`: what the runs of a model read where they differ too much for a value; `y` (or `x`, for a level chart) is empty then, and the
+  `readings`: what the runs of a model read where they differ too much for a value (a measurement in the pixels is then compared with each of them in the note, and the note says whether that measurement is in the file); `y` (or `x`, for a level chart) is empty then, and the
   counts call such a row withheld and not a value. A bar of a group has the number (or word) under its group as `x` or `category`, not
   the place of the bar itself: the colour and the series tell the bars of a group apart. **Read the
   `note`:** it says why a value is doubtful. A value without a note is one where no problem was detected. That is no proof: before you rely on a value, compare it with the printed axis, the
