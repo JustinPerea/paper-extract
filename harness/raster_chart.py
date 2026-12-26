@@ -42,7 +42,7 @@ import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 import numpy as np
 import pymupdf
 
-from figsource import figure_source
+from figsource import chart_stem, figure_source
 
 TESS = os.environ.get("PAPER_EXTRACT_TESSERACT") or shutil.which("tesseract") or "/opt/homebrew/bin/tesseract"
 NUM = re.compile(r"^[−–+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$")
@@ -1519,7 +1519,7 @@ def _vector_fallback_pdfs(P, man, fig):
     pdfs = []
     for s in fig.get("sources") or []:
         if s.lower().endswith(".pdf") and (source := figure_source(P, s, man.get("src_root", "raw/src"))):
-            pdfs.append((pathlib.Path(s).stem, source, s))
+            pdfs.append((chart_stem(s), source, s))
     if fig.get("drawn_in_tex") and not pdfs:
         fid = fig.get("id")
         p = P / "work/figsrc" / f"{fid}.pdf"

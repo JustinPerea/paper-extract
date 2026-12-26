@@ -28,6 +28,7 @@ import signs
 import raster_chart
 import scan
 import tablecheck
+from figsource import chart_stem
 from labelpages import labels_said
 from safetext import code, harmless
 from pdftext import MATHFONT, STAMP, Margins, footnote_marks, running_heads, text_dict
@@ -888,7 +889,7 @@ for f in man["figures"]:
     src = Counter()
     drawn = [f"{f['id']}.pdf"] if f.get("id") and not f.get("sources") else []
     for s in (f.get("sources") or ([f["source_file"]] if f.get("source_file") else [])) + drawn:
-        cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
+        cj = P / "work/charts" / f"{chart_stem(s)}.json"
         if cj.exists():
             ct = " ".join(b["text"] + " " + b.get("text_marked", "") for b in json.loads(cj.read_text())["text_blocks"])
             src += Counter(norm(ct)) | Counter(norm(ct, vocab=True)) | Counter(norm(split_alnum(ct)))

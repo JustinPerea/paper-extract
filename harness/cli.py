@@ -39,6 +39,7 @@ import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 import plain_words  # noqa: E402
 import safetext  # noqa: E402
+from figsource import chart_stem  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -475,7 +476,7 @@ def build_worklist(P):
         ev = []
         for s in (f.get("sources") or [f.get("source_file")]):
             if s:
-                cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
+                cj = P / "work/charts" / f"{chart_stem(s)}.json"
                 if cj.exists():
                     ev.append(str(cj))
         for cand in [

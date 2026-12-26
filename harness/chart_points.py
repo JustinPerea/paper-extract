@@ -18,7 +18,7 @@ from collections import Counter
 import numpy as np
 import pymupdf
 import plot_areas
-from figsource import figure_source
+from figsource import chart_stem, figure_source
 from pdftext import script_words
 
 
@@ -1127,7 +1127,7 @@ def paper_mode(paper):
             except Exception as e:  # one odd figure must not stop the run
                 print(f"WARNING chart_points {s}: {e}")
                 continue
-            (out_dir / f"{Path(s).stem}.json").write_text(json.dumps(
+            (out_dir / f"{chart_stem(s)}.json").write_text(json.dumps(
                 res, indent=1, ensure_ascii=False, default=lambda o: list(o) if hasattr(o, "__iter__") else str(o)))
     # a figure drawn in the LaTeX itself (TikZ, pgfplots) has no figure file: its printed area is cropped from the PDF
     drawn = 0

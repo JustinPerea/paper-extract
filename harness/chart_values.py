@@ -21,6 +21,8 @@ out/charts/ is made again from nothing on every run, so a figure that is gone le
 usage: chart_values.py <paper_dir>
 """
 import csv, io, json, pathlib, posixpath, re, shutil, sys
+from figsource import chart_stem
+from safetext import code, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
@@ -304,7 +306,7 @@ def _drawn_files(P, man, f):
     out, bad = [], []
     pdfs = [s for s in f.get("sources") or [] if s.lower().endswith(".pdf")]
     for s in pdfs:
-        rel = _work_file(P, f"{pathlib.PurePosixPath(s).stem}.json")
+        rel = _work_file(P, f"{chart_stem(s)}.json")
         if not rel:
             continue
         # chart files are named after the last part of the source's path, so two sources in different folders can share one

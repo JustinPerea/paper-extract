@@ -2711,6 +2711,50 @@ def test_scaled_pictures_give_their_memory_back(td):
     assert size() - was < 60, f"{size() - was:.0f} MB left behind by 40 pictures of 7 MB"
 
 
+def test_a_figure_named_like_our_own_files(td):
+    """foo_raster.pdf and fig1_reading.pdf are measured under names of their own: what a stage found in an image, or a model read, stays."""
+    man = {"src_root": "raw/src", "figures": [{"id": "fig1", "number": "1", "sources": ["foo_raster.pdf"]}, {"id": "fig2", "number": "2", "sources": ["fig1_reading.pdf"]}]}
+    for d in ("work/charts", "raw/src"):
+        (td / d).mkdir(parents=True)
+    for name in ("foo_raster", "fig1_reading"):
+        _plot(td / f"raw/src/{name}.pdf", lambda page, X, Y: [page.draw_circle((X(x), Y(y)), 3, color=None, fill=(1, 0, 0)) for x, y in ((1, 10), (3, 30), (5, 20))])
+        (td / f"work/charts/{name}.json").write_text('{"ours": 1}')
+    (td / "work/manifest.json").write_text(json.dumps(man))
+    chart_points.paper_mode(td)
+    assert all(json.loads((td / f"work/charts/{n}.json").read_text()) == {"ours": 1} for n in ("foo_raster", "fig1_reading"))
+    chart_values.main(td)
+    assert len(_chart_rows(td, "fig1")) == 3 and len(_chart_rows(td, "fig2")) == 3, "and the figures have their values"
+
+
+def test_words_of_a_paper_are_no_formula_and_no_markup(td):
+    """A cell that a spreadsheet would run, and a title with a tag or a link in it. Printed numbers stay numbers, and the JSON keeps the words as they are."""
+    evil = '=HYPERLINK("https://example.org","x")'
+    fig = {"panels": [{"panel": 1, "name": evil, "measurements": [{"how_obtained": "from the drawing", "axes": {"x": {"label": "@SUM(A1)"}, "y": {"label": "-rate"}}, "series": [
+        {"name": "+pol", "colour": None, "mark": "bar", "points": [{"category": "-5", "y": -1.5}, {"category": "-1e-3", "y": 2.0}, {"category": "\t=1", "y": 3.0}]}]}]}]}
+    got = list(csv.DictReader(io.StringIO(chart_values.as_csv(fig))))
+    assert [r["category"] for r in got] == ["-5", "-1e-3", "'\t=1"] and got[0]["y"] == "-1.5", got
+    assert (got[0]["panel_name"], got[0]["series"], got[0]["x_label"], got[0]["y_label"]) == ("'" + evil, "'+pol", "'@SUM(A1)", "'-rate"), got[0]
+    man = _measured_paper(td)
+    chart_values.main(td)
+    figs, keep = chart_values.build(td, man), chart_values.build
+    for v in figs.values():
+        for q in v["panels_without_values"]:
+            q["name"] = "<img src=x onerror=alert(1)> [a](https://example.org)"
+    chart_values.build = lambda *a: figs
+    try:
+        said = "\n".join(chart_values.report(td, td / "out", man)[0])
+    finally:
+        chart_values.build = keep
+    assert "onerror" in said and "<img" not in said and "](https://" not in said, said
+
+
+def test_numbers_are_the_same_on_every_computer(td):
+    """Ten digits and no -0.0: the digits behind them differ between a Mac and Linux."""
+    a, b = ({"panels": [{"points": [{"x": x, "y": -1e-300 * 0}], "n": 3, "ok": True}]} for x in (0.12345678901234567, 0.12345678901234121))
+    assert chart_values.tidy(a) == chart_values.tidy(b) == {"panels": [{"points": [{"x": 0.123456789, "y": 0.0}], "n": 3, "ok": True}]}
+    assert str(chart_values.tidy(-0.0)) == "0.0" and chart_values.tidy(-1234.5) == -1234.5 and chart_values.tidy(1e-30) == 1e-30
+
+
 def test_requests_to_openrouter_name_nobody(td):
     """A user's requests to OpenRouter carry the key and the question, and no address of this project or its author."""
     sys.path.insert(0, str(HARNESS / "qa"))

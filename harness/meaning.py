@@ -19,6 +19,7 @@ from collections import Counter
 from pathlib import Path
 
 import pymupdf
+from figsource import chart_stem
 from texmath import tex_to_text
 
 FUNCS = {"log", "exp", "max", "min", "Eval", "softmax", "argmax", "argmin", "sin", "cos", "lim", "ln", "tan", "det",
@@ -192,7 +193,7 @@ def _check_segments(P, n, fid, data):
     row_keys = {tuple(cells(r)) for r in tr_rows}
     total, bad, unclaimed, rowmiss = 0, [], 0, []
     for k, panel in enumerate(data["panels"], 1):
-        stem = Path(panel["source_file"]).stem
+        stem = chart_stem(panel["source_file"])
         # a figure included with trim= is read as <stem>_t<left>-<bottom>-<right>-<top>
         cf = next((c for c in [P / "work/charts" / f"{stem}.json", *sorted((P / "work/charts").glob(f"{stem}_t[0-9]*.json"))] if c.exists()), None)
         if cf is None:
@@ -294,7 +295,7 @@ def _check_lines(P, n, fid, data, default_src, tr_text):
     total, far, nolines, names_missing, unpublished, on_cut = 0, [], [], [], 0, []
     for k, panel in enumerate(data["panels"]):
         src = panel.get("source_file") or data.get("source_file") or default_src
-        cf = P / "work/charts" / f"{Path(src).stem}.json"
+        cf = P / "work/charts" / f"{chart_stem(src)}.json"
         if not cf.exists():
             nolines.append(f"panel {k}: no chart JSON for {src}")
             continue
@@ -376,13 +377,13 @@ def check_charts(P, O, man, out_dir):
                     "points" if isinstance(data, dict) and data.get("points") else None)
             src = (data.get("source_file") if isinstance(data, dict) else None) or f.get("source_file") or _drawn_src(P, f)
             raster_f = P / "work/charts" / f"{fid}_raster.json"
-            if kind == "points" and raster_f.exists() and not (src and (P / "work/charts" / f"{Path(src).stem}.json").exists()):
+            if kind == "points" and raster_f.exists() and not (src and (P / "work/charts" / f"{chart_stem(src)}.json").exists()):
                 line, ok = _check_points_raster(P, n, fid, data, json.loads(raster_f.read_text()))
                 rep.append(line.replace(f"- Figure {n}:", f"- Figure {n} (`{data_f.name}`):", 1) if len(files) > 1 else line)
                 if not ok:
                     fails.append(f"figure {n} data")
                 continue
-            if kind == "lines" and raster_f.exists() and not (src and (P / "work/charts" / f"{Path(src).stem}.json").exists()):
+            if kind == "lines" and raster_f.exists() and not (src and (P / "work/charts" / f"{chart_stem(src)}.json").exists()):
                 rf = P / "work/charts" / f"{fid}_reading.json"
                 line, ok = _check_lines_raster(P, n, fid, data, json.loads(raster_f.read_text()),
                                                json.loads(rf.read_text()) if rf.exists() else None, tr_text)
@@ -390,7 +391,7 @@ def check_charts(P, O, man, out_dir):
                 if not ok:
                     fails.append(f"figure {n} data")
                 continue
-            if not (src and (P / "work/charts" / f"{Path(src).stem}.json").exists()):
+            if not (src and (P / "work/charts" / f"{chart_stem(src)}.json").exists()):
                 rep.append(f"- Figure {n}: `{rel}` not checked (no vector chart JSON for this figure: it is a raster "
                            f"image or drawn in LaTeX; its values must say how they were measured"
                            + (f", e.g. `work/charts/{fid}_raster.json`" if (P / "work/charts" / f"{fid}_raster.json").exists() else "") + ")")
@@ -439,7 +440,7 @@ def check_charts(P, O, man, out_dir):
 
 
 def _check_points(P, man, n, fid, data, src, out_dir):
-    ch = json.loads((P / "work/charts" / f"{Path(src).stem}.json").read_text())
+    ch = json.loads((P / "work/charts" / f"{chart_stem(src)}.json").read_text())
     # a figure with several axis pairs keeps its markers and fits per panel
     if "panel" in data or not ch.get("markers"):
         cp = (ch.get("panels") or [{}])[data.get("panel", 0)]
@@ -914,7 +915,7 @@ def _has_detected_chart_panels(P, f, fid):
     for s in (f.get("sources") or [f.get("source_file")]):
         if not s:
             continue
-        cj = P / "work/charts" / f"{Path(s).stem}.json"
+        cj = P / "work/charts" / f"{chart_stem(s)}.json"
         if cj.exists():
             try:
                 d = json.loads(cj.read_text())
@@ -965,7 +966,7 @@ def check_figure_text(P, O, man):
     for f in man["figures"]:
         n, fid = f["number"], f.get("id", f"fig{f['number']}")
         tf = P / "agent/figures" / f"{fid}.md"
-        cfs = [P / "work/charts" / f"{Path(s).stem}.json" for s in (f.get("sources") or [f.get("source_file")]) + [_drawn_src(P, f)] if s]
+        cfs = [P / "work/charts" / f"{chart_stem(s)}.json" for s in (f.get("sources") or [f.get("source_file")]) + [_drawn_src(P, f)] if s]
         cfs = [c for c in cfs if c.exists()]
         cf = cfs[0] if cfs else None
         if not tf.exists():
@@ -1194,7 +1195,7 @@ def check_figure_extrema(P, O, man):
         if not tf.exists():
             continue
         srcs = [s for s in (f.get("sources") or [f.get("source_file")]) + [_drawn_src(P, f)] if s]
-        cfs = [P / "work/charts" / f"{Path(s).stem}.json" for s in srcs]
+        cfs = [P / "work/charts" / f"{chart_stem(s)}.json" for s in srcs]
         cfs = [c for c in cfs if c.exists()]
         if not cfs:
             continue
