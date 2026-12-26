@@ -2826,7 +2826,7 @@ def test_numbers_that_contradict_each_other(td):
     V.write("\n\n".join(["# Fish", "**Figure 1.** Trout.", line(1), V.part("fig1", "Measured (`work/charts/fig1.json`): 5 at x = 1.5.", "note"), "**Figure 2.** Pike.", line(2), "The end.", ""]))
     chart_points.paper_mode(td)
     chart_values.main(td)
-    why = "the numbers of its y axis contradict each other (from top to bottom: 6, 4, 5, 3, 2)"
+    why = "the numbers of its y axis contradict each other (from top to bottom: 6, 4, 5, 3, 2): they neither rise nor fall all the way, so one of them can be misprinted, or two plots were taken for one"
     rows = _chart_rows(td, "fig2")
     assert [(r["panel"], round(float(r["x"]), 3), round(float(r["y"]), 3)) for r in rows] == [("2", 0.25, 4.0), ("2", 1.5, 5.0), ("2", 2.75, 3.0)], rows
     data = json.loads((td / "out/charts/fig2.json").read_text())

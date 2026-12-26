@@ -639,7 +639,7 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
         doubts.append(f"the tick marks of the {along} axis stand closer together than its numbers can tell, so the scale can be off by a point or two")
     v, p = np.array([l[0] for l in labels], float), np.array(pos, float)
     if not (np.all(np.diff(v) > 0) or np.all(np.diff(v) < 0)) or np.ptp(p) < 8:
-        return None, [f"the numbers of its {along} axis contradict each other ({printed}): they neither rise nor fall all the way, and which of them is misprinted is not known"]
+        return None, [f"the numbers of its {along} axis contradict each other ({printed}): they neither rise nor fall all the way, so one of them can be misprinted, or two plots were taken for one"]
     limit = 0.3 if snapped else 1.0
     powers = sum(l[2] for l in labels)
 
