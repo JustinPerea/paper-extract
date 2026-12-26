@@ -1503,6 +1503,23 @@ The lists of the harbour were kept by hand until the new office was built beside
     assert ("was the last one." in md) == ("**Verdict: PASS" in report) and "last The survey ends here. one." in md and "other words in place" in report[:300], (report[:900], md[-600:])
 
 
+def test_footer_of_a_class_once(td):
+    """The line that a journal's class prints at the foot of page 1 stands in paper.md once, in a paper of a few words too; a second copy is named."""
+    if not can_run(subprocess.run(["kpsewhich", "elsarticle.cls"], capture_output=True, text=True).stdout.strip(), "footer of a class", "needs the class elsarticle"):
+        raise Skip("elsarticle is not installed")
+    main = r"""\documentclass{elsarticle}\makeatletter\def\ps@pprintTitle{\let\@oddhead\@empty\let\@evenhead\@empty\def\@oddfoot{\footnotesize\itshape Preprint submitted to Elsevier\hfill May 3, 2024}\let\@evenfoot\@oddfoot}\makeatother
+
+\begin{document}\begin{frontmatter}\title{Regional Estimates}\author{Ada Example}\end{frontmatter}
+Maple Stable samples 810 and 476. Lagoon
+\end{document}
+"""
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "Preprint submitted to Elsevier May 3, 2024")
+    assert md.count("Preprint submitted") == 1, md
+    failed, said = _rewritten(td / "paper", td / "copy", [("Maple Stable", "Preprint submitted to Elsevier May 3, 2024\n\nMaple Stable")])
+    assert "copied text" in failed and "2 times in paper.md, 1 in the PDF" in said, (failed, said[:2000])
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle

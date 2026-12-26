@@ -301,6 +301,9 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
         lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + " ".join(v)]
     if tb.get("thanks"):
         lines += ["", "**Title-block footnotes:**", ""] + [f"- {t}" for t in tb["thanks"]]
-    if tb.get("page_notes"):
-        lines += ["", "**Also printed on page 1 (taken from the PDF):**", ""] + [f"- {t}" for t in tb["page_notes"]]
+    # the line that a class prints at the foot of page 1 is read twice, as the margin's text and as a note: one printed line, published once
+    flat = lambda t: re.sub(r"[\W_]+", "", t).lower()
+    notes = [t for t in tb.get("page_notes") or [] if not flat(t) or flat(t) not in flat(" ".join(v))]
+    if notes:
+        lines += ["", "**Also printed on page 1 (taken from the PDF):**", ""] + [f"- {t}" for t in notes]
     return "\n".join(lines)
