@@ -199,6 +199,9 @@ def link_values(P, csvs, none=None):
     doc, V = kept["doc"], Views(O, json.loads((P / "raw/metadata.json").read_text()), json.loads((W / "manifest.json").read_text()))
     V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
     lines, ocr = doc.split("\n"), W / "paper_ocr.md"
+    # a figure in which no plot was found (a diagram) can have a note that names a working file too
+    cited = {k: "no plot with axes was found in it" for k, v in V.parts.items() if k.startswith("fig") and "work/charts/" in v[0] and k not in csvs and k not in (none or {})}
+    none = {**(none or {}), **cited}
     for fid, csv, why in [*((f, c, None) for f, c in csvs.items()), *((f, None, w) for f, w in (none or {}).items())]:
         if why and "work/charts/" in V.parts.get(fid, ("",))[0]:          # the note was written from a measurement that is no longer published
             why += ". Chart numbers in the transcription below that cite work/charts/ are estimates which no published measurement confirms"

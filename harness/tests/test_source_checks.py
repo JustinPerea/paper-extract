@@ -2944,12 +2944,16 @@ def test_numbers_that_contradict_each_other(td):
     for d in ("raw/src", "work", "out/parts"):
         (td / d).mkdir(parents=True)
     draw(td / "raw/src/one.pdf", bad), draw(td / "raw/src/two.pdf", bad, good)
-    man = {"src_root": "raw/src", "figures": [{"id": "fig1", "number": "1", "sources": ["one.pdf"]}, {"id": "fig2", "number": "2", "sources": ["two.pdf"]}], "tables": [], "equations": []}
+    man = {"src_root": "raw/src", "figures": [{"id": "fig1", "number": "1", "sources": ["one.pdf"]}, {"id": "fig2", "number": "2", "sources": ["two.pdf"]}, {"id": "fig3", "number": "3", "sources": ["three.pdf"]}],
+           "tables": [], "equations": []}
+    doc = pymupdf.open()          # a diagram: no plot, and its note names a working file as well
+    doc.new_page(width=300, height=200).draw_rect((40, 40, 90, 80), color=(0, 0, 0))
+    doc.save(td / "raw/src/three.pdf")
     (td / "work/manifest.json").write_text(json.dumps(man))
     (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
     line = lambda k: f"*Image: `figures/fig{k}.png` (page {k} of the PDF). The transcription below was written during extraction; it is not text from the paper.*"
     V = Views(td / "out", {"id": "x", "title": "Fish"}, man)
-    V.write("\n\n".join(["# Fish", "**Figure 1.** Trout.", line(1), V.part("fig1", "Measured (`work/charts/fig1.json`): 5 at x = 1.5.", "note"), "**Figure 2.** Pike.", line(2), "The end.", ""]))
+    V.write("\n\n".join(["# Fish", "**Figure 1.** Trout.", line(1), V.part("fig1", "Measured (`work/charts/fig1.json`): 5 at x = 1.5.", "note"), "**Figure 2.** Pike.", line(2), "**Figure 3.** Perch.", line(3), V.part("fig3", "Boxes (`work/charts/three.json`): one.", "note"), "The end.", ""]))
     chart_points.paper_mode(td)
     chart_values.main(td)
     why = "the numbers of its y axis contradict each other (from top to bottom: 6, 4, 5, 3, 2): they neither rise nor fall all the way, so one of them can be misprinted, or two plots were taken for one"
@@ -2961,9 +2965,10 @@ def test_numbers_that_contradict_each_other(td):
     assert not failures and sum(why in l for l in said) == 2, said
     (td / "out/validation_report.md").write_text("# Validation report\n" + "\n".join(said) + "\n\n## 6. More\n")
     full = (td / "out/paper.md").read_text()
-    assert full.count("cite work/charts/ are estimates which no published measurement confirms (section 5b") == 1, full
+    assert full.count("cite work/charts/ are estimates which no published measurement confirms (section 5b") == 2, full
+    assert "Measured values: none: no plot with axes was found in it. Chart numbers" in full and "Boxes (`work/charts/three.json`): one." in full, full
     assert f"Measured values: none: {why}" in full and "Measured values: `charts/fig2.csv`." in full, full
-    assert VALUES_LINK.sub("", full).count("The transcription below") == 2 and "contradict" not in VALUES_LINK.sub("", full), "the check of the text does not see our sentence"
+    assert VALUES_LINK.sub("", full).count("The transcription below") == 3 and "contradict" not in VALUES_LINK.sub("", full), "the check of the text does not see our sentence"
     read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True).stdout
     assert "no measured values of fig1" in read("1") and why in read("1") and why in read("2") and "4.0" in read("2"), (read("1"), read("2"))
 
