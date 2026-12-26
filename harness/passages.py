@@ -22,8 +22,9 @@ def is_prose(t):
 class Page:
     """The PDF's words in one row (words), as pieces and as letters without spaces."""
 
-    def __init__(self, words, texts=(), pages=()):
+    def __init__(self, words, texts=(), pages=(), ended=()):
         self.words, self.joined, self.starts, self.pages = words, "".join(words), set(), pages
+        self.ended = set(ended)          # places of the words "table" and "figure" that end a sentence, see sentence_ends()
         at, self.order = 0, []
         for w in words:
             self.starts.add(at)
@@ -48,6 +49,23 @@ class Page:
             out.append(at)
             at = self.joined.find(joined, at + 1)
         return out
+
+
+def sentence_ends(texts, words, norm):
+    """Places, among the words of all pages, of a "table" or "figure" in small letters with a full stop: "The scale is given in table." No caption is called like this, so the numbers behind it,
+    the 2.5 of an axis, belong to none. texts: each page as printed; words: norm() of each."""
+    out, first = set(), 0
+    for text, said in zip(texts, words):
+        k, at, marked = 0, set(), norm(re.sub(r"\b(tables?|figures?)\.(?=\s|$)", r"\1 qzendqz ", text))
+        for w in marked:
+            if w == "qzendqz":
+                at.add(first + k - 1)
+            else:
+                k += 1
+        if [w for w in marked if w != "qzendqz"] == said:
+            out |= at
+        first += len(said)
+    return out
 
 
 def pieces(lines, norm):
@@ -185,13 +203,13 @@ def captions(lines, page, norm):
         if not w or not (number := norm(m.group(2))):
             continue
         number, kind = number[-1], ("fig", "tab")[m.group(1) == "Table"]
-        heads = [k for k in range(len(page.words) - 1) if page.words[k].startswith(kind) and page.words[k + 1] == number]
+        heads = [k for k in range(len(page.words) - 1) if page.words[k].startswith(kind) and page.words[k + 1] == number and k not in page.ended]
         text = "".join(w)
         if not heads or any("".join(page.words[k + 2:k + 2 + len(w) + 6]).startswith(text[:60]) for k in heads):
             continue
         # the whole caption stands behind another label, or a word or two behind its own
         for k in range(len(page.words) - 2):
-            if page.words[k].startswith(kind) and page.words[k + 1] != number and re.fullmatch(r"[a-z]?\d+[a-z]?|[ivxl]+", page.words[k + 1]) and "".join(page.words[k + 2:k + 2 + len(w) + 6]).startswith(text):
+            if page.words[k].startswith(kind) and k not in page.ended and page.words[k + 1] != number and re.fullmatch(r"[a-z]?\d+[a-z]?|[ivxl]+", page.words[k + 1]) and "".join(page.words[k + 2:k + 2 + len(w) + 6]).startswith(text):
                 out.append((n, " ".join(page.words[k:k + 8])))
                 break
         else:
@@ -444,6 +462,14 @@ def unprinted_words(found, page):
     return [(n, u) for n, c, w in found if _FORMULA.search(c) for u in w if len(u) > 5 and u.isalpha() and u not in known and not page.count(u)]
 
 
+def _behind_a_sentence(page, k):
+    """Whether only numbers stand between the word at k and a "table." that ends a sentence."""
+    k -= 1
+    while k >= 0 and page.words[k].isdigit():
+        k -= 1
+    return k in page.ended
+
+
 def _label_before(words, k, kind):
     """The number that the PDF prints between the word figure or table and the word at k: "2" for "Table 2: Rates", also over the end of a line or a page, whose number can stand between them."""
     number = words[k - 1] if k else ""
@@ -468,11 +494,12 @@ def caption_numbers(lines, page, norm):
             continue
         kind, text = m.group(1).lower(), "".join(w)
         at = [bisect.bisect_left(page.order, a) for a in page.places(text) if a in page.starts]
-        printed = {x for k in at if (x := _label_before(page.words, k, kind))}
+        behind = {k for k in at if _behind_a_sentence(page, k)}
+        printed = {x for k in at if k not in behind and (x := _label_before(page.words, k, kind))}
         if m.group(2) == "(unnumbered)":
             if printed:
                 out.append((n, f"{m.group(1)} {min(printed)}: {m.group(3)[:80]}"))
-        elif at and not printed and not any(norm(m.group(2))[-1:] == [x] for k in at for x in page.words[max(0, k - 2):k]):
+        elif at and not printed and not any(norm(m.group(2))[-1:] == [x] for k in at if k not in behind for x in page.words[max(0, k - 2):k]):
             out.append((n, f"{m.group(3)[:80]}, without a number"))
     return out
 

@@ -1521,7 +1521,8 @@ report += ["", f"Unaccounted runs ({len(unaccounted)}):", ""]
 for p, run, left, before, after, diag in unaccounted:
     report.append(f"- p{p}: …{before} **{code(run[:300])}** {after}… — missing: {left} ({diag})")
 # headings, word by word, each has to be printed as it stands: they are short, often stand beside a figure or right behind the title block, and there is little around them to compare
-raw_pages = [norm("\n".join("".join(s["text"] for s in l["spans"]) for b in text_dict(page)["blocks"] for l in b.get("lines", [])), vocab) for page in _doc]          # with every mark and number
+raw_texts = ["\n".join("".join(s["text"] for s in l["spans"]) for b in text_dict(page)["blocks"] for l in b.get("lines", [])) for page in _doc]
+raw_pages = [norm(t, vocab) for t in raw_texts]          # with every mark and number
 raw_words, raw_page = [w for ws in raw_pages for w in ws], [p for p, ws in enumerate(raw_pages, 1) for w in ws]
 _raw_text = f" {' '.join(raw_words)} "
 for _n, _l in enumerate(md_lines, 1):
@@ -1798,7 +1799,7 @@ if not man.get("scan"):
         elif _s and not (_li < 14 and _s.startswith(("# ", "**")) or _s.startswith("> **Extraction note:**") and _li < 6 or _in_list_of and _s.startswith((">", "- "))):
             break
         _front_end = _li + 1
-    _page = passages.Page(raw_words, ["".join(pw)], raw_page)
+    _page = passages.Page(raw_words, ["".join(pw)], raw_page, passages.sentence_ends(raw_texts, raw_pages, lambda t: norm(t, vocab)))
     _found = passages.pieces(_authored, _words_of)
     _pieces_all = sum(len(w) for _, _, w in _found)
     _pieces_read = sum(len(w) for _, _, w in _found if _page.count("".join(w)))

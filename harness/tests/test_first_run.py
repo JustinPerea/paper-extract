@@ -1485,6 +1485,53 @@ def test_captions_told_by_their_words(td):
             assert ("other captions or headings" in failed) == (label != right) and (label != right or not failed), (name, label, failed, report[:2500])
 
 
+def test_one_number_of_an_axis_above_a_caption(td):
+    """"The scale is given in table.", then 2.5 in a line of its own, then a caption that the class prints without a number: the 5 is no number of the table. The right reading passes, and every number
+    that is put into it fails. A label in small letters without a full stop, "table 2", and one with a full stop, "Table. 2", stay labels."""
+    import passages
+    main = r"""\documentclass{article}
+\makeatletter
+\long\def\@makecaption#1#2{%
+  \par\centerline{#2}\par\vskip5pt}
+\makeatother
+\title{Rates of Boats}\author{Ada Example}\date{}
+\begin{document}\maketitle
+\section{Sites}FILLER
+
+The scale is given in table.\par
+\noindent 2.5\par
+\setcounter{table}{1}
+\begin{table}[h!]\centering
+\caption{Rates}
+\begin{tabular}{lr}
+Arm&Value\\East&2\\West&5
+\end{tabular}
+\end{table}
+FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    P = td / "paper"
+    assert "in table. 2.5 Rates Arm" in _printed(P)
+    said = re.search(r"\*\*(Table [^*]*)\.\*\* Rates", md)[1]
+    for k, number in enumerate((None, "1", "2", "5")):
+        C, label = td / f"paper{k}", f"Table {number or '(unnumbered)'}"
+        shutil.copytree(P, C, symlinks=True)
+        man = json.loads((C / "work/manifest.json").read_text())
+        man["tables"][0]["number"] = number
+        (C / "work/manifest.json").write_text(json.dumps(man))
+        failed, report = _rewritten(C, td / f"view{k}", [(f"**{said}.**", f"**{label}.**")])
+        assert failed == ([] if number is None else ["other captions or headings"]) and ("`Rates, without a number`" in report) == (number is not None), (label, failed, report[:2500])
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    def says(label, *texts):
+        words = [norm(t) for t in texts]
+        return passages.caption_numbers([(1, f"**{label}.** Rates of the boats")], passages.Page(sum(words, []), ended=passages.sentence_ends(texts, words, norm)), norm)
+    for page in ("table 2\nRates of the boats", "Table. 2: Rates of the boats", "Table 2.\nRates of the boats", "See the table. Table 2: Rates of the boats"):
+        assert not says("Table 2", page) and says("Table (unnumbered)", page) == [(1, "Table 2: Rates of the boats")], page
+    for texts in (("It is given in table.\n2.5\nRates of the boats",), ("It is given in table.\n2", "Rates of the boats")):
+        assert not says("Table (unnumbered)", *texts) and all(says(f"Table {n}", *texts) for n in (1, 2, 5)), texts
+
+
 def test_integral_and_prime(td):
     """An equation written by an agent, against its LaTeX: an integral sign that is gone and a prime that is gone from a letter with scripts fail; every usual way to write them passes. An
     equation that the program rendered itself has to be that rendering, sign by sign."""
