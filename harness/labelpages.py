@@ -113,9 +113,9 @@ class Printed:
 
     def point(self, n, mark):
         """Where our build put a mark, as (along the line, across it, how many times larger than normal). None when nobody can say: it is not on page n, it is
-        printed more than once, as in a box that is used twice, or it stands in something turned or mirrored."""
+        printed more than once, as in a box that is used twice, once perhaps beside the paper, or it stands in something turned or mirrored."""
         found = self.printed(mark)
-        if len(found) != 1 or found[0][0] != n:
+        if len(found) != 1 or found[0][0] != n or len(self.marks[mark]) > 1:                  # a second time beside the paper counts
             return None
         a, b, c, d, u, v = found[0][1]
         return (u, v, a) if a > 0 > d and abs(b) + abs(c) < 0.001 * a else None

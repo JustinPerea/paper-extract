@@ -1250,6 +1250,11 @@ def test_pages_that_only_seem_to_look_the_same(td):
     hidden = "\\noindent\\rlap{\\hspace*{700pt}Sand and gravel\\label{x}}"
     ours, labels = random_labels.build(td / "beside", beside % (hidden, ""), passes=1)
     assert labelpages.labels_not_there(ours, ours, labels) == ["x"]
+    # a box that is printed twice, the second time so far right that its label is beside the paper: LaTeX calls the page of the second time the label's
+    box = "\\newsavebox\\keep\\savebox\\keep{Sand and gravel of the lower river\\label{x} from the hills.}\\usebox\\keep"
+    (ours, labels), (theirs, _) = (random_labels.build(td / f"twice{k}", beside % (box + again, last), passes=1) for k, (again, last) in enumerate((
+        ("\n\n\\noindent\\hspace*{400pt}\\usebox\\keep", "Water."), ("", "\\noindent\\hspace*{400pt}\\usebox\\keep"))))
+    assert labels["x"]["page"] == 1 and labelpages.labels_not_there(ours, theirs, labels) == ["x"]
 
 
 def test_objects_that_differ_a_little(td):
