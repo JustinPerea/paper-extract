@@ -345,7 +345,7 @@ command that it does not know. Nothing that the page does not print is added thi
      powers (`10^{6}`, `3 × 10^{6}`, also with a drawn minus) make the axis `log10`; powers around a 0 are `symlog`, whose threshold follows from the
      places of the numbers. Numbers that stand beside their mark (slanted ones, or ones over a grid line) are used only when there is one mark for each: after a
      shift the marks of a finer step fit as well. A factor at the end of the axis (`1e6`, `×10^3`, `×1,000`, `(thousands)`) is applied; one inside the axis label
-     stays there, and the values are in the units printed. Labels that fit no scale (a break, a misprint), an offset such as `+1.2e3`, and a factor that could
+     stays there, and the values are in the units printed. Labels that fit no scale (a break, a misprint), an offset such as `+1.2e3` or `×10^1+10^6`, and a factor that could
      belong to two axes give no scale, and `why` says so. Endings that can be a unit as well (`77K`, `30m`) give a note.
   3. *Every drawn object* is a frame, a grid line, a tick, a legend, an error bar, a bar, a mark, a line or a band. What is none of them is counted in
      `not_measured`: a heat map, a line stored as its outline, an area with steps, an image, a letter drawn as a shape, points printed as characters of a font,
@@ -371,6 +371,7 @@ command that it does not know. Nothing that the page does not print is added thi
   ```bash
   .venv/bin/python harness/tests/random_charts.py --plotter <a Python with matplotlib> --first 50000 --count 400 --other 100     # drawings
   .venv/bin/python harness/tests/random_charts.py --plotter <a Python with matplotlib> --first 50000 --count 150 --other 0 --form png     # images
+  .venv/bin/python harness/tests/random_charts.py --plotter <... seaborn and reportlab too> --first 50000 --count 0 --other 0 --wide 520     # 26 families of an independent trial
   ```
 
   `tests/results/random_charts_2026-12-25.md` has the results. `tests/chart_panels/check.py` checks one saved figure without any of these programs.
@@ -703,10 +704,10 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   files (equations also carry their `eqN` id), so an agent can load only what a question needs
 - `charts/<figure id>.csv|json`: the values measured in a figure, one CSV and one JSON per figure, however many panels or source files
   it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `colour`, `dash`, `line_width` (points), `mark`, `category`, `x`, `y`, `y_low`, `y_high`,
-  `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
+  `x_low` and `x_high` (the edges of a bin of a histogram), `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
   `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
-  `work/charts/`, not rounded. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. **Read the
+  `work/charts/`, with ten digits, so that a Mac and Linux write the same files. A cell with words of the paper that a spreadsheet would run as a formula (`=`, `+`, `-`, `@` at its start) has an apostrophe before it. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. **Read the
   `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one, because about two in five of them were
   wrong in tests; bars measured in pixels were wrong more often than right and are only counted. What was drawn and not measured is listed under `drawn_but_not_measured`. A panel whose value axis
   could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
