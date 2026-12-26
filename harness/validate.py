@@ -1831,6 +1831,9 @@ if not man.get("scan"):
             doubled.append((_ns[-1], _full[_ns[-1]].strip(), _drawn_flat[_j] + len(_ns), _printed_flat[_j]))
     doubled = [(*x, []) if len(x) == 4 else x for x in doubled]
     _prose_authors = passages.prose_among_authors(list(enumerate(_full[:_front_end])), range(_front_end))
+    # nothing at all below the title block: whatever the paper says stands among the authors
+    if not _prose_authors and pw and not any(n >= _front_end for n, _ in _authored) and not man["figures"] and not man["tables"] and not man["equations"]:
+        _prose_authors = [(n, _full[n][2:].strip()) for n in range(_front_end) if _full[n].startswith("> ") and "**Extraction note:**" not in _full[n]][-1:]
 
     _lost_stars = passages.lost_stars(_found, pages)
     _bare_signs, _signs_bare = passages.sign_row(_found, pages)

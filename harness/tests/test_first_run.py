@@ -368,6 +368,8 @@ def test_running_heads_and_broken_addresses(td):
                       (72, y, f"The lists of part {n} can be read by everybody who asks for them at https://doi.org/10"), (72, y + 13, f".5555/BOATS{n}7 and nowhere else.")])
     P, res, md, report = pdf_paper(td, pages)
     assert res["verdict"] == "PASS" and "Journal of Harbours" not in md and all(f"doi.org/10.5555/BOATS{n}7" in md for n in range(1, 4)), (report[:300], md[:3000])
+    # the text under the title, with the first of the addresses, is text and stands among no authors
+    assert md.count("doi.org/10.5555/BOATS07") == 1 and "> The" not in md and "Author block" not in md, md[:3000]
 
 
 def test_sections_as_running_heads(td):
@@ -1394,6 +1396,8 @@ def test_text_is_no_author(td):
     (P / "work/manifest.json").write_text(json.dumps(man))
     failed, said = _rewritten(P, td / "copy", [("> Department of Boats, University of the Harbour", "> Department of Boats, University of the Harbour  \n> " + FILLER)])
     assert "text among the authors" in failed and "`The first reader counts every boat" in said, (failed, said[:2500])
+    P, res, md, report = pdf_paper(td / "short", [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier, Department of Boats, University of the Harbour, Quay Street 12, Cedar Town"), (72, 140, "Cedar has 810 boats, 47 rowers and 3 lamps.")]])
+    assert "> Cedar has 810 boats, 47 rowers and 3 lamps." in md and res["failures"] == ["text among the authors"], (res["failures"], md)          # a wrong reading of the PDF route, and named
     for t in ("Ada Pier, Bo Moor and the members of the boat group of the harbour of Cedar", "Received 3 May 2019; revised 7 June 2019; accepted in its final form on the last day of the year.",
               "These authors contributed equally to this work.", "Correspondence to the first author at ada@example.org, who keeps the lists of the harbour for all of us."):
         assert not passages.is_prose(t), t
@@ -1463,27 +1467,6 @@ def test_integral_and_prime(td):
         assert said(own.replace(wrong, right, 1), agent=False)[1] == ["equation 1 meaning"], wrong
 
 
-def test_which_copy_is_too_many(td):
-    """passages.repeated with an abstract: a paragraph of the text that was put into the abstract, and a third "Low tide." where the page has two, are named at their own line; copies that fit
-    equally well are all named and none is called the wrong one."""
-    import passages
-    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
-    page = passages.Page(norm("Ada Pier. We count the boats of the town. The mole is old and long. Low tide. It ends early. Low tide. The end of it."))
-    start = page.places("wecountthe")[0]
-    text = lambda *lines: passages.pieces(list(enumerate(lines)), norm)
-    where = lambda *lines: passages.repeated(text(*lines), page, {0}, abstract=start)
-    good = ("> Ada Pier", "We count the boats of the town.", "The mole is old and long.", "Low tide.", "It ends early.", "Low tide.", "The end of it.")
-    assert not where(*good)
-    assert [x[0] for x in where(*good[:1], "Low tide.", *good[1:])] == [1] and [x[0] for x in where(*good[:2], "It ends early.", *good[2:])] == [2]
-    assert [x[0] for x in where(*good, "> Ada Pier")] == [7]
-    alone = passages.repeated(text("Low tide here.", "x y z", "Low tide here."), passages.Page(norm("Nothing. Low tide here. More.")))
-    assert [(x[0], x[4]) for x in alone] == [(2, [0])], alone
-    # the raised number in front of an address, which one reading of the page has elsewhere
-    page = passages.Page(norm("Harbour House of the old town 1 Abstract We count the boats"))
-    lines = text("> 1 Harbour House of the old town", "We count the boats", "1 Harbour House of the old town")
-    assert not passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0]) or [x[0] for x in passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0])] == [2]
-
-
 def test_box_beside_a_sentence(td):
     """A box of four lines beside a sentence, and a kern whose unit touches the next word. From the LaTeX the words are right. The PDF has the sentence at the height of the box's third line, and the
     PDF route puts it between "last" and "one.": that is a wrong reading, and it has to fail and be named."""
@@ -1503,6 +1486,17 @@ The lists of the harbour were kept by hand until the new office was built beside
     assert ("was the last one." in md) == ("**Verdict: PASS" in report) and "last The survey ends here. one." in md and "other words in place" in report[:300], (report[:900], md[-600:])
 
 
+def test_letter_in_a_circle(td):
+    """A letter in a circle that the PDF prints as a letter and a ring, "r" and "O" on top of each other, is no missing word; the same two letters without a circle in paper.md are."""
+    main = r"""\documentclass{article}\title{Marks}\author{Ada Example}\date{}\begin{document}\maketitle\section{Marks}FILLER The lists with the mark MARK are kept in the harbour office for ever.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main.replace("MARK", r"\textcircled{r}"), published=main.replace("MARK", r"r\kern-0.55em O"))
+    passes(res, md, report, "ⓡ")
+    failed, said = _rewritten(td / "paper", td / "copy", [("mark ⓡ are", "mark are")])
+    assert "unaccounted text" in failed, (failed, said[:1500])
+
+
 def test_footer_of_a_class_once(td):
     """The line that a journal's class prints at the foot of page 1 stands in paper.md once, in a paper of a few words too; a second copy is named."""
     if not can_run(subprocess.run(["kpsewhich", "elsarticle.cls"], capture_output=True, text=True).stdout.strip(), "footer of a class", "needs the class elsarticle"):
@@ -1520,15 +1514,25 @@ Maple Stable samples 810 and 476. Lagoon
     assert "copied text" in failed and "2 times in paper.md, 1 in the PDF" in said, (failed, said[:2000])
 
 
-def test_letter_in_a_circle(td):
-    """A letter in a circle that the PDF prints as a letter and a ring, "r" and "O" on top of each other, is no missing word; the same two letters without a circle in paper.md are."""
-    main = r"""\documentclass{article}\title{Marks}\author{Ada Example}\date{}\begin{document}\maketitle\section{Marks}FILLER The lists with the mark MARK are kept in the harbour office for ever.
-\end{document}
-""".replace("FILLER", FILLER)
-    res, md, report = latex_paper(td, main.replace("MARK", r"\textcircled{r}"), published=main.replace("MARK", r"r\kern-0.55em O"))
-    passes(res, md, report, "ⓡ")
-    failed, said = _rewritten(td / "paper", td / "copy", [("mark ⓡ are", "mark are")])
-    assert "unaccounted text" in failed, (failed, said[:1500])
+def test_which_copy_is_too_many(td):
+    """passages.repeated with an abstract: a paragraph of the text that was put into the abstract, and a third "Low tide." where the page has two, are named at their own line; copies that fit
+    equally well are all named and none is called the wrong one."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    page = passages.Page(norm("Ada Pier. We count the boats of the town. The mole is old and long. Low tide. It ends early. Low tide. The end of it."))
+    start = page.places("wecountthe")[0]
+    text = lambda *lines: passages.pieces(list(enumerate(lines)), norm)
+    where = lambda *lines: passages.repeated(text(*lines), page, {0}, abstract=start)
+    good = ("> Ada Pier", "We count the boats of the town.", "The mole is old and long.", "Low tide.", "It ends early.", "Low tide.", "The end of it.")
+    assert not where(*good)
+    assert [x[0] for x in where(*good[:1], "Low tide.", *good[1:])] == [1] and [x[0] for x in where(*good[:2], "It ends early.", *good[2:])] == [2]
+    assert [x[0] for x in where(*good, "> Ada Pier")] == [7]
+    alone = passages.repeated(text("Low tide here.", "x y z", "Low tide here."), passages.Page(norm("Nothing. Low tide here. More.")))
+    assert [(x[0], x[4]) for x in alone] == [(2, [0])], alone
+    # the raised number in front of an address, which one reading of the page has elsewhere
+    page = passages.Page(norm("Harbour House of the old town 1 Abstract We count the boats"))
+    lines = text("> 1 Harbour House of the old town", "We count the boats", "1 Harbour House of the old town")
+    assert not passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0]) or [x[0] for x in passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0])] == [2]
 
 
 def test_things_at_the_wrong_place(td):
