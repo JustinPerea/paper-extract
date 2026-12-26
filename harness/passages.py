@@ -88,7 +88,7 @@ def cut_in_two(w, page, most=600):
 
 def repeated(found, page, front=(), cells=(), abstract=None):
     """Pieces that stand in paper.md more often than in the PDF, also as a part of another piece ("Figure 1: Gain" among the authors and "Gain" as the caption): (line of the copy that is one
-    too many, text, times here, times printed). front: the lines of the title block; there the cells of tables count as well. abstract: the
+    too many, text, times here, times printed, other lines that could as well be the one). front: the lines of the title block; there the cells of tables count as well. abstract: the
     place of the abstract's first letter in page.joined, when paper.md has one: what the page prints before it belongs to the title block, and what it prints behind it does not."""
     rows = ["".join(w) for _, _, w in found]
     ours, table = "|".join(rows), "|".join(["", *cells, ""])
@@ -111,9 +111,13 @@ def repeated(found, page, front=(), cells=(), abstract=None):
                     return bool(before and page.count(before + j)) + bool(behind and page.count(j + behind))
                 # also as a part of a longer line, "[7] Saslow", and without the raised number in front, which one reading of the page has elsewhere
                 at = [x for x in range(len(rows)) if j in rows[x]] if len(j) > 5 else at
-                in_block = abstract is not None and next((q[0] for t in (j, j[1:], j[len(j) // 2:]) if (q := page.places(t, 1))), abstract) < abstract
-                odd = min(at, key=lambda x: ((found[x][0] in front) == in_block if abstract is not None else fits(x), found[x][0] not in front, -x))
-                out.append((*found[odd][:2], k, p))
+                between = abstract is not None and len({found[x][0] in front for x in at}) == 2          # one copy in the title block and one in the text: the page shows where it stands
+                in_block = between and next((q[0] for t in (j, j[1:], j[len(j) // 2:]) if (q := page.places(t, 1))), abstract) < abstract
+                order = lambda x: ((found[x][0] in front) == in_block if between else fits(x), found[x][0] not in front)
+                odd = min(at, key=lambda x: (*order(x), -x))
+                # copies that fit equally well: none of them is called the wrong one
+                equal = [] if between else sorted({found[x][0] for x in at if fits(x) == fits(odd)} - {found[odd][0]})
+                out.append((*found[odd][:2], k, p, equal))
     return sorted(out)
 
 

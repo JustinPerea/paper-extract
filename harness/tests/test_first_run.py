@@ -1379,6 +1379,27 @@ def test_captions_told_by_their_words(td):
             assert ("other captions or headings" in failed) == (label != right) and (label != right or not failed), (name, label, failed, report[:2500])
 
 
+def test_which_copy_is_too_many(td):
+    """passages.repeated with an abstract: a paragraph of the text that was put into the abstract, and a third "Low tide." where the page has two, are named at their own line; copies that fit
+    equally well are all named and none is called the wrong one."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    page = passages.Page(norm("Ada Pier. We count the boats of the town. The mole is old and long. Low tide. It ends early. Low tide. The end of it."))
+    start = page.places("wecountthe")[0]
+    text = lambda *lines: passages.pieces(list(enumerate(lines)), norm)
+    where = lambda *lines: passages.repeated(text(*lines), page, {0}, abstract=start)
+    good = ("> Ada Pier", "We count the boats of the town.", "The mole is old and long.", "Low tide.", "It ends early.", "Low tide.", "The end of it.")
+    assert not where(*good)
+    assert [x[0] for x in where(*good[:1], "Low tide.", *good[1:])] == [1] and [x[0] for x in where(*good[:2], "It ends early.", *good[2:])] == [2]
+    assert [x[0] for x in where(*good, "> Ada Pier")] == [7]
+    alone = passages.repeated(text("Low tide here.", "x y z", "Low tide here."), passages.Page(norm("Nothing. Low tide here. More.")))
+    assert [(x[0], x[4]) for x in alone] == [(2, [0])], alone
+    # the raised number in front of an address, which one reading of the page has elsewhere
+    page = passages.Page(norm("Harbour House of the old town 1 Abstract We count the boats"))
+    lines = text("> 1 Harbour House of the old town", "We count the boats", "1 Harbour House of the old town")
+    assert not passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0]) or [x[0] for x in passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0])] == [2]
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
