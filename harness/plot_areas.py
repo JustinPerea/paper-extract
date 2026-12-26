@@ -60,7 +60,7 @@ class Shape:
                 s.pop()
             if self.closed[k] and not self.curved[k] and (r := _rect(s)):
                 self.rects.append(r)
-        if self.kind != "s" and self.ink is not None and self.subs and all(len(s) == 2 for s in self.subs):
+        if self.kind != "s" and self.ink is not None and self.subs and all(len(s) == 2 for s in self.subs) and not any(self.curved):          # gnuplot's circle is two arcs
             self.kind, self.fill, self.closed = "s", None, [False] * len(self.subs)             # a cross "filled" between its strokes
         xs, ys = [p[0] for s in self.subs for p in s], [p[1] for s in self.subs for p in s]
         self.box = (min(xs), min(ys), max(xs), max(ys)) if xs else (0, 0, 0, 0)
@@ -1862,9 +1862,16 @@ class Contents:
         def boxed(m):
             """A box of a box plot that happens to be a square: a stroke crosses it from edge to edge."""
             x0, y0, x1, y1 = m.s.box
-            cap = lambda p, q: any(math.dist(e, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) < 0.4 for s in strokes for e in s)          # the cap of an error bar as wide as the mark
+            cap = lambda p, q: any(math.dist(e, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) < 0.4 for s in strokes for e in s) \
+                or math.dist((m.x, m.y), ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)) < 0.02          # the cap of an error bar as wide as the mark, or a stroke of the mark itself (gnuplot)
             return any(not cap(p, q) for p, q in strokes if abs(p[1] - q[1]) < 0.05 and y0 < p[1] < y1 and abs(min(p[0], q[0]) - x0) < 1 and abs(max(p[0], q[0]) - x1) < 1 or
                        abs(p[0] - q[0]) < 0.05 and x0 < p[0] < x1 and abs(min(p[1], q[1]) - y0) < 1 and abs(max(p[1], q[1]) - y1) < 1)
+        # every box has its median; of the squares of a series only some are crossed, by the cap of another point's error bar
+        squares_ = collections.defaultdict(list)
+        for m in points:
+            if m.look[0] == "square" and m.size > 5:
+                squares_[m.look].append(m)
+        boxes_ = {k for k, ms in squares_.items() if all(map(boxed, ms))}
         inner = {m.look for m in self.every if any(h[0] < m.x < h[2] and h[1] < m.y < h[3] for h in self.a.holes)}
         cut_here = any(s.home for s in own)
         total = collections.Counter(m.look for m in self.every)
@@ -1872,7 +1879,7 @@ class Contents:
         # triangles that point in all directions, each at the end of a stroke in its colour, are heads of arrows, however many there are
         heads = {k for k in count if k[0].startswith("triangle") and k[0].endswith("turned") and all(at_end(m) for m in points if m.look == k)}
         for m in points:
-            if m.look[0] == "square" and m.size > 5 and boxed(m):
+            if m.look in boxes_:
                 self.left["box of a box plot (its median, quartiles and whiskers)"] += 1
                 continue
             e = next((e for e in sure if e.mark is m or e.mark and abs(e.mark.x - m.x) < 0.3 and abs(e.mark.y - m.y) < 0.3), None)
@@ -1961,6 +1968,9 @@ class Contents:
                 rects.append((*r, s))
         squares = [m for m in self.marks if m.look[0] == "square" and m.s.rects]
         shaded = [r for r in rects if r[2] - r[0] > 0.97 * W or r[3] - r[1] > 0.97 * H]
+        # a bar as high as the plot stands among others of its colour and width, on the same line
+        alike = lambda r, o, k: o[4].fill == r[4].fill and o[4].ink == r[4].ink and abs(o[k + 2] - o[k] - r[k + 2] + r[k]) < 0.1 and min(abs(o[1 - k] - r[1 - k]), abs(o[3 - k] - r[3 - k])) < 0.3
+        shaded = [r for r in shaded if not any(sum(alike(r, o, k) for o in rects if o not in shaded) >= 2 for k in (0, 1))]
         rects = [r for r in rects if r not in shaded]
         if shaded:
             self.left["shaded stripe across the plot"] += len(shaded)
@@ -2951,7 +2961,11 @@ def panels(page, words):
         if sum(abs(o.size - m.size) < 0.1 for o, _ in rings) >= 3:
             runs = [w for w in runs if not any(w is o for o in ws)]              # no text beside another mark
             m.note.append(f"a circle with \"{' '.join(w[7] for w in ws)}\" in it: a point with its name, or a number that the text refers to")
-    for m in [m for m in marks if m.look[2] and m.size > 6 and not m.note]:
+    # among many marks of one look, a few with a text printed over them are data as the others are
+    looks = collections.Counter(m.look for m in marks)
+    over = collections.Counter(m.look for m in marks if m.look[2] and m.size > 6 and looks[m.look] >= 5 and held(m))
+    data = {k for k, n in looks.items() if n >= 5 and over[k] <= 0.4 * n}
+    for m in [m for m in marks if m.look[2] and m.size > 6 and not m.note and m.look not in data]:
         if any(within(m, (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in runs) or sum(o.look == m.look for o in marks) == 1 and any(o is not m and o.size < 0.5 * m.size and within(m, o.x, o.y) for o in marks):
             marks = [o for o in marks if o is not m]
             rest.append(m.s)

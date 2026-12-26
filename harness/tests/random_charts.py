@@ -8,13 +8,16 @@ paper, and each row of its CSV is compared with the data. The tool itself needs 
   right                  a value of the data (or a point on its line) lies where the row says, and every field of the row is right
   wrong                  anything else, without a word in the row's note
   wrong, with a note     the same, but the note says that something is not certain
-Wrong series names, wrong axis labels, and marks that are missing are counted on their own; a missing mark is "named" when the JSON says that values of its panel were left out.
+Wrong series names, wrong axis labels, and marks that are missing are counted on their own; a missing mark is "named" when the JSON says that values of its panel were left out. That is a weak test: any word in the
+figure is enough. "said" is the strict one: what a reader of the CSV sees about the same plot has to speak of the same kind of mark, or give the reason why the whole plot
+has no values. Error bars that are drawn and missing are counted in the same way.
 Exit code 1 when a value is wrong without a note, or a name is wrong."""
 import argparse
 import collections
 import json
 import math
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -188,6 +191,11 @@ def overlap(a, b):
     return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i or 1)
 
 
+# words that speak of a kind of mark
+KIND = {"marker": r"\bmark|\bdot|circle|square|triangle|surface|heat|image|x axis could not|second y", "line": r"\bline|curve|stroke|outline|surface|heat|image|filled shape|x axis could not|second y",
+        "bar": r"second y|\bbar|rectangle|shape|pattern|heat|image", "error bar": r"second y|error bar|upright stroke|level stroke|edge of the plot"}
+
+
 def compare(truth, fig, boxes, image):
     """Counter of what the CSV of one chart holds, and examples of what is wrong. boxes: {(work file, panel there): plot area in points}."""
     import chart_values
@@ -236,7 +244,15 @@ def compare(truth, fig, boxes, image):
                 c["named"] += 1
     # what is drawn and not in the CSV
     left = bool(fig) and bool(fig["panels_without_values"] or fig["values_left_out"] or fig.get("drawn_but_not_measured"))
+    told = {id(t): "; ".join(dict.fromkeys(q for r in seen[id(t)] for q in (r["panel_left_out"], r["note"]) if q and q != "yes")) for t in panels}
+    for t in panels:                      # two axes on one plot area: a reader sees them as one
+        same = [q for q in panels if q is not t and t.p["bbox"] and q.p["bbox"] and overlap(t.p["bbox"], q.p["bbox"]) > 0.95]
+        told[id(t)] += "".join("; " + told[id(q)] for q in same if not seen[id(t)] and seen[id(q)])
+    without = [t for t in panels if not seen[id(t)] and not told[id(t)]]
+    places = {tuple(round(v) for v in t.p["bbox"]) if t.p["bbox"] else id(t) for t in without}
+    whole = not fig or len(places) <= len(fig["panels_without_values"])
     for t in panels:
+        said = lambda kind: whole if any(t is q for q in without) else re.search(KIND[kind], told[id(t)]) is not None
         rows, near = seen[id(t)], lambda X, Y, r: abs(X - r[0]) <= tol and abs(Y - r[1]) <= tol
         at = [(t.x(r["x"]) if isinstance(r["x"], (int, float)) else None, t.y(r["y"]), r["mark"], r["colour"]) for r in rows if isinstance(r["y"], (int, float))]
         level = [(t.y(r["y"]), r["colour"]) for r in rows if r["mark"] == "reference line" and isinstance(r["y"], (int, float))]
@@ -264,6 +280,20 @@ def compare(truth, fig, boxes, image):
                 miss = sum(not any(q[1] is not None and abs(t.y(v) - q[1]) <= tol for q in bars) for v in want)
             else:
                 continue
+            if miss:
+                kind = "bar" if "bar" in s["mark"] else "line" if s["mark"] in LINES else "marker"
+                c["missing, said" if said(kind) else "missing, not said in the CSV"] += miss
+                if not said(kind):
+                    c[("not said", kind, t.p["kind"])] += miss
+            if s.get("lo") and s["mark"] in LINES | MARKS | {"both"} and s["X"]:         # an error bar: the point is there, and the ends are not
+                for a, b, lo, hi in zip(s["X"], s["Y"], s["lo"], s["hi"]):
+                    if None in (a, b, t.y(lo), t.y(hi)) or not t.inside(a, b, -0.5) or abs(t.y(lo) - t.y(hi)) < 2:
+                        continue
+                    at_ = [r for r in rows if isinstance(r["y"], (int, float)) and abs(t.y(r["y"]) - b) <= tol and (not isinstance(r["x"], (int, float)) or abs(t.x(r["x"]) - a) <= tol) and r["mark"] != "bar"]
+                    if at_:
+                        c["error bars drawn"] += 1
+                        if not any(r["y_low"] not in (None, "") for r in at_):
+                            c["error bar missing, said" if any(re.search(KIND["error bar"], r["note"]) for r in at_) or said("error bar") else "error bar missing, not said in the CSV"] += 1
             c["marks drawn"] += len(want)
             c[(f"chart: {t.p['kind']}", "drawn")] += len(want)
             c[(f"chart: {t.p['kind']}", "missing, named" if named or not fig else "missing")] += miss
@@ -334,7 +364,8 @@ def draw(folder, plotter, first, count, form, other, procs, wide=0):
     return sorted(q.with_suffix("." + {"pdf": "pdf", "shapes": "svg", "png": "png"}[json.loads(q.read_text())["form"]]) for q in folder.rglob("*.json"))
 
 
-ORDER = ["right", "right, with a note", "wrong, with a note", "wrong", "named", "wrong name", "wrong axis label", "marks drawn", "missing, named", "missing", "charts with values",
+ORDER = ["right", "right, with a note", "wrong, with a note", "wrong", "named", "wrong name", "wrong axis label", "marks drawn", "missing, named", "missing", "missing, said", "missing, not said in the CSV",
+         "error bars drawn", "error bar missing, said", "error bar missing, not said in the CSV", "charts with values",
          "charts without values", "stopped"]
 
 
@@ -370,7 +401,9 @@ def main():
         n = c["charts with values"] + c["charts without values"] + c["stopped"]
         print(f"{kind}: {n} charts; " + ", ".join(f"{k} {c[k]}" for k in ORDER if c[k]))
     print()
-    for what in sorted({k[0] for k in total if isinstance(k, tuple)}):
+    for (_, kind, chart), n in sorted(((k, n) for k, n in total.items() if isinstance(k, tuple) and k[0] == "not said"), key=lambda q: -q[1])[:12]:
+        print(f"  {n:6}  not said in the CSV: {kind} in a chart of {chart}")
+    for what in sorted({k[0] for k in total if isinstance(k, tuple) and k[0] != "not said"}):
         n = {k: total[(what, k)] for k in ("right", "right, with a note", "wrong, with a note", "wrong", "drawn", "missing, named", "missing")}
         print(f"  {what:34}" + ", ".join(f"{k} {v}" for k, v in n.items() if v))
     print()

@@ -1666,6 +1666,46 @@ def test_bars_without_height_are_zeros(td):
     assert sorted((r["colour"], round(r["y"])) for r in rows if r["mark"] == "bar") == [("#0000ff", 0), ("#0000ff", 50), ("#0000ff", 50), ("#ff0000", 0), ("#ff0000", 39), ("#ff0000", 56)], rows
 
 
+def test_marks_that_were_lost_without_a_word(td):
+    """Found by random_charts.py once it asked what the CSV says about each missing mark: gnuplot's filled circles of two arcs, squares with caps as wide as they are, open marks with
+    a text printed over a few of them, and a bar as high as the plot. All of them are data."""
+    pts = [(1, 20), (2, 35), (3, 30), (4, 55), (5, 50), (6, 65), (7, 60)]
+
+    def circles(page):
+        p, k, q = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]), 3 * 4 / 3, 300
+        for x, y in p.at(pts):
+            y = q - y
+            append(page, f"q 1 0 0 rg 1 0 0 RG 1 w {x + 3} {y} m {x + 3} {y - k} {x - 3} {y - k} {x - 3} {y} c {x - 3} {y + k} {x + 3} {y + k} {x + 3} {y} c B Q\n")
+    rows, _ = read(td, circles)
+    assert [(round(r["x"], 2), round(r["y"], 1)) for r in rows] == pts and all("circle" in r["mark"] for r in rows), rows
+
+    def squares(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for k, (x, y) in enumerate(p.at(pts)):
+            page.draw_line((x, y - 9), (x, y + 9), color=BLUE, width=0.5)
+            for v in (y - 9, y - 2 * (k < 3), y + 9):  # gnuplot draws a stroke through the middle, and the caps of other points cross three of the squares
+                page.draw_line((x - 3, v), (x + 3, v), color=BLUE, width=0.5)
+            page.draw_rect((x - 3, y - 3, x + 3, y + 3), color=BLUE, fill=BLUE, width=0.5)
+    rows, _ = read(td, squares)
+    assert "box" not in left_out(rows) and [(round(r["x"], 2), round(r["y"], 1)) for r in rows if "square" in r["mark"]] == pts, rows
+
+    def text_over(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y in p.at(pts):
+            page.draw_polyline([(x - 5, y), (x, y - 5), (x + 5, y), (x, y + 5)], color=BLACK, fill=(1, 1, 1), closePath=True)
+        x, y = p.at(pts)[2]
+        p.text("R", x, y + 3, "middle")
+    rows, _ = read(td, text_over)
+    assert [(round(r["x"], 2), round(r["y"], 1)) for r in rows] == pts, rows
+
+    def bars(page):
+        p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 8))
+        for k, v in enumerate((30, 80, 55, 20)):
+            page.draw_rect((p.X(0.5 + 2 * k), p.Y(v), p.X(1.5 + 2 * k), p.Y(0)), color=BLACK, fill=(1, 0.5, 0), width=0.5), p.text("ABCD"[k], p.X(1 + 2 * k), 253, "middle")
+    rows, _ = read(td, bars)
+    assert [(r["category"], round(r["y"])) for r in rows if r["mark"] == "bar"] == [("A", 30), ("B", 80), ("C", 55), ("D", 20)], rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
