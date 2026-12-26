@@ -70,8 +70,9 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         out += ["The paper is a scan, so its text was read from pictures of the pages. Nothing was lost between that reading and paper.md, but letters and digits that were read "
                 "wrongly are not noticed. Compare every number you need with the page.", ""]
     elif verdict == "PASS":
-        out += ["Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. You can use it. Only partly checked are the signs in "
-                "formulas (= or ≠, + or −), the order of the letters in a formula, and what a figure shows. Compare a formula with the PDF before you calculate with it.", ""]
+        out += ["Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. You can use it. The checks do not see a wrong letter or sign "
+                "inside a formula, a wrong bracket or punctuation mark, text or a table that was moved past a figure, or a wrong description of a figure. "
+                "Compare a formula with the PDF before you calculate with it.", ""]
     n = sum(len(m[1]) for m in missing)
     share = n / max(1, total)
     if verdict == "FAIL":

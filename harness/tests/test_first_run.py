@@ -953,22 +953,28 @@ def test_changes_that_must_be_found(td):
         assert not bad, bad
 
 
-def test_raised_characters(td):
-    """Another exponent, isotope, unit or mark beside the same words is found, whichever way the script is written; two ways to write the same one are no difference."""
-    import signs
-    printed = ["a mass of 10^{13} km from here and a rate of 5 Gpc^{−3} each year\nthe nucleus ^{31}P was seen in Jones^{2,3} and others today\nwe multiply by 2^{n} here first"]
-    find = lambda *lines: signs.compare_scripts(printed, list(enumerate(lines, 1)))[0]
-    good = ("a mass of 10^{13} km from here and a rate of 5 Gpc^{-3} each year", "the nucleus ³¹P was seen in Jones^{2},^{3} and others today", "we multiply by 2^n here first")
-    assert not find(*good), find(*good)
-    for k, right, wrong in ((0, "10^{13}", "10^{31}"), (0, "10^{13}", "1013"), (0, "^{-3}", "^{3}"), (0, "^{-3}", "^{-2}"), (1, "³¹P", "³²P"), (1, "^{2},^{3}", "^{2},^{4}")):
-        lines = list(good)
-        assert right in lines[k]
-        lines[k] = lines[k].replace(right, wrong)
-        assert find(*lines), (right, wrong)
-    number = lambda ours: signs.compare_numbers(["we train with a rate of 2e-5 for all boats"], [(1, f"we train with a rate of {ours} for all boats")])[0]
-    written = lambda ours: signs.compare_written(["about 46.7% of the 36M sentences and (1, 3) boats"], [(1, ours)])[0]
-    assert not written("about 46.7 % of the 36M sentences and (1,3) boats") and written("about 46/7% of the 36M sentences") and written("of the 3 6M sentences and")
-    assert not number("2e-5") and number("3e-5") and number("2e-4")
+def test_order_of_sentences(td):
+    """inplace.after_each finds the sentence that the PDF prints behind each one, also across a heading and the number of a point in a list; out_of_order names what was moved."""
+    import inplace
+    a, b, c, d = ("the boats left the harbour".split(), "nobody counted them at noon today".split(), "a bell rang twice that day".split(), "then the lamp went out again".split())
+    pdf = [*a, *b, "2", "results", *c, "4", *d]
+    said = lambda *order: inplace.after_each(pdf, list(order), {("2", "results")})
+    assert said(a, b, c, d) == {0: {1}, 1: {2}, 2: {3}}, said(a, b, c, d)
+    assert said(a, c, b, d) == {0: {2}, 2: {1}, 1: {3}}, "the exchanged sentences are not seen"
+    assert inplace.out_of_order([10, 20, 30, 40]) == [] and inplace.out_of_order([10, 40, 20, 30]) == [1]
+
+
+def test_words_at_their_place(td):
+    """inplace.at_home compares a paragraph with the place where the PDF prints it, also where another paragraph has nearly the same words; two names that differ only in their lowered part
+    are two names."""
+    import inplace
+    left = "the share of boats with a lamp in the harbour of the town at noon while the market is open".split()
+    right = "the share of boats without a lamp in the harbour of the town at night when all the rowers sleep".split()
+    pdf = [*left, *"between them stands a long sentence that has nothing to do with either of the two".split() * 6, *right]
+    find = lambda ours: inplace.at_home(pdf, ours, [(0, len(ours))], lambda a, b: False, " " + " ".join(pdf) + " ")
+    assert not find(left) and not find(right)
+    assert find([w.replace("without", "with") for w in right]), "with for without, as in the other caption"
+    assert inplace._names("bertbase", "bertlarge") and not inplace._names("boats", "ships")
 
 
 def test_text_where_no_check_looked(td):
@@ -998,28 +1004,22 @@ The keeper of the lamp reads the lists aloud on every market day, and the rowers
         assert "inserted/ungrounded text" in out, (wrong, out[-300:])
 
 
-def test_order_of_sentences(td):
-    """inplace.after_each finds the sentence that the PDF prints behind each one, also across a heading and the number of a point in a list; out_of_order names what was moved."""
-    import inplace
-    a, b, c, d = ("the boats left the harbour".split(), "nobody counted them at noon today".split(), "a bell rang twice that day".split(), "then the lamp went out again".split())
-    pdf = [*a, *b, "2", "results", *c, "4", *d]
-    said = lambda *order: inplace.after_each(pdf, list(order), {("2", "results")})
-    assert said(a, b, c, d) == {0: {1}, 1: {2}, 2: {3}}, said(a, b, c, d)
-    assert said(a, c, b, d) == {0: {2}, 2: {1}, 1: {3}}, "the exchanged sentences are not seen"
-    assert inplace.out_of_order([10, 20, 30, 40]) == [] and inplace.out_of_order([10, 40, 20, 30]) == [1]
-
-
-def test_words_at_their_place(td):
-    """inplace.at_home compares a paragraph with the place where the PDF prints it, also where another paragraph has nearly the same words; two names that differ only in their lowered part
-    are two names."""
-    import inplace
-    left = "the share of boats with a lamp in the harbour of the town at noon while the market is open".split()
-    right = "the share of boats without a lamp in the harbour of the town at night when all the rowers sleep".split()
-    pdf = [*left, *"between them stands a long sentence that has nothing to do with either of the two".split() * 6, *right]
-    find = lambda ours: inplace.at_home(pdf, ours, [(0, len(ours))], lambda a, b: False, " " + " ".join(pdf) + " ")
-    assert not find(left) and not find(right)
-    assert find([w.replace("without", "with") for w in right]), "with for without, as in the other caption"
-    assert inplace._names("bertbase", "bertlarge") and not inplace._names("boats", "ships")
+def test_raised_characters(td):
+    """Another exponent, isotope, unit or mark beside the same words is found, whichever way the script is written; two ways to write the same one are no difference."""
+    import signs
+    printed = ["a mass of 10^{13} km from here and a rate of 5 Gpc^{−3} each year\nthe nucleus ^{31}P was seen in Jones^{2,3} and others today\nwe multiply by 2^{n} here first"]
+    find = lambda *lines: signs.compare_scripts(printed, list(enumerate(lines, 1)))[0]
+    good = ("a mass of 10^{13} km from here and a rate of 5 Gpc^{-3} each year", "the nucleus ³¹P was seen in Jones^{2},^{3} and others today", "we multiply by 2^n here first")
+    assert not find(*good), find(*good)
+    for k, right, wrong in ((0, "10^{13}", "10^{31}"), (0, "10^{13}", "1013"), (0, "^{-3}", "^{3}"), (0, "^{-3}", "^{-2}"), (1, "³¹P", "³²P"), (1, "^{2},^{3}", "^{2},^{4}")):
+        lines = list(good)
+        assert right in lines[k]
+        lines[k] = lines[k].replace(right, wrong)
+        assert find(*lines), (right, wrong)
+    number = lambda ours: signs.compare_numbers(["we train with a rate of 2e-5 for all boats"], [(1, f"we train with a rate of {ours} for all boats")])[0]
+    written = lambda ours: signs.compare_written(["about 46.7% of the 36M sentences and (1, 3) boats"], [(1, ours)])[0]
+    assert not written("about 46.7 % of the 36M sentences and (1,3) boats") and written("about 46/7% of the 36M sentences") and written("of the 3 6M sentences and")
+    assert not number("2e-5") and number("3e-5") and number("2e-4")
 
 
 def test_numbers_marks_and_floats(td):
@@ -1209,6 +1209,7 @@ def test_report_in_plain_words(td):
     assert "Every word that the PDF prints was found" in only and "10.7935 (page 9)" in only, only
     fine = say("PASS", [], 100, [], [], [], [], [], no_figure_notes=2)
     assert "You can use it." in fine and "2 figures have no description" in fine, fine
+    assert all(t in fine for t in ("The checks do not see", "formula", "bracket", "punctuation", "moved past a figure", "description of a figure")), fine
     assert "tlmgr install own" in say("FAIL", ["unaccounted text"], 100, [(1, ["x"], "x", "")], [], [], [], [], install="LaTeX lacks own.sty: tlmgr install own.")
     # a real run that fails: a word of the paper is taken out of the published text
     pages = [[(72, 80, "Boats in the Harbour", 18), *_paragraph(120, FILLER.split())]]
