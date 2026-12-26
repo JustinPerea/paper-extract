@@ -1919,6 +1919,7 @@ class Contents:
         self._bands(fills)
         self._strokes(strokes, maybe)
         self._error_bars()
+        self._without_a_bar()
         self._name()
         self._zero_lines()
         self._doubt_marks(maybe)
@@ -2301,6 +2302,7 @@ class Contents:
             return max(share("x", "upright"), share("y", "level")) >= 0.6 or even("upright") or even("level")
         grid = {k for k in across if is_grid(k)}
         stems, caps, small, level_bars, self.shafts, flats = [], [], [], [], [], []
+        ticks_len = float(np.median([n for k in "xy" if isinstance(a.ticks[k][0], Ticks) for n in a.ticks[k][0].long.values()] or [4]))
         samples = [e for e in maybe if e.line]
         tips = collections.defaultdict(list)                  # the ends of upright strokes
         for s, p, curved, closed in pieces:
@@ -2379,6 +2381,12 @@ class Contents:
                 ends = (x0, x1) if flat else (y0, y1)
                 touch = min(abs(ends[0] - e) for e in ((b[0], b[2]) if flat else (b[1], b[3]))) < 1.3 or min(abs(ends[1] - e) for e in ((b[0], b[2]) if flat else (b[1], b[3]))) < 1.3
                 if span <= 12 and touch and at_tick(pos, "y" if flat else "x") and s.home is None:
+                    mine = [m for m in self.marks if m.look[1] == s.ink and abs((m.y if flat else m.x) - pos) < 0.3 and ends[0] - 0.1 <= (m.x if flat else m.y) <= ends[1] + 0.1]
+                    if mine and not grey:                # in the colour of a mark that it runs through: its error bar, which ends on the axis at a tick mark by chance
+                        (flats if flat else stems).append((pos, *ends, s, None) if flat else (pos, *ends, s))
+                    elif mine and any(e[1] - e[0] > 1.5 * max(ticks_len, 0.1) for e in (ends,)):
+                        for m in mine:
+                            m.note.append("a stroke at a tick mark runs through this point, perhaps its error bar, and was not measured")
                     continue                                                                    # a tick mark
                 if flat and any(abs(e.y - pos) < 0.3 and abs(e.x0 - x0) < 0.3 for e in samples):
                     self.left["short line with a text beside it"] += 1
@@ -2582,6 +2590,19 @@ class Contents:
                 self.levels.append({"s": l["s"], "level": True, "pos": l["pts"][0][1]})
 
     # ----- error bars
+    def _without_a_bar(self):
+        """In a series whose other points have an error bar, a point without one says so: it can be hidden by an axis line, or be so short that the mark covers it."""
+        by = collections.defaultdict(list)
+        for m in self.marks:
+            by[m.look].append(m)
+        for ms in by.values():
+            for has, word in ((lambda m: m.bar, ""), (lambda m: m.across, "level ")):
+                bare = [m for m in ms if not has(m)]
+                if len(ms) >= 4 and 0 < len(bare) <= 0.4 * len(ms):
+                    for m in bare:
+                        if not any("error bar" in n and ("level" in n) == bool(word) for n in m.note):
+                            m.note.append(f"most points of this look have a {word}error bar, and none was found here")
+
     def _error_bars(self):
         """An error bar is a stroke of its own through a point of a series, and most points of the series have one."""
         self._level_error_bars()

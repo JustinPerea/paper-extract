@@ -2310,6 +2310,93 @@ def test_percent_and_the_dot_of_a_letter(td):
     assert {r["y_unit"] for r in rows} == {None} and [r for r in rows if r["colour"] == "#000000"], rows
 
 
+def test_the_third_count_of_random_charts(td):
+    """observations.py: the reductions of an independent review of the second count. Every one of them passed there."""
+    import observations
+    import random_charts
+    box = [0, 0, 100, 100]
+
+    def truth(*series, **k):
+        base = {"cats": None, "group": None, "name": None, "colour": "#ff0000", "mark": "marker"}
+        return random_charts.Truth({"bbox": box, "xlim": [0, 2], "ylim": [0, 2], "xlog": False, "ylog": False, "xlabel": None, "ylabel": None, "kind": "points", "series": [{**base, **s} for s in series], **k})
+
+    def fig(*series, gaps=(), side=None, why=()):
+        axis = {"label": None, "calibrated": True, "scale": "linear", "printed_ticks": [0, 1, 2], "unit": None}
+        m = {"how_obtained": "from the drawing", "measured_in": "f", "panel_there": 0, **({"y_axis": side} if side else {}), "axes": {"x": axis, "y": axis}, "gaps": list(gaps), "not_measured": [],
+             "series": [{"name": s[3] if len(s) > 3 else None, "colour": s[0], "mark": s[1], "points": s[2]} for s in series]}
+        return {"panels": [{"panel": 1, "name": None, "source_file": "a.pdf", "measurements": [m]}], "panels_without_values": list(why)}
+    run = lambda t, f, **k: observations.score(t if isinstance(t, list) else [t], f, {("f", 0): box}, random_charts.overlap, **k)
+    dots = lambda *pts, colour="#ff0000", mark="marker (circle)", name=None: (colour, mark, [dict(zip(("x", "y"), p[:2]), **(p[2] if len(p) > 2 else {})) for p in pts], name)
+    n = lambda c, word: sum(v for k, v in c.items() if word in k)
+
+    # a point on the edge stays in the sum, with its error bar
+    T = truth({"x": [0, 1], "y": [1, 1], "lo": [0.5, 0.5], "hi": [1.5, 1.5]})
+    c = run(T, fig(dots((1, 1, {"y_low": 0.5, "y_high": 1.5}))))
+    assert (n(c, "observation on the edge: missing"), n(c, "observation inside: right"), c["upright error bar: missing with its row, not named"], c["upright error bar: right"]) == (1, 1, 1, 1), c
+    # a line stands in only for vertices of its own series, and says nothing of their error bars
+    T = truth({"mark": "line", "x": [0.2, 0.6, 1.0, 1.8], "y": [0.2, 0.6, 1.0, 1.8]}, {"mark": "line", "x": [0.4, 1.4], "y": [0.4, 1.4], "lo": [0.2, 1.2], "hi": [0.6, 1.6]})
+    c = run(T, fig(("#ff0000", "line", [{"x": v, "y": v, "segment": 1} for v in (0.2, 1.0, 1.8)])))
+    assert (n(c, "on a published line of its series"), n(c, "observation inside: missing"), n(c, "upright error bar: missing with its row")) == (1, 2, 2), c
+    # the side of an axis is what the truth says, whatever its place in the list
+    left, right = truth({"x": [1], "y": [1]}, side="left"), truth({"x": [1], "y": [0.5]}, side="right")
+    assert n(run([right, left], fig(dots((1, 1)), side="left")), "observation inside: right") == 1 and n(run([right, left], fig(dots((1, 1)), side="right")), "observation inside: right") == 0
+    # two points at one place with different error bars: the order of the rows decides nothing, and exchanged ends are a fault
+    T, a, b = truth({"x": [1, 1], "y": [1, 1], "lo": [0.8, 0.4], "hi": [1.2, 1.6]}), {"y_low": 0.8, "y_high": 1.2}, {"y_low": 0.4, "y_high": 1.6}
+    assert run(T, fig(dots((1, 1, a), (1, 1, b)))) == run(T, fig(dots((1, 1, b), (1, 1, a)))) and run(T, fig(dots((1, 1, a), (1, 1, b))))["upright error bar: right"] == 2
+    c = run(T, fig(dots((1, 1, {"y_low": 1.2, "y_high": 0.8}), (1, 1, b))))
+    assert (c["upright error bar: right"], n(c, "ends exchanged")) == (1, 1), c
+    # base and name
+    T = truth({"mark": "bar", "x": [1], "y": [1.5], "base": [0], "name": "Trout"})
+    good, bad = run(T, fig(dots((1, 1.5, {"baseline": 0}), mark="bar", name="Trout"))), run(T, fig(dots((1, 1.5, {"baseline": 0.75}), mark="bar", name="Pike")))
+    assert (good["base of a bar: right"], good["name: right"]) == (1, 1) == (bad["base of a bar: wrong"], bad["name: wrong"]), (good, bad)
+    # a note counts for its own matter: a level stroke for a level bar, the x axis for a wrong x, an annotation for an extra mark
+    T = truth({"x": [1], "y": [1], "lo": [0.5], "hi": [1.5]})
+    c = run(T, fig(dots((1, 1, {"note": "a level stroke runs through this point, perhaps its error bar, and was not measured"}))))
+    assert c["upright error bar: missing, not named"] == 1, c
+    T = truth({"x": [1], "y": [1]})
+    for note, want in (("the x axis has only two printed numbers, and nothing shows that its scale is even", "y wrong, with another note"), ("so it may be an annotation", "y wrong, with another note"),
+                       ("the y axis has only two printed numbers, and nothing shows that its scale is even", "y wrong, with a note about the y axis"), (None, "y wrong, without a note")):
+        c = run(T, fig(dots((1, 1.7, {"note": note} if note else {}))))
+        assert c[f"observation inside: {want}"] == 1 and c["row: one coordinate wrong"] == 1, (note, c)
+    # heights exchanged between two points that have no x: right heights, and no claim about which point is which; a wrong end of the error bar is seen
+    lost = "the scale of the x axis could not be read"
+    T = truth({"x": [0.5], "y": [0.5]}, {"x": [1.5], "y": [1.5], "lo": [1.2], "hi": [1.8]})
+    c = run(T, fig(dots((None, 1.5, {"note": lost, "y_low": 1.2, "y_high": 1.95}), (None, 0.5, {"note": lost}))))
+    assert n(c, "which point it is stays open") == 2 and n(c, "observation inside: right y") == 2 and n(c, "upright error bar: wrong") == 1 and not c["observation inside: right"], c
+    # a level line stands for a level series of its colour and for nothing else
+    flat, rising = {"mark": "line", "x": [0.5, 1.5], "y": [1, 1]}, {"mark": "line", "x": [0.5, 1.0, 1.5], "y": [0.5, 1.0, 1.5]}
+    across = ("#ff0000", "reference line", [{"y": 1}])
+    assert n(run(truth(flat), fig(across)), "given as one level line") == 2 and n(run(truth(rising), fig(across)), "observation inside: missing") == 3
+    c = run(truth(flat, {"mark": "level", "y": [1], "x": None}), fig(across, ("#0000ff", "line", [{"x": 0.7, "y": 1}, {"x": 0.9, "y": 1}])))
+    assert n(c, "nothing is drawn there") + n(c, "level line of unknown colour") == 2, c
+    red = {"mark": "level", "y": [1], "x": None, "colour": "#ff0000"}
+    assert run(truth(red), fig(across, ("#0000ff", "line", [{"x": 0.7, "y": 1}, {"x": 0.9, "y": 1}])))["row: nothing is drawn there, without a note"] == 2
+    # every observation and every row is in one class
+    for t, f in ((truth(flat, rising), fig(across, dots((1, 1)))), (T, fig(dots((1, 1), (0.5, 0.5))))):
+        c = run(t, f)
+        assert n(c, "observation ") == len(observations.drawn(t)) and sum(v for k, v in c.items() if k.startswith("row: ")) == c["rows"], c
+
+
+def test_an_error_bar_at_a_tick_mark(td):
+    """g331010: an error bar in the colour of its mark that ends on the axis where a tick mark stands was taken for that tick mark. In black the two cannot be told apart, and the point says so."""
+    def draw(colour):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            pts = [(1, 1.5), (2, 1.5), (3, 30), (5, 40), (7, 50)]
+            p.dots(pts, colour)
+            for k, (x, y) in enumerate(p.at(pts)):
+                top, end = (y - 6, 240) if k < 2 else (y - 10, y + 10)
+                page.draw_line((x, top), (x, end), color=colour, width=0.6)
+                for v in (top, end) if k > 1 else (top,):
+                    page.draw_line((x - 2, v), (x + 2, v), color=colour, width=0.6)
+        return go
+    rows, _ = read(td, draw(BLUE))
+    assert len(rows) == 5 and all(r["y_low"] is not None for r in rows) and abs(rows[1]["y_low"]) < 0.01 and abs(rows[1]["y_high"] - (1.5 + 6 / 210 * 80)) < 0.01, rows
+    rows, _ = read(td, draw(BLACK))
+    at = next(r for r in rows if r["x"] is not None and abs(r["x"] - 2) < 0.01)
+    assert at["y_low"] is not None or "perhaps its error bar" in at["note"], rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

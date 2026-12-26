@@ -340,6 +340,8 @@ def one(job):
         import occurrences
         tol = 2.5 * 72 / truth["dpi"] if image else 0.35
         report = "\n".join(l for l in chart_values.report(P, P / "out", man)[0] if "Figure 1" in l) if fig is None else None
+        import observations
+        c.update({("third", k): n for k, n in observations.score([Truth(p) for p in truth["panels"]], fig, boxes, overlap, tol, report).items()})
         c.update({("second", k): n for k, n in occurrences.score([Truth(p) for p in truth["panels"]], fig, boxes, overlap, tol, report).items()})
     except Exception:
         import traceback
@@ -407,7 +409,7 @@ def main():
     print()
     for (_, kind, chart), n in sorted(((k, n) for k, n in total.items() if isinstance(k, tuple) and k[0] == "not said"), key=lambda q: -q[1])[:12]:
         print(f"  {n:6}  not said in the CSV: {kind} in a chart of {chart}")
-    for what in sorted({k[0] for k in total if isinstance(k, tuple) and k[0] not in ("not said", "second")}):
+    for what in sorted({k[0] for k in total if isinstance(k, tuple) and k[0] not in ("not said", "second", "third")}):
         n = {k: total[(what, k)] for k in ("right", "right, with a note", "wrong, with a note", "wrong", "drawn", "missing, named", "missing")}
         print(f"  {what:34}" + ", ".join(f"{k} {v}" for k, v in n.items() if v))
     print()
@@ -417,6 +419,10 @@ def main():
     print("\nThe second count (occurrences.py): one row for one observation, both ends of an error bar, and only a sentence about the lost thing names it")
     for k in sorted(second):
         print(f"  {second[k]:7}  {k}")
+    third = {k[1]: n for k, n in total.items() if isinstance(k, tuple) and k[0] == "third"}
+    print("\nThe third count (observations.py): each observation and each row in one class; error bars, bases and names checked; a note counts only for its own matter")
+    for k in sorted(third):
+        print(f"  {third[k]:7}  {k}")
     clean = not (total["wrong"] or total["wrong name"] or total["wrong axis label"] or total["stopped"])
     print("\nNO WRONG VALUE WITHOUT A NOTE" if clean else "\nWRONG VALUES")
     return 0 if clean else 1
