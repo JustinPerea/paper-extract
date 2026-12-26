@@ -28,7 +28,7 @@ from views import link_values
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "how_obtained", "agreement", "note", "panel_left_out", "x_label", "y_label"]
-SAID = ("boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
+SAID = ("elsewhere", "boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
              "Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note",
@@ -203,7 +203,7 @@ def _from_drawing(P, rel, source):
                "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
                "gaps": [p[k] for k in SAID if p.get(k)],
                "exactness": _exactness(p),
-               **({"why": why or "no marks were found in its plot area"} if not series else {})}
+               **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
 
 
 def _pixel_series(p):

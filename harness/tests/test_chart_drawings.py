@@ -1706,6 +1706,19 @@ def test_marks_that_were_lost_without_a_word(td):
     assert [(r["category"], round(r["y"])) for r in rows if r["mark"] == "bar"] == [("A", 30), ("B", 80), ("C", 55), ("D", 20)], rows
 
 
+def test_a_plot_that_was_not_found_is_named(td):
+    """A plot without numbers and frame beside one that has them: its line and its marks are not measured, and the CSV of the figure says that something stands there."""
+    def draw(page):
+        Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP)
+        page.draw_polyline([(460 + 12 * k, 150 + 40 * math.sin(k)) for k in range(12)], color=BLUE, width=1)
+        for k in range(9):
+            page.draw_circle((470 + 13 * k, 60 + 7 * (k % 3)), 2.5, color=None, fill=RED)
+    rows, _ = read(td, draw, (640, 300))
+    assert "1 line and 9 marks stand outside the plots that were found" in rows[0]["panel_left_out"], rows[0]
+    rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), (640, 300))
+    assert not rows[0]["panel_left_out"], rows[0]
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

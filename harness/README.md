@@ -710,7 +710,7 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `work/charts/`, with ten digits, so that a Mac and Linux write the same files. A cell with words of the paper that a spreadsheet would run as a formula (`=`, `+`, `-`, `@` at its start) has an apostrophe before it. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. **Read the
   `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one:
   compare it with the figure before use. Bars in an image are only counted. **Read `panel_left_out` too:** it says what is missing from the panel, in full at the first row of each series and
-  as `yes` at the others: series without a name (with the names the legend has), an axis label that could not be read, the boxes of a box plot with their places, and what else was drawn and not measured. The
+  as `yes` at the others: something that looks like a plot and was not found, series without a name (with the names the legend has and the colour beside each), an axis label that could not be read, the boxes of a box plot with their places, and what else was drawn and not measured. The
   JSON has it under `gaps` and `drawn_but_not_measured`, and `read --figure` prints it above the values. A panel whose value axis
   could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
   name both cases. A figure in which plots were found and none of them gave a value has no files: the line under it in `paper.md`, `read --figure` and section 5b of the report say why. The folder is

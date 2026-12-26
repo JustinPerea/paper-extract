@@ -3044,7 +3044,22 @@ def panels(page, words):
         c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a) or facet(g, a)], everything)
         if not a.silent:
             out.append(_panel(a, c, areas, runs, skip))
-    return [p for p in out if p]
+    out = [p for p in out if p]
+    if out and (more := _elsewhere(areas, rest, marks, groups)):
+        next((p for p in out if any(p.get(k) for k in ("markers", "lines", "bars", "bands", "point_cloud"))), out[0])["elsewhere"] = more
+    return out
+
+
+def _elsewhere(areas, rest, marks, groups):
+    """What looks like the data of a plot and stands in none of the plots that were found, in words."""
+    out = lambda s: not any(a.b[0] - 3 <= s.x <= a.b[2] + 3 and a.b[1] - 3 <= s.y <= a.b[3] + 3 for a in areas)
+    samples = {id(e.mark) for g in groups for e in g[1] if e.mark}
+    curve = lambda q: len(q) >= 8 and len({round(p[0], 1) for p in q}) >= 8 and max(p[0] for p in q) - min(p[0] for p in q) > 30 and sum(b[0] >= a[0] for a, b in zip(q, q[1:])) in (0, len(q) - 1)
+    lines = sum(s.kind == "s" and s.ink is not None and not white(s.ink) and any(c is False and curve(q) for c, q in zip(s.closed, s.subs)) and out(s) for s in rest)
+    many = collections.Counter(m.look for m in marks if id(m) not in samples and out(m))
+    dots = sum(n for n in many.values() if n >= 8)
+    what = [f"{n} {w}{'s' * (n > 1)}" for n, w in ((lines, "line"), (dots, "mark")) if n]
+    return f"{' and '.join(what)} stand outside the plots that were found: a plot of this figure can be missing here" if what else None
 
 
 def _panel(a, c, areas, runs, skip):
