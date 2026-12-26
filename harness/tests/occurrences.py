@@ -17,7 +17,7 @@ SAME = {"#a05000": "#bf8040"}          # the brown of pgfplots is another one th
 COUNT = r"\d+ [\w ]*(?:stroke|shape|rectangle|outline|line|dot|area|image)"          # "3 short level strokes": something is missing, but the reader is not told what
 IMAGE = "this plot is an image: only its marks and lines are measured, "
 # parts of the whole sentences the converter writes about the place of a value; a single word such as "legend" would also fit "no legend was found"
-FAULT = {"place": "|".join((r"compare (?:it|the scale) with the figure", r"nothing shows that its scale is even", r"cannot be told from 0 here", r"may be the symbol of a legend", r"may be an annotation",
+FAULT = {"place": "|".join((r"compare (?:it|the scale) with the figure", r"nothing shows that its scale is even", r"has only two printed numbers", r"cannot be told from 0 here", r"may be the symbol of a legend", r"may be an annotation",
                             r"be an annotation", r"limit of the axis, not a value", r"nothing shows whether it is data", r"which its scale does not explain", r"the scale is that of the plot",
                             r"the scale of the . axis could not be read", r"scale can be off", r"can be off by a point", r"the scale can end before this point", r"a line that leads to something")),
          "interval": r"error bar"}
@@ -113,6 +113,9 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
             hit = next((f for f in fits if value(f)), fits[0] if fits else None)
             if edge and not hit:          # half of it is cut away: it may be missing, and is right when it is there
                 continue
+            if not hit and kind == "vertex" and any(r["mark"] == "reference line" and SAME.get(r["colour"], r["colour"]) == colour and num(r, "y") is not None and _near(t.y(num(r, "y")), Y, tol) for r in have):
+                c["vertices of a level line that is given as one line across the plot"] += 1
+                continue
             if not hit and kind == "vertex" and None not in (X, Y) and any(k[0] in (None, colour) and any(_seg(X, Y, *a, *b) <= tol for a, b in zip(p, p[1:])) for k, p in runs.items()):
                 c["vertices on a published line that have no row: plotting programs leave out what does not change a line"] += 1
                 continue
@@ -127,6 +130,13 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
                     if hit and state != "right":
                         c["interval faults named at the point" if re.search(FAULT["interval"], hit[4]["note"] or "") else "interval faults named for the plot" if re.search(KIND["interval"], said[id(t)]) else
                           "interval faults: only a count of strokes" if re.search(r"\d+ [\w ]*stroke", said[id(t)]) else "interval faults not named"] += 1
+            if not hit and X is not None:
+                half = next((f for f in free if not f[5] and f[2] is None and (f[0] == kind or kind == "both" and f[0] in ("point", "vertex")) and (f[1] is None or colour is None or f[1] == colour)
+                             and _near(f[3], Y, tol) and "the scale of the x axis could not be read" in (f[4]["note"] or "")), None)
+                if half:
+                    half[5] = True
+                    c["observations with the right y and no x, which the row says"] += 1
+                    continue
             if hit:
                 hit[5] = True
                 if kind == "both":                       # the same point as a vertex and as a mark: two rows, one observation
@@ -161,8 +171,8 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
             if kind == "vertex" and None not in (X, Y) and any((s.get("colour") is None or SAME.get(s["colour"], s["colour"]) == colour) and any(_seg(X, Y, *a, *b) <= tol for a, b in zip(pts[k], pts[k][1:])) for k, s in enumerate(t.series) if k in pts):
                 c["rows on a drawn line between its points"] += 1
                 continue
-            if X is None and "the scale of the x axis could not be read" in (r["note"] or "") and any(w[1] == colour and _near(w[3], Y, tol) for w in want):
-                c["rows with the right y and no x, which their note says"] += 1          # the observation itself stays in the missing ones
+            if kind == "vertex" and any(s["mark"] == "level" and _near(t.y(v), Y, tol) for s in t.series for v in s.get("y") or []):
+                c["rows on a line drawn across the plot"] += 1
                 continue
             c["rows wrong"] += 1
             note = r["note"] or ""

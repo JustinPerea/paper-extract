@@ -2045,6 +2045,30 @@ def test_a_scale_that_can_be_logit(td):
         assert len(rows) == 7 and all(("logit" in (r["note"] or "")) == noted for r in rows), (ys, more, rows[0])
 
 
+def test_the_label_of_the_next_plot(td):
+    """A right axis without a label took the left label of the plot beside it (m331102; 2611.31334 Figure 13). Control: a label of its own."""
+    def draw(own):
+        def go(page):
+            for x0, label in ((60, None), (262, "Depth (m)")):
+                p = Plot(page, (x0, 40, x0 + 130, 230), [0, 2, 4], [0, 20, 40, 60, 80])
+                p.line([(0.5, 10), (2, 40), (3.5, 60)])
+                page.draw_rect(p.box, color=BLACK, width=0.8)
+                if label:
+                    page.insert_text((240, 156), label, fontsize=9, rotate=90)
+                    continue
+                for v in (0, 10, 20, 30, 40):
+                    page.draw_line((190, p.Y(2 * v)), (194, p.Y(2 * v)), color=BLACK, width=0.8), p.text(str(v), 197, p.Y(2 * v) + 3)
+                p.line([(0.5, 70), (2, 50), (3.5, 20)], BLUE)
+                page.draw_rect(p.box, color=BLACK, width=0.8)
+                if own:
+                    page.insert_text((217, 156), "Flow (l/s)", fontsize=9, rotate=90)
+        return go
+    for own in (False, True):
+        rows, _ = read(td, draw(own))
+        got = {(r["panel"], r["y_axis"], r["y_label"]) for r in rows}
+        assert got == {(1, "left", None), (1, "right", "Flow (l/s)" if own else None), (2, None, "Depth (m)")}, (own, got)
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

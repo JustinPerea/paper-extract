@@ -3076,6 +3076,9 @@ def axis_words(area, runs, others, skip):
     if area.side["y"] == "right" and hasattr(area, "left_labels"):          # the label of the second axis, printed upwards beside its numbers
         edge_ = max((w[2] for _, w in area.labels["y"]), default=b[2] + 4)
         ws = [w for w in free if w[6] == 1 and -2 <= w[0] - edge_ <= 30 and abs((w[1] + w[3]) / 2 - cy) <= max(3, 0.05 * (b[3] - b[1]))]
+        # the label of the next plot stands there too: it is nearer to the numbers of that plot
+        after = min((min([w[0] for _, w in o.labels["y"]] or [o.b[0]]) if o.side["y"] == "left" else o.b[0] for o in others if o is not area and o.b[0] > b[2] and o.b[1] < b[3] and o.b[3] > b[1]), default=1e9)
+        ws = [w for w in ws if w[0] - edge_ < after - w[2] - 2]
         yl = ws[0][7] if len(ws) == 1 and not ws[0][8] else None
     elif area.labels["y"] and area.side["y"] == "left" or len(lefts) >= 2:
         left = min([w[0] for _, w in area.labels["y"]] or [w[0] for w in lefts])
