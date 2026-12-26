@@ -600,3 +600,38 @@ def prose_among_authors(lines, front):
                 out.append((at, s))
         block = []
     return out
+
+
+def _bare(t):
+    t = "".join(c for c in unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", t)) if not unicodedata.combining(c))
+    return re.sub(r"[\W_\u00a8\u00b4\u02c6\u02dc]+", "", t).lower()
+
+
+def printed_rows(page_dicts):
+    """Every line of the pages and every row, which is all the lines at one height, as letters and digits: "1 Introduction ... 2" of a list of contents is three lines of the text layer."""
+    out = set()
+    for d in page_dicts:
+        lines = sorted(((l["bbox"][1] + l["bbox"][3]) / 2, l["bbox"][0], "".join(s["text"] for s in l["spans"])) for b in d["blocks"] for l in b.get("lines", []))
+        out |= {_bare(t) for _, _, t in lines}
+        row, at = [], None
+        for y, x, t in [*lines, (10**6, 0, "")]:
+            if at is not None and y - at > 3:
+                out.add(_bare("".join(t for _, t in sorted(row))))
+                row = []
+            row.append((x, t))
+            at = y
+    return out - {""}
+
+
+def lone_words(lines, rows, norm):
+    """A paragraph or a point of a list of up to three words that no line of the PDF begins or ends with: (line, text). The word can stand in a sentence somewhere, and nothing is there where
+    paper.md has it."""
+    out = []
+    for n, l in lines:
+        if l.startswith(("#", "    ")) or re.match(r"\*\*(?:Figure|Table) ", l):
+            continue
+        t = re.sub(r"\[\^[^\]]*\]:?|\*|`", "", l)
+        w, j = norm(t), _bare(re.sub(r"^\s*(?:[-*>]|\d+\.)\s+", "", t))
+        if 0 < len(w) <= 3 and any(len(x) > 1 and x.isalpha() for x in w) and j not in rows and not any(j[-k:].isdigit() and j[:-k] in rows for k in (1, 2)) and not any(r.startswith(j) or r.endswith(j) for r in rows):          # a manuscript with numbered lines
+            out.append((n, l.strip()))
+    return out

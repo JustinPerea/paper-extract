@@ -1832,6 +1832,7 @@ if not man.get("scan"):
     odd_captions += passages.bare_labels([(n, l) for n, l in enumerate(_full) if n >= _front_end], pages, _words_of)
     _bare_signs += passages.other_letters(_found, pages)
     _not_there += passages.unprinted_words(_found, _page)
+    _not_there += [x for x in passages.lone_words([x for x in _authored if x[0] >= _front_end], passages.printed_rows([text_dict(p) for p in _doc]), _words_of) if x not in _not_there]
     if len(pw) < 200:          # a formula is often printed in another order; in a paper of a few lines it is looked at all the same
         _not_there += [x for x in passages.surplus(_found, _page, pages) if x not in _not_there]
     cut_words += [(n, "no quotation mark", w) for n, w in passages.quotes_in_words(_authored, _page)]
