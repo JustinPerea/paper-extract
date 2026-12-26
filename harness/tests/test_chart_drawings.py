@@ -1847,6 +1847,28 @@ def test_a_plot_without_values_is_named_in_the_csv(td):
     assert "this file has no values of panel 2" in chart_values.as_csv(fig)
 
 
+def test_error_bars_of_points_close_above_each_other(td):
+    """2305.18290 Figure 3: two points at one x, 0.45 points of the page apart, each with its capped bar. Each bar has one of them in its middle. Without caps nothing tells the bars
+    apart, and the points say so."""
+    pts = [(1, 30), (2, 40), (3, 50), (3, 50.17), (5, 60), (6, 55)]
+    half = [5, 6, 4, 7, 5, 6]
+
+    def draw(caps):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            for (x, y), h in zip(pts, half):
+                a, b = (p.X(x), p.Y(y - h)), (p.X(x), p.Y(y + h))
+                page.draw_line(a, b, color=RED, width=0.8)
+                for q in (a, b) if caps else ():
+                    page.draw_line((q[0] - 3, q[1]), (q[0] + 3, q[1]), color=RED, width=0.8)
+            p.line(pts, RED)
+        return go
+    rows, _ = read(td, draw(True))
+    assert len(rows) == 6 and all(close(r["y_low"], y - h, 0.02) and close(r["y_high"], y + h, 0.02) for r, (_, y), h in zip(rows, pts, half)), rows
+    rows, _ = read(td, draw(False))
+    assert [r["y_low"] is None for r in rows] == [False, False, True, True, False, False] and all("can be error bars of it or of another point" in r["note"] for r in rows[2:4]), rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

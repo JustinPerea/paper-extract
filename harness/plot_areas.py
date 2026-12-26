@@ -2415,6 +2415,8 @@ class Contents:
         if joins:
             self.left["stroke between two marks"] += len(joins)
         stems, used = [st for st in merged if not any(st is j for j in joins)], set()
+        capped = lambda k: sum(any(abs((c[1] + c[2]) / 2 - stems[k][0]) < 0.4 and abs(c[0] - y) < 0.4 for c in self.caps) for y in stems[k][1:3])
+        unsure = []
         series = [([(q[0], q[1]) for q in l["pts"]], l["s"].ink, l, "line") for l in self.lines if len(l["pts"]) >= 2]
         by = collections.defaultdict(list)
         for m in self.marks:
@@ -2449,7 +2451,14 @@ class Contents:
                     others = [q for _, p2, o2, _, h2 in hits if o2 is not obj for j, k2 in h2.items() for q in [p2[j]] if set(k2) & set(ks_) and math.dist(q, pts[i]) > 0.3]
                     twice = [j for j, k2 in hit.items() if j != i and set(k2) & set(ks_) and math.dist(pts[j], pts[i]) > 0.3]
                     if len(ks_) != 1 or others or twice:
-                        continue
+                        # points close above each other, each with a whole bar: the one with caps at both ends and with this point, and no other, in its middle
+                        middle = lambda k, q: abs((stems[k][1] + stems[k][2]) / 2 - q[1]) < 0.02 and abs(stems[k][0] - q[0]) < 0.05
+                        rivals = [pts[j] for j in hit if j != i] + [p2[j] for _, p2, o2, _, h2 in hits if o2 is not obj for j in h2]
+                        fit_ = [k for k in ks_ if middle(k, pts[i]) and capped(k) == 2 and not any(middle(k, q) and math.dist(q, pts[i]) > 0.02 for q in rivals)]
+                        if len(fit_) != 1:
+                            unsure.append((obj, i, kind))
+                            continue
+                        ks_ = fit_
                     x, y0, y1, _ = stems[ks_[0]]
                     if min(pts[i][1] - y0, y1 - pts[i][1]) < 0.3 and y1 - y0 > 1.2 and not one_sided(pts, hit, stems):
                         continue                                                                # it only touches the bar of another point
@@ -2461,6 +2470,12 @@ class Contents:
                         obj["err"][i] = (y1, y0, note)
                     else:
                         obj[i].bar = (y1, y0, note)
+        for obj, i, kind in unsure:
+            text = "upright strokes run through this point that can be error bars of it or of another point: they are not measured"
+            if kind == "line":
+                obj.setdefault("said", {}).setdefault(i, text)
+            elif text not in obj[i].note:
+                obj[i].note.append(text)
         # on bars: through the end of the bar, or from it outwards on most bars (a single one can belong to a bracket or a letter above the bar)
         on, outward = {}, 0
         for k, (x, y0, y1, s) in enumerate(stems):
@@ -2468,7 +2483,6 @@ class Contents:
             if len(hit) == 1:
                 on.setdefault(id(hit[0]), (hit[0], []))[1].append(k)
                 outward += min(hit[0]["to"] - y0, y1 - hit[0]["to"]) < 0.3
-        capped = lambda k: sum(any(abs((c[1] + c[2]) / 2 - stems[k][0]) < 0.4 and abs(c[0] - y) < 0.4 for c in self.caps) for y in stems[k][1:3])
         if outward <= 0.2 * len(on) or outward == len(on) >= 0.6 * len(self.bars) and all(capped(ks[0]) for _, ks in on.values()):
             for q, ks in on.values():
                 x, y0, y1, _ = stems[ks[0]]
@@ -3223,6 +3237,8 @@ def _panel(a, c, areas, runs, skip):
         for k, (x, y) in enumerate(l["pts"]):
             if n := notes(x, y):
                 per[k] = "; ".join(n)
+        for k, n in (l.get("said") or {}).items():
+            per[k] = "; ".join(q for q in (per.get(k), n) if q)
         if per:
             d["point_notes"] = per
         if l["cut"]:
