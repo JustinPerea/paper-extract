@@ -3149,6 +3149,43 @@ def test_pale_edges_of_a_line_are_no_marks(td):
     assert len(rows) == 1 and "17 pale pieces without a solid spot" in rows[0]["panel_left_out"], rows
 
 
+def test_the_pdf_route_with_an_image(td):
+    """2611.33634: a figure of the PDF route that is an image has no drawing to look for. A file without the fields that the validator reads was written for it, and the whole run stopped in the last stage.
+    The same fields are there when a measurement stops."""
+    P = td / "paper"
+    (P / "raw").mkdir(parents=True)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 240, 160))
+    pix.clear_with(200)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 80), "Rivers in spring", fontsize=16)
+    for k in range(9):
+        page.insert_text((72, 120 + 14 * k), f"In week {k + 1} the gauge at the weir stood at {20 + 3 * k} and the boats went out as before.", fontsize=10)
+    page.insert_image((140, 280, 380, 440), pixmap=pix)
+    page.insert_text((140, 456), "Figure 1. The weir seen from the bridge on the first day.", fontsize=9)
+    for k in range(9):
+        page.insert_text((72, 490 + 14 * k), f"In month {k + 1} the reader counted {40 + 2 * k} boats, and the list was closed at noon.", fontsize=10)
+    doc.save(P / "raw/paper.pdf")
+    (P / "raw/metadata.json").write_text(json.dumps({"id": "local", "title": "Rivers in spring", "authors": []}))
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = cli_mod.run_pipeline(str(P), route="pdf", ocr="off", quiet=True)
+    man = json.loads((P / "work/manifest.json").read_text())
+    assert len(man["figures"]) == 1 and res["stopped_in"] is None, (man["figures"], res["stopped_in"])
+    # the figure as the PDF route has it in that paper: with a number, whose caption is not found in the form the drawing stage looks for, and no source file
+    man["figures"][0]["number"] = "9"
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    fid = man["figures"][0]["id"]
+    chart_points.paper_mode(P)
+
+    def validated():
+        cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True)
+        return "Traceback" not in cp.stderr and "Verdict" in cp.stdout, cp.stderr[-600:]
+    assert validated()[0], validated()
+    assert not (P / f"work/charts/{fid}.json").exists(), "nothing is written for a figure that has no drawing"
+    chart_points.not_measured(P / f"work/charts/{fid}.json", f"{fid}.pdf", "its measurement stopped with an error (ValueError)")
+    assert validated()[0], validated()
+
+
 def test_words_of_a_paper_are_no_formula_and_no_markup(td):
     """A cell that a spreadsheet would run, and a title with a tag or a link in it. Printed numbers stay numbers, and the JSON keeps the words as they are."""
     evil = '=HYPERLINK("https://example.org","x")'
