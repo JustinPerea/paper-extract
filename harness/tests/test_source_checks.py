@@ -1460,24 +1460,32 @@ def test_label_outside_its_object(td):
              "after it in IEEEtran": ("\n\n" + float_ + "\\label{f}" + after, "[journal,onecolumn]{IEEEtran}", True), "in it in IEEEtran": ("\n\n" + figure % ("t", "\\label{f}") + after, "[journal,onecolumn]{IEEEtran}", True),
              "a paragraph between": ("\n\n" + float_ + "\n\nThe gauge stands on the left bank.\\label{fig:f}" + after, "article", False),
              "before a heading": ("\\label{f}\n\n\\section{Loads}" + after, "article", False), "after a formula": ("\n\n" + formula % "" + "\\label{eq:f}" + after, "article", False),
-             "of a figure in a formula": ("\n\n" + float_ + "\n\n" + formula % "\\label{fig:f}" + after, "article", False), "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
+             "after a formula, text goes on": ("\n\n" + formula % "" + "\\label{eq:f}\n" + after.strip(), "article", False), "of a figure in a formula": ("\n\n" + float_ + "\n\n" + formula % "\\label{fig:f}" + after, "article", False), "a paragraph before the figure": ("\n\n\\label{f}The gauge stands on the left bank.\n\n" + float_ + after, "article", True), "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
              "caption without a float": ("\n\n\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Samples.}\\label{fig:f}\\end{center}" + after, "article", False)}
+
+    stay = "after a heading", "in a formula", "a paragraph before the figure"
 
     def pair(name):
         body, cls, stays = kinds[name]
         cls = cls if cls.startswith("[") else "{%s}" % cls
         source = "\\documentclass%s\\usepackage{amsmath,caption}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + first + body + "\n\\end{document}\n"
-        (ours, labels), (moved, _), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1) for height in (500, 300, 498))
+        (ours, labels), (moved, apart), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1) for height in (500, 300, 498))
         printed = labelpages.Printed(moved)
         there = {printed.at[k][0] for k in [printed.text.find("samplesoftheriver")] if k >= 0}
         label = next(iter(labels))
+        assert name not in stay or "figure" not in labels[label], (name, "the label has an object of its own")
+        if there and "in it" not in name and apart[label]["page"] == 1:
+            assert labelpages.labels_not_there(moved, moved, apart) or name in stay, (name, "two equal PDFs, and the figure is on the page after the label in both")
         return name, stays, there, labels[label]["page"], label in labelpages.labels_not_there(ours, moved, labels), labelpages.labels_not_there(ours, same, labels)
 
     with ThreadPoolExecutor(4) as pool:
         for name, stays, there, page, lost, lost_too in pool.map(pair, kinds):
             assert page == 1 and (not there or there == {1}), (name, page, there, "the figure has to move")
-            assert lost or name in ("after a heading", "in a formula"), name
+            assert lost or name in stay, name
             assert bool(lost_too) == (not stays), (name, lost_too)
+    # the name says that a formula is meant, and the counter that the label is in none
+    text = "% paper-extract page: 1\n% paper-extract at: 5 @\n\\newlabel{eq:a}{{1}{1}{}{}{}}\n"
+    assert ["apart" in labelpages.places(text.replace("@", how))["eq:a"] for how in ("h 1 0 of section", "h 1 0 of equation", "m 1 0")] == [True, False, False]
     # a table over pages has a number 1, and so has the section of the next label
     text = "% paper-extract page: 1\n\\@writefile{lot}{\\contentsline {table}{\\numberline {1}{Loads}}{1}{}}\n% paper-extract at: 5 v 1 0 of %s\n\\newlabel{a}{{1}{1}{}{}{}}\n"
     assert "long_table" in labelpages.places(text.replace("%s", "table"))["a"] and "long_table" not in labelpages.places(text.replace("%s", "section"))["a"]

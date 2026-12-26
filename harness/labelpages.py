@@ -810,7 +810,7 @@ def labels_not_there(ours, theirs, labels):
 
     # a label next to a figure can be meant for it: one of its captions has to be on that page as well, in both PDFs
     return [name for name, lab in labels.items() if "apart" in lab or not proven(lab) or not all(
-        any(caption["captions"][0]["page"] == lab["page"] and proven(caption) for caption in figure) for figure in lab.get("figure", ()))]
+        any(map(proven, figure)) for figure in lab.get("figure", ()))]
 
 
 def labels_said(record):

@@ -78,7 +78,7 @@ TEX_SETUP = (r"\makeatletter"
              r"\def\pe@rec#1{\if@filesw\global\advance\pe@m\@ne\pe@draw{/PE\the\pe@m\space MP}\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
              r"\AddToHook{label}{\pe@rec{at: \the\pe@m\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
              # a label right after a figure, with no paragraph between, is often meant for the figure, which can float to another page
-             r"\space\the\pe@n\space\pe@float\ifmmode\else\ifnum\pe@float=\z@\ifnum\pe@after>\z@\space after \pe@after\fi\fi\fi\ifdefined\@currentcounter\space of \@currentcounter\fi}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\if0\pe@headed\xdef\pe@last{\the\pe@m}\fi\fi\fi}"
+             r"\space\the\pe@n\space\pe@float\ifmmode\else\ifnum\pe@after>\z@\space after \pe@after\fi\fi\ifdefined\@currentcounter\space of \@currentcounter\fi}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\if0\pe@headed\xdef\pe@last{\the\pe@m}\fi\fi\fi}"
              r"\def\pe@wants{\@ifundefined{@captype}{\global\let\pe@wait=1}{}}"
              r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\gdef\pe@after{0}\gdef\pe@last{}\global\let\pe@headed=0\if1\pe@wait\pe@rec{text: \the\pe@m\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi\fi}"
              r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\pe@infloat}\let\pe@xfloat\@xfloat\def\@xfloat{\pe@infloat\pe@xfloat}"
