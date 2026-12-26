@@ -2620,6 +2620,21 @@ def test_what_is_withheld_is_no_value(td):
     assert "Measured values: `charts/fig1.csv`" in full and "Measured values: none: the readings of the model differ at all 2 points, and both stand in charts/fig2.csv" in full and "Measured values: `charts/fig2.csv`" not in full, full
 
 
+def test_a_confirmation_that_is_not_published(td):
+    """"confirmed" speaks of a pixel trace. When the trace is left out of the file, the row says what it was compared with. Control: a trace that is there."""
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    curve = [[k, 1.0 + 0.02 * k] for k in range(20)]
+    raster = {"figure": "fig1", "panels": [{"panel": 1, "x_axis": axis([0, 10, 20]), "y_axis": axis([2, 1, 0]), "plot_box_px": [0, 0, 40, 40], "series": [{"color": "#ff0000", "markers": [], "bars": [], "curves": [curve]}]}]}
+    pts = [{"x": k, "y": y, "runs": [y, y], "status": "confirmed", "pixel": y} for k, y in ((2, 1.04), (5, 1.1), (9, 1.18))]
+    reading = {"figure": "fig1", "name": "fig1", "panels": [{"panel": 1, "runs": 2, "series": [{"name": n, "style": "solid", "pixel_track": track, "points": pts} for n, track in (("Trout", "#ff0000 curve 0"), ("Pike", "#0000ff curve 0"))]}]}
+    for rel, what in (("work/manifest.json", {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}), ("work/charts/fig1_raster.json", raster), ("work/charts/fig1_reading.json", reading)):
+        (td / rel).parent.mkdir(parents=True, exist_ok=True)
+        (td / rel).write_text(json.dumps(what))
+    chart_values.main(td)
+    rows = [r for r in _chart_rows(td, "fig1") if r["how_obtained"] == "read by a model"]
+    assert [(r["series"], "compared with 1.04" in r["note"], r["agreement"]) for r in rows if r["x"] == "2"] == [("Trout", False, "confirmed"), ("Pike", True, "confirmed")], rows
+
+
 def test_labels_of_a_model_reading(td):
     """A label printed on two lines is one label (2611.32326 Figure 3); two spellings of one row say so (2611.33634 Figure S1); a mark without a name is no "None"; intervals are named as not given."""
     pt = lambda x, y, **k: {"x": x, "y": y, "runs": [y], "status": "one run", "printed": True, **k}

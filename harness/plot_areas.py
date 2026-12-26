@@ -2075,7 +2075,7 @@ class Contents:
     def _rects(self, fills, strokes):
         b, a = self.a.b, self.a
         W, H = b[2] - b[0], b[3] - b[1]
-        rects, seen = [], set()
+        rects, seen, covered = [], set(), []
         filled = collections.defaultdict(list)
         for s in fills:
             for r in s.rects:
@@ -2090,6 +2090,8 @@ class Contents:
                     continue                              # the ground of the plot
                 key = tuple(round(v, 1) for v in r)
                 if key in seen or s.fill is None and any(max(abs(u - v) for u, v in zip(r, q[:4])) < 0.15 for k in (-1, 0, 1) for q in filled[round(r[0]) + k]):
+                    if key in seen and s.fill is not None and s.n not in {q[4].n for q in rects if tuple(round(v, 1) for v in q[:4]) == key}:
+                        covered.append((*r, s))
                     continue                              # the outline of a bar that has its filling: one bar, in the colour of the filling
                 seen.add(key)
                 rects.append((*r, s))
@@ -2124,6 +2126,7 @@ class Contents:
                         q["s"] = next((m.ground for m in squares if m.s is q["s"] and m.ground), q["s"])
                 self.bars = got
                 self._whole_bars()
+                self._layers(covered)
                 # a bar of value 0 has no height: it lies on the axis of the bars, in the colour and the width of one of them
                 i, seen = 0 if level else 1, set()
                 for s in fills:
@@ -2155,6 +2158,42 @@ class Contents:
                 rects = [r for r in rects if r[:4] not in used]
         if rects:
             self.left["rectangle standing on no axis"] += len(rects)
+
+    def _layers(self, covered):
+        """Bars of one colour that stand over each other in one column are parts of different series: 2611.34722 stacks 13 parts in ten colours. A path that draws a bar in many columns is one
+        layer. Bars that are drawn one by one are told apart by the order in their column, when each column has as many. Nothing here says which layer has which name."""
+        alike = collections.defaultdict(list)
+        for q in self.bars:
+            alike[q["s"].fill, q["s"].ink, q["level"]].append(q)
+        shapes_ = {}
+        for (fill, ink_, level), bars in alike.items():
+            column = lambda q: round(q["rect"][1 if level else 0] * 2)
+            columns, paths = collections.defaultdict(list), collections.defaultdict(list)
+            for q in sorted(bars, key=lambda q: q["s"].n):
+                columns[column(q)].append(q), paths[q["s"].n].append(q)
+            for n, qs in paths.items():
+                if len(qs) >= 3:
+                    shapes_[n] = qs
+            if max(map(len, columns.values())) < 2:
+                continue
+            whole = all(len(qs) >= 3 and len({column(q) for q in qs}) == len(qs) for qs in paths.values())
+            if whole:
+                groups, certain = [paths[n] for n in sorted(paths)], True
+            elif len({len(qs) for qs in columns.values()}) == 1 and len(columns) >= 2:
+                groups, certain = [list(qs) for qs in zip(*columns.values())], False
+            else:
+                for q in bars:
+                    q["note"].append("bars of this colour stand over each other in some columns, and which of them belong together is not known")
+                continue
+            for k, qs in enumerate(groups):
+                for q in qs:
+                    q["layer"] = (k + 1, len(groups), certain)
+        # the rectangles of such a path that are no bar here: without any height, or exactly under a bar of another path
+        flat = sum(max(0, len(qs[0]["s"].subs) - len(qs) - sum(r[4].n == n for r in covered)) for n, qs in shapes_.items())
+        if flat:
+            self.left["bar without a height that can be seen (0, or nearly)"] += flat
+        if covered:
+            self.left["bar exactly under another one"] += len(covered)
 
     def _whole_bars(self):
         """An outline that is drawn on its own around a filling makes one bar with it."""
@@ -3591,7 +3630,7 @@ def _panel(a, c, areas, runs, skip):
         if other and not named and side[0][1] - side[0][0] < thick - 0.3 and (side[0][0] <= side[1][0] + 0.3 or side[0][1] >= side[1][1] - 0.3):
             ns.append("this bar is cut at the edge of the plot, so its middle is not its place")
         d = {"x_center_pt": round((r[0] + r[2]) / 2, 1), "width_pt": round((r[3] - r[1]) if level else (r[2] - r[0]), 2), "value": val(q["to"]), "baseline_value": val(q["from"]) if q["base_known"] else None,
-             "fill": list(q["s"].fill or q["s"].ink), "category_word": q["category"], "series": q["series"], **({"level": True} if level else {})}
+             "fill": list(q["s"].fill or q["s"].ink), "category_word": q["category"], "series": q["series"], **({"layer": q["layer"][0], "layers": q["layer"][1], "layer_from": "path" if q["layer"][2] else "order"} if q.get("layer") else {}), **({"level": True} if level else {})}
         if other and "group" in q:
             at = q["group"]
         elif other and (not apart or id(q) in beside):
@@ -3652,6 +3691,16 @@ def _panel(a, c, areas, runs, skip):
         n = len(spots)
         where = f" (at {', '.join(spots)})" if all(spots) and n <= 40 else ""
         p["boxes_unread"] = f"{n} box{'es' * (n > 1)} of a box plot{where}: the median, the quartiles and the whiskers are not measured"
+    stacks = {}
+    for q in c.bars:
+        if q.get("layer"):
+            stacks.setdefault((q["s"].fill or q["s"].ink), q["layer"][1])
+    if stacks:
+        def called(fill):
+            texts = list(dict.fromkeys(e.words[0][7] for g in a.groups for e in g[1] if e.patch and _close(e.patch[1], fill) and re.search(r"[^\W\d_]", e.words[0][4])))
+            return f" (the legend has {' and '.join(chr(34) + t + chr(34) for t in texts[:4])} in this colour)" if texts else ""
+        p["layers_open"] = "several layers of bars have one colour, and nothing shows which name belongs to which; the column layer keeps them apart: " + ", ".join(
+            f"{n} layers in {'#%02x%02x%02x' % tuple(round(255 * v) for v in fill)}{called(fill)}" for fill, n in stacks.items())
     if len(nameless) >= 2 or nameless and (told or read_):
         legend = f" (the legend has: {', '.join(n + (f' beside {c.legend_inks[n]}' if n in c.legend_inks else '') for n in c.legend_names[:12])}{', …' * (len(c.legend_names) > 12)})" if c.legend_names else ""
         p["names_unread"] = ("some series have no name: no entry of the legend has their look and theirs alone" + legend if told else

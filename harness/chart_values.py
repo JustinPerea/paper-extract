@@ -26,9 +26,9 @@ from safetext import code, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
-COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
+COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "layer", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "y_label"]
-SAID = ("elsewhere", "sides_open", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
+SAID = ("elsewhere", "sides_open", "layers_open", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
              "Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note",
@@ -149,10 +149,13 @@ def _drawn_series(p, segment=0):
     by = {}
     for b in p.get("bars") or []:
         level = bool(b.get("level"))
-        by.setdefault((b.get("series"), _hex(b.get("fill")), level), []).append(
+        layer = f"{b['layer']} of {b['layers']}" if b.get("layer") else None
+        if b.get("layer_from") == "order":
+            b = {**b, "note": said(b.get("note"), "its layer is taken from the order in which the bars of this colour stand over each other")}
+        by.setdefault((b.get("series"), _hex(b.get("fill")), level, layer), []).append(
             {"category": b.get("category_word"), "x": b.get("value") if level else b.get("at"), "y": b.get("at") if level else b.get("value"),
              "y_low": b.get("lo"), "y_high": b.get("hi"), **dict(zip(("x_low", "x_high"), b.get("edges") or ())), "baseline": b.get("baseline_value"), "note": b.get("note")})
-    out += [_series(name, colour, "horizontal bar" if level else "bar", pts) for (name, colour, level), pts in by.items()]
+    out += [_series(name, colour, "horizontal bar" if level else "bar", pts, layer=layer) for (name, colour, level, layer), pts in by.items()]
     for b in p.get("bands") or []:
         out.append(_series(b.get("series"), _hex(b.get("fill")), "band", [{"x": q["x"], "y_low": q["lo"], "y_high": q["hi"], "note": said(q.get("note"), b.get("note"))} for q in b["points"]]))
     for l in p.get("reference_lines") or []:
@@ -525,6 +528,17 @@ def _two_scales(pixels, read, others=()):
         read.insert(next(k for k, r in enumerate(read) if r is mate) + 1, right)
 
 
+def _say_what_confirmed(pixels, read):
+    """A reading that was compared with a trace in the pixels says so when this trace is not published: "confirmed" then speaks of an earlier measurement that a reader cannot see."""
+    shown = {(m["index"], s["colour"]) for m in pixels for s in m["series"]}
+    for m in read:
+        for s in m["series"]:
+            trace = str(s.get("follows_in_pixels") or "").split(" ")[0]
+            for p in s["points"]:
+                if isinstance(p.get("pixel_value"), (int, float)) and (m["index"], trace) not in shown:
+                    p["note"] = "; ".join(t for t in (p.get("note"), f"during extraction it was compared with {p['pixel_value']:g} from a pixel measurement that is not in this file") if t)
+
+
 # ---------- one figure ----------
 def _work_file(P, name):
     return f"work/charts/{name}" if (P / "work/charts" / name).exists() else None
@@ -575,6 +589,7 @@ def figure_values(P, man, f):
             _bars_that_agree([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
             _two_scales([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read,
                         json.loads(rasters[name].read_text()).get("other_axes") or [] if name in rasters else [])
+            _say_what_confirmed([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
             found += read
     if not found and not missing:
         return None
@@ -657,7 +672,7 @@ def rows(fig):
                             f"reaches to x = {p['x_end']}" if "x_end" in p else None]
                     yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
-                           **{k: p.get(k) for k in ("segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
+                           "layer": s.get("layer"), **{k: p.get(k) for k in ("segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
                            "y_axis": None if s["mark"] == "reference line" and p.get("y") is None else m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "readings": p.get("readings"), "note": "; ".join(t for t in note if t),
                            "panel_left_out": (lack if k == 0 else "yes") if lack and (missing(m) or s is m["series"][0] and k == 0) else None,
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
@@ -815,7 +830,7 @@ def text(fig, csv_path, json_path):
                 noted = [p["note"] for p in pts if p.get("note")]          # before the range: a reader takes the numbers from it
                 doubt = f" ({'each' if len(noted) == len(pts) else len(noted)} with a note{': ' + noted[0] if len(set(noted)) == 1 else ', see the rows'})" if noted else ""
                 parts = len({p["segment"] for p in pts if "segment" in p})
-                out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
+                out += ["", f"{s['name'] or 'unnamed'}, {s['colour'] or 'colour not known'}, {s['mark']}{', layer ' + s['layer'] + ' of this colour' if s.get('layer') else ''}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
                         + (f", in {parts} pieces that are not joined (segment)" if parts > 1 else "") + (f", {', '.join(span)}" if span else "")]
                 keep = range(len(pts)) if len(pts) <= most else sorted({round(k * (len(pts) - 1) / (most - 1)) for k in range(most)}) if most else []
                 if keep:

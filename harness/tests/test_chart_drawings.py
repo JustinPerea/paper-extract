@@ -2247,6 +2247,49 @@ def test_level_intervals_in_the_colour_of_a_line(td):
             assert open_ == [False, shift != 9, False, False, shift == 0, False], (l, shift, open_)
 
 
+def test_layers_of_one_colour(td):
+    """2611.34722: a stack of 13 parts in ten colours. Two parts of one colour were one series of 353 bars. Each layer keeps its bars, their base and their sign; no name is guessed. Drawn as one path
+    for each layer, bar by bar, column by column, and in the other order. Controls: one colour that stands once in each column, and columns with different numbers of bars."""
+    first, second, third = [10, 20, -10, 15], [12, 8, -14, 6], [9, 11, -7, 13]          # red, blue, red again, stacked away from 0
+
+    def draw(how, gone=()):
+        def go(page):
+            p = Plot(page, BOX, [0, 1, 2, 3, 4], [-40, -20, 0, 20, 40, 60], xlim=(-0.6, 4))
+            stack, at = {}, [0] * 4
+            for name, colour, part in (("A", RED, first), ("B", BLUE, second), ("C", RED, third)):
+                for k, v in enumerate(part):
+                    stack[name, k] = (pymupdf.Rect(p.X(k - 0.3), min(p.Y(at[k]), p.Y(at[k] + v)), p.X(k + 0.3), max(p.Y(at[k]), p.Y(at[k] + v))), colour)
+                    at[k] += v
+            stack = {key: v for key, v in stack.items() if key not in gone}
+            names = "CBA" if "swapped" in how else "ABC"
+            if "path" in how:
+                for name in names:
+                    shape = page.new_shape()
+                    for (n, k), (r, colour) in stack.items():
+                        if n == name:
+                            shape.draw_rect(r)
+                            tone = colour
+                    shape.finish(color=None, fill=tone), shape.commit()
+            else:
+                keys = sorted(stack, key=lambda q: (names.index(q[0]), q[1]) if "layer" in how else (q[1], names.index(q[0])))
+                for key in keys:
+                    page.draw_rect(stack[key][0], color=None, fill=stack[key][1])
+        return go
+    base = lambda parts, k: sum(part[k] for part in parts)
+    want = {"A": [(0, first[k]) for k in range(4)], "C": [(base((first, second), k), base((first, second, third), k)) for k in range(4)]}
+    for how in ("path", "path swapped", "layer by layer", "layer by layer swapped", "column by column", "column by column swapped"):
+        rows, _ = read(td, draw(how))
+        red = {n: [(round(r["baseline"]), round(r["y"])) for r in sorted((r for r in rows if r["layer"] == n), key=lambda r: r["x"])] for n in ("1 of 2", "2 of 2")}
+        assert list(red.values()) == ([want["C"], want["A"]] if "swapped" in how else [want["A"], want["C"]]), (how, red)
+        assert len(rows) == 12 and not any(r["layer"] for r in rows if r["colour"] == "#0000ff") and "2 layers in #ff0000" in rows[0]["panel_left_out"], (how, rows[0])
+        assert all(("taken from the order" in (r["note"] or "")) == ("path" not in how) for r in rows if r["layer"]), (how, rows)
+    rows, _ = read(td, draw("layer by layer", gone=[("C", 2)]))
+    red = [r for r in rows if r["colour"] == "#ff0000"]
+    assert len(red) == 7 and not any(r["layer"] for r in red) and all("which of them belong together is not known" in r["note"] for r in red), red
+    rows, _ = read(td, draw("layer by layer", gone=[("C", k) for k in range(4)]))
+    assert len(rows) == 8 and not any(r["layer"] or r["note"] for r in rows), rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
