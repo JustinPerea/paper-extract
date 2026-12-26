@@ -3227,6 +3227,61 @@ def test_a_measurement_beside_two_readings(td):
             assert all(said in t and "37.5" not in t and "45.85" not in t for t in (text, shown_, (td / "out/charts/fig1.csv").read_text())), shown_[:900]
 
 
+def test_a_measured_line_is_not_joined_across_a_bend(td):
+    """2611.32326 Figure 6: between two samples of a line the image has a peak, and the CSV gave the two points one after the other, with nothing between them: a reader who joins them reads 50 for 59. They are two
+    segments now, with the reason at both. 2611.32084 Figure S3: a mark covers the line. Controls: a straight line, and a dashed one with another line of its colour far below, stay whole."""
+    import numpy as np
+    import crop_read
+    import raster_chart
+    h, w = 200, 400
+    ink, other = np.zeros((h, w), bool), np.zeros((h, w), bool)
+
+    def stroke(mask, pts):
+        for (a, b), (c, d) in zip(pts, pts[1:]):
+            for x in range(a, c + 1):
+                y = round(b + (d - b) * (x - a) / (c - a))
+                mask[y - 1:y + 2, x] = True
+    stroke(ink, [(0, 100), (100, 100), (150, 40), (200, 100), (399, 100)])
+    track = [(x, 100) for x in range(0, 101, 20)] + [(x, 100) for x in range(200, 400, 20)]
+    assert raster_chart.unjoined(track, ink, other, 20) == [[5, "bends"]]
+    straight = np.zeros((h, w), bool)
+    stroke(straight, [(0, 100), (399, 100)])
+    assert raster_chart.unjoined(track, straight, other, 20) == []
+    covered = straight.copy()
+    covered[90:111, 120:181], other[90:111, 120:181] = False, True
+    assert raster_chart.unjoined(track, covered, other, 20) == [[5, "covered"]]
+    dashed = np.zeros((h, w), bool)
+    for a in range(0, 400, 24):
+        dashed[99:102, a:a + 14] = True
+    dashed[159:162] = True                               # another line of this colour
+    assert raster_chart.unjoined([(x, 100) for x in range(0, 400, 20)], dashed, other, 20) == []
+    blank = straight.copy()
+    blank[:, 105:195] = False
+    assert raster_chart.unjoined(track, blank, np.zeros((h, w), bool), 20) == [[5, "blank"]]
+
+    # what a reader gets
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 100 * k] for k, t in enumerate(ticks)]}
+    curve = [[float(x), 100.0] for x, _ in track]
+    raster = lambda **more: {"figure": "fig1", "panels": [{"panel": 1, "x_axis": axis([0, 100, 200, 300, 400]), "y_axis": axis([200, 100, 0]), "plot_box_px": [0, 0, 400, 200], "series": [
+        {"color": "#3678cb", "markers": [], "curves": [curve], **more}]}]}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/manifest.json").write_text(json.dumps({"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}))
+    for more, why in (({"curve_gaps": [[[5, "bends"]]]}, "the image has the line elsewhere than on the straight connection"), ({"curve_gaps": [[[5, "covered"]]]}, "something else lies over the line"),
+                      ({"curve_gaps": [[]]}, None), ({}, "the line was not measured")):
+        (td / "work/charts/fig1_raster.json").write_text(json.dumps(raster(**more)))
+        chart_values.main(td)
+        rows = _chart_rows(td, "fig1")
+        assert len(rows) == 16 and [r["segment"] for r in rows] == ["1"] * 6 + (["2"] if why else ["1"]) * 10, (more, [r["segment"] for r in rows])
+        said = [k for k, r in enumerate(rows) if "not joined" in r["note"]]
+        assert said == ([5, 6] if why else []) and all(why in rows[k]["note"] for k in said), (more, rows[5], rows[6])
+        text = chart_values.text(json.loads((td / "out/charts/fig1.json").read_text()), "a.csv", "a.json")
+        assert ("not joined" in text) == bool(why), text[:900]
+    # the comparison of a reading with the pixels does not read the straight connection either
+    panel = raster(curve_gaps=[[[5, "bends"]]])["panels"][0]
+    track_ = crop_read._pixel_tracks(panel)[0]
+    assert crop_read._pixel_value("curve", track_[2], 150.0, 4000.0) is None and crop_read._pixel_value("curve", track_[2], 90.0, 4000.0) == 100.0 and crop_read._pixel_value("curve", track_[2], 100.0, 4000.0) == 100.0
+
+
 def test_words_of_a_paper_are_no_formula_and_no_markup(td):
     """A cell that a spreadsheet would run, and a title with a tag or a link in it. Printed numbers stay numbers, and the JSON keeps the words as they are."""
     evil = '=HYPERLINK("https://example.org","x")'

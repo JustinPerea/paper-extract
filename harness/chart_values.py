@@ -92,6 +92,8 @@ MODEL_NOTE = "read by a model and not confirmed by a measurement: compare it wit
 LEAVES = "the line leaves the plot behind this point: it is not joined to the next one"
 GOES_ON = "from this point the line runs on to the edge of the plot and out of it: that piece is not given"
 RETURNS = "the line comes back into the plot before this point: it is not joined to the one before"
+GAPS = {"bends": "the image has the line elsewhere than on the straight connection", "covered": "something else lies over the line", "blank": "no ink of the line was found",
+        None: "the line was not measured"}          # None: a file of an older version, which did not look
 CUT = "the line is cut at the edge of the plot here: this is the limit of the axis, not a value"
 
 
@@ -339,6 +341,7 @@ def _pixel_series(p):
             if len(share) >= 2 and max(share) < 0.6 and max(share) - min(share) < 0.08 and all(u > 235 for u, v in zip(c, b) if v >= 215):
                 return True
         return False
+    segment = 0
     has_bars = not wide and any(s.get("bars") for s in p.get("series") or []) or len(wide) >= 2 and sum(abs(w - common) <= max(2, 0.12 * common) for w in wide) >= max(2, 0.6 * len(wide))
     for s in p.get("series") or []:
         c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
@@ -357,7 +360,7 @@ def _pixel_series(p):
         drop("pale piece without a solid spot, beside a stronger ink of its hue (a blurred edge)", (s.get("edge_dots") or 0) + (s.get("edge_lines") or 0))
         drop("dot of a dotted line", len(s.get("dotted_line_dots") or []))
         dots, X = len(s.get("markers") or []), p.get("x_axis")
-        for t in s.get("curves") or []:
+        for j, t in enumerate(s.get("curves") or []):
             reach = abs(t[-1][0] - t[0][0]) / (X["units_per_pixel"] if X else 1) if t else 0
             if pale(c):
                 drop("edge of a filled band", 1)
@@ -367,8 +370,19 @@ def _pixel_series(p):
                 continue
             note = said(x=[t[0][0], t[-1][0]]) if t else None
             drop(BEYOND, sum(away(x) for x, _ in t))
-            t = [q for q in t if not away(q[0])]
-            out.append(_series(None, c, "line", [{"x": x, "y": y, "note": note} for x, y in t], **more))
+            wide = sorted(abs(b[0] - a[0]) for a, b in zip(t, t[1:]))
+            broken = dict(s["curve_gaps"][j]) if "curve_gaps" in s else {k: None for k, (a, b) in enumerate(zip(t, t[1:])) if abs(b[0] - a[0]) > 1.5 * wide[len(wide) // 2]}
+            rows, segment = [], segment + 1
+            for k, (x, y) in enumerate(t):           # only points of one segment may be joined
+                why = [note]
+                if k - 1 in broken:
+                    segment += 1
+                    why.append(f"not joined to the point before: between them {GAPS[broken[k - 1]]}")
+                if k in broken:
+                    why.append(f"not joined to the next point: between them {GAPS[broken[k]]}")
+                if not away(x):
+                    rows.append({"x": x, "y": y, "segment": segment, "note": "; ".join(w for w in why if w) or None})
+            out.append(_series(None, c, "line", rows, **more))
         drop("straight line across the plot", len(s.get("horizontal_lines_y") or []) + len(s.get("vertical_lines_x") or []))
     drop("band", len(p.get("bands") or []))
     for s in out:
@@ -577,10 +591,11 @@ def _among_pixels(p, traces, span):
     v, x = p["pixel_value"], p.get("x") if p.get("category") is None else None
     for s in traces:
         at = [(q.get("x"), q["y"]) for q in s["points"] if isinstance(q.get("y"), (int, float))]
+        parts = [q.get("segment") for q in s["points"] if isinstance(q.get("y"), (int, float))]
         width = max((a for a, _ in at if a is not None), default=0) - min((a for a, _ in at if a is not None), default=0)
         if any(abs(b - v) <= 0.002 * span and (x is None or a is None or abs(a - x) <= 0.05 * (width or 1)) for a, b in at):
             return True
-        if x is not None and any(None not in (a, c) and a != c and min(a, c) <= x <= max(a, c) and abs(b + (d - b) * (x - a) / (c - a) - v) <= 0.01 * span for (a, b), (c, d) in zip(at, at[1:])):
+        if x is not None and any(u == w and None not in (a, c) and a != c and min(a, c) <= x <= max(a, c) and abs(b + (d - b) * (x - a) / (c - a) - v) <= 0.01 * span for (a, b), (c, d), u, w in zip(at, at[1:], parts, parts[1:])):
             return True
     return False
 

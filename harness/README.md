@@ -714,7 +714,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `work/charts/`, with ten digits, so that a Mac and Linux write the same files. A cell with words of the paper that a spreadsheet would run as a formula (`=`, `+`, `-`, `@` at its start) has an apostrophe before it. One panel can have the same line twice, once from pixels and once read by a model: do not add them up.
   `legend_text`: the only legend entry in the colour of a series whose own name stays open (three lines of one colour with other dashes: the family is known, the single line is not). `layer`: "1 of 2" keeps
   the bars of a stack apart that have one colour; which name belongs to which layer is not known. `x_unit`, `y_unit`: from the axis title, or % where the numbers have the sign (10 is 10%).
-  `segment`: only points of a line with the same number are joined, and between two numbers there is a gap (the line leaves the plot, or it is another line of the same look).
+  `segment`: only points of a line with the same number are joined, and between two numbers there is a gap (the line leaves the plot, or it is another line of the same look). In an image it is also a place where the
+  line was not measured: it bends between two samples, or something covers it; both points say which.
   `same_point`: a point that is drawn as a vertex of a line and as a mark has two rows with the same number here; it is one observation. `y_axis`: `left` or `right` in a plot with two scales. The print decides
   it: the colour of the axis, its title or tick marks, the words or the unit in the legend, the label of a line across the plot, or a colour that the caption names. A colour that both axes have
   says nothing, and neither does it that an axis is left over: a line that no print speaks for goes by the order, or has no value. Where only the order in which the file draws

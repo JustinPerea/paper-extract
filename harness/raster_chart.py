@@ -1162,11 +1162,14 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
             u["line_y"] = rnd(fy(min(group(hlines), key=lambda v: abs(v - u["line_y"])) + t), uy)
     kept, meet, cut = split_at_crossings(kept, step, near, gap, w)
     curves = [[[xval(c + l) if fx else c + l, rnd(fy(y + t), uy)] for c, y in tr] for tr in kept]
+    near_ink = cm if band else cm | (np.abs(arr[t:b, l:r].astype(int) - np.array(rgb)).max(2) <= 45)          # the pale and dark pixels of the same stroke too
+    other = (arr[t:b, l:r].min(2) < 200) & ~near_ink
+    curve_gaps = [unjoined(tr, near_ink, other, step) for tr in kept]
     return {"color": "#%02x%02x%02x" % tuple(rgb), "pixels": int(mask.sum()), "bars": bars, "markers": [] if dotted else pts,
             "dotted_line_dots": pts if dotted else [], "dotted_dots_apart": dropped_dots,
             "legend_swatches": legend, "legend_lines": legend_lines, "vertical_lines_x": [xval(v + l) if fx else round(v + l, 1) for v in group(vlines)],
             "horizontal_lines_y": [rnd(fy(v + t), uy) for v in group(hlines)],
-            "curves": curves, "curve_columns_with_several_runs": multi,
+            "curves": curves, "curve_gaps": curve_gaps, "curve_columns_with_several_runs": multi,
             **({"axis_frames": frames} if frames else {}), **({"unsure": unsure} if unsure else {}),
             "crossings_x": [xval(c + l) if fx else c + l for c in meet], "curves_cut_at_crossings": cut,
             "curve_fragments_dropped": sum(len(tr) for tr in tracks) - sum(len(tr) for tr in kept)}
@@ -1413,6 +1416,37 @@ def looks_like_heat_map(area):
     return bool((n > 0.01 * n.sum()).sum() >= 6 and n.max() < 0.6 * n.sum())
 
 
+def unjoined(track, ink, other, step):
+    """[[k, why]]: between point k of a measured line and the next one the image does not show the line along the straight connection. A line is measured at every step-th column, and columns are left out where a mark
+    covers it or where it runs too steeply; what lies between can be a peak (2611.32326 Figure 6). "bends": the ink of the line is elsewhere in these columns. "covered": another ink lies on the connection.
+    "blank": no ink at all. The straight connection stays where the ink lies on it, and across the gaps of a dashed line."""
+    out = []
+    for k, ((c0, y0), (c1, y1)) in enumerate(zip(track, track[1:])):
+        far, covered = [], 0                         # how far the ink nearest to the connection is, column by column; None without ink
+        for c in range(int(c0) + 1, int(c1)):
+            y = y0 + (y1 - y0) * (c - c0) / (c1 - c0)
+            rows = np.nonzero(ink[:, c])[0]
+            far.append(float(np.abs(rows - y).min()) if len(rows) else None)
+            covered += (far[-1] is None or far[-1] > 4) and bool(other[max(0, int(y) - 1):int(y) + 3, c].any())
+        # a bend leaves the connection little by little; ink that is far away at once, in the gap of a dashed line, is another line of the colour
+        bends = blank = 0
+        runs = np.split(np.arange(len(far)), np.nonzero(np.diff([d is not None and d <= 4 for d in far]))[0] + 1) if far else []
+        for r in runs:
+            away = [far[m] for m in r]
+            if away[0] is not None and away[0] <= 4:
+                continue
+            if any(d is not None and d <= 8 for d in (away[0], away[-1])):
+                bends += len(r)
+            else:
+                blank += len(r)
+        n = len(far)
+        if bends >= max(4, 0.3 * n):
+            out.append([k, "bends"])
+        elif n > 1.5 * step and bends + blank >= 0.5 * n:
+            out.append([k, "covered" if covered >= 0.5 * (bends + blank) else "bends" if bends > blank else "blank"])
+    return out
+
+
 def edges_are_no_marks(arr, series, X=None, Y=None):
     """Where a dark line or dot ends in the white around it, an image has pale pixels of the same hue. They were a series of their own, and pieces of them its marks (2611.32326 Figure 6: 17 marks along the edges
     of a blue line). Where the plot has a stronger ink of the same hue, a pale mark counts only with a spot of its own colour, 2 by 3 pixels, and a pale line that runs along the stronger ink only when it has
@@ -1442,6 +1476,8 @@ def edges_are_no_marks(arr, series, X=None, Y=None):
             beside = lambda x, y: any((np.abs(around(x, y, 4) - np.array(d)).max(2) <= 30).any() for d in stronger)
             real = [q for q in s["curves"] if sum(beside(*place(p)) for p in q) <= 0.5 * len(q) or any(solid(*place(p), 2) for p in q)]
             if len(real) < len(s["curves"]):
+                if s.get("curve_gaps"):
+                    s["curve_gaps"] = [g for q, g in zip(s["curves"], s["curve_gaps"]) if any(q is z for z in real)]
                 s["edge_lines"], s["curves"] = len(s["curves"]) - len(real), real
 
 
