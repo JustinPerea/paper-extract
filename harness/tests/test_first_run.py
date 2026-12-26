@@ -1098,6 +1098,11 @@ def test_front_matter_and_short_lines(td):
                               ("<5 days", "5 days", "signs"), ("Atlas *today*", "Atlas*today*", "words joined or cut"), ("Northwest", "North west", "words joined or cut"), ("## 1 Results", "## Results", "other captions or headings"),
                               ("**Figure 1.** No gain", "**Figure 1.** Gain", "other captions or headings"), ("Yes is + here", "Yes is ✓ here", "symbols not in the PDF")])
     assert not bad, bad
+    P = td / "paper"
+    (P / "out/paper.md").write_text((P / "out/paper.md").read_text().replace("Yes is ✓ here", "Yes is + here").replace("No gain for Atlas", "Gain for no Atlas").replace("were tired", "were tired. The boats came home late, and their crews were tired"))
+    out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+    names = json.loads(re.search(r"(?m)^failures: (\[.*\])", out)[1].replace("'", '"'))
+    assert names and len(names) == len(set(names)), names
 
 
 def test_code_and_marks_of_our_own(td):

@@ -2591,6 +2591,7 @@ mf = P / "work/missing_agent_files.json"
 if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "
                        f"but the extraction is not finished; see the README's agent-file table)")
+failures[:] = dict.fromkeys(failures)          # two checks can find the same kind of error; the name stands once
 VERDICT = "FAIL" if failures else "SCAN" if OCR_SOURCE else "PASS"
 head = [f"**Verdict: {VERDICT}**" + {
     "FAIL": f" (failures: {', '.join(failures)})",
