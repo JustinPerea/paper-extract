@@ -18,6 +18,7 @@ from texmath import tex_to_text
 from views import Views, auto_header, count_tokens
 import scan
 from ocr_pdf import ocr_paper
+import passages
 from columns import reading_order
 from pdftext import STAMP, Margins, footnote_marks, running_heads, mark_boxes, script_words, text_dict
 from meaning import glyph_check, _letters as meaning_letters
@@ -500,6 +501,8 @@ for pg in layout.pages:
         # an agent that names a page-1 block's class says it is body text, not part of the title block
         if cls == "section-header" or id(b) in reclassed or (pno == 0 and lines and re.match(r"^(Abstract|ABSTRACT)\b", lines[0])):
             seen_heading = True
+        if not seen_heading and pno == 0 and cls in ("text", "list-item") and passages.is_prose(" ".join(lines)):
+            seen_heading = True          # running text: a letter without a heading has begun, and none of it is an author
         if not seen_heading and pno == 0 and cls in ("text", "list-item", "caption", "footnote") and not CAPTION.match(" ".join(lines)):          # a caption belongs to its table, never to the authors
             front += lines
             continue

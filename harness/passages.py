@@ -13,6 +13,12 @@ LABEL = re.compile(r"^>?\s*\*\*[^*]{2,90}(?:\(as printed\)|\(from the [^)]*\)|\(
 CAPTION = re.compile(r"\*\*(Figure|Table) ([\w.]+?)(, part [^*]+)?\.\*\*\s*(.*)")
 
 
+def is_prose(t):
+    """Whether these words are running text and no names, addresses or dates: twelve words or more, two thirds of them small, and a sentence that ends."""
+    w = [x for x in re.findall(r"[^\W\d_][^\s]*", t)]
+    return len(w) >= 12 and "@" not in t and len(re.findall(r"\b(?:19|20)\d\d\b", t)) < 2 and sum(x[0].islower() for x in w) >= 0.66 * len(w) and bool(re.search(r"[a-z)][.!?](?:\s|$)", t))
+
+
 class Page:
     """The PDF's words in one row (words), as pieces and as letters without spaces."""
 
@@ -576,4 +582,21 @@ def lost_stars(found, pages):
         a = at[p]
         if a and text[a - 1] in "*∗⋆" and not re.search(r"\\\*|[∗⋆]", c) and len(re.findall(r"\*", c)) % 2 == 0:
             out.append((n, c))
+    return out
+
+
+def prose_among_authors(lines, front):
+    """Running text in the block "as printed" of the authors: [(line, the sentence)]. lines: [(line, text)] of the title block."""
+    out, block = [], []
+    for n, l in [*lines, (None, "")]:
+        if n is not None and n in front and l.startswith("> ") and "**Extraction note:**" not in l:
+            block.append((n, l[2:].strip()))
+            continue
+        text = " ".join(t for _, t in block)
+        for s in re.split(r"(?<=[a-z)][.!?])\s+(?=[A-Z])", text) if block else ():
+            if is_prose(s):
+                k = text.index(s)
+                at = next((m for m, t in block if (k := k - len(t) - 1) < 0), block[0][0])
+                out.append((at, s))
+        block = []
     return out

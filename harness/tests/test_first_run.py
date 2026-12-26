@@ -1400,6 +1400,22 @@ def test_which_copy_is_too_many(td):
     assert not passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0]) or [x[0] for x in passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0])] == [2]
 
 
+def test_text_is_no_author(td):
+    """A letter without a heading: the text under its title is text, on the PDF route too, and no block of authors; when it stands there, it is named. Names, addresses and dates are no text."""
+    import passages
+    pages = [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), (72, 124, "Department of Boats, University of the Harbour"), *_paragraph(150, FILLER.split()), *_paragraph(230, FILLER.split())]]
+    P, res, md, report = pdf_paper(td, pages)
+    assert res["verdict"] == "PASS" and "> Ada Pier and Bo Moor" in md and "> The first reader" not in md and "\nThe first reader counts" in md, md
+    man = json.loads((P / "work/manifest.json").read_text())
+    man["title_block"]["author"].append(FILLER)
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    failed, said = _rewritten(P, td / "copy", [("> Department of Boats, University of the Harbour", "> Department of Boats, University of the Harbour  \n> " + FILLER)])
+    assert "text among the authors" in failed and "`The first reader counts every boat" in said, (failed, said[:2500])
+    for t in ("Ada Pier, Bo Moor and the members of the boat group of the harbour of Cedar", "Received 3 May 2019; revised 7 June 2019; accepted in its final form on the last day of the year.",
+              "These authors contributed equally to this work.", "Correspondence to the first author at ada@example.org, who keeps the lists of the harbour for all of us."):
+        assert not passages.is_prose(t), t
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle

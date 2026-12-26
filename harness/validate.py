@@ -1817,6 +1817,7 @@ if not man.get("scan"):
     _part_captions = {"".join(w): c for n, c, w in _found if len(w) > 1 and _full[n].startswith("**Figure")}
     doubled += [(n, f"{_in_figure(n)}: {_full[n][2:].strip()}", 2, 1) for n, l in _drawn_lines if (_j := "".join(_words_of(l[2:]))) in _part_captions and _page.count(_j) == 1]
     doubled = [(*x, []) if len(x) == 4 else x for x in doubled]
+    _prose_authors = passages.prose_among_authors(list(enumerate(_full[:_front_end])), range(_front_end))
     _lost_stars = passages.lost_stars(_found, pages)
     _bare_signs, _signs_bare = passages.sign_row(_found, pages)
     _bare_signs += passages.sign_row(passages.pieces([(n, _top[n][2:]) for n in _as_written if _top[n].startswith("# ")], _words_of), pages, 60)[0]          # "<Field Notes" as the title
@@ -1841,6 +1842,7 @@ if not man.get("scan"):
                "were compared with their signs too"]
     for _name, _what, _rows in (("text not in the PDF", "not printed", [(n, code(t[:160])) for n, t in _not_there]),
                                 ("copied text", "printed less often than paper.md has it", [(n, f"{code(t[:160])}: {k} times in paper.md, {p} in the PDF" + (f"; as well it could be the copy in line {', '.join(str(x + 1) for x in others)}" if others else "")) for n, t, k, p, others in doubled]),
+                                ("text among the authors", "running text in the block of the authors", [(n, code(t[:160])) for n, t in _prose_authors]),
                                 ("drawing text", "words in the list of a drawing that neither the drawing nor the page has", [(n, code(t[:200])) for n, t in odd_drawings]),
                                 ("signs", "a star that the PDF prints in front of a line", [(n, code(t[:160])) for n, t in _lost_stars]),
                                 ("words joined or cut", "other spaces between words", [(n, f"the PDF prints {code(a)}, paper.md has {code(b)}") for n, a, b in cut_words]),
@@ -1867,7 +1869,7 @@ if not man.get("scan"):
 
     piece_order = [(_page_with(a), n + 1, a, b) for n, a, b in cut_words] + [(_page_with(t), n + 1, t, md_lines[n].strip()) for n, t in _order]
     piece_signs = [(_page_with(t), n + 1, "* " + t, t) for n, t in _lost_stars] + [(_page_with(b), n + 1, a, b) for n, a, b in _bare_signs] + [(_page_with(t), n + 1, "another symbol", x) for n, x, t in _odd_symbols]
-    piece_places = [(n + 1, f"“{t[:90]}” stands {k} times in paper.md, {p} in the PDF") for n, t, k, p, _ in doubled] + [(n + 1, f"the PDF prints “{t}”") for n, t in odd_captions]
+    piece_places = [(n + 1, f"“{t[:90]}” stands {k} times in paper.md, {p} in the PDF") for n, t, k, p, _ in doubled] + [(n + 1, f"“{t[:90]}” is running text and stands among the authors") for n, t in _prose_authors] + [(n + 1, f"the PDF prints “{t}”") for n, t in odd_captions]
     if _pieces_all and not _pieces_read and pw and "nothing compared" not in failures:
         failures.append("nothing compared")
 
