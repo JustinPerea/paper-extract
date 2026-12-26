@@ -199,6 +199,8 @@ def link_values(P, csvs, none=None):
     V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
     lines, ocr = doc.split("\n"), W / "paper_ocr.md"
     for fid, csv, why in [*((f, c, None) for f, c in csvs.items()), *((f, None, w) for f, w in (none or {}).items())]:
+        if why and "work/charts/" in V.parts.get(fid, ("",))[0]:          # the note was written from a measurement that is no longer published
+            why += ". Chart numbers in the transcription below that cite work/charts/ are estimates which no published measurement confirms"
         k = next((k for k, l in enumerate(lines) if link_line(l, fid, csv, why) != l), None)
         if k is None:
             continue

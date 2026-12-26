@@ -11,10 +11,11 @@ import random
 import sys
 
 sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent)]
-from matplotlib import rc_context  # noqa: E402
+from matplotlib import rc_context, rcdefaults  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from chart_families import axes, bars, curves, panels, press  # noqa: E402
 
+rcdefaults()                     # a matplotlibrc of the computer can set another font, and the same seed would then draw another chart
 FAMILY = {name: module for module in (axes, bars, curves, panels, press) for name in module.FAMILIES}
 SIZE = (360, 252)
 

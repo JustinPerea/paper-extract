@@ -181,7 +181,7 @@ def _from_drawing(P, rel, source):
         level = any(b.get("level") for b in p.get("bars") or [])
         if outlined:
             # chart_points.py reads such labels with OCR; in charts whose data is known most of the values were wrong (random_charts.py)
-            why = "its text is drawn as shapes, so its scale could not be read for certain; what was measured is in work/charts/"
+            why = "its text is drawn as shapes, so its scale could not be read for certain"
         elif p.get("no_area"):
             why = "no plot area was found around its numbers"
         elif not axes["y"]["calibrated"] and not level:

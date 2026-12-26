@@ -2823,7 +2823,7 @@ def test_numbers_that_contradict_each_other(td):
     (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
     line = lambda k: f"*Image: `figures/fig{k}.png` (page {k} of the PDF). The transcription below was written during extraction; it is not text from the paper.*"
     V = Views(td / "out", {"id": "x", "title": "Fish"}, man)
-    V.write("\n\n".join(["# Fish", "**Figure 1.** Trout.", line(1), V.part("fig1", "A note.", "note"), "**Figure 2.** Pike.", line(2), "The end.", ""]))
+    V.write("\n\n".join(["# Fish", "**Figure 1.** Trout.", line(1), V.part("fig1", "Measured (`work/charts/fig1.json`): 5 at x = 1.5.", "note"), "**Figure 2.** Pike.", line(2), "The end.", ""]))
     chart_points.paper_mode(td)
     chart_values.main(td)
     why = "the numbers of its y axis contradict each other (from top to bottom: 6, 4, 5, 3, 2)"
@@ -2835,6 +2835,7 @@ def test_numbers_that_contradict_each_other(td):
     assert not failures and sum(why in l for l in said) == 2, said
     (td / "out/validation_report.md").write_text("# Validation report\n" + "\n".join(said) + "\n\n## 6. More\n")
     full = (td / "out/paper.md").read_text()
+    assert full.count("cite work/charts/ are estimates which no published measurement confirms (section 5b") == 1, full
     assert f"Measured values: none: {why}" in full and "Measured values: `charts/fig2.csv`." in full, full
     assert VALUES_LINK.sub("", full).count("The transcription below") == 2 and "contradict" not in VALUES_LINK.sub("", full), "the check of the text does not see our sentence"
     read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True).stdout

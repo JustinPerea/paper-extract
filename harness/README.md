@@ -349,7 +349,7 @@ command that it does not know. Nothing that the page does not print is added thi
      belong to two axes give no scale, and `why` says so. Endings that can be a unit as well (`77K`, `30m`) give a note.
   3. *Every drawn object* is a frame, a grid line, a tick, a legend, an error bar, a bar, a mark, a line or a band. What is none of them is counted in
      `not_measured`: a heat map, a line stored as its outline, an area with steps, an image, a letter drawn as a shape, points printed as characters of a font,
-     arrows, stems, level error bars, brackets, box plots, and so on.
+     arrows, stems, brackets, the boxes of a box plot, and so on. Pieces of one path with gaps between them are a line with missing points.
   4. *Names*: a series gets one only when exactly one entry of a legend has its whole look (colour, dashes, width, opacity, mark with its outline and size). The label is the
      text as it was written in one go, so that a text printed over it does not mix with it. The same holds for axis labels and titles: one that lost a part (a
      letter with an accent of its own, a symbol drawn as a shape), a caption, or one of several texts in a row is left out.
@@ -357,11 +357,11 @@ command that it does not know. Nothing that the page does not print is added thi
 
   In the JSON: `markers` (with `lo` and `hi` when they have an error bar), `lines` (every vertex; `error_bars` with `at`, the number of the vertex), `bars`
   (`value`, `baseline_value`, `category_word`, `at` on an axis with numbers: the middle of the group when bars stand side by side, `level` when they lie), `bands`, `reference_lines`, `point_cloud` (dots under
-  2 pt), and what is no data: `legend_symbols`, `axis_frames`, `arrowheads`. An error bar is a stroke of its own through a point, and most points of its series
-  have one; the stem of a mark, a line to a fit and the mark `|` are none. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. What stays doubtful has a `note`: a second
-  y axis, only two numbers on an axis, no tick marks at the numbers, numbers cut off by the edge of the page, a line exactly under another, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
+  2 pt), and what is no data: `legend_symbols`, `axis_frames`, `arrowheads`. An error bar is an upright or level stroke of its own through a point, and most points of its series
+  have one (`lo` and `hi`, `across`; a line has `error_bars` and `level_bars`). A stroke through a point that stays open is named in the note of that point; the stem of a mark, a line to a fit and the mark `|` are none. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. What stays doubtful has a `note`: a second
+  y axis, only two numbers on an axis, no tick marks at the numbers, numbers printed sideways beside many tick marks, a line exactly under another, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
   `>32` that the scale does not explain, a bar or an error bar that ends at the edge. A panel whose data is an embedded image says `image_only`.
-  Not read: pies, boxes of box plots, violins, level error bars, contour maps (their lines are given as lines), surfaces, curves with fewer than four nodes, and figures
+  Not read: pies, boxes of box plots (median, quartiles and whiskers), violins, contour maps (their lines are given as lines), surfaces, curves with fewer than four nodes, and figures
   whose text is drawn as shapes. Bars with slanted labels, or with a label under some of them only, get no category. For figures with drawn text the scales in
   `work/charts/` are read with OCR and are not published.
 - **How right the values are** is measured with charts whose data is known: `tests/random_charts.py` draws hundreds of random charts with matplotlib, pgfplots, gnuplot
@@ -704,14 +704,16 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   files (equations also carry their `eqN` id), so an agent can load only what a question needs
 - `charts/<figure id>.csv|json`: the values measured in a figure, one CSV and one JSON per figure, however many panels or source files
   it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `colour`, `dash`, `line_width` (points), `mark`, `category`, `x`, `y`, `y_low`, `y_high`,
-  `x_low` and `x_high` (the edges of a bin of a histogram), `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
-  `confirmed`, `runs agree`, `one run` or `check`), `note`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
+  `x_low` and `x_high` (the edges of a bin of a histogram, or the ends of a level error bar), `baseline`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
+  `confirmed`, `runs agree`, `one run` or `check`), `note`, `panel_left_out`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
   `work/charts/`, with ten digits, so that a Mac and Linux write the same files. A cell with words of the paper that a spreadsheet would run as a formula (`=`, `+`, `-`, `@` at its start) has an apostrophe before it. One panel can have the same line twice, once from pixels and once read by a model: do not add them up. **Read the
-  `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one, because about two in five of them were
-  wrong in tests; bars measured in pixels were wrong more often than right and are only counted. What was drawn and not measured is listed under `drawn_but_not_measured`. A panel whose value axis
+  `note`:** a value without one can be used; one with a note is doubtful, and the note says why. Every value from pixels has one:
+  compare it with the figure before use. Bars in an image are only counted. **Read `panel_left_out` too:** it says what is missing from the panel, in full at the first row of each series and
+  as `yes` at the others: series without a name (with the names the legend has), an axis label that could not be read, the boxes of a box plot with their places, and what else was drawn and not measured. The
+  JSON has it under `gaps` and `drawn_but_not_measured`, and `read --figure` prints it above the values. A panel whose value axis
   could not be read has no values. Where only the x axis could not be read, bars and markers are kept with an empty `x`, and lines and dots are left out. The JSON and the report
-  name both cases. The folder is
+  name both cases. A figure in which plots were found and none of them gave a value has no files: the line under it in `paper.md`, `read --figure` and section 5b of the report say why. The folder is
   made again on every run, and the run fails when it differs from what `work/charts/` holds
 - `tables/tableNN.csv|json` (JSON adds bold cells and merged-cell spans), `figures/figN.png|json`,
   `equations.json` (LaTeX + plain text; PDF route: glyphs, engine proposal and its check), `equations/eqN.png`
