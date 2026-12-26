@@ -2532,6 +2532,9 @@ class Contents:
                     return s.box
             return None
         rects = [(r, s) for s in [*own, *(m.s for m in points), *(m.ground for m in points if m.ground)] if (r := form(s)) and 2 < r[2] - r[0] and r[3] - r[1] > 0.4]
+        size = lambda r: (round(r[2] - r[0], 1), round(r[3] - r[1], 1))
+        alike = collections.Counter(size(r) for r in {tuple(round(v, 1) for v in r) for r, _ in rects})
+        rects = [(r, s) for r, s in rects if not (abs(r[2] - r[0] - r[3] + r[1]) < 0.15 and alike[size(tuple(round(v, 1) for v in r))] >= 3)]          # three equal squares are the marks of a series
         self.box_places, gone = [], set()
         for level in (0, 1):                             # upright boxes, then lying ones
             u, v = (0, 1) if not level else (1, 0)       # u runs across the box, v along it
@@ -2547,7 +2550,8 @@ class Contents:
                 median = [x for x in cross if abs(min(x[0][0][u], x[0][1][u]) - lo) < 1 and abs(max(x[0][0][u], x[0][1][u]) - hi) < 1 and near - 0.3 <= x[0][0][v] <= far + 0.3]
                 up = [x for x in along if abs(x[0][0][u] - mid) < 0.6 and abs(max(x[0][0][v], x[0][1][v]) - near) < 0.6]
                 down = [x for x in along if abs(x[0][0][u] - mid) < 0.6 and abs(min(x[0][0][v], x[0][1][v]) - far) < 0.6]
-                if median and (up or down) or up and down:
+                inks = lambda q: {o.ink for _, o in q}
+                if median and (up or down) and (len(inks(up) | inks(down)) == 1 or inks(up) & inks(down)) or up and down and inks(up) & inks(down):
                     found.append((r, s, mid, median, up, down))
             for r, s, mid, median, up, down in found:
                 if not any(abs(mid - m) < 0.6 and math.dist(r[:2], q[:2]) < 1.2 for m, l, q in self.box_places if l == level):

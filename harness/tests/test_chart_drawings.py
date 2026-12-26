@@ -1537,6 +1537,24 @@ def test_plain_numbers_on_a_logarithmic_axis(td):
         assert [round(r["y"], 3) for r in rows] == [2.5, 6.5, 3.742] and fig["panels"][0]["measurements"][0]["axes"]["y"]["scale"] == ("log10" if log else "linear"), (log, rows)
 
 
+def test_square_marks_among_error_bars_are_no_boxes(td):
+    """Square marks of one series between the bars and caps of others, all as wide as a mark, are points: no box of a box plot, and none of them is lost."""
+    series = ((RED, 5, 3, "circle"), (BLUE, 0, 9, "square"), (GREEN, -6, 6, "circle"))          # points above the squares, half length of the bars
+
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for k in range(1, 8):
+            for ink, up, e, mark in series:              # the bar of the red point ends at the top of the square, and a cap of the green one crosses its middle
+                x, y = p.X(k), p.Y(30 + 5 * k % 17) - up
+                for d in (-e, e):                        # pgfplots draws each half on its own
+                    page.draw_line((x, y), (x, y + d), color=ink, width=0.4), page.draw_line((x - 2, y + d), (x + 2, y + d), color=ink, width=0.4)
+                page.draw_rect((x - 2, y - 2, x + 2, y + 2), color=ink, fill=ink, width=0.4) if mark == "square" else page.draw_circle((x, y), 2, color=ink, fill=ink)
+    rows, _ = read(td, draw)
+    assert "box" not in left_out(rows) and len(rows) == 21, (left_out(rows), len(rows))
+    half = dict(zip(("#ff0000", "#0000ff"), (3, 9)))
+    assert all(close(r["y"] - r["y_low"], half.get(r["colour"], 6) * 80 / 210, 0.02) for r in sure(rows)) and len(sure(rows)) == 21, rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
