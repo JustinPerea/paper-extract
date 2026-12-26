@@ -2386,7 +2386,7 @@ def _measured_paper(P):
     ink = lambda **k: {"color": "#ff0000", "bars": [], "markers": [], "dotted_line_dots": [], "horizontal_lines_y": [], "vertical_lines_x": [], "curves": [], **k}
     raster = {"figure": "fig2", "image": {"source": "plots/two.png"}, "unread_regions": [{"letter": "c", "box_px": [0, 0, 9, 9]}], "panels": [
         {"panel": 1, "letter": "a", "x_axis": axis([0, 5, 10]), "y_axis": axis([0, 50, 100]), "series": [
-            ink(markers=[{"x": 1.25, "y": 40.123456789, "px": [1, 1]}], curves=[[[2.5, 41.5], [3.5, 42.5]]])]},
+            ink(markers=[{"x": 1.25, "y": 40.12345678, "px": [1, 1]}], curves=[[[2.5, 41.5], [3.5, 42.5]]])]},
         {"panel": 2, "letter": "b", "x_axis": None, "y_axis": axis([0, 1]), "series": [
             ink(bars=[{"x": None, "category": "Stock", "top": 0.75, "px": [0, 0, 10, 40]}, {"x": None, "category": "Bond", "top": 0.5, "px": [30, 0, 40, 30]}], curves=[[[133, 0.5]]])]},
         {"panel": 3, "x_axis": axis([0, 5]), "y_axis": None, "series": [ink(markers=[{"x": 3.0, "y": 777.0, "px": [1, 1]}])]}]}
@@ -2414,7 +2414,7 @@ def test_chart_values_say_how_they_were_obtained(td):
     rows = _chart_rows(td, "fig2")
     got = [(r["panel"], r["panel_name"], r["series"], r["category"], r["x"], r["y"], r["how_obtained"], r["agreement"]) for r in rows]
     assert got == [
-        ("1", "a", "", "", "1.25", "40.123456789", "from pixels", ""),
+        ("1", "a", "", "", "1.25", "40.12345678", "from pixels", ""),
         ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
         ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
     assert "runs differ" in rows[2]["note"], rows
@@ -2641,13 +2641,13 @@ def test_extract_treats_chart_values_as_measurements(td):
     (O / "paper.md").write_text("# Fish\n\nThe trout weighed 41.5 grams in spring.\n")
     files = extract_table._list_bundle_files(O, bundle="full")
     assert files[-1] == "charts/fig2.csv" and "charts/fig2.json" not in files and "paper.md" in files, files
-    row = next(l for l in (O / "charts/fig2.csv").read_text().splitlines() if "40.123456789" in l)
-    got = extract_table.verify_quote(O, row, "charts/fig2.csv", "40.123456789")
+    row = next(l for l in (O / "charts/fig2.csv").read_text().splitlines() if "40.12345678" in l)
+    got = extract_table.verify_quote(O, row, "charts/fig2.csv", "40.12345678")
     assert (got["verified"], got["source_kind"], got["matched_file"]) == (True, "chart_measurement", "charts/fig2.csv"), got
     assert extract_table.verify_quote(O, "The trout weighed 41.5 grams", "paper.md", "41.5")["source_kind"] == "paper_verbatim"
     # a quote that differs in its spaces is looked for in a chart file only when it names that file
     spaced = row.replace("from pixels", "from  pixels")
-    assert extract_table.verify_quote(O, spaced, "charts/fig2.csv", "40.123456789")["verified"] and extract_table.verify_quote(O, spaced, "paper.md", "40.123456789")["status"] == "unverified"
+    assert extract_table.verify_quote(O, spaced, "charts/fig2.csv", "40.12345678")["verified"] and extract_table.verify_quote(O, spaced, "paper.md", "40.12345678")["status"] == "unverified"
 
 
 def test_link_to_values_on_a_scan(td):

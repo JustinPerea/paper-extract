@@ -309,6 +309,24 @@ NUMBER = re.compile(r"[<>≤≥~]?\s?[-−–+]?\s?(?:\d{1,3}(?:,\d{3})+|\d+)?(?
 POWER = re.compile(r"([-−–+]?)\s?(?:(\d+(?:\.\d+)?)\s?[×x·⋅*]\s?)?(10|2|e)\^\{\s?([-−–+]?)\s?(\d+)\}")
 
 
+def products(runs):
+    """The runs with 4, × and 10^{0} that were written one by one as one text: a factor before a power of ten."""
+    out, gone = [], set()
+    signs = [w for w in runs if w[7] in ("×", "·") and not w[6]]
+    for w in runs if signs else ():
+        if w[6] or not re.fullmatch(r"10\^\{[^}]*\}", w[7]):
+            continue
+        h = w[3] - w[1]
+        left = lambda a, b: -0.1 * h <= b[0] - a[2] < 0.45 * h and abs(a[3] - b[3]) < 0.1 * h
+        for s in signs:
+            m = next((m for m in runs if left(s, w) and left(m, s) and not m[6] and re.fullmatch(r"[-−–+]?\d(?:[.,]\d+)?", m[7])), None)
+            if m:
+                out.append((m[0], min(m[1], w[1]), w[2], max(m[3], w[3]), f"{m[4]} {s[4]} {w[4]}", *w[5:7], f"{m[7]} {s[7]} {w[7]}", *w[8:]))
+                gone |= {id(m), id(s), id(w)}
+                break
+    return [w for w in runs if id(w) not in gone] + out
+
+
 def once(runs):
     """The pieces of text without those that are written a second time at the same place."""
     seen, out = set(), []
@@ -2643,7 +2661,7 @@ def panels(page, words):
     """The plot areas of a page with the data drawn in them, in the form work/charts/<figure>.json holds (see harness/README.md)."""
     from chart_points import script_words
     ss = shapes(page)
-    swords, runs = script_words(page), once(text_runs(page, ss))
+    swords, runs = script_words(page), once(products(text_runs(page, ss)))
     nums = labels_of(runs)
     H, V = segments(ss)
     areas = find_areas(page, runs, swords, nums, ss, H, V)

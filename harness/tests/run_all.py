@@ -1003,13 +1003,11 @@ def test_track_a_hardening():
     # straight line used to be fitted to the top two. The same labels evenly spaced stay linear.
     lg = lambda v: 100 * (math.log10(7) - math.log10(v)) / math.log10(3.5)
     for pos, scale, at50 in ((lg, "log10", 14 ** 0.5), (lambda v: 20 * (7 - v), None, 4.5)):
-        spine, nums = [(60, 0, 100)], [(float(v), (45, pos(v) - 5, 55, pos(v) + 5, str(v))) for v in range(2, 8)]
-        run, = cp_mod.tick_runs(nums, "y", [], spine)
-        fit = cp_mod.fit_axis([(v, (w[1] + w[3]) / 2) for v, w in run], [], "y")
-        assert len(run) == 6 and fit.get("scale") == scale and abs(cp_mod._map_x(fit, 50) - at50) < 0.01, (run, fit)
+        fit, _ = cp_mod.plot_areas.scale([(float(v), pos(v), False) for v in range(2, 8)], [pos(v) for v in range(2, 8)], "y")
+        assert len(fit["ticks"]) == 6 and fit.get("scale") == scale and abs(cp_mod.plot_areas.value(fit, 50) - at50) < 0.01, fit
     # One axis printed 6, 4, 5, 3, 2 (Figure 7 of 2001.08361) was read as two axes, 6 to 4 and 3 to 2, that gave the same
-    # curve a loss below zero. The label the others contradict is left out; without a single such label there is no scale.
-    for printed, want in ((["6", "4", "5", "3", "2"], 4.0), (["2", "1", "2", "1"], None)):
+    # curve a loss below zero. Labels that contradict each other give no scale and so no values: which of them is misprinted is not for us to decide.
+    for printed, want in ((["6", "4", "5", "3", "2"], None), (["2", "1", "2", "1"], None), (["6", "5", "4", "3", "2"], 4.0)):
         with tempfile.TemporaryDirectory() as td:
             doc = pymupdf.open(); pg = doc.new_page(width=400, height=300)
             pg.draw_line((60, 30), (60, 250)); pg.draw_line((60, 250), (360, 250))
@@ -1021,7 +1019,7 @@ def test_track_a_hardening():
             pg.draw_polyline([(80, 140), (200, 140), (300, 140.5)], color=(0.1, 0.3, 0.8), width=1.2)
             doc.save(f"{td}/order.pdf"); doc.close()
             pan, = cp_mod.analyse(f"{td}/order.pdf")["panels"]
-            got = pan["lines"][0]["points"][0][1]
+            got = pan["lines"][0]["points"][0][1] if pan["lines"] else None
             assert (got is None and pan["y_axis"] is None) if want is None else abs(got - want) < 0.03, (printed, pan["y_axis"], got)
     print("  ok  chart_points decimal log10, power-of-ten labels, asymmetric symlog, and white-legend filter verified")
 
