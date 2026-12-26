@@ -1411,6 +1411,14 @@ def test_text_is_no_author(td):
     pages = [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), (72, 124, "Department of Boats, University of the Harbour"), *_paragraph(150, FILLER.split()), *_paragraph(230, FILLER.split())]]
     P, res, md, report = pdf_paper(td, pages)
     assert res["verdict"] == "PASS" and "> Ada Pier and Bo Moor" in md and "> The first reader" not in md and "\nThe first reader counts" in md, md
+    # an agent's header that has the first paragraph, as an abstract: it stands there and not once more below; the other paragraph is text
+    first, other = FILLER, "Every lamp on the mole is lit at dusk by the youngest rower, and it burns until the last boat is back in the harbour."
+    Q, _, _, _ = pdf_paper(td / "two", [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), *_paragraph(150, first.split()), *_paragraph(260, other.split())]])
+    (Q / "agent").mkdir(exist_ok=True)
+    (Q / "agent/header.md").write_text(f"**Authors:** Ada Pier and Bo Moor\n\n> {first}\n")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf"], capture_output=True)
+    md = (Q / "out/paper.md").read_text()
+    assert md.count("The first reader counts") == 1 and md.count("Every lamp on the mole") == 1, md
     man = json.loads((P / "work/manifest.json").read_text())
     man["title_block"]["author"].append(FILLER)
     (P / "work/manifest.json").write_text(json.dumps(man))
@@ -2098,7 +2106,7 @@ def test_words_that_journals_print(td):
     main = r"""\documentclass{ownsiam}\usepackage{enumitem,appendix,pifont,multirow,booktabs,amsthm}\usepackage{hyperref}\newtheorem{rem}{Remark}[section]
 \newcounter{cases}\newenvironment{mycases}{\setcounter{cases}{0}\def\case{\par\noindent\refstepcounter{cases}\textbf{Case \thecases.}}}{\par}
 \title{Words of Journals}\author{Ada Example\footnote{Harbour office of a small town.}}\date{}\begin{document}\maketitle
-\begin{AMS}12F10, 68Q25\end{AMS}
+\begin{AMS}12F10, 68Q5\end{AMS}
 \section{Counting}\label{count}FILLER As \nameref{count} says, \ding{51} is a yes in 2010\footnote{That was a good year.} here.
 \begin{enumerate}[label=(\alph*)]\item long boats\item short boats\end{enumerate}
 \begin{mycases}\case The bell rings.\case The bell is silent.\end{mycases}

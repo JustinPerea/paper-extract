@@ -406,6 +406,15 @@ def join_lines(lines):
     return text
 
 
+def in_own_header(t):
+    """An agent wrote agent/header.md, and this text of page 1, an abstract or a note, stands there: it is published with the header and not a second time below it. What the header does not have is text."""
+    f = P / "agent/header.md"
+    words = lambda s: re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", s).lower())
+    w, h = words(t), " ".join(words(f.read_text())) if f.exists() else ""
+    runs = [" ".join(w[k:k + 4]) for k in range(max(1, len(w) - 3))]
+    return sum(f" {x} " in f" {h} " for x in runs) >= 0.5 * len(runs)
+
+
 def clip_lines(page, r, unreadable=None):
     """Text printed inside a region, line by line, in block order. Lines whose font has no character map (only
     control codes) are left out and counted in unreadable[0]."""
@@ -506,7 +515,7 @@ for pg in layout.pages:
         # an agent that names a page-1 block's class says it is body text, not part of the title block
         if cls == "section-header" or id(b) in reclassed or (pno == 0 and lines and re.match(r"^(Abstract|ABSTRACT)\b", lines[0])):
             seen_heading = True
-        if not seen_heading and pno == 0 and cls in ("text", "list-item") and passages.is_prose(" ".join(lines)):
+        if not seen_heading and pno == 0 and cls in ("text", "list-item") and passages.is_prose(" ".join(lines)) and not in_own_header(" ".join(lines)):
             seen_heading = True          # running text: a letter without a heading has begun, and none of it is an author
         if not seen_heading and pno == 0 and cls in ("text", "list-item", "caption", "footnote") and not CAPTION.match(" ".join(lines)):          # a caption belongs to its table, never to the authors
             front += lines
