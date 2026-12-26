@@ -7,6 +7,7 @@ sidecar files: references.json, equations.json, source_comments.md, figures/*.pn
 usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys, unicodedata
+import drawn
 from safetext import no_html, no_links
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
@@ -229,9 +230,6 @@ def vector_text_block(f):
     """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order, after the
     labels the LaTeX sets around the panels."""
     out, srcs = [], f.get("sources") or []
-    # "(a) North" under a part of the figure is published as the caption of Figure 1a, so it is no word of the drawing
-    flat = lambda t: re.sub(r"[\W_]+", "", t).lower()
-    under_parts = {flat(g["caption"]) for g in man["figures"] if g.get("caption") and f.get("number") and re.fullmatch(re.escape(str(f["number"])) + "[a-z]", str(g.get("number") or ""))}
     if f.get("source_text"):
         out.append(f"- around the panels (typed in the LaTeX): {f['source_text']}")
     paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
@@ -239,8 +237,7 @@ def vector_text_block(f):
         paths = [(0, f["id"], W / "charts" / f"{f['id']}.json")]
     for k, s, cj in paths:
         if cj.exists():
-            blocks = [b.get("text_marked", b["text"]).replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"]
-                      if b["text"].strip() and flat(b["text"]) not in under_parts]
+            blocks = [drawn.shown(b) for b in drawn.kept(P, man, f, json.loads(cj.read_text()))]
             if blocks:
                 out += ([f"Panel {k + 1} (`{s}`):"] if len(srcs) > 1 else []) + [f"- {b}" for b in blocks]
     if not out:
@@ -362,6 +359,10 @@ def refs_block(_):
 md = re.sub(r"(?m)(?<=\S)[ \t]*(ZZEQUATION\d+ZZ)", r"\n\n\1", re.sub(r"(ZZEQUATION\d+ZZ)[ \t]*(?=\S)", r"\1\n\n", md))          # a displayed formula is a paragraph
 # a block inside a list stands at the margin: only its first line would be indented, and tools look for it at the start of a line
 md = re.sub(r"(?m)^[ \t]+(?=ZZ(?:FIGURE|TABLE|EQUATION|PROMPT)\w+ZZ)", "", md)
+# "Lake" typed in a figure stands in the drawing and, from the LaTeX, right behind the figure's place: one printed word, published in the list of the drawing
+for _f in man["figures"]:
+    if not (A / "figures" / f"{_f['id']}.md").exists() and (_m := re.search(rf"ZZFIGURE{re.escape(_f['id'])}ZZ\n\n(?!#|ZZ|\||[-*>`!])([^\n]{{1,200}})(?=\n\n|\n?\Z)", md)) and drawn.typed_twice(P, man, _f, _m.group(1)):
+        md = md[:_m.start(1)] + md[_m.end(1):].lstrip("\n")
 md = re.sub(r"ZZFIGURE(\w+)ZZ", fig_block, md)
 md = re.sub(r"ZZTABLE(\w+)ZZ", table_block, md)
 md = re.sub(r"ZZEQUATION(\d+)ZZ", eq_block, md)

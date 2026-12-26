@@ -23,6 +23,7 @@ import agentnums
 import chart_values
 import inplace
 import meaning
+import drawn as drawings
 import passages
 import plain_words
 import signs
@@ -31,7 +32,7 @@ import raster_chart
 import scan
 import tablecheck
 from labelpages import labels_said
-from safetext import code, harmless
+from safetext import code, harmless, no_html
 from pdftext import MATHFONT, STAMP, Margins, footnote_marks, running_heads, text_dict
 from texmath import FUNC_NAMES, tex_to_text
 from views import VALUES_LINK, without_explanations
@@ -696,7 +697,12 @@ def _figure_lists():
     out, on = set(), False
     for k, l in enumerate(md_lines):
         s = l.strip()
-        on = s.startswith("Text printed inside the figure, machine-extracted") or on and (not s or s.startswith(("- ", "Panel ")))
+        # an empty line behind the points ends the list: the program writes none into it, and what follows is text
+        if s.startswith("Text printed inside the figure, machine-extracted"):
+            on, points = True, False
+        elif on:
+            points |= s.startswith("- ")
+            on = not points if not s else s.startswith(("- ", "Panel "))
         if on:
             out.add(k)
     return out
@@ -1735,7 +1741,6 @@ _pieces_all = _pieces_read = 0
 # the title block word for word as views.auto_header() writes it from raw/metadata.json, the manifest and the PDF; the label of a line excuses nothing that stands behind it
 _top, _wanted, _as_written, title_block_differs = published.split("\n"), [], set(), []
 if not (P / "agent/header.md").exists() and (P / "raw/metadata.json").exists():
-    from safetext import no_html
     from views import Views, auto_header
     _about = json.loads((P / "raw/metadata.json").read_text())
     _head = auto_header(P, _about, man, author_source="page 1 of the PDF", venue=False) if man.get("route") == "pdf" else \
@@ -1797,16 +1802,11 @@ if not man.get("scan"):
     _program_words |= {w for p in _doc for f in p.get_fonts() for w in norm(f[3])}          # a note names the fonts whose symbols it could not read
     _merged = [x for x in _labelled if re.match(r"\*?Merged cells", x[1].strip())]          # our own sentences, with the words of the table's cells
     _not_there += structure.payloads([x for x in _labelled if x not in _merged], _program_words, _page, _words_of) + structure.payloads(_merged, _program_words | set(raw_words), _page, _words_of)
-    # the words drawn in a figure: each line as the program read it from the drawing, or as the page prints it
-    _drawn_texts = [f.get("source_text") or "" for f in man["figures"]]
-    for _cj in sorted((P / "work/charts").glob("*.json")) if (P / "work/charts").is_dir() else []:
-        try:
-            _drawn_texts += [t for b in json.loads(_cj.read_text()).get("text_blocks") or [] for t in (b.get("text", ""), b.get("text_marked", ""))]
-        except (ValueError, AttributeError):
-            continue
-    _drawn_lines = [(n, _full[n].replace("- around the panels (typed in the LaTeX): ", "- ", 1)) for n in sorted(FIGURE_LISTS) if n < len(_full) and _full[n].startswith("- ") and _full[n].strip() not in _agent_md_lines]
+    # the words drawn in a figure: every list against its own drawing, line by line
     _in_figure = lambda n: next((re.match(r"\*\*(Figure [^*]*?)\.\*\*", l).group(1) for l in reversed(_full[:n + 1]) if re.match(r"\*\*Figure [^*]*?\.\*\*", l)), "a figure")
-    odd_drawings = [(n, f"{_in_figure(n)}: {t}") for n, t in passages.drawing_lines(_drawn_lines, _drawn_texts, _page, _words_of)]
+    _drawn_lines = [(n, "- " + t) for _, _, _items in drawings.lists(_full) for n, t in _items]
+    _odd_drawn, _gone_drawn, drawings_unread = drawings.check(P, man, _top if len(_top) == len(_full) else _full, no_html)
+    odd_drawings = [(n, f"{label}: {t}", why) for n, label, t, why in _odd_drawn] + [(n, f"{label}: {t}", "is in the drawing and not in the list") for n, label, t in _gone_drawn]
     _abstract_line = next((n for n, l in enumerate(_full) if l.strip() == "## Abstract"), None)
     _abstract_at = next((_page.places("".join(w), 1) for n, _, w in _found if _abstract_line is not None and n > _abstract_line and len(w) > 4), [])
     doubled = passages.repeated(_found, _page, {n for n, _ in _authored if n < _front_end}, abstract=_abstract_at[0] if _abstract_at else None, cells=[c for l in _full if l.startswith("|") for x in re.split(r"(?<!\\)\|", l) if (c := "".join(_words_of(x)))])
@@ -1816,8 +1816,14 @@ if not man.get("scan"):
     # the caption of a part, "(a) North", in the list of the words drawn in the figure as well, while the page prints it once
     _part_captions = {"".join(w): c for n, c, w in _found if len(w) > 1 and _full[n].startswith("**Figure")}
     doubled += [(n, f"{_in_figure(n)}: {_full[n][2:].strip()}", 2, 1) for n, l in _drawn_lines if (_j := "".join(_words_of(l[2:]))) in _part_captions and _page.count(_j) == 1]
+    # "Lake" typed in a figure, in the list of the drawing and once more as a paragraph of the text, while the page has one such line
+    _drawn_flat, _printed_flat = Counter(drawings.flat(l[2:]) for _, l in _drawn_lines), drawings.printed_lines(P)
+    for _j, _ns in {j: [n for n, l in _authored if not l.startswith(("#", "- ", ">", "*", "[^")) and drawings.flat(l) == j] for j in _drawn_flat if len(j) > 2}.items():
+        if _ns and _printed_flat[_j] and _printed_flat[_j] < _drawn_flat[_j] + len(_ns):
+            doubled.append((_ns[-1], _full[_ns[-1]].strip(), _drawn_flat[_j] + len(_ns), _printed_flat[_j]))
     doubled = [(*x, []) if len(x) == 4 else x for x in doubled]
     _prose_authors = passages.prose_among_authors(list(enumerate(_full[:_front_end])), range(_front_end))
+
     _lost_stars = passages.lost_stars(_found, pages)
     _bare_signs, _signs_bare = passages.sign_row(_found, pages)
     _bare_signs += passages.sign_row(passages.pieces([(n, _top[n][2:]) for n in _as_written if _top[n].startswith("# ")], _words_of), pages, 60)[0]          # "<Field Notes" as the title
@@ -1844,7 +1850,7 @@ if not man.get("scan"):
     for _name, _what, _rows in (("text not in the PDF", "not printed", [(n, code(t[:160])) for n, t in _not_there]),
                                 ("copied text", "printed less often than paper.md has it", [(n, f"{code(t[:160])}: {k} times in paper.md, {p} in the PDF" + (f"; as well it could be the copy in line {', '.join(str(x + 1) for x in others)}" if others else "")) for n, t, k, p, others in doubled]),
                                 ("text among the authors", "running text in the block of the authors", [(n, code(t[:160])) for n, t in _prose_authors]),
-                                ("drawing text", "words in the list of a drawing that neither the drawing nor the page has", [(n, code(t[:200])) for n, t in odd_drawings]),
+                                ("drawing text", "a list of drawn words that differs from its drawing", [(n, f"{code(t[:200])} {why}") for n, t, why in odd_drawings]),
                                 ("signs", "a star that the PDF prints in front of a line", [(n, code(t[:160])) for n, t in _lost_stars]),
                                 ("words joined or cut", "other spaces between words", [(n, f"the PDF prints {code(a)}, paper.md has {code(b)}") for n, a, b in cut_words]),
                                 ("other captions or headings", "a caption or a heading that the PDF prints in another way", [(n, f"the PDF prints {code(t)}") for n, t in odd_captions]),
@@ -1857,7 +1863,7 @@ if not man.get("scan"):
             report += [f"  - {_what}: {len(_rows)}"] + [f"  - {f'L{n + 1}' if n >= 0 else 'paper.md or a table'}: {t}" for n, t in _rows[:20]]
             if _name not in failures:
                 failures.append(_name)
-    inserted_runs += [(n + 1, dict(Counter(_words_of(t))), t[:120]) for n, t in _not_there + odd_drawings]
+    inserted_runs += [(n + 1, dict(Counter(_words_of(t))), t[:120]) for n, t in _not_there + [(n, t) for n, t, _ in odd_drawings[:len(_odd_drawn)]]]
     if _halves:
         report.append(f"- A figure or a table stands in the middle of {len(_halves)} sentence{'s' if len(_halves) > 1 else ''} in paper.md, where the paper's source has it. The PDF prints the sentence in one go: "
                       + "; ".join(f"L{n + 1} {code(t)}" for n, t in _halves[:8]))
@@ -1870,13 +1876,14 @@ if not man.get("scan"):
 
     piece_order = [(_page_with(a), n + 1, a, b) for n, a, b in cut_words] + [(_page_with(t), n + 1, t, md_lines[n].strip()) for n, t in _order]
     piece_signs = [(_page_with(t), n + 1, "* " + t, t) for n, t in _lost_stars] + [(_page_with(b), n + 1, a, b) for n, a, b in _bare_signs] + [(_page_with(t), n + 1, "another symbol", x) for n, x, t in _odd_symbols]
-    piece_places = [(n + 1, f"“{t[:90]}” stands {k} times in paper.md, {p} in the PDF") for n, t, k, p, _ in doubled] + [(n + 1, f"“{t[:90]}” is running text and stands among the authors") for n, t in _prose_authors] + [(n + 1, f"the PDF prints “{t}”") for n, t in odd_captions]
+    piece_places = [(n + 1, f"“{t[:120]}” {why}") for n, t, why in odd_drawings] + [(n + 1, f"“{t[:90]}” stands {k} times in paper.md, {p} in the PDF") for n, t, k, p, _ in doubled] + [(n + 1, f"“{t[:90]}” is running text and stands among the authors") for n, t in _prose_authors] + [(n + 1, f"the PDF prints “{t}”") for n, t in odd_captions]
     if _pieces_all and not _pieces_read and pw and "nothing compared" not in failures:
         failures.append("nothing compared")
 
 # percent signs, minus signs and relations are no words, so nothing above sees them
 sign_places, _signs_seen, number_places = [], 0, []
 title_from_metadata = title_among_authors = False
+drawings_unread = []
 if not man.get("scan"):
     _own_text = [(n, re.sub(r"\[\^[^\]]*\]", "", l)) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith("|")]
     number_places, _numbers_seen = signs.compare_numbers(pages, _own_text)
@@ -2650,6 +2657,8 @@ _cv_rep, _cv_fail = chart_values.report(P, O, man)
 report += _cv_rep
 failures += _cv_fail
 warnings = list(meaning.WARNINGS) + _tbl_warn
+if drawings_unread:
+    warnings.append(f"the words drawn in {', '.join(drawings_unread[:8])} could not be compared with the drawing, because its file is not there")
 if title_from_metadata:
     warnings.append(f"the title in paper.md comes from arXiv's data, and the PDF does not print it like this: {code(' '.join(_title_words))}")
 _stopped = json.loads((P / "work/stage_errors.json").read_text()) if (P / "work/stage_errors.json").exists() else []

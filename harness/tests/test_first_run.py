@@ -1315,34 +1315,88 @@ def test_zero_is_a_measurement(td):
     assert measure.median([99.87, 99.88]) == "99.875" and measure.median([0, None]) == "0" and measure.median([None]) is None and measure.median([99.84, 99.85, 0]) == "99.84"
 
 
-def test_integral_and_prime(td):
-    """An equation written by an agent, against its LaTeX: an integral sign that is gone and a prime that is gone from a letter with scripts fail; every usual way to write them passes. An
-    equation that the program rendered itself has to be that rendering, sign by sign."""
-    import meaning
+def _parts_of(box, text):
+    return rf"""\documentclass{{article}}\usepackage{{subcaption}}\title{{Parts of a Drawing}}\author{{Ada Example}}\date{{}}\begin{{document}}\maketitle
+\section{{Sites}}{text}
+\begin{{figure}}[h!]\centering\begin{{subfigure}}{{3cm}}{box}\caption{{North}}\end{{subfigure}}\caption{{Sites of the harbour.}}\end{{figure}}
+\end{{document}}
+"""
+
+
+def test_every_printed_word_of_a_drawing_once(td):
+    """The list of the words drawn in a figure is compared with that drawing alone, line by line and each occurrence once. A word more, another word, a word that only the text, the caption or
+    another figure has, and a word that is gone fail and are named with their figure; labels printed twice, single letters, numbers and several facts in one label pass. The words of the
+    paragraph above, cut by the edge of the area, are not in the list."""
+    listed = lambda P: [l[2:] for l in (P / "out/paper.md").read_text().split("\n") if l.startswith("- ")]
+    read = lambda P: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(P), "--part", "fig1"], capture_output=True, text=True).stdout
+    for name, box, text, want in (("below", r"\fbox{Panel 628}", FILLER, ["Panel 628"]), ("inside_and_below", r"\fbox{\parbox{2.3cm}{Panel 628\par\vspace{8mm}(a) North}}", FILLER, ["Panel 628", "(a) North"]),
+                                  ("other_word", r"\fbox{\parbox{2.3cm}{Panel 628\par\vspace{8mm}North}}", FILLER.replace("the harbour", "South Harbour", 1), ["Panel 628", "North"]),
+                                  ("labels", r"\fbox{\parbox{2.6cm}{A \hfill 0.5 \hfill B\par\vspace{8mm}A\par\vspace{8mm}East 3, West 4}}", FILLER, ["A 0.5 B", "A", "East 3, West 4"])):
+        res, md, report = latex_paper(td / name, _parts_of(box, text))
+        P = td / name / "paper"
+        passes(res, md, report, "**Figure 1a.** (a) North")
+        assert " ".join(listed(P)) == " ".join(want), (name, listed(P))
+        assert all(w in read(P) for w in want) and "`parts/fig1.md`" in (P / "out/paper.slim.md").read_text() and "person" not in read(P)
+        last = "- " + listed(P)[-1]
+        for k, more in enumerate(("- South", "- (a) South", "- S", "- 7", last, "- Harbour", "- Sites")):
+            failed, said = _rewritten(P, td / name / f"more{k}", part=[(last, last + "\n" + more)])
+            assert "drawing text" in failed and re.search(rf"  - L\d+: `Figure 1: {re.escape(more[2:])}` (?:is not in|stands there more often than in) the drawing", said), (name, more, failed, said[:2500])
+            assert more[2:] in read(td / name / f"more{k}")          # what a reader would have been given
+        failed, said = _rewritten(P, td / name / "gone", part=[(last, "- Lamp")])
+        assert "drawing text" in failed and "is in the drawing and not in the list" in said and "`Figure 1: Lamp` is not in the drawing" in said, (name, failed)
+        failed, said = _rewritten(P, td / name / "behind", part=[(last, last + "\n\n- South")])          # behind an empty line it is no point of the list, but text
+        assert "text not in the PDF" in failed, (name, failed)
+
+
+def test_the_list_is_no_witness_for_itself(td):
+    """drawn.py: the saved reading of a drawing is compared with the drawing itself; without the drawing the report says that nobody looked."""
+    import drawn
+    main = _parts_of(r"\fbox{Panel 628}", FILLER)
+    res, md, report = latex_paper(td, main)
     P = td / "paper"
-    (P / "agent/equations").mkdir(parents=True), (P / "out").mkdir()
-    latex = r"E = \int (r + 3)\,\mathrm{d} u'_k - \operatorname{var}(z)"
-    def said(block, tex=latex, agent=True):
-        f = P / "agent/equations/eq1.md"
-        f.unlink(missing_ok=True)
-        if agent:
-            f.write_text(f"```text\n{block}\n```\n")
-        (P / "out/paper.md").write_text(f"**Eq. (1).**\n\n```text\n{block}\n```\n")
-        return meaning.check_equations(P, P / "out", {"equations": [{"id": "eq1", "number": "1", "numbers": ["1"], "latex": tex}]})
-    good = "E = ∫ (r + 3) d u′_k − var(z)"
-    for block in (good, good.replace("′", "'"), good.replace("u′_k", "u_k′"), good.replace("u′_k", "u^{′}_k"), good.replace("u′_k", "u_{k}^′")):
-        assert not said(block)[1], (block, said(block)[0])
-    for wrong, name in (("∫ ", "∫"), ("′", "u'_k")):
-        rep, fails = said(good.replace(wrong, "", 1))
-        assert fails == ["equation 1 meaning"] and name in rep[-1], (wrong, rep)
-    assert said(good.replace("u′_k", "u_{k′}"))[1] and said(good.replace("u′_k", "u″_k"))[1] and said(good.replace("∫", "∮"))[1]
-    for tex, block in ((r"x''_i + y_{k'} = \oint f'^2", "x″_i + y_{k′} = ∮ f′^2"), (r"\hat{u}'_{k,j} + g_{n'}'", "û′_{k,j} + g′_{n′}"), (r"y_{k'} + v_{\max}", "y_k′ + v_{max}")):
-        assert not said(block, tex)[1], said(block, tex)[0]
-        assert said(block.replace("′", "", 1).replace("″", "′", 1), tex)[1], block
-    own = meaning.tex_to_text(latex).strip() + " (1)"
-    assert not said(own, agent=False)[1] and "as rendered from the LaTeX" in said(own, agent=False)[0][-1]
-    for wrong, right in (("'", ""), ("∫ ", ""), ("r + 3", "r - 3"), ("(r", "[r")):
-        assert said(own.replace(wrong, right, 1), agent=False)[1] == ["equation 1 meaning"], wrong
+    f = P / "work/charts/fig1.json"
+    d = json.loads(f.read_text())
+    next(b for b in d["text_blocks"] if b["text"] == "Panel 628")["text"] = "Panel 628 South"
+    f.write_text(json.dumps(d))
+    failed, said = _rewritten(P, td / "both", part=[("- Panel 628", "- Panel 628 South")])
+    assert "drawing text" in failed and "the drawing does not print South" in said, (failed, said[:2500])
+    man = json.loads((P / "work/manifest.json").read_text())
+    lines = ["**Figure 1.** Sites", "", "Text printed inside the figure, machine-extracted from the vector PDF:", "", "- Panel 628 South"]
+    d["crop_of"]["pdf"] = "raw/gone.pdf"
+    f.write_text(json.dumps(d))
+    odd, gone, unread = drawn.check(P, man, lines)
+    assert not odd and not gone and unread == ["Figure 1"], (odd, gone, unread)
+    assert drawn.check(P, man, [l.replace("Figure 1.", "Figure 7.") for l in lines])[0][0][1] == "Figure 7"
+
+
+def test_words_typed_in_a_figure_once(td):
+    """"Lake", typed in a figure without any drawing, stands on the page once and in paper.md once; a second copy in the text is named."""
+    main = r"""\documentclass{article}\title{Typed Words}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Sites}FILLER
+\begin{figure}[h!]\centering Lake\caption{North}\label{f}\end{figure}See Figure~\ref{f}.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "- Lake")
+    assert md.count("Lake") == 1, md
+    failed, said = _rewritten(td / "paper", td / "copy", [("See Figure 1.", "Lake\n\nSee Figure 1.")])
+    assert "copied text" in failed and re.search(r"  - L\d+: `Lake`: 2 times in paper\.md, 1 in the PDF", said), (failed, said[:2500])
+
+
+def test_text_is_no_author(td):
+    """A letter without a heading: the text under its title is text, on the PDF route too, and no block of authors; when it stands there, it is named. Names, addresses and dates are no text."""
+    import passages
+    pages = [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), (72, 124, "Department of Boats, University of the Harbour"), *_paragraph(150, FILLER.split()), *_paragraph(230, FILLER.split())]]
+    P, res, md, report = pdf_paper(td, pages)
+    assert res["verdict"] == "PASS" and "> Ada Pier and Bo Moor" in md and "> The first reader" not in md and "\nThe first reader counts" in md, md
+    man = json.loads((P / "work/manifest.json").read_text())
+    man["title_block"]["author"].append(FILLER)
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    failed, said = _rewritten(P, td / "copy", [("> Department of Boats, University of the Harbour", "> Department of Boats, University of the Harbour  \n> " + FILLER)])
+    assert "text among the authors" in failed and "`The first reader counts every boat" in said, (failed, said[:2500])
+    for t in ("Ada Pier, Bo Moor and the members of the boat group of the harbour of Cedar", "Received 3 May 2019; revised 7 June 2019; accepted in its final form on the last day of the year.",
+              "These authors contributed equally to this work.", "Correspondence to the first author at ada@example.org, who keeps the lists of the harbour for all of us."):
+        assert not passages.is_prose(t), t
 
 
 def test_captions_told_by_their_words(td):
@@ -1379,6 +1433,36 @@ def test_captions_told_by_their_words(td):
             assert ("other captions or headings" in failed) == (label != right) and (label != right or not failed), (name, label, failed, report[:2500])
 
 
+def test_integral_and_prime(td):
+    """An equation written by an agent, against its LaTeX: an integral sign that is gone and a prime that is gone from a letter with scripts fail; every usual way to write them passes. An
+    equation that the program rendered itself has to be that rendering, sign by sign."""
+    import meaning
+    P = td / "paper"
+    (P / "agent/equations").mkdir(parents=True), (P / "out").mkdir()
+    latex = r"E = \int (r + 3)\,\mathrm{d} u'_k - \operatorname{var}(z)"
+    def said(block, tex=latex, agent=True):
+        f = P / "agent/equations/eq1.md"
+        f.unlink(missing_ok=True)
+        if agent:
+            f.write_text(f"```text\n{block}\n```\n")
+        (P / "out/paper.md").write_text(f"**Eq. (1).**\n\n```text\n{block}\n```\n")
+        return meaning.check_equations(P, P / "out", {"equations": [{"id": "eq1", "number": "1", "numbers": ["1"], "latex": tex}]})
+    good = "E = ∫ (r + 3) d u′_k − var(z)"
+    for block in (good, good.replace("′", "'"), good.replace("u′_k", "u_k′"), good.replace("u′_k", "u^{′}_k"), good.replace("u′_k", "u_{k}^′")):
+        assert not said(block)[1], (block, said(block)[0])
+    for wrong, name in (("∫ ", "∫"), ("′", "u'_k")):
+        rep, fails = said(good.replace(wrong, "", 1))
+        assert fails == ["equation 1 meaning"] and name in rep[-1], (wrong, rep)
+    assert said(good.replace("u′_k", "u_{k′}"))[1] and said(good.replace("u′_k", "u″_k"))[1] and said(good.replace("∫", "∮"))[1]
+    for tex, block in ((r"x''_i + y_{k'} = \oint f'^2", "x″_i + y_{k′} = ∮ f′^2"), (r"\hat{u}'_{k,j} + g_{n'}'", "û′_{k,j} + g′_{n′}"), (r"y_{k'} + v_{\max}", "y_k′ + v_{max}")):
+        assert not said(block, tex)[1], said(block, tex)[0]
+        assert said(block.replace("′", "", 1).replace("″", "′", 1), tex)[1], block
+    own = meaning.tex_to_text(latex).strip() + " (1)"
+    assert not said(own, agent=False)[1] and "as rendered from the LaTeX" in said(own, agent=False)[0][-1]
+    for wrong, right in (("'", ""), ("∫ ", ""), ("r + 3", "r - 3"), ("(r", "[r")):
+        assert said(own.replace(wrong, right, 1), agent=False)[1] == ["equation 1 meaning"], wrong
+
+
 def test_which_copy_is_too_many(td):
     """passages.repeated with an abstract: a paragraph of the text that was put into the abstract, and a third "Low tide." where the page has two, are named at their own line; copies that fit
     equally well are all named and none is called the wrong one."""
@@ -1398,22 +1482,6 @@ def test_which_copy_is_too_many(td):
     page = passages.Page(norm("Harbour House of the old town 1 Abstract We count the boats"))
     lines = text("> 1 Harbour House of the old town", "We count the boats", "1 Harbour House of the old town")
     assert not passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0]) or [x[0] for x in passages.repeated(lines, page, {0}, abstract=page.places("wecount")[0])] == [2]
-
-
-def test_text_is_no_author(td):
-    """A letter without a heading: the text under its title is text, on the PDF route too, and no block of authors; when it stands there, it is named. Names, addresses and dates are no text."""
-    import passages
-    pages = [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), (72, 124, "Department of Boats, University of the Harbour"), *_paragraph(150, FILLER.split()), *_paragraph(230, FILLER.split())]]
-    P, res, md, report = pdf_paper(td, pages)
-    assert res["verdict"] == "PASS" and "> Ada Pier and Bo Moor" in md and "> The first reader" not in md and "\nThe first reader counts" in md, md
-    man = json.loads((P / "work/manifest.json").read_text())
-    man["title_block"]["author"].append(FILLER)
-    (P / "work/manifest.json").write_text(json.dumps(man))
-    failed, said = _rewritten(P, td / "copy", [("> Department of Boats, University of the Harbour", "> Department of Boats, University of the Harbour  \n> " + FILLER)])
-    assert "text among the authors" in failed and "`The first reader counts every boat" in said, (failed, said[:2500])
-    for t in ("Ada Pier, Bo Moor and the members of the boat group of the harbour of Cedar", "Received 3 May 2019; revised 7 June 2019; accepted in its final form on the last day of the year.",
-              "These authors contributed equally to this work.", "Correspondence to the first author at ada@example.org, who keeps the lists of the harbour for all of us."):
-        assert not passages.is_prose(t), t
 
 
 def test_things_at_the_wrong_place(td):

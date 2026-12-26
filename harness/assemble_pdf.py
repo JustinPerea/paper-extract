@@ -410,8 +410,13 @@ def clip_lines(page, r, unreadable=None):
     """Text printed inside a region, line by line, in block order. Lines whose font has no character map (only
     control codes) are left out and counted in unreadable[0]."""
     out = []
+    # a line of the text beside the region reaches into it with its last letters: only lines that stand in it for the most part are printed inside
+    whole = {(round(l["bbox"][1], 1), round(l["bbox"][3], 1), " ".join("".join(s["text"] for s in l["spans"]).split())): pymupdf.Rect(l["bbox"]) for b in text_dict(page)["blocks"] for l in b.get("lines", [])}
     for b in text_dict(page, clip=r)["blocks"]:
         for l in b.get("lines", []):
+            said = " ".join("".join(s["text"] for s in l["spans"]).split())
+            if any(said in t and said != t and abs(y0 - l["bbox"][1]) < 1.5 and box.intersects(l["bbox"]) and (box & r).get_area() < 0.6 * box.get_area() for (y0, _, t), box in whole.items() if said):
+                continue
             raw = "".join(s["text"] for s in l["spans"])
             t = " ".join("".join(clean_text(s["text"], s["font"]) for s in l["spans"]).split())
             if t:

@@ -534,27 +534,6 @@ def printed_title(page_words, norm, pages=2):
     return None, None
 
 
-def drawing_lines(lines, blocks, page, norm):
-    """Lines of the list of words drawn in a figure that neither the drawing nor the page has: (line, the words). lines: [(line, text)]; blocks: the texts of the drawings, as the program read
-    them. Letters of a drawing stand between the words in any order, but the words between two such letters are printed as they stand."""
-    known, out = {"".join(norm(b)) for b in blocks}, []
-    for n, l in lines:
-        t = re.sub(r"^\s*- ", "", l)
-        w = norm(t)
-        if not w or "".join(w) in known or page.count("".join(w)):
-            continue
-        part = []
-        for x in [*w, "|"]:
-            if len(x) > 1:
-                part.append(x)
-                continue
-            if len(part) > 1 and not page.count("".join(part)) and not any("".join(part) in b for b in known):
-                out.append((n, " ".join(part)))
-                break
-            part = []
-    return out
-
-
 def note_numbers(lines, marked, norm):
     """Marks of notes with another number than the page prints at the same words: (line, words, printed number, number in paper.md). marked: the pages with ^{...} for what is raised."""
     printed, out = [], []
