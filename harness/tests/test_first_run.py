@@ -2106,7 +2106,7 @@ def test_words_that_journals_print(td):
     main = r"""\documentclass{ownsiam}\usepackage{enumitem,appendix,pifont,multirow,booktabs,amsthm}\usepackage{hyperref}\newtheorem{rem}{Remark}[section]
 \newcounter{cases}\newenvironment{mycases}{\setcounter{cases}{0}\def\case{\par\noindent\refstepcounter{cases}\textbf{Case \thecases.}}}{\par}
 \title{Words of Journals}\author{Ada Example\footnote{Harbour office of a small town.}}\date{}\begin{document}\maketitle
-\begin{AMS}12F10, 68Q5\end{AMS}
+\begin{AMS}12F10, 68Q25\end{AMS}
 \section{Counting}\label{count}FILLER As \nameref{count} says, \ding{51} is a yes in 2010\footnote{That was a good year.} here.
 \begin{enumerate}[label=(\alph*)]\item long boats\item short boats\end{enumerate}
 \begin{mycases}\case The bell rings.\case The bell is silent.\end{mycases}
@@ -2118,6 +2118,29 @@ def test_words_that_journals_print(td):
     res, md, report = latex_paper(td, main, [("ownsiam.cls", cls)])
     passes(res, md, report, "AMS subject classifications.", "As Counting says, ✓ is a yes in 2010", "(a) long boats", "(b) short boats", "**Case 1.** The bell rings", "**Case 2.** The bell is",
            "| North | big | 17 |", "| North | small | 23 |", "**Remark A.1.** Nobody", "**[2]** Quay B 2001", "Harbour office of a small town")
+    assert "12F10, 68Q25" in _printed(td / "paper") and [l for l in md.split("\n") if "12F10" in l] == ["**AMS subject classifications.** 12F10, 68Q25"], md
+
+
+def _printed(P):
+    """The text of the paper's PDF, its lines joined."""
+    with pymupdf.open(P / "raw/paper.pdf") as doc:
+        return " ".join(" ".join(page.get_text() for page in doc).split())
+
+
+def test_numbers_of_a_classification(td):
+    """AMS subject classifications with one and with two digits at the end: each stands in paper.md as the page prints it, and one that lost or got a digit is named."""
+    for name, right, wrong in (("two", "68Q25", "68Q5"), ("one", "68Q5", "68Q25")):
+        cls = r"\ProvidesClass{ownsiam}\LoadClass{article}\newenvironment{AMS}{\par\noindent\textbf{AMS subject classifications. }}{\par}"
+        main = r"""\documentclass{ownsiam}\title{Numbers of Fields}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER
+\begin{AMS}12F10, CODE\end{AMS}
+\end{document}
+""".replace("FILLER", FILLER).replace("CODE", right)
+        res, md, report = latex_paper(td / name, main, [("ownsiam.cls", cls)])
+        passes(res, md, report, f"12F10, {right}")
+        assert f"12F10, {right}" in _printed(td / name / "paper") and wrong not in md
+        failed, said = _rewritten(td / name / "paper", td / name / "copy", [(f"12F10, {right}", f"12F10, {wrong}")])
+        assert "unaccounted text" in failed and right.lower() in said, (right, wrong, failed, said[:2500])
 
 
 def test_references_in_own_commands(td):
