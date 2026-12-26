@@ -358,15 +358,17 @@ command that it does not know. Nothing that the page does not print is added thi
   In the JSON: `markers` (with `lo` and `hi` when they have an error bar), `lines` (every vertex; `error_bars` with `at`, the number of the vertex), `bars`
   (`value`, `baseline_value`, `category_word`, `at` on an axis with numbers: the middle of the group when bars stand side by side, `level` when they lie), `bands`, `reference_lines`, `point_cloud` (dots under
   2 pt), and what is no data: `legend_symbols`, `axis_frames`, `arrowheads`. An error bar is an upright or level stroke of its own through a point, and most points of its series
-  have one (`lo` and `hi`, `across`; a line has `error_bars` and `level_bars`). A stroke through a point that stays open is named in the note of that point; the stem of a mark, a line to a fit and the mark `|` are none. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. A plot with two y axes is given as two measurements (`right` holds the second), when the order of the drawing shows which marks belong to which axis; else it has no values. What stays doubtful has a `note`: only two numbers on an axis, no tick marks at the numbers, numbers printed sideways beside many tick marks, a line exactly under another, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
+  have one (`lo` and `hi`, `across`; a line has `error_bars` and `level_bars`). A stroke through a point that stays open is named in the note of that point; the stem of a mark, a line to a fit and the mark `|` are none. A line that is cut at the edge of the plot lists those vertices as `clipped_vertices`: the axis limit, not data. A plot with two y axes is given as two measurements (`right` holds the second), see `y_axis` below. `reads` names what this version looks for: `chart_values.py` says of a work file of an older version, published again
+  without `chart_points.py`, that no second y axis was looked for. What stays doubtful has a `note`: only two numbers on an axis, no tick marks at the numbers, numbers printed sideways beside many tick marks, a line exactly under another, a single straight stroke, a mark that may belong to a legend, a place beyond a label such as
   `>32` that the scale does not explain, a bar or an error bar that ends at the edge. A panel whose data is an embedded image says `image_only`.
   Not read: pies, boxes of box plots (median, quartiles and whiskers), violins, contour maps (their lines are given as lines), surfaces, curves with fewer than four nodes, and figures
   whose text is drawn as shapes. Bars get a slanted label as category only when one end of every word stands at its tick mark; with a label under some of the bars only they get none. For figures with drawn text the scales in
   `work/charts/` are read with OCR. They are published, each value with a note, only where three or more numbers stand at tick marks of their own on both axes, nothing at the end of an axis can be a factor such as 1e6,
   and the scale is not that of the plot beside it; what stands in a frame in such a plot, curves stored as outlines and single marks are left out.
 - **How right the values are** is measured with charts whose data is known: `tests/random_charts.py` draws hundreds of random charts with matplotlib, pgfplots, gnuplot
-  and R (`draw_charts.py`, `draw_charts_other.py`; the tool itself needs none of them) and compares every row of the CSV with the data. It counts twice: `compare()` row by row, and `occurrences.py` observation by observation, with both ends of every error bar and only
-  a sentence about the lost thing itself as a word about it. Run it after a change to
+  and R (`draw_charts.py`, `draw_charts_other.py`; the tool itself needs none of them) and compares every row of the CSV with the data. It counts three times: `compare()` row by row, `occurrences.py` observation by observation, and `observations.py` once more after faults that a
+  review found in the second count: every drawn observation and every published row ends in one class there. The older two stay so that earlier results can be compared; none of the three proves anything about
+  charts of papers. Run it after a change to
   `plot_areas.py`, `chart_points.py`, `raster_chart.py` or `chart_values.py`, with seeds that were never used:
 
   ```bash
@@ -704,14 +706,19 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - `index.json`: every section and object with its line range in `paper.md`, token count, page and sidecar
   files (equations also carry their `eqN` id), so an agent can load only what a question needs
 - `charts/<figure id>.csv|json`: the values measured in a figure, one CSV and one JSON per figure, however many panels or source files
-  it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `colour`, `dash`, `line_width` (points), `mark`, `segment`, `same_point`, `category`, `x`, `y`, `y_low`, `y_high`,
+  it has. The CSV has one row per value: `panel`, `panel_name`, `series`, `legend_text`, `colour`, `dash`, `line_width` (points), `mark`, `layer`, `segment`, `same_point`, `category`, `x`, `y`, `y_low`, `y_high`,
   `x_low` and `x_high` (the edges of a bin of a histogram, or the ends of a level error bar), `baseline`, `y_axis`, `how_obtained` (`from the drawing`, `from pixels` or `read by a model`), `agreement` (model readings only:
-  `confirmed`, `runs agree`, `one run` or `check`), `readings`, `note`, `panel_left_out`, `x_label` and `y_label`. The JSON has the same values by panel and series, with each axis's label,
+  `confirmed`, `runs agree`, `one run` or `check`), `readings`, `note`, `panel_left_out`, `x_label`, `x_unit`, `y_label` and `y_unit`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
   `work/charts/`, with ten digits, so that a Mac and Linux write the same files. A cell with words of the paper that a spreadsheet would run as a formula (`=`, `+`, `-`, `@` at its start) has an apostrophe before it. One panel can have the same line twice, once from pixels and once read by a model: do not add them up.
+  `legend_text`: the only legend entry in the colour of a series whose own name stays open (three lines of one colour with other dashes: the family is known, the single line is not). `layer`: "1 of 2" keeps
+  the bars of a stack apart that have one colour; which name belongs to which layer is not known. `x_unit`, `y_unit`: from the axis title, or % where the numbers have the sign (10 is 10%).
   `segment`: only points of a line with the same number are joined, and between two numbers there is a gap (the line leaves the plot, or it is another line of the same look).
-  `same_point`: a point that is drawn as a vertex of a line and as a mark has two rows with the same number here; it is one observation. `y_axis`: `left` or `right` in a plot with two scales.
-  `readings`: what the runs of a model read where they differ too much for a value; `y` is empty then. A bar of a group has the number (or word) under its group as `x` or `category`, not
+  `same_point`: a point that is drawn as a vertex of a line and as a mark has two rows with the same number here; it is one observation. `y_axis`: `left` or `right` in a plot with two scales. The print decides
+  it: the colour of the axis, its title or tick marks, the words of the legend, a colour that the caption names, or that one colour and one axis are left over. Where only the order in which the file draws
+  things says it, each value has a note with its reading on the other axis; two files with the same picture can differ in that order. Where nothing says it, there is no value.
+  `readings`: what the runs of a model read where they differ too much for a value; `y` (or `x`, for a level chart) is empty then, and the
+  counts call such a row withheld and not a value. A bar of a group has the number (or word) under its group as `x` or `category`, not
   the place of the bar itself: the colour and the series tell the bars of a group apart. **Read the
   `note`:** it says why a value is doubtful. A value without a note is one where no problem was detected. That is no proof: before you rely on a value, compare it with the printed axis, the
   panel and the series in the figure. Every value from pixels has a note, except bars that end where the figure prints their number, whose note gives that number.
