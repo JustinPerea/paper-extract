@@ -1719,6 +1719,21 @@ def test_a_plot_that_was_not_found_is_named(td):
     assert not rows[0]["panel_left_out"], rows[0]
 
 
+def test_highlighted_points_that_are_not_clipped(td):
+    """2611.34798 Figure 2: three black rings around points of a cloud are drawn without the clip of the cloud. They are given, with a note, and not only counted."""
+    rings = [(1.5, 60), (4, 30), (6.5, 70)]
+
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for k, (x, y) in enumerate(p.at([(0.5 + 0.18 * k, 20 + 7 * (k * 5 % 8)) for k in range(40)])):
+            append(page, f"q 60 60 340 210 re W n 1 0 0 rg {x - 2} {300 - y - 2} m {x + 2} {300 - y - 2} l {x} {300 - y + 2} l h f Q\n")
+        for x, y in p.at(rings):
+            page.draw_circle((x, y), 4, color=BLACK, width=1)
+    rows, _ = read(td, draw)
+    got = [r for r in rows if "circle" in r["mark"]]
+    assert [(round(r["x"], 2), round(r["y"], 1)) for r in got] == rings and all("not cut to the plot area" in r["note"] for r in got), rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

@@ -1898,9 +1898,6 @@ class Contents:
             if near and not on_line(m):
                 m.note.append("this may be the symbol of a legend and not a point: it stands in one column with the symbols of a legend")
             if self.cut_marks and m.s.home is None and not on_line(m) and not clipped.get(m.look):
-                if count[m.look] <= 3:
-                    aside += 1
-                    continue
                 m.note.append("this mark is not cut to the plot area as the others are, so it may belong to another plot or be an annotation")
             if m.look[0].startswith("triangle") and m.s.fill is not None and (count[m.look] <= 3 or m.look in heads) and at_end(m) \
                     and (m.look[0].endswith("turned") or not on_line(m)) and self._arrow(m, points, on_line):
