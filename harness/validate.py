@@ -25,6 +25,7 @@ import inplace
 import meaning
 import plain_words
 import signs
+import structure
 import raster_chart
 import scan
 import tablecheck
@@ -1206,8 +1207,11 @@ def cut_elsewhere(printed, on_page, here, elsewhere):
 
 
 # where the PDF's words match the text of paper.md itself, not its title block or its reference list
-_after_title = next((k for k, l in enumerate(md_lines) if l.startswith("## ")), 0)
+_first_section = next((k for k, l in enumerate(md_lines) if l.startswith("## ")), None)
 _at_refs = next((k for k, l in enumerate(md_lines) if re.match(r"##\s+(?:(?:\d+|[IVX]+|[A-Z])\.?\s+)?(?:References|Bibliography|Literature cited|Works cited)\b", l, re.I)), len(md_lines))
+if _first_section in (None, _at_refs):          # a letter without headings: its text starts with the abstract or the first long line
+    _first_section = next((k for k, l in enumerate(md_lines) if k and (l.startswith("**Abstract**") or len(l.split()) >= 25 and not l.startswith((">", "**", "*", "|", "!", "#")))), _first_section)
+_after_title = _first_section or 0
 _after_refs = next((k for k in range(_at_refs + 1, len(md_lines)) if md_lines[k].startswith("## ")), len(md_lines))
 in_body = [False] * len(pw)
 for s in range(len(pw) - N + 1):
@@ -1501,8 +1505,9 @@ if (P / "agent").is_dir():
                 _agent_md_lines.add(_as)
 _prose_line, _paper_line, _ref_line, _listed_line = [], [], [], []
 _in_code = _in_refs = _past_hdr = _figure_text = False
-for _ln in md_lines:
+for _li, _ln in enumerate(md_lines):
     _s = _ln.strip()
+    _past_hdr |= _li >= _after_title > 0
     # the assembler's list of the words drawn in a figure: read from the figure's PDF, in no reading order
     _figure_text = _s.startswith("Text printed inside the figure, machine-extracted") or "no caption found).*" in _s \
         or _figure_text and (not _s or _s.startswith(("- ", "Panel ")))
@@ -1667,6 +1672,21 @@ for _li, _ln in enumerate(md_lines):
                 _ln.strip()[:120],
             ))
 
+# Case 3: text where nothing above looks: in a block of code or a quotation, and before the first heading
+_known3 = set(zip(raw_words, raw_words[1:], raw_words[2:])) | set(zip(pw, pw[1:], pw[2:]))
+_meta_words = norm(json.dumps(json.loads((P / "raw/metadata.json").read_text()), ensure_ascii=False)) if (P / "raw/metadata.json").exists() else []
+_agent_words = [w for f in sorted((P / "agent").rglob("*")) if f.suffix in (".md", ".json") for w in norm(strip_md(f.read_text(errors="ignore")))] if (P / "agent").is_dir() else []
+_engine = str(man.get("equation_engine") or "")
+for _ws in (_meta_words, _agent_words, norm(f"Equations: {_engine}"), norm(f"Not engine LaTeX: the LaTeX proposed by {_engine} did not match the PDF glyphs")):
+    _known3 |= set(zip(_ws, _ws[1:], _ws[2:]))
+_elsewhere = [(n, l) for n, l in enumerate(md_lines) if l.strip() and not _paper_line[n] and l.strip() not in _agent_md_lines and not l.strip().startswith(("|", "![", "```", "#"))]
+_foreign = structure.foreign(_elsewhere, _known3, _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
+if _foreign:          # our own sentences are read from the code only when there is something to excuse
+    _foreign = structure.foreign([x for x in _elsewhere if x[0] in {n for n, _ in _foreign}], _known3 | structure.own_words(pathlib.Path(__file__).parent, lambda t: norm(strip_md(t))),
+                                 _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
+for _li, _t in _foreign:
+    inserted_runs.append((_li + 1, dict(Counter(norm(strip_md(_t)))), _t[:120]))
+
 report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): **{_prose_prec:.2%}** ({_prose_exact}/{len(_prose_toks)} prose tokens); runs with words the PDF does not print there (body, captions, notes, references): {len(inserted_runs)}"]
 if _unplaced_toks:
     report.append(f"  - {_unplaced_toks} words have no exact match before or after them to compare with")
@@ -1698,6 +1718,13 @@ if not man.get("scan"):
     if script_places:
         failures.append("raised characters")
     sign_places += script_places
+    lone_numbers = structure.numbers_nowhere([(n, l) for n, l in enumerate(md_lines, 1) if n > (_after_title or 1) and l.strip() and n - 1 not in FIGURE_LISTS | LATEX_LINES and l.strip() not in _agent_md_lines
+                                              and not l.lstrip().startswith(("|", "![", "*Data", "*Image", "**Figure", "**Table", "#", "[^", "- ["))  and "engine" not in l[:40] and not l.startswith("- **[")],
+                                             " ".join([*pages, *pw, *raw_words, *_meta_words, *_agent_words]) + " " + "".join(raw_words))
+    report += ["", f"- Numbers that the PDF prints nowhere beside the same letters, also inside formulas: {len(lone_numbers)}"] + [f"  - L{n}: {code(t)}" for n, t in lone_numbers[:20]]
+    inserted_runs += [(n, dict(Counter(norm(t))), t) for n, t in lone_numbers]
+    if lone_numbers:
+        failures.append("numbers not in the PDF")
 
 # every three words in a row of the text, place by place: words that changed places, a word gone beside its twin, a passage copied to another paragraph
 if not man.get("scan"):

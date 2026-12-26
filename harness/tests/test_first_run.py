@@ -971,6 +971,33 @@ def test_raised_characters(td):
     assert not number("2e-5") and number("3e-5") and number("2e-4")
 
 
+def test_text_where_no_check_looked(td):
+    """A sentence that was put into a block of code, a quotation, the lines before the first heading, or a paper without headings is found; our own sentences there are no alarm."""
+    import structure
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    words = norm("the boats left the harbour at noon and nobody counted them")
+    grams = set(zip(words, words[1:], words[2:])) | structure.own_words(HARNESS, norm)
+    said = lambda t: structure.foreign([(3, t)], grams, "".join(words), norm)
+    assert said("> The boats sank in the harbour because nobody had looked.")
+    for t in ("> The boats left the harbour at noon.", "for (i = 0; i < n; i++) { boats[i] += 1; }", "\\frac{a}{b} \\quad \\text{for all} \\quad t"):
+        assert not said(t), t
+    main = r"""\documentclass{article}\title{A Letter Without Headings}\author{Ada Example}\date{}\begin{document}\maketitle
+FILLER
+
+The keeper of the lamp reads the lists aloud on every market day, and the rowers of the town correct them before they go home for the night, which is late in summer.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    for right, wrong in (("The keeper of the lamp", "All of these lists were later found to be forged by a clerk.\n\nThe keeper of the lamp"), ("reads the lists", "never reads the lists"),
+                         ("The keeper of the lamp", "```\nAll of these lists were later found to be forged.\n```\n\nThe keeper of the lamp")):
+        assert right in md
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+        assert "inserted/ungrounded text" in out, (wrong, out[-300:])
+
+
 def test_tilde_in_code_and_addresses(td):
     """In LaTeX ~ is a space, but in a listing, in \\verb and in \\url it is a character that the page prints: "EC & ~B" is not "EC & B"."""
     main = r"""\documentclass{article}\usepackage{url}\title{Signs of Code}\author{Ada Example}\date{}\begin{document}\maketitle
