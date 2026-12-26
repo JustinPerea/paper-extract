@@ -3307,9 +3307,14 @@ def _printed_sides(a, ss, groups, texts, caption):
         side = "left" if x < b[0] else "right"
         if side == "left" and (box[0] < lefts - 34 or x - before < 0.55 * (b[0] - before) and before > -1e8) or side == "right" and (box[2] > rights + 34 or x - b[2] > 0.45 * (after - b[2])):
             continue
+        # a number of the axis, or what stands behind its numbers and is written along the axis; the text of a legend that reaches out of the plot is neither
+        number = any(w[0] - 1 <= x <= w[2] + 1 and w[1] - 1 <= y <= w[3] + 1 for w in numbers[side])
+        behind = (box[2] <= lefts + 1 if side == "left" else box[0] >= rights - 1) and box[3] - box[1] > (box[2] - box[0]) * (1.0 if len(text) > 2 else 0)
+        if any(w[0] - 1 <= x <= w[2] + 1 and w[1] - 1 <= y <= w[3] + 1 for g in groups for e in g[1] for w in e.words) or not (number or behind):
+            continue
         if coloured(colour):
             inks[side].append(colour)
-        if (box[2] <= lefts + 1 if side == "left" else box[0] >= rights - 1) or not re.search(r"\d", text):
+        if behind and not number:
             titles[side] += " " + text
     for s in ss:                                     # tick marks in a colour of their own
         if s.kind == "s" and s.h < 0.05 and 0.5 < s.w <= 9 and s.ink is not None and coloured(s.ink) and b[1] - 1 <= s.y <= b[3] + 1:

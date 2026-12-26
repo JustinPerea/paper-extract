@@ -2172,6 +2172,16 @@ def test_the_print_and_not_the_order_says_which_axis(td):
             seen = picture
 
 
+def test_a_legend_that_reaches_out_of_the_plot_is_no_title(td):
+    """m331061: "Perch", the last text of a legend, stood right of the plot and was taken for the title of the right axis, and its line for one of that axis."""
+    def legend_out(page, X, L, R):
+        page.draw_rect((300, 64, 520, 82), color=GREY, width=0.5)
+        for x, colour, name in ((306, RED, "Trout"), (420, BLUE, "Perch")):
+            page.draw_line((x, 73), (x + 24, 73), color=colour, width=1), page.insert_text((x + 60 if name == "Perch" else x + 28, 76), name, fontsize=9)
+    rows, _ = read(td, _two_scales("LabR", print_=False, extra=legend_out), (540, 360))
+    assert not [r for r in rows if r["y_axis"] == "right"] and all("only the order" in (r["note"] or "") for r in rows if r["mark"] == "line"), rows
+
+
 def test_a_side_that_only_the_order_tells(td):
     """All text black and no legend: the order of the drawing is all there is. Each value says so and gives the reading on the other axis; where the order says nothing, there is no value. The words
     of a caption are print: "load (red) and delay (blue)" settles it."""
