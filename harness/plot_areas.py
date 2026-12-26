@@ -1673,8 +1673,10 @@ def borrow(areas, words):
             if len(slanted) >= 2:
                 a.why[along] = f"the numbers at its {along} axis are slanted ({', '.join(w[7] for w in slanted[:6])}), and which tick mark each belongs to could not be read"
                 continue
-            if any((b[3] + 1 <= w[1] <= b[3] + 12 and b[0] - 5 <= (w[0] + w[2]) / 2 <= b[2] + 5) if along == "x" else (0 <= b[0] - w[2] <= 9 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3) for w in words):
-                a.why[along] = f"what is printed at its {along} axis could not be read as a scale"
+            at = [w for w in words if ((b[3] + 1 <= w[1] <= b[3] + 12 and b[0] - 5 <= (w[0] + w[2]) / 2 <= b[2] + 5) if along == "x" else (0 <= b[0] - w[2] <= 9 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3))]
+            if at:
+                one = [w for w in at if NUMBER.fullmatch(w[4].strip()) or POWER.fullmatch(w[7].strip())]
+                a.why[along] = f"only one number ({one[0][7]}) is printed at its {along} axis, and a scale needs two" if len(one) == 1 == len(at) else f"what is printed at its {along} axis could not be read as a scale"
                 continue
             own = a.ticks[along][0] or a.ticks[along][1]
             lenders = [o for o in areas if o is not a and o.fit[along] and o.labels[along] and abs(o.b[lo] - a.b[lo]) < 1.2 and abs(o.b[hi] - a.b[hi]) < 1.2]

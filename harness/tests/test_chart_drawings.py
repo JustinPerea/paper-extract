@@ -1460,6 +1460,12 @@ def test_why_a_scale_was_not_read(td):
     text = json.dumps(fig, ensure_ascii=False)
     assert not rows and "×10^{1}+10^{6}" in text and "×101+106" not in text, text[:900]
 
+    def one(page):                                       # 2611.34867 Figure 3
+        p = Plot(page, BOX, [0, 4, 8], [0, 20, 40, 60, 80], xnums=["", "20", ""])
+        p.line([(1, 20), (3, 70), (6, 50)])
+    rows, fig = read(td, one)
+    assert not rows and "only one number (20) is printed at its x axis" in json.dumps(fig), fig
+
 
 def test_the_csv_says_what_is_missing(td):
     """A reader of the CSV sees that names are missing, which names the legend has, and that something was drawn and not measured, without opening the JSON."""
