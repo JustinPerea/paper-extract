@@ -329,7 +329,8 @@ def labels_of(runs):
         """Whether a text of another size, or on another line, touches this one: then the number is a piece of something, such as the exponent of a 10."""
         h = w[3] - w[1]
         return any(o is not w and not o[6] and -0.2 * h <= max(o[0] - w[2], w[0] - o[2]) < 0.25 * h and min(o[3], w[3]) - max(o[1], w[1]) > 0.2 * min(h, o[3] - o[1])
-                   and abs(o[3] - w[3]) > 0.12 * h for o in runs)
+                   and abs(o[3] - w[3]) > 0.12 * h
+                   and not (abs(o[3] - o[1] - h) < 0.03 * h and abs(o[1] - w[1]) > 0.5 * h and re.fullmatch(r"[-−–+]?[\d.,]+", o[7])) for o in runs)          # the last numbers of two axes that meet
     # 0,250 cannot be thousands: then the commas of this page are decimal points
     comma = any(re.fullmatch(r"[-−–+]?(?:0,\d+|\d+,(?:\d{1,2}|\d{4,}))", w[7]) for w in runs)
     for w in runs:
@@ -761,7 +762,8 @@ def factor(runs, b, along, labels, others=()):
     got = [(w, m) for w in near if (m := factor_of(w[7]))]
     if len(got) == 1:
         return got[0][1], [got[0][0]], None
-    odd = got or [w for w in near if re.fullmatch(r"10(\^\{[^}]*\}|[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+)", w[7]) and along == "y" and w[3] < b[1] + 1] or [w for w in near if re.search(r"[\d}]\s?[+−–-]\s?\d[\d.]*\s?(?:[×x·⋅*]\s?10|e)", w[7]) and not re.search(r"[A-Za-df-wyz]", w[7])] or [w for w in near if OFFSET.fullmatch(w[7]) and re.search(r"[-−–+]\s?\d", w[7]) and ("e" in w[7] or "10^" in w[7] or w[7][0] == "+")]
+    odd = got or [w for w in near if re.fullmatch(r"10(\^\{[^}]*\}|[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+)", w[7]) and along == "y" and w[3] < b[1] + 1] or [w for w in near if re.search(r"[\d}]\s?[+−–-]\s?\d[\d.]*\s?(?:[×x·⋅*]\s?10|e)", w[7]) and not re.search(r"[A-Za-df-wyz]", w[7])] or [w for w in near if OFFSET.fullmatch(w[7]) and re.search(r"[-−–+]\s?\d", w[7]) and ("e" in w[7] or "10^" in w[7] or w[7][0] == "+")] \
+        or [w for w in near if along == "y" and re.search(r"[×x·∙⋅*]\s?10\^\{|\de[-−–+]?\d", w[7]) and not re.search(r"[A-Za-df-wyz]", w[7])]          # such as ×10^1+10^6
     if odd:
         text = " and ".join(w[4] for w in ([w for w, _ in got] or odd))
         return 1.0, [], f"its {along} axis carries a printed factor or offset that could not be read for certain ({text})"
@@ -921,6 +923,7 @@ def marks_of(ss):
         last = out[-1] if out and k and out[-1].s is ss[k - 1] else None
         if last and abs(last.x - x) < 0.2 and abs(last.y - y) < 0.2 and abs(last.size - size) < 0.25 * size + 0.3 and s.kind == "s" and last.s.kind == "f":
             filled = not white(last.s.fill)
+            last.ground = last.s if filled else None
             last.look, last.s = (last.shape.replace("open_", ""), last.s.fill if filled else s.ink, None if filled else "hollow", (last.s.alpha[1] if filled else s.alpha[0], s.ink if filled and s.ink != last.s.fill else None)), s
             if white(last.look[1]):
                 last.shape = "open_" + last.shape
@@ -1173,11 +1176,23 @@ def legends(ss, marks, rest, words, boxes):
                 e.label = None
         g[1] = [e for e in g[1] if id(e) not in lost]
     out = [g for g in out if g[1]]
+    # samples of one size at one height in a plot, each with its text at the same distance: a legend in a row
+    single = collections.defaultdict(list)
+    for g in out:
+        if not g[0] and len(g[1]) == 1 and not g[1][0].mark and (g[1][0].patch or g[1][0].line) and house[id(g[1][0])] is not None and g[1][0].side == "right":
+            e = g[1][0]
+            single[house[id(e)], round(e.y, 1), round(e.x1 - e.x0, 1), bool(e.patch)].append((e.words[0][0] - e.x1, g))
+    for few in single.values():
+        es = [g[1][0] for _, g in few]
+        if len(few) >= 2 and max(q for q, _ in few) - min(q for q, _ in few) < 0.3 and all(boxes[house[id(e)]][3] - e.y > 1.5 * e.h for e in es) and len({id(e.words[0]) for e in es}) == len(es):
+            out = [g for g in out if not any(g is q for _, q in few)] + [[True, es, None]]
     sides = {k: v for k, v in ((k, [(g, e) for g, e in v if id(e) not in lost]) for k, v in sides.items()) if v}
     for g in out:
         for e in g[1] if g[0] else ():
             users[id(e.words[0])].append((len(g[1]) + 9 * bool(g[2]), e))
     for us in users.values():
+        if all(e.mark is not None and e.mark is us[0][1].mark and abs(e.x0 + e.x1 - us[0][1].x0 - us[0][1].x1) < 1 for _, e in us):
+            continue                                 # the line and the error bar through one mark: one sample
         best = max(n for n, _ in us)
         for n, e in us:
             if len(us) > 1 and (n < best or sum(m == best for m, _ in us) > 1):
@@ -1819,6 +1834,10 @@ class Contents:
         b, a = self.a.b, self.a
         W, H = b[2] - b[0], b[3] - b[1]
         rects, seen = [], set()
+        filled = collections.defaultdict(list)
+        for s in fills:
+            for r in s.rects:
+                filled[round(r[0])].append(r)
         for s in [*fills, *(s for s in strokes if s.rects and len(s.rects) == len(s.subs))]:
             for r in s.rects:
                 if r[2] - r[0] < 0.4 or white(s.fill) and s.ink is None or r[2] - r[0] < 1.3 and r[3] - r[1] > 0.97 * H or r[3] - r[1] < 0.05:
@@ -1828,8 +1847,8 @@ class Contents:
                 if r[2] - r[0] > 0.97 * W and r[3] - r[1] > 0.97 * H:
                     continue                              # the ground of the plot
                 key = tuple(round(v, 1) for v in r)
-                if key in seen:
-                    continue
+                if key in seen or s.fill is None and any(max(abs(u - v) for u, v in zip(r, q[:4])) < 0.15 for k in (-1, 0, 1) for q in filled[round(r[0]) + k]):
+                    continue                              # the outline of a bar that has its filling: one bar, in the colour of the filling
                 seen.add(key)
                 rects.append((*r, s))
         squares = [m for m in self.marks if m.look[0] == "square" and m.s.rects]
@@ -1855,6 +1874,9 @@ class Contents:
                     q["at"] = (q["rect"][1] + q["rect"][3]) / 2 if level else (q["rect"][0] + q["rect"][2]) / 2
                     q["note"], q["series"], q["err"], q["category"] = [], None, None, None
                 used = {q["rect"] for q in got}
+                for q in got:                        # a filling as wide as it is high was taken for a mark: the outline around it is not the bar's colour
+                    if q["s"].fill is None:
+                        q["s"] = next((m.ground for m in squares if m.s is q["s"] and getattr(m, "ground", None)), q["s"])
                 self.bars = got
                 self._whole_bars()
                 got = self.bars
@@ -1921,6 +1943,11 @@ class Contents:
         at_tick = lambda p, k: any(abs(p - t) < 0.4 for t in ticks[k])
         pieces = []
         for s in _joined([s for s in strokes if not (s.flat and s.home)]):
+            if len(s.subs) >= 4 and all(len(q) == 2 for q in s.subs) and not any(s.curved):
+                turns = [math.degrees(math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0])) % 180 for q in s.subs]
+                if min(abs(t - r) for t in turns for r in (0, 90, 180)) > 5 and len({round(t) for t in turns}) <= 2:
+                    self.left["shape filled with a pattern"] += 1                 # the lines of a hatched form, on their own
+                    continue
             if white(s.ink) or s.rects and len(s.rects) == len(s.subs) and id(s) in getattr(self, "rect_shapes", ()) or s.alpha[0] == 0:
                 continue
             for pts, curved, closed in zip(s.subs, s.curved, s.closed):
@@ -2394,6 +2421,8 @@ class Contents:
             if e.mark is None:
                 continue
             column = any(o is not e and o.mark is not None and o.side == e.side and abs(o.mark.x - e.mark.x) < 0.5 and o.mark.look != e.mark.look and 0.6 * e.h < abs(o.y - e.y) < 2.5 * e.h for o in maybe)
+            column = column or any(o is not e and o.mark is not None and o.side == e.side and abs(o.mark.y - e.mark.y) < 0.3 and o.mark.look != e.mark.look and not o.line and abs(o.mark.x - e.mark.x) < 12 * e.h
+                                   and abs((o.words[0][0] - o.x1 if o.side == "right" else o.x0 - o.words[0][2]) - (e.words[0][0] - e.x1 if e.side == "right" else e.x0 - e.words[0][2])) < 0.3 for o in maybe)
             if not column and not re.search(r"[^\W\d_].|[%=]", e.words[0][4]):          # a number beside a point can be its value
                 continue
             for m in self.marks:
@@ -2627,13 +2656,21 @@ def panels(page, words):
             rest.append(m.s)
     used, everything = {id(w) for a in areas for w in a.used}, runs
     runs = [w for w in runs if id(w) not in used]
-    groups = legends(ss, marks, rest, runs, [a.b for a in areas])
+    # a tick mark drawn into the plot, with a number or a name beside it by chance, is no sample of a legend
+    tick = lambda s: s.kind == "s" and s.h < 0.05 and s.w < 14 and any(a.b[1] - 1 <= s.y <= a.b[3] + 1 and min(abs(x - e) for x in (s.box[0], s.box[2]) for e in (a.b[0], a.b[2])) < 0.6 for a in areas)
+    groups = legends(ss, marks, [s for s in rest if not tick(s)], runs, [a.b for a in areas])
     images = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
     # entries of one look in a row that runs out of the plot: which of them stands for a line is not known
     row_of = lambda e, o: abs(e.y - o.y) < 1 and e.side == o.side and min(abs(e.x0 - o.words[0][2]), abs(o.x0 - e.words[0][2])) < 8 * e.h
     within_ = lambda g: next((a for a in areas if any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for e in g[1])), None)
     both = [z for g in groups for o in groups if o[0] and within_(o) is None and within_(g) is not None for e in g[1] for q in o[1]
             for z in (e, q) if row_of(e, q) and (e.patch, e.line, e.mark and e.mark.look) == (q.patch, q.line, q.mark and q.mark.look)]
+    # a legend that lies over two plots: whose it is, is not known
+    for g in groups:
+        for o in groups if g[0] else ():
+            a, b = within_(g), within_(o)
+            if o[0] and g is not o and a is not None and b is not None and a is not b:
+                both += [z for e in g[1] for q in o[1] if row_of(e, q) and abs(e.x1 - e.x0 - q.x1 + q.x0) < 0.5 and bool(e.patch) == bool(q.patch) and bool(e.line) == bool(q.line) for z in (*g[1], *o[1])]
     for e in both:
         e.label = None
     outside = [g for g in groups if g[0] and not any(a.b[0] <= e.x0 <= a.b[2] and a.b[1] <= e.y <= a.b[3] for a in areas for e in g[1])]
@@ -2790,9 +2827,9 @@ def _panel(a, c, areas, runs, skip):
         return None
     p = {"bbox_pt": [round(v, 1) for v in b], "x_axis": fx, "y_axis": fy, "x_categorical": fx is None, "title": title, "x_label": xl, "y_label": yl, "markers": markers, "bars": bars, "lines": lines}
     nameless = {(str(d.get("stroke") or d.get("fill")), str(d.get("dashes")), d.get("shape")) for d in [*markers, *lines, *bars, *bands] if not d.get("series")}
-    if len(nameless) >= 2:
-        told = any(d.get("series") for d in [*markers, *lines, *bars, *bands])
-        read_ = any(len(g[1]) >= 2 for g in a.groups)
+    told = any(d.get("series") for d in [*markers, *lines, *bars, *bands])
+    read_ = len({id(e.words[0]) for g in a.groups for e in g[1] if re.search(r"[^\W\d_]", e.words[0][4])}) >= 2
+    if len(nameless) >= 2 or nameless and (told or read_):
         p["names_unread"] = ("some series have no name: no entry of a legend has their look and theirs alone" if told else
                              "no series has a name: there may be a legend, but which entry belongs to which series could not be read for certain" if read_ else
                              "no series has a name: no legend was found")
