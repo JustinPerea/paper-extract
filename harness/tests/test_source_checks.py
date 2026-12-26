@@ -770,6 +770,10 @@ def test_figure_file_that_is_a_link(td):
     (P / "work/manifest.json").write_text(json.dumps(man))
     cp = subprocess.run([PY, "-B", str(HARNESS / "chart_points.py"), "--paper", str(P)], capture_output=True, text=True)
     assert cp.returncode == 0 and not list((P / "work/charts").glob("*.json")), cp
+    # the file of an earlier run is marked as such, and its numbers are not published
+    (P / "work/charts/flow.json").write_text(json.dumps({"file": "flow.pdf", "text_blocks": [], "panels": []}))
+    subprocess.run([PY, "-B", str(HARNESS / "chart_points.py"), "--paper", str(P)], check=True, capture_output=True)
+    assert "not in the paper's folder" in json.loads((P / "work/charts/flow.json").read_text())["stale"] and [f.name for f in (P / "work/charts").glob("*.json")] == ["flow.json"]
     for stem in ("flow", "secret"):
         (P / "work/charts" / f"{stem}.json").write_text(json.dumps({"text_blocks": []}))
     assert raster_chart._vector_fallback_pdfs(P, man, man["figures"][0]) == []

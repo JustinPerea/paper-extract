@@ -1198,7 +1198,7 @@ def paper_mode(paper):
             done.add(s)
             if not (source := figure_source(P, s, man.get("src_root", "raw/src"))):
                 print(f"WARNING chart_points {s}: not there, or it leads out of the paper's folder")
-                not_measured(out_dir / f"{chart_stem(s)}.json", s, "its file is not in the paper's folder")
+                mark_stale(out_dir / f"{chart_stem(s)}.json", "its file is not in the paper's folder")          # nothing new is written for a name that can lead anywhere
                 continue
             try:
                 res = analyse(str(source), f.get("caption") or "")
