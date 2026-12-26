@@ -2278,6 +2278,9 @@ class Contents:
                 if n >= 3 and flat and not closed and not aside:
                     self._line(s, p)
                     continue
+                if n >= 5 and not flat and not closed and not aside and y1 - y0 >= 0.3 * H and look(s) not in grid:
+                    self._line(s, p)                                                            # a profile that is constant over its many points; a program draws a reference line with two
+                    continue
                 span, full, pos = (x1 - x0, W, p[0][1]) if flat else (y1 - y0, H, p[0][0])
                 edges = (b[1], b[3]) if flat else (b[0], b[2])
                 on_edge = min(abs(pos - e) for e in edges) < 1.2

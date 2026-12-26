@@ -2069,6 +2069,23 @@ def test_the_label_of_the_next_plot(td):
         assert got == {(1, "left", None), (1, "right", "Flow (l/s)" if own else None), (2, None, "Depth (m)")}, (own, got)
 
 
+def test_a_constant_profile(td):
+    """2611.34867 Figure 3: upright lines of 120 points each, the constant abundance over height, were one reference line each. Control: a line of two points is one."""
+    def draw(n):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            p.line([(3, 5 + 70 * k / (n - 1)) for k in range(n)], RED, width=3)
+            p.line([(5 + 0.1 * k, 10 * k) for k in range(8)], BLUE)
+            if n == 2:
+                page.draw_line((p.X(1), 30), (p.X(1), 240), color=GREEN, width=1)
+        return go
+    rows, _ = read(td, draw(30))
+    red = [r for r in rows if r["colour"] == "#ff0000"]
+    assert len(red) == 30 and {r["mark"] for r in red} == {"line"} and all(abs(r["x"] - 3) < 0.001 for r in red) and abs(red[-1]["y"] - 75) < 0.01, red[:2]
+    rows, _ = read(td, draw(2))
+    assert {(r["mark"], r["x"]) for r in rows if r["colour"] == "#009900"} == {("reference line", 1.0)}, [(r["mark"], r["colour"], r["x"], r["y"], r["panel_left_out"]) for r in rows]
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
