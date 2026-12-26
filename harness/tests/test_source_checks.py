@@ -900,7 +900,7 @@ def test_reason_for_each_label_without_a_page(td):
     """The report names every label without a page, each with its own reason."""
     river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
     figure = "\\begin{figure}[t]\\rule{6cm}{6cm}\\caption{Samples of the lake.}\\end{figure}"
-    source = ("\\documentclass{article}\\usepackage{lastpage}\\setlength\\textheight{%dpt}\\begin{document}\n\\section{Loads}The gauge stands on the left bank.\\label{sec:away}\n\n" + river * 8 + "Nobody knows how deep the channel was."
+    source = ("\\documentclass{article}\\usepackage{lastpage}\\setlength\\textheight{%dpt}\\begin{document}\n\\section{Loads}The gauge stands on the left bank.\\label{sec:away}\\label{thm:away}\n\n" + river * 8 + "Nobody knows how deep the channel was."
               "\n\n" + figure + "\\label{fig:map}\n\nSnow lies on the hills until May. " + river * 7 + "\\begin{equation}a=b\\label{eq:late}\\end{equation}\n\nIt ends.\n\n" + river * 4 + "\\makeatletter"
               "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{9}}}\\makeatother\\end{document}\n")
     _label_pages(td / "other", source % 380)
@@ -909,10 +909,10 @@ def test_reason_for_each_label_without_a_page(td):
     shutil.copy(td / "other/build/main.pdf", P / "raw/paper.pdf")
     pages, said = _label_pages(P, source % 500)
     assert len(pymupdf.open(P / "build/main.pdf")) == len(pymupdf.open(P / "raw/paper.pdf")) and set(pages.values()) == {None}, (pages, said)
-    assert "not known for 5 of 5 labels" in said and "None was guessed: " in said, said
+    assert "not known for 6 of 6 labels" in said and "None was guessed: " in said, said
     groups = said.split("None was guessed: ")[1].split("; ")
     reason = {name: next(group for group in groups if group.startswith(name)) for name in pages}
-    assert "not at the object" in reason["sec:away"] and "figure next to" in reason["fig:map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"] and "did not record" in reason["LastPage"], said
+    assert "not at the object" in reason["thm:away"] and "begins before the label" in reason["sec:away"] and "stands next to" in reason["fig:map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"] and "did not record" in reason["LastPage"], said
 
 
 def _published(P, ours, theirs):
@@ -1039,15 +1039,15 @@ def test_label_number_elsewhere_on_the_page(td):
         shutil.copy(td / "other" / P.name / "build/main.pdf", P / "raw/paper.pdf")
         pages, said = _label_pages(P, main("0pt"))
         assert pages[x] is None and "could not be confirmed" in said, (name, pages, said)
-        if name == "running text":                          # the same with a name that does not say so: no page in either case, and named with that reason
-            bare = main("0pt").replace("{text:x}", "{x}")
-            for published in (P, td / "other" / P.name):
-                shutil.copy(published / "build/main.pdf", td / "published.pdf")
-                Q = td / f"bare_{published.parent.name}"
+        if name == "running text":                          # a name that does not say so has the number of the section, whose heading is on page 1: \\ref and the place agree while the text stays
+            bare = main("0pt").replace("{text:x}", "{x}").replace("\\setcounter{section}{1}", "")
+            for published, stays in ((P, True), (td / "other" / P.name, False)):
+                Q = td / f"bare_{stays}"
                 _label_pages(Q, bare)
-                shutil.copy(td / "published.pdf", Q / "raw/paper.pdf")
+                _label_pages(td / f"bare_published_{stays}", main("0pt" if stays else "100pt").replace("{text:x}", "{x}").replace("\\setcounter{section}{1}", ""))
+                shutil.copy(td / f"bare_published_{stays}/build/main.pdf", Q / "raw/paper.pdf")
                 pages, said = _label_pages(Q, bare)
-                assert pages == {"x": None} and "None was guessed: x (not at the object it is named after, or in running text" in said, (pages, said)
+                assert pages == {"x": "1" if stays else None} and stays == ("None was guessed: x (" not in said), (pages, said)
 
 
 def test_page_check_rules(td):
@@ -1510,9 +1510,9 @@ def test_label_outside_its_object(td):
              "after it in IEEEtran": ("\n\n" + float_ + "\\label{fig:f}" + after, "[journal,onecolumn]{IEEEtran}", True), "in it in IEEEtran": ("\n\n" + figure % ("t", "\\label{f}") + after, "[journal,onecolumn]{IEEEtran}", True),
              "a paragraph between": ("\n\n" + float_ + "\n\nThe gauge stands on the left bank.\\label{fig:f}" + after, "article", False),
              "before a heading": ("\\label{f}\n\n\\section{Loads}" + after, "article", False), "after a formula": ("\n\n" + formula % "" + "\\label{eq:f}" + after, "article", False),
-             "after a formula, text goes on": ("\n\n" + formula % "" + "\\label{eq:f}\n" + after.strip(), "article", False), "of a figure in a formula": ("\n\n" + float_ + "\n\n" + formula % "\\label{fig:f}" + after, "article", False), "a paragraph before the figure": ("\n\n\\label{text:f}The gauge stands on the left bank.\n\n" + float_ + after, "article", True), "after a counter stepped by hand": ("\n\n\\refstepcounter{hyp}Hypothesis \\thehyp.\n\nThe gauge stands on the left bank.\\label{fig:f}\n" + float_ + after, "article", True),
-             "in the text of a section": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "article", False),
-             "of the section in its text": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sub:f}" + after, "article", False),
+             "after a formula, text goes on": ("\n\n" + formula % "" + "\\label{eq:f}\n" + after.strip(), "article", False), "of a figure in a formula": ("\n\n" + float_ + "\n\n" + formula % "\\label{fig:f}" + after, "article", True), "a paragraph before the figure": ("\n\n\\label{text:f}The gauge stands on the left bank.\n\n" + float_ + after, "article", True), "after a counter stepped by hand": ("\n\n\\refstepcounter{hyp}Hypothesis \\thehyp.\n\nThe gauge stands on the left bank.\\label{fig:f}\n" + float_ + after, "article", True),
+             "in the text of a section": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "article", True),
+             "of the section in its text": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sub:f}" + after, "article", True),
              "of the theorem in its proof": ("\n\n\\begin{thm}The river bends to the south.\\end{thm}\n\nProof. The gauge stands on the left bank.\\label{thm:f}" + after, "article", False),
              "in the theorem": ("\n\n\\begin{thm}\\label{thm:f}The river bends to the south.\\end{thm}" + after, "article", True),
              "without a telling name": ("\n\n" + float_ + "\n\nThe gauge stands on the left bank.\\label{flowMap}" + after, "article", False),
@@ -1521,7 +1521,7 @@ def test_label_outside_its_object(td):
              "of a line of text": ("\n\nThe gauge stands on the left bank.\\label{line:f}" + after, "article", True),
              "in the figure before its caption": ("\n\n" + figure.replace("\\centering", "\\centering\\label{f}") % ("t", "") + after, "article", True),
              "a paragraph between it and the figure": ("\n\n\\label{fig:f}The gauge stands on the left bank.\n\nThe bank is low.\n\n" + float_ + after, "article", False),
-             "in the text, in REVTeX": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "[aps,onecolumn]{revtex4-2}", False),
+             "in the text, in REVTeX": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "[aps,onecolumn]{revtex4-2}", True),
              "after a heading in REVTeX": ("\n\n\\section{Loads}\\label{sec:f}" + after, "[aps,onecolumn]{revtex4-2}", True),
              "in a formula in REVTeX": ("\n\n" + formula % "\\label{eq:f}" + after, "[aps,onecolumn]{revtex4-2}", True),
              "after a heading of titlesec": ("\n\n\\section{Loads}\\label{sec:f}" + after, "[10pt]{article}\\usepackage{titlesec}", True),
@@ -1530,7 +1530,7 @@ def test_label_outside_its_object(td):
              "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
              "caption without a float": ("\n\n\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Samples.}\\label{fig:f}\\end{center}" + after, "article", False)}
 
-    stay = "after a heading", "after a heading in REVTeX", "in a formula in REVTeX", "after a heading of titlesec", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text"
+    stay = "after a heading", "after a heading in REVTeX", "in a formula in REVTeX", "after a heading of titlesec", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text", "of a figure in a formula", "in the text of a section", "of the section in its text", "in the text, in REVTeX"
 
     def pair(name):
         body, cls, stays = kinds[name]
@@ -1558,12 +1558,12 @@ def test_label_outside_its_object(td):
     assert "apart" in labelpages.places("% paper-extract page: 1\n\\newlabel{sec:a}{{1}{1}{}{}{}}\n")["sec:a"]
     # the name says that a formula is meant, and the counter that the label is in none
     text = "% paper-extract page: 1\n% paper-extract at: 5 @\n\\newlabel{eq:a}{{1}{1}{}{}{}}\n"
-    assert ["apart" in labelpages.places(text.replace("@", how))["eq:a"] for how in ("h 1 0 of section", "h 1 0 of equation", "m 1 0")] == [True, False, False]
+    assert ["apart" in labelpages.places(text.replace("@", how))["eq:a"] for how in ("h 1 0 of section", "h 1 0 of equation", "m 1 0", "m 1 0 of section own")] == [True, False, True, False]
     # the same for a figure and a section. A float of the paper's own kind has a counter of its own
     program = "% paper-extract caption: 3 v 100 1 program Program\n"
-    for name, how, apart in (("fig:a", "m 1 0 of equation", True), ("fig:a", "h 1 0 of program", False), ("sec:a", "h 1 0 of section", True), ("sec:a", "v 1 0 of section headed 3", False),
-                             ("a", "h 1 0 of section", True), ("a", "v 1 0 of ", True), ("a", "h 1 0 of note", True), ("fn:a", "h 1 0 of footnote", False), ("eq:a", "h 1 0 of enumi", True),
-                             ("eq:a", "h 1 0 of parentequation", False), ("a", "m 1 0 of section", True), ("thm:a", "m 1 0 of equation", True), ("thm:a", "h 1 0 of lemma", False), ("thm:a", "h 1 0 of section", True)):
+    for name, how, apart in (("fig:a", "m 1 0 of equation", False), ("fig:a", "h 1 0 of program", False), ("sec:a", "h 1 0 of section", True), ("sec:a", "v 1 0 of section headed 3", False),
+                             ("a", "h 1 0 of section", True), ("a", "v 1 0 of ", True), ("a", "h 1 0 of note", True), ("fn:a", "h 1 0 of footnote", False), ("eq:a", "h 1 0 of enumi", False), ("eq:a", "h 1 0 from 4 of enumi", True),
+                             ("eq:a", "h 1 0 of parentequation", False), ("a", "m 1 0 of section", True), ("thm:a", "m 1 0 of equation", False), ("thm:a", "h 1 0 of lemma", False), ("thm:a", "h 1 0 of section", True)):
         assert ("apart" in labelpages.places(program + text.replace("@", how).replace("eq:a", name))[name]) == apart, (name, how)
     # a table over pages has a number 1, and so has the section of the next label
     text = "% paper-extract page: 1\n\\@writefile{lot}{\\contentsline {table}{\\numberline {1}{Loads}}{1}{}}\n% paper-extract at: 5 v 1 0 of %s\n\\newlabel{a}{{1}{1}{}{}{}}\n"
@@ -1593,8 +1593,8 @@ def test_label_and_object_on_two_pages(td):
         return " ".join(w.sentence(6) for _ in range(n))
 
     figure = lambda name, place="t": f"{lines(18)}\n\n\\section{{Estuary observations}}\n\\begin{{figure}}[{place}]\\centering\\rule{{6cm}}{{6cm}}\\caption{{{shore}}}\\end{{figure}}\\label{{{name}}}\n\n{lines(7)} See \\autoref{{{name}}}.\n\n{lines(11)}"
-    subsection = lambda x: f"\\section{{Rivers}}\n{lines(7)}\n\n\\subsection{{{estuary}}}\n{lines(16)}\n\n{lines(6)}\n\nThe depth is {x} at the gauge. {lines(5)} See \\ref{{sub:math}}."
-    theorem = lambda x: f"\\section{{Rivers}}\n{lines(12)}\n\n\\begin{{thm}}{dune}\\end{{thm}}\n\n\\begin{{proof}}{lines(16)}\n\nThe slope is {x} at the gauge. {lines(6)} See \\ref{{thm:math}}.\\end{{proof}}"
+    subsection = lambda x: f"\\section{{Rivers}}\n{lines(9)}\n\n\\subsection{{{estuary}}}\n{lines(31)}\n\n{lines(6)}\n\nThe depth is {x} at the gauge. {lines(5)} See \\ref{{sub:math}}."
+    theorem = lambda x: f"\\section{{Rivers}}\n{lines(28)}\n\n\\begin{{thm}}{dune}\\end{{thm}}\n\n\\begin{{proof}}{lines(16)}\n\nThe slope is {x} at the gauge. {lines(6)} See \\ref{{thm:math}}.\\end{{proof}}"
     long = lambda env, first, last: f"{lines(24)}\n\n\\begin{{{env}}}{'\\item' * (env != 'thm')}{first} {dune} {lines(26)}\n\n{lines(9)}{last}\\end{{{env}}}\n\n{lines(4)}"
     #        name: (the text, the label, the words of its object, page heights of our build and the two published PDFs, the page in each one or None)
     cases = {name: (figure(name), name, shore, (520, 330, 519), (None, 1)) for name in ("a", "odd:outer", "line", "sec:outer")}
@@ -1652,8 +1652,8 @@ def test_each_label_of_a_revtex_paper(td):
     w = label_objects.Writer(8)
     lines = lambda n: " ".join(w.sentence(6) for _ in range(n))
     body = (f"\\section{{Violet Estuary}}\\label{{sec:FrontPage}}\n{lines(4)}\n\nThe Copper gauge\\label{{text:gauge}} stands on the bank. {lines(5)}\n\n\\begin{{figure}}[t]\\rule{{3cm}}{{1cm}}\\caption{{Cobalt shoreline}}\\label{{fig:PageMap}}\\end{{figure}}\n\n"
-            f"{lines(15)}\n\nHere sinks\\label{{sec:away}} the load. {lines(3)}\\begin{{equation}}\\mathrm{{flowrate}}=1\\label{{eq:PageFlow}}\\end{{equation}}{lines(4)}\\begin{{equation}}\\mathrm{{seepage}}=2\\label{{eq:f}}\\end{{equation}}\n{lines(20)}")
-    words = {"sec:FrontPage": "VIOLET ESTUARY", "text:gauge": "The Copper gauge", "fig:PageMap": "Cobalt shoreline", "eq:PageFlow": "flowrate", "eq:f": "seepage", "sec:away": None}
+            f"{lines(15)}\n\nHere sinks\\label{{sec:away}} the load. {lines(3)}\\begin{{equation}}\\mathrm{{flowrate}}=1\\label{{eq:PageFlow}}\\end{{equation}}{lines(4)}\\begin{{equation}}\\mathrm{{seepage}}=2\\label{{eq:f}}\\end{{equation}}\n{lines(20)} Far\\label{{sec:far}} away.")
+    words = {"sec:FrontPage": "VIOLET ESTUARY", "text:gauge": "The Copper gauge", "fig:PageMap": "Cobalt shoreline", "eq:PageFlow": "flowrate", "eq:f": "seepage", "sec:away": "Here sinks", "sec:far": None}
     source = "\\documentclass[aps,onecolumn]{revtex4-2}\\usepackage{amsmath}\\setlength\\textheight{%dpt}\\begin{document}\n" + body + "\n\\end{document}\n"
     for name, height, moved in ("stays", 389, set()), ("moves", 300, {"eq:f"}):
         ours, _, pages, said = _published(td / name, source % 390, source % height)
@@ -1663,7 +1663,7 @@ def test_each_label_of_a_revtex_paper(td):
         groups = dict(re.findall(r"([\w:, ]+) \(([^()]+)\)", said.split("None was guessed: ")[1]))
         reasons = {label: reason for labels, reason in groups.items() for label in labels.strip().split(", ")}
         assert set(reasons) == {label for label, page in pages.items() if not page}, (name, reasons)
-        assert "did not record" in reasons["LastPage"] and "running text" in reasons["sec:away"] and all("could not be confirmed" in reasons[label] for label in moved), (name, reasons)
+        assert "did not record" in reasons["LastPage"] and "begins before the label" in reasons["sec:far"] and all("could not be confirmed" in reasons[label] for label in moved), (name, reasons)
 
 
 WORDS = "first second third fourth fifth sixth seventh eighth ninth tenth old new high low north south east west long short".split()
@@ -1672,6 +1672,131 @@ WORDS = "first second third fourth fifth sixth seventh eighth ninth tenth old ne
 def _reading(n, k=0):
     """n sentences in ordinary words, which stand nowhere else in a paper that asks for other k."""
     return "".join(f"The river carries sand past the {WORDS[(i + k) % 20]} gauge in the {WORDS[(i * 7 + k // 20) % 20]} week of May. " for i in range(n))
+
+
+def test_names_do_not_decide_a_page(td):
+    """One printed page and one place of the label, under names that say nothing, that fit and that mislead. What decides is the object that owns the number, the one that a link
+    goes to, and whether the paper refers to the label at all; no name can give a page that the others do not get."""
+    import labelpages
+    import random_labels
+    from concurrent.futures import ThreadPoolExecutor
+    head = "\\documentclass{article}\\usepackage{amsmath,amsthm,hyperref}\\newtheorem{thm}{Theorem}[section]\\setlength\\textheight{%dpt}\\begin{document}\n"
+    subsection = lambda label, n, how: f"\\section{{Rivers}}\n{_reading(3)}\n\n\\subsection{{Violet Estuary}}\n{_reading(n, 20)}\n\nThe depth is {how % label} at the gauge. {_reading(3, 60)}See \\ref{{{label}}}."
+    proof = lambda label, n, how: f"\\section{{Rivers}}\n{_reading(3)}\n\n\\begin{{thm}}The Copper Dune crest bends south.\\end{{thm}}\n\\begin{{proof}}{_reading(n, 20)}\n\nThe slope is {how % label} at the gauge. {_reading(3, 60)}See \\autoref{{{label}}}.\\end{{proof}}"
+    far = lambda label, n, how: (f"\\section{{Rivers}}\n{_reading(9)}\n\n\\begin{{figure}}[t]\\centering\\rule{{6cm}}{{6cm}}\\caption{{Cobalt shoreline}}\\end{{figure}}\n\nThe pines stand on the ridge.\n\n"
+                                 f"The willow bends over the water {how % label}. {_reading(3, 40)}See \\autoref{{{label}}}.\n\n{_reading(n, 60)}")
+    inline, beside = "\\(h\\label{%s}\\)", "\\(h\\)\\label{%s}"
+    #       the text, its length, the place, page heights (ours, published), words of the object that the reference names, is it on the label's page
+    cases = {"subsection": (subsection, 26, inline, (300, 299), "Violet Estuary", False), "beside it": (subsection, 26, beside, (300, 299), "Violet Estuary", False),
+             "short subsection": (subsection, 5, inline, (500, 499), "Violet Estuary", True), "proof": (proof, 26, inline, (300, 299), "The Copper Dune crest", False),
+             "short proof": (proof, 5, inline, (500, 499), "The Copper Dune crest", True), "a figure that moves": (far, 14, beside, (430, 320), "Cobalt shoreline", False),
+             "a figure that stays": (far, 14, beside, (430, 429), "Cobalt shoreline", True)}
+    names = "q", "flowMap", "sub:x", "sec:x", "eq:x", "thm:x", "fig:x", "text:x", "line", "line:x"
+
+    def pages(job):
+        case, name = job
+        make, n, how, heights, words, _ = cases[case]
+        source = head + make(name, n, how).replace("%", "%%").replace("%%dpt", "%dpt") + "\n\\end{document}\n"
+        (ours, labels), (theirs, _) = (random_labels.build(td / f"{case} {name}{k}".replace(":", "_").replace(" ", "_"), source % height) for k, height in enumerate(heights))
+        assert len(pymupdf.open(ours)) == len(pymupdf.open(theirs)), case
+        return case, name, None if name in labelpages.labels_not_there(ours, theirs, labels) else labels[name]["page"], _pages_with(theirs, words), hashlib.md5("".join(p.get_text() for p in pymupdf.open(theirs)).encode()).hexdigest()
+
+    got = {case: {} for case in cases}
+    with ThreadPoolExecutor(4) as pool:
+        for case, name, page, there, printed in pool.map(pages, [(case, name) for case in cases for name in names]):
+            assert len(there) == 1 and page in (None, there[0]), (case, name, page, there, "a page that does not print the object")
+            got[case][name] = page, printed
+    for case, (*_, together) in cases.items():
+        assert len({printed for _, printed in got[case].values()}) == 1, (case, "the names must not change what is printed")
+        assert {name for name in names if got[case][name][0]} == (set(names) - {"eq:x", "fig:x", "thm:x"} if together else set()), (case, got[case])
+
+
+def test_place_in_the_text(td):
+    """A label that the paper names text: or line:, and to which it refers with \\pageref or not at all, marks its place, wherever the last figure went. With \\ref it is a reference to
+    an object like any other."""
+    import labelpages
+    import random_labels
+    source = ("\\documentclass{article}\\usepackage{hyperref}\\setlength\\textheight{%dpt}\\begin{document}\\section{Rivers}\n" + _reading(9) + "\n\n\\begin{figure}[t]\\centering\\rule{6cm}{6cm}\\caption{Cobalt shoreline}"
+              "\\end{figure}\n\nThe pines stand on the ridge.\n\nThe willow\\label{line:quartz} bends over the water. " + _reading(3, 40) + "@\n\n" + _reading(14, 60) + "\n\\end{document}\n")
+    for use, stays in ("", True), ("See page~\\pageref{line:quartz}.", True), ("See \\hyperref[line:quartz]{there}.", False), ("See \\ref{line:quartz}.", False):
+        (ours, labels), (theirs, _) = (random_labels.build(td / f"{len(use)}{height}", source.replace("@", use) % height) for height in (430, 320))
+        assert (_pages_with(theirs, "Cobalt shoreline"), _pages_with(theirs, "The willow")) == ([2], [1])
+        assert labelpages.labels_not_there(ours, theirs, labels) == ([] if stays else ["line:quartz"]), use
+    # of the section only the heading has to be there: another TeX prints another word between it and the label
+    text = "\\documentclass{article}\\begin{document}\\section{Rivers}\n" + _reading(4) + "So the %s shows. " + _reading(3, 80) + "The willow\\label{q} bends over the water." + _reading(3, 40) + "\n\\end{document}\n"
+    (ours, labels), (theirs, _) = (random_labels.build(td / word, text % word) for word in ("appendix", "section"))
+    assert labels["q"]["object"] and labelpages.labels_not_there(ours, theirs, labels) == []
+
+
+def test_two_objects_with_one_number(td):
+    """Two figures S1, two tables 1 and two displays (1), as a paper with a supplement has them: each keeps its own text, id, page and range in the index, and `read` says that the
+    number alone does not tell which one is meant."""
+    from test_first_run import latex_paper
+    from concurrent.futures import ThreadPoolExecutor
+    if not can_run(shutil.which("pandoc"), "papers through the command line", "pandoc is not installed"):
+        return
+    start = "\\documentclass{article}\n\\usepackage{amsmath,graphicx,hyperref}\n\\setlength\\textheight{420pt}\n\\begin{document}\n"
+    inside = {"figure": "\\rule{4cm}{2cm}", "table": "\\begin{tabular}{ll}%s & 3\\\\ Depth & 4\\end{tabular}"}
+    words = "Cobalt shoreline", "Saffron lighthouse"
+
+    def twice(env, first, second, again="\\setcounter{@}{0}", named="S", use=""):
+        thing = lambda k, label: f"\\begin{{{env}}}[h]\\centering {inside[env].replace('%s', words[k].split()[0])}\\caption{{{words[k]} at the coast}}\\end{{{env}}}\n" + f"\\label{{{label}}}" * bool(label) + "\n\n"
+        name = f"\\renewcommand{{\\the{env}}}{{S\\arabic{{{env}}}}}" * bool(named)
+        return f"{start}{name}\\section{{Estuary}}\n{_reading(5)}\n\n{thing(0, first)}{_reading(6, 20)}{use}\\clearpage{again.replace('@', env)}\n{_reading(4, 40)}\n\n{thing(1, second)}{_reading(7, 60)}\n\\end{{document}}\n"
+    links = " See \\hyperref[a:shore]{Figure S1} and \\hyperref[a:light]{Figure S1}. "
+    cases = {}
+    for env, k in ("figure", "fig"), ("table", "tab"):
+        both = [f"{k}:shore", f"{k}:light"]
+        cases |= {f"{env} both": (env, twice(env, *both), [1, 2]), f"{env} second": (env, twice(env, "", both[1]), [None, 2]), f"{env} first": (env, twice(env, both[0], ""), [1, None]),
+                  f"{env} none": (env, twice(env, "", ""), [None, None]), f"{env} S1 and S2": (env, twice(env, *both, again=""), [1, 2]), f"{env} linked": (env, twice(env, *both, use=links.replace("a:", f"{k}:")), [1, 2]),
+                  f"{env} plain": (env, twice(env, *both, named=""), [1, 2]),
+                  f"{env} far": (env, twice(env, "", "", use="\n\nFar\\label{far} from it stand the pines. "), [None, None])}          # a link to it goes to the first one, but it is no label of that
+
+    def paper(name):
+        env, source, pages = cases[name]
+        P = td / name.replace(" ", "_")
+        res, md, _ = latex_paper(td, source, name=P.name)
+        man, index = json.loads((P / "work/manifest.json").read_text()), json.loads((P / "out/index.json").read_text())
+        read = lambda *what: subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "read", str(P), *what], capture_output=True, text=True).stdout
+        return name, res, md, man[f"{env}s"], [o for o in index["objects"] if o["kind"] == env], [_pages_with(P / "raw/paper.pdf", w) for w in words], read(f"--{env}", "S1" if "plain" not in name else "1"), {
+            x["id"]: read(f"--{env}", x["id"]) for x in man[f"{env}s"]}, read("--search", "page . of the PDF|not labelled", "--json"), (P / "out/paper.slim.md").read_text()
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, res, md, objects, places, there, by_number, by_id, search, slim in pool.map(paper, cases):
+            env, _, pages = cases[name]
+            # (the text of a \\hyperref link comes out with its key behind it, which fails another check; that has nothing to do with the figures)
+            assert (res["verdict"] == "PASS" or "linked" in name) and there == [[1], [2]], (name, res, there)
+            assert [x["caption"].split(" at")[0] for x in objects] == list(words) and [x["page"] and int(x["page"]) for x in objects] == pages, (name, [(x["caption"], x["page"], x.get("label_beside")) for x in objects])
+            assert [bool(x.get("label_beside")) for x in objects] == [bool(p) for p in pages], name
+            raw = md.encode()
+            texts = [raw[o["byte_start"]:o["byte_end"]].decode() for o in places]
+            assert [o["id"] for o in places] == [x["id"] for x in objects] and len({o["id"] for o in places}) == 2, (name, places)
+            assert all(text.startswith(f"**{env.capitalize()} ") and w in text and other not in text for text, w, other in zip(texts, words, words[::-1])), (name, texts)
+            assert all("\n".join(md.split("\n")[o["line_start"] - 1:o["line_end"]]) == text for o, text in zip(places, texts)), name
+            assert ("Ask for one by its id" in by_number) == ("S2" not in name), (name, by_number)
+            if name == "figure first":                # when nothing tells which of the two the label belongs to, the text says so
+                P = td / "figure_first"
+                man = json.loads((P / "work/manifest.json").read_text())
+                man["figures"][1]["labels_nearby"] = ["fig:shore"]
+                (P / "work/manifest.json").write_text(json.dumps(man))
+                assert subprocess.run([PY, "-B", str(HARNESS / "assemble.py"), str(P)], capture_output=True).returncode == 0
+                assert "several figures are printed as Figure S1, and nothing tells which one `fig:shore` belongs to" in (P / "out/paper.md").read_text()
+            assert all(w.split()[0] in by_id[x["id"]] and other.split()[0] not in by_id[x["id"]] for x, w, other in zip(objects, words, words[::-1])), (name, by_id)
+            if env == "figure":                      # the same page in both views and in the search
+                said = [f"page {page} of the PDF" if page else "page not labelled in the source" for page in pages]
+                assert all(re.findall(r"page \d of the PDF|page not labelled in the source", view) == said for view in (md, slim, search)), (name, search)
+
+
+def test_figures_and_floats(td):
+    """Which float of LaTeX a figure of the source is: by order and caption among those with its number. When one is missing and the captions do not tell, none is taken."""
+    import labelpages
+    floats = {"4": [{"number": "S1", "words": "saffronligh"}], "2": [{"number": "S1", "words": "cobaltshoreline"}], "3": [{"number": "2", "words": ""}]}
+    same = lambda *objects: labelpages.same_float(objects, floats)
+    assert same(("S1", "Cobalt shoreline"), ("2", "Net"), ("S1", "Saffron lighthouse")) == ["2", "3", "4"]
+    assert same(("S1", "Saffron lighthouse")) == ["4"] and same(("S1", "Net")) == [["2", "4"]] and same(("S1", "")) == [["2", "4"]] and same(("S1", "Saffron"), ("S1", "Saffron"), ("S1", "Cobalt")) == [["2", "4"], ["2", "4"], "2"]
+    twins = {"1": [{"number": "S1", "words": "saffronone"}], "2": [{"number": "S1", "words": "saffronone"}]}
+    assert labelpages.same_float([("S1", "Saffron one")], twins) == [["1", "2"]]
+    assert same(("S1", "Saffron lighthouse"), ("S1", "Cobalt shoreline")) == ["4", "2"] and same(("7", "Net")) == [[]]
 
 
 def test_range_of_each_object(td):
@@ -1763,15 +1888,17 @@ def test_what_a_label_belongs_to(td):
     group = "\\begin{subequations}%s\\begin{align}a\\\\b\\end{align}%s\\end{subequations}"
     cases = {        # what stands in the document: what is asked of the label
         "\\section{A}\\label{x}": "", "\\section{A}" + figure + "\\label{x}": "figure object", "\\section{A}" + figure + "\\label{text:x}": "figure", "\\section*{A}" + figure + "\\label{x}": "figure object",
-        "Sand." + figure + "\n\n\\label{x}\n\nSand.": "apart", "Sand.\n\n" + figure + "\\label{text:x}\n\nSand.": "figure", "Sand.\n\n\\label{text:x}\n\n" + figure: "figure", "Sand.\\label{text:x}\n\n" + figure: "",
-        figure + "\\paragraph{A}\\label{x}Sand.": "", figure + "\\section{A}\\label{fig:x}": "apart",
-        "\\section{A}\\begin{longtable}{l}a\\end{longtable}\\label{x}": "apart", "\\section{A}\\begin{thm}Sand.\\end{thm}\\label{sec:x}": "apart", "\\section{A}\\begin{thm}\\label{sec:x}Sand.\\end{thm}": "apart",
-        "Sand $a\\label{x}$.": "apart", "Sand $a\\label{text:x}$.": "", "\\[a\\label{x}\\]": "apart", "\\[a\\label{eq:x}\\]": "", "\\[a\\tag{P}\\label{x}\\]": "", "\\begin{align*}a\\tag{P}\\label{x}\\end{align*}": "",
+        "Sand." + figure + "\n\n\\label{x}\n\nSand.": "figure object", "\\section{A}Sand.\\label{x} Silt.": "object", "\\section{A}Sand.\\label{sec:x} Silt.": "object", "\\section{A}Sand.\\label{thm:x} Silt.": "apart", "\\section{A}Sand." + figure + "\n\nSand.\\label{x} Silt.": ("object", "figure object"), "Sand.\n\n" + figure + "\\label{text:x}\n\nSand.": "figure", "Sand.\n\n\\label{text:x}\n\n" + figure: "figure", "Sand.\\label{text:x}\n\n" + figure: "",
+        figure + "\\paragraph{A}\\label{x}Sand.": "", figure + "\\section{A}\\label{fig:x}": "",
+        "\\section{A}\\begin{longtable}{l}a\\end{longtable}\\label{x}": ("object", "apart"), "\\section{A}\\begin{thm}Sand.\\end{thm}\\label{sec:x}": "object", "\\section{A}\\begin{thm}\\label{sec:x}Sand.\\end{thm}": "", "\\section*{A}\\label{x}": "",
+        "\\section{A}Sand $a\\label{x}$.": "object", "Sand $a\\label{eq:x}$.": "apart", "Sand $a\\label{text:x}$.": "", "\\section{A}Sand \\[a\\label{x}\\]": "object", "\\[a\\label{eq:x}\\]": "apart", "\\section{A}Sand\\label{text:x}. \\ref{text:x}": "object", "\\begin{thm}Sand.\\label{eq:x}\\end{thm}": "apart", "Sand\\label{text:x}. \\pageref{text:x}": "",
+        "\\begin{equation}a\\label{thm:x}\\end{equation}": "", "\\begin{subequations}\\begin{align}a\\end{align}Sand $b\\label{x}$.\\end{subequations}": "apart", "\\[a\\tag{P}\\label{x}\\]": "", "\\begin{align*}a\\tag{P}\\label{x}\\end{align*}": "",
         "\\begin{dmath}\\label{x}a\\end{dmath}": "", "\\begin{equation}a\\label{x}\\end{equation}": "", "\\begin{thm}Sand $a\\label{x}$.\\end{thm}": "object", "\\begin{thm}\\label{x}Sand.\\end{thm}": "",
         "\\begin{thm}Sand.\n\n\\label{x}\\end{thm}": "object", "\\begin{thm}Sand.\\label{text:x}\\end{thm}": "", "\\begin{thm}" + figure + "\\label{x}Sand.\\end{thm}": "figure",
         "\\begin{enumerate}\\item Sand.\\label{x}\\end{enumerate}": "object", "\\begin{enumerate}\\item\\label{thm:x} Sand.\\end{enumerate}": "", "\\begin{thm}\\begin{enumerate}\\item Sand.\\label{thm:x}\\end{enumerate}\\end{thm}": "apart",
         "\\begin{enumerate}\\item Sand.\\label{item:x}\\end{enumerate}": "object", "Sand.\\footnote{Sand.\\label{x}}": "object",
         "Sand.\\par " + group % ("\\label{x}", ""): "", "Sand " + group % ("\\label{eq:x}", ""): "", "Sand " + group % ("", "\\label{eq:x}"): "object", "Sand \\refstepcounter{hyp}H\\thehyp\\label{x}.": "object",
+        "\\section{A}\\begin{figure}[h]\\label{x}\\caption{Net}\\end{figure}": "object", "\\section{A}\\begin{figure}[h]\\label{fig:x}\\caption{Net}\\end{figure}": "", "\\section{A}\\begin{figure}[h]\\caption{Net}\\label{x}\\end{figure}": "",
         "Sand.\n\n\\refstepcounter{hyp}\\label{x}Sand.": "", "\\section{A}Sand.\n\n\\makeatletter\\def\\@currentlabel{A}\\makeatother Sand.\\label{x}": "apart"}
     heads = ("{article}\\usepackage{amsmath,breqn,longtable}", "{article}\\usepackage{amsmath,breqn,longtable,hyperref,cleveref}")
     for n, head in enumerate(heads):
@@ -1781,6 +1908,7 @@ def test_what_a_label_belongs_to(td):
         assert len(labels) == len(cases), sorted(labels)
         for k, (body, want) in enumerate(cases.items()):
             got = "apart" if "apart" in labels[k] else " ".join(x for x in ("figure", "object") if x in labels[k])
+            want = want[n] if isinstance(want, tuple) else want          # with hyperref a link goes to the long table, whose place nobody recorded
             assert got == want, (head, body, got, want)
     # the first formula of breqn has the number of the first section. Between two figures a label can be meant for either. Line numbers are a counter too, which comes between a heading and its label
     for n, (body, want) in enumerate((("\\section{A}\\begin{dmath}\\label{x}a\\end{dmath}", ""), ("\\section{A}" + figure + "\\label{fig:x}\n" + figure, "figure figure"), (

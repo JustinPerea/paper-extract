@@ -314,7 +314,7 @@ def build(folder, source, passes=2):
         cp = subprocess.run(build_tex.tex_command("pdflatex", "main.tex"), cwd=folder, capture_output=True, text=True, errors="replace")
         if cp.returncode:
             raise RuntimeError(next((line for line in cp.stdout.splitlines() if line.startswith("!")), cp.stdout[-200:]))
-    return folder / "main.pdf", labelpages.places((folder / "main.aux").read_text(errors="replace"))
+    return folder / "main.pdf", labelpages.places((folder / "main.aux").read_text(errors="replace"), labelpages.referenced(source))
 
 
 def build_with_anchors(folder, source, passes=2):

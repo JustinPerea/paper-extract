@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 from texmath import CLASS_THEOREMS  # noqa: E402
 
-BUILD_VERSION = 14       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 15       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -71,13 +71,15 @@ TEX_SETUP = (r"\makeatletter"
              r"\ifdefined\XeTeXversion\def\pe@draw#1{\special{pdf:content #1}}\else\ifdefined\pdfextension\def\pe@draw#1{\pdfextension literal origin{#1}}"
              r"\else\def\pe@draw#1{\ifnum\pdfoutput>\z@\pdfliteral{#1}\fi}\fi\fi"
              r"\newcount\pe@m\newcount\pe@n\newcount\pe@f\def\pe@float{0}\def\pe@after{0}\let\pe@wait=0\let\pe@shown=0\def\pe@new{}\def\pe@head{0}"
-             r"\def\pe@ended{\xdef\pe@after{\the\pe@f}}"
+             r"\let\pe@display=0"
+             # hyperref links a label to what was numbered last, wherever the label stands: after a float, that is the float. (LaTeX notes the same without it, and links nothing)
+             r"\def\pe@ended{\xdef\pe@after{\the\pe@f}\if@filesw\ifdefined\hyper@anchor\immediate\write\@auxout{\@percentchar\space paper-extract float: \the\pe@f\space\@currentHref}\fi\fi}"
              # headed: 2 from the command of a heading on, 3 inside it, 1 after it, until a paragraph begins. A heading that its paragraph follows on the same line begins with it
              # the last label outside a float with no paragraph since, unless it stands right after a heading: a float or a heading that follows can be what it is meant for
              r"\def\pe@last{}\let\pe@headed=0\def\pe@next#1{\ifx\pe@last\@empty\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract before: \pe@last\space#1}\fi\gdef\pe@last{}\fi}"
              r"\def\pe@infloat{\ifnum\pe@float=\z@\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}\aftergroup\pe@ended\pe@next\pe@float\fi}"
              r"\def\pe@rec#1{\if@filesw\global\advance\pe@m\@ne\pe@draw{/PE\the\pe@m\space MP}\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
-             r"\AddToHook{label}{\pe@label}\def\pe@label{\pe@isformula\let\pe@x\@currentlabel\ifdefined\@currentcounter\ifx\@currentcounter\@empty\else\protected@edef\pe@x{\csname p@\@currentcounter\endcsname\csname the\@currentcounter\endcsname}\fi\fi\pe@rec{at: \the\pe@m\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
+             r"\AddToHook{label}{\pe@label}\def\pe@label{\pe@isformula\let\pe@x\@currentlabel\ifdefined\@currentcounter\ifx\@currentcounter\@empty\else\protected@edef\pe@x{\csname p@\@currentcounter\endcsname\csname the\@currentcounter\endcsname}\fi\fi\pe@rec{at: \the\pe@m\space\ifmmode m\ifinner\if0\pe@display i\fi\fi\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
              # a label right after a figure, with no paragraph between, is often meant for the figure, which can float to another page
              r"\space\the\pe@n\space\pe@float\ifmmode\else\ifnum\pe@after>\z@\space after \pe@after\fi\fi\pe@from\ifdefined\@currentcounter\space of \@currentcounter\fi\if0\pe@headed\else\space headed \pe@head\fi\pe@own}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\if0\pe@headed\xdef\pe@last{\the\pe@m}\else\ifnum\pe@after>\z@\xdef\pe@last{\the\pe@m}\fi\fi\fi\fi}"
              # The counter can be that of the section while the label has a number of its own, from \tag or from breqn, which numbers its formulas itself
@@ -101,7 +103,7 @@ TEX_SETUP = (r"\makeatletter"
              # The indentation stays the last thing, because a heading or a theorem takes it away
              r"\def\pe@marks{\pe@begins\if1\pe@wait\pe@rec{text: \the\pe@m\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi}\def\pe@hung{\in@false\ifdefined\WF@box\ifvoid\WF@box\else\in@true\fi\fi}"
              r"\AddToHook{package/wrapfig/after}{\let\pe@floathand\WF@floathand\def\WF@floathand{\pe@floathand\ifnum\pe@float=\z@{\setbox\z@\lastbox\pe@marks\ifvoid\z@\else\box\z@\fi}\fi}}"
-             r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\pe@infloat}\let\pe@xfloat\@xfloat\def\@xfloat{\pe@infloat\pe@xfloat}"
+             r"\AddToHook{begindocument/end}{\if@filesw\ifdefined\hyper@anchor\immediate\write\@auxout{\@percentchar\space paper-extract links}\fi\fi\g@addto@macro\@floatboxreset{\pe@infloat}\let\pe@xfloat\@xfloat\def\@xfloat{\pe@infloat\pe@xfloat}"
              # REVTeX has a \label of its own, without LaTeX's hook, and amsmath keeps a copy of it for formulas. One label in a box that is thrown away shows whether the hook runs
              r"\def\pe@saw{\global\let\pe@seen=1}\let\pe@seen=0\begingroup\let\pe@label\pe@saw\setbox\z@\hbox{\label{pe}}\endgroup"
              r"\if0\pe@seen\let\pe@orglabel\label\protected\def\label{\pe@label\pe@orglabel}"
@@ -111,7 +113,7 @@ TEX_SETUP = (r"\makeatletter"
              r"\let\pe@output\@outputpage\def\@outputpage{\let\pe@saved\pe@float\def\pe@float{-1}\pe@output\let\pe@float\pe@saved}"
              r"\let\pe@caption\caption\protected\def\caption{\pe@mark\pe@caption}"
              r"\let\pe@stepcounter\stepcounter\def\stepcounter#1{\pe@step{#1}\pe@stepcounter{#1}}"
-             r"\everydisplay\expandafter{\the\everydisplay\global\let\pe@shown=1}}"
+             r"\everydisplay\expandafter{\the\everydisplay\global\let\pe@shown=1\let\pe@display=1}}"
              r"\def\pe@mark{\ifnum\pe@float>\z@\ifx\@captype\@undefined\else\begingroup\let\protect\noexpand"
              r"\protected@edef\pe@name{\csname\@captype name\endcsname}"
              # a space before \caption stays the last thing of its line, where LaTeX drops it

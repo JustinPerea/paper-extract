@@ -13,6 +13,9 @@ number from our build holds for the published PDF only when the object is found 
    not there, is printed twice or stands in something turned or mirrored gives no place.
    A label in a long table also needs the caption on its page. The place of a label is not that of the object it names. A label at the end of a theorem, an
    item or a footnote needs the whole of it, from its start on, on the page, and one right after a float the caption of that float, also when it follows a heading.
+   One in running text, or in a formula without a number, has the number of its section, so the heading has to be there. hyperref links it to what was numbered
+   last; when that is a float, its caption has to be there too. No name proves any of this. Only a label named text: or line: to which the paper refers
+   with nothing but \\pageref stands for its place alone, and a name such as fig: helps only for a label right beside a float.
 2. The text is looked for in the whole of both PDFs, in letters of the same size. Both must print it equally often, and the published PDF only
    on the label's page. The two PDFs come from one source, so one of those copies is the object. If the text stands on another page too, or
    a copy is missing or new, the label is not proven: nothing tells the copies apart. The published PDF can also have one theorem more, so
@@ -459,11 +462,27 @@ def _near(p, q):
     return all(abs(x - y) <= LOOK for x, y in zip(p, q))
 
 
-def places(aux):
-    """{label: what build_tex.py recorded about it in the .aux files}: its page, its place, where the paragraph after it starts, and the
-    captions of its float."""
+PLACE_COMMANDS = "pageref|vpageref|cpageref|Cpageref|pagerefrange|vpagerefrange|cpagerefrange|Cpagerefrange"          # they print the page of the label itself
+
+
+def referenced(tex):
+    """The labels that the paper refers to by number, name or link. A label that no command but \\pageref names can only mark a place."""
+    out = set()
+    for m in re.finditer(r"\\([A-Za-z@]+)\*?\s*((?:\[[^\[\]]*\]\s*)*)\{([^{}]*)\}", tex):
+        if not re.fullmatch(rf"label|{PLACE_COMMANDS}", m.group(1)):
+            out.update(key.strip() for key in m.group(3).split(","))
+            if m.group(1) == "hyperref":
+                out.update(re.findall(r"[^\[\]]+", m.group(2)))
+    return out
+
+
+def places(aux, used=(), floats=None):
+    """{label: what build_tex.py recorded about it in the .aux files}: its page, its place, where the paragraph after it starts, the captions of its float, and what else
+    has to be on its page. `used`: the labels that referenced() finds in the paper. `floats` is filled with {number of a float: its captions}."""
     page, starts, captions, before, begins, out = None, {}, {}, {}, {}, {}
     lines, open_caption, long_table = aux.splitlines(), None, None
+    links = "% paper-extract links" in lines
+    float_of = {anchor: number for number, anchor in re.findall(r"^% paper-extract float: (\d+) (\S+)$", aux, re.M)}          # where a link to a float goes
     for k, line in enumerate(lines):
         if m := re.match(r"% paper-extract (?:page: (\d+)|part$)", line):
             page = int(m.group(1)) if m.group(1) else None
@@ -487,7 +506,7 @@ def places(aux):
             number = re.match(r"\{\{((?:[^{}]|\{[^{}]*\})*)\}", line[m.end():])
             out[m.group(1)] = {"page": page, "at": at and int(at.group(1)), "mode": at and at.group(2), "next": at and at.group(3),
                                "number": _plain(number.group(1)) if number else "", "float": at and at.group(4) != "0" and at.group(4), "after": at and at.group(5), "from": at and at.group(6), "of": at and at.group(7), "headed": at and at.group(8),
-                               "own": bool(at and at.group(9))}
+                               "own": bool(at and at.group(9)), "anchor": (re.search(r"\{([^{}]*)\}\{[^{}]*\}\}\s*$", line) or [""] * 2)[1]}
             if long_table and not out[m.group(1)]["float"] and not re.fullmatch(SECTIONS, out[m.group(1)]["of"] or "") and out[m.group(1)]["number"] == long_table[0]:
                 out[m.group(1)]["long_table"] = long_table
             if open_caption and out[m.group(1)]["float"] == open_caption["float"]:
@@ -495,51 +514,83 @@ def places(aux):
                 if not open_caption["number"]:        # some classes write no such entry; the first label after the caption has its number
                     open_caption["number"] = number.group(1) if (number := re.match(r"\\newlabel\{[^}]*\}\{\{([^{}]*)\}", line)) else ""
                 open_caption = None
+    if floats is not None:
+        floats.update(captions)
     for name, lab in out.items():
         lab["start"] = starts.get(lab.pop("next"))
         lab["captions"] = captions.get(lab["float"], [])
-        # Where a label may stand. LaTeX gives it the number of the object it is in. In the text of a section, or of a proof, that is the number of the section, whose heading can
-        # be pages before, and the author may mean anything near: the figure above, the theorem before the proof. Then only what is certain gives it a page: it stands
-        # at the heading, or it is named after a float and stands next to one, or its name says that it marks the text
-        after, follows, of, headed, own = lab.pop("after"), before.get(lab["at"]), lab.pop("of") or "", lab.pop("headed"), lab.pop("own")
+        # The place of a label is not what a reference to it leads to. LaTeX gives a label the number of the object it is in, or of the section, whose heading can be pages before.
+        # hyperref links it to what was numbered last, which can be a figure on another page. So its page is given only when all of these are on it. The name of the label proves
+        # none of them: it can only say that the label marks a place in the text, when the paper refers to it with nothing but \pageref, or which of two objects is not meant
+        after, follows, of, headed, own, anchor = lab.pop("after"), before.get(lab["at"]), lab.pop("of") or "", lab.pop("headed"), lab.pop("own"), lab.pop("anchor")
         origin, kind = lab.pop("from"), next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
-        lab["headed"] = headed is not None
+        lab["headed"], inline, lab["mode"] = headed is not None, lab["mode"] == "mi", "m" if lab["mode"] == "mi" else lab["mode"]
         if not lab["at"]:                                      # not recorded, so nobody knows what it is next to
             lab["apart"] = "unrecorded"
-        if not lab["at"] or lab["float"]:
             continue
-        own = own and lab["mode"] in ("m", "hi")               # the number of a formula; in the text nobody knows where a number that the paper made itself belongs
-        formula, inherited = "equation" in of or own, bool(re.fullmatch(SECTIONS, of or "section")) and not own
+        # a formula has a number of its own when its counter or \tag says so; of a number that the paper made itself in the text nobody knows what it belongs to
+        formula = "equation" in of or own and lab["mode"] in ("m", "hi")
+        inherited = bool(re.fullmatch(SECTIONS, of or "section")) and not formula
 
         def floats(*near):
             """What has to be proven of the floats next to the label: for each one of its captions, which are checked like a label in them."""
             return [[{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": f, "start": None, "captions": [c]} for c in captions.get(f, [])] for f in near if f]
 
         def begin(mark):
-            """The object that the label's number belongs to, from its start to the label, which has to be on the page of the label as well."""
-            return [{"page": lab["page"], "at": int(mark), "mode": "h", "number": lab["number"], "float": False, "start": None, "captions": [], "to": lab["at"]}] if begins.get(mark) == lab["page"] else None
+            """The object that the label's number belongs to, which has to be on the page of the label as well: all of it to the label, and of a section its heading."""
+            what = {"heading": True} if inherited else {"to": lab["at"]}
+            return [{"page": lab["page"], "at": int(mark), "mode": "h", "number": lab["number"], "float": False, "start": None, "captions": [], **what}] if begins.get(mark) == lab["page"] else None
 
-        if kind == "float" and of not in FLOATS and all(of != c["names"][1] for f in captions.values() for c in f):
-            if after or follows:
-                lab["figure"] = floats(after, follows)
-            else:
-                lab["apart"] = True
+        if lab["float"]:
+            # before the caption of its float, or without one, a label has the number of the section too
+            if inherited and lab["number"] and origin is not None and kind != "float":
+                lab["object"] = begin(origin)
             continue
-        # The number of a section in the text of a section, also inside a formula that has no number
-        if kind == "heading" and headed is None or kind == "statement" and formula or kind == "formula" and not formula and lab["mode"] != "m" or kind in ("", "statement") and headed is None and inherited:
+        linked = float_of.get(anchor)
+        place = kind == "text" and name not in used            # a place in the text, and nothing refers to it as an object
+        if place:
+            near = [after, follows if lab["mode"] == "v" else None]
+        elif kind == "float" and inherited and (after or follows):
+            near, origin = [after, follows], None              # named after the float that it stands next to
+        else:
+            near = [after, follows if inherited and lab["mode"] == "v" and headed is None or kind == "float" and not formula and of not in FLOATS else None, linked]
+            if inherited and headed is None and (own or kind in ("float", "formula", "statement") or origin is None) or inline and not inherited and "equation" in of:
+                lab["apart"] = True                            # a number of a section under the name of something else, one that the paper made itself, or none
+            elif links and not linked and (link := anchor.split(".")[0].rstrip("*")) in FLOATS and link != of:
+                lab["apart"] = "linked"                        # a figure without a float, such as a wrapped one: nobody recorded where it went
+            if headed is not None:                             # a heading stands right before its label, and is compared there, unless a float comes between
+                origin = headed if after else None
+            elif formula and origin != "0":                    # a formula has its number at the label
+                origin = None
+        lab["next_to"] = [f for f in dict.fromkeys((after, follows)) if f in near and f]          # for the object itself, which can have no label
+        if near := floats(*dict.fromkeys(near)):              # (this leaves near empty when there is none)
+            lab["figure"] = near
+        # not at the start of its object, and named after another kind: behind a formula in an item, or in a list inside a theorem
+        if origin is not None and not inherited and (kind in ("formula", "heading") and not formula or kind == "float" and of not in FLOATS and not near or kind == "statement" and re.fullmatch(
+                "enum[iv]+|footnote|mpfootnote", of) and not re.match("it", name.lower())):
             lab["apart"] = True
-        # Right after a float, with no paragraph between: hyperref's links go to the float, whatever the name of the label and also right after a heading, and \ref prints the
-        # number of the section. Then both have to be there. A label for a place in the text can also stand between two paragraphs, before a float
-        if after or kind == "text" and lab["mode"] == "v" and follows:
-            lab["figure"] = floats(after, follows if kind == "text" and lab["mode"] == "v" else None)
-            if headed is not None:
-                origin = headed
-        elif inherited or own:                                 # a heading stands right before its label, and is compared there; a formula has its number at the label
-            origin = None
-        if kind == "statement" and origin is not None and re.fullmatch("enum[iv]+|footnote|mpfootnote", of) and not re.match("it", name.lower()):          # in a list inside the theorem
-            lab["apart"] = True
-        if origin is not None and kind != "text" and "long_table" not in lab:
+        if origin is not None and not place and "long_table" not in lab:
             lab["object"] = begin(origin)
+    return out
+
+
+def same_float(objects, floats):
+    """For each figure or table of the source, [(number, caption)] in their order, the number of the float that LaTeX made of it, or the list of those it can be. `floats`: the captions
+    that places() found. Two objects can be printed with one number, such as S1 in two supplements. Then their order and their captions have to agree."""
+    captions = sorted(((int(f), k, letters(c["number"] or ""), c["words"]) for f, all_ in floats.items() for k, c in enumerate(all_)))
+    out = [[] for _ in objects]
+    for number in {letters(number) for number, _ in objects}:
+        mine = [(i, letters(caption)) for i, (n, caption) in enumerate(objects) if letters(n) == number]
+        made = [(str(f), words) for f, _, n, words in captions if n == number]
+        alike = lambda a, b: not a or not b or a[:12] == b[:12] or a.startswith(b) or b.startswith(a)
+        if len(mine) == len(made) and (len(mine) == 1 or all(alike(a, b) for (_, a), (_, b) in zip(mine, made))):
+            for (i, _), (f, _) in zip(mine, made):
+                out[i] = f
+            continue
+        for i, words in mine:                   # one of them is missing on one side: only a caption that no other one is like tells which
+            fits = [f for f, other in made if words and other and alike(words, other)]
+            alone = len(fits) == 1 and sum(bool(a) and alike(a, dict(made)[fits[0]]) for _, a in mine) == 1
+            out[i] = fits[0] if alone else [f for f, _ in made]
     return out
 
 
@@ -610,10 +661,12 @@ def _own_text(text, lab):
     if not (at := text.point(page, lab["at"])):
         return []
     first, last = text.pages[page]
-    line = lab["mode"] != "v" and text.row(page, at, starts="to" in lab)
+    line = lab["mode"] != "v" and text.row(page, at, starts="heading" in lab or "to" in lab)
     # The line of the label has to pass by itself. More of the text around it has to pass as well, but that proves nothing alone: a page break or a
     # running header changes it at one copy of the line, and then another copy looks like the only one
     whole = []
+    if line and "heading" in lab:
+        return [_first(text, *line[:2])]
     if line and "to" in lab:                                     # a theorem or an item from its start to the label at its end; nothing before it belongs to it
         if 0 < line[2] - line[0] <= 6:
             lab["marker"] = text.text[line[0]:line[2]]
@@ -906,8 +959,9 @@ def labels_not_there(ours, theirs, labels):
 
 REASONS = (("not_recorded", "our build did not record where it stands: a package wrote it"),
            ("not_at_object", "not at the object it is named after, or in running text, where its number is that of the section"),
-           ("beside_figure", "the text at the label or the figure next to it could not be confirmed on the same page of the published PDF"),
-           ("begins_elsewhere", "the theorem, item or other object that its number belongs to begins before the label, and the PDF was not confirmed to print both on one page"),
+           ("linked_elsewhere", "a link to it goes to a figure or table whose place our build did not record"),
+           ("beside_figure", "the text at the label, or the figure or table that it stands next to or that a link to it goes to, could not be confirmed on the same page of the published PDF"),
+           ("begins_elsewhere", "the section, theorem, item or other object that its number belongs to begins before the label, and the PDF was not confirmed to print both on one page"),
            ("not_confirmed", "the text at the label could not be confirmed on the same page of the published PDF"), (None, "LaTeX recorded no certain page"))
 
 

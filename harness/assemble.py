@@ -280,6 +280,8 @@ def fig_block(m):
     where = f"page {f['page']} of the PDF" if f.get("page") else "page not labelled in the source"
     if not f.get("page") and (name := f.get("label") or f.get("label_beside")):
         where = f"page of the PDF not certain: that of its label `{name}` could not be confirmed"
+    elif not f.get("page") and f.get("labels_nearby"):
+        where = f"page of the PDF not certain: several figures are printed as Figure {n}, and nothing tells which one `{'`, `'.join(f['labels_nearby'])}` belongs to"
     shots = ", ".join(f"`{i}`" for i in images) or "none (no image file in the source)"
     kind = "Image" if len(images) <= 1 else "Images"
     if images and "_page" in images[0]:

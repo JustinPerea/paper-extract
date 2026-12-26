@@ -10,7 +10,7 @@ import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
 import acronyms, units
 from collections import Counter
 from build_tex import BUILD_VERSION
-from labelpages import labels_not_there, labels_said, places
+from labelpages import labels_not_there, labels_said, places, referenced, same_float
 from texmath import infix_fractions, SYMBOLS as SYMBOL_NAMES, CLASS_THEOREMS, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -136,6 +136,7 @@ tex = left_out(re.sub(r"\\protect(?![A-Za-z])[ \t]*", "", load(main_name)))
 # some editors break the line between a command and its argument: \\cite%<newline>{key}
 tex = re.sub(r"(\\[A-Za-z]+\*?)[ \t]*\n[ \t]*(?=[\[{])", r"\1", tex)
 tex = re.sub(r"(\\(?:(?:paren|text|auto)?[Cc]ite[a-zA-Z]*|ref|eqref|pageref|autoref|[Cc]ref|label|begin|end)\*?)[ \t]+(?=[\[{])", r"\1", tex)
+_used = referenced(tex)
 
 
 tex = units.to_formula(tex)
@@ -773,15 +774,15 @@ for m in re.finditer(r"\\newlabel\{([^}]*)\}(.*)$", aux, re.M):
     if kind := re.search(r"\{([A-Za-z@]+)\.[^{}]*\}\{[^{}]*\}\}\s*$", m.group(2)):
         lab["kind"] = kind.group(1)
 # as many pages do not prove the same page breaks: the published page must print the label's object
-_not_there, _placed = [], {}
+_not_there, _placed, _floats = [], {}, {}
 if (P / "raw/paper.pdf").is_file():
-    _placed = {k: place for k, place in places(aux).items() if labels.get(k, {}).get("page")}
+    _placed = {k: place for k, place in places(aux, _used, _floats).items() if labels.get(k, {}).get("page")}
     _not_there = labels_not_there(BUILD / f"{stem}.pdf", P / "raw/paper.pdf", _placed) if _is_from_build(BUILD / f"{stem}.pdf") else list(_placed)
     for k in _not_there:
         labels[k]["page"] = None
 _unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)
 _no_page = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {}), **({"not_confirmed": sorted(_not_there)} if _not_there else {}),
-            **{kind: names for kind, mark, value in (("not_recorded", "apart", "unrecorded"), ("not_at_object", "apart", True), ("begins_elsewhere", "object", None), ("beside_figure", "figure", None))
+            **{kind: names for kind, mark, value in (("not_recorded", "apart", "unrecorded"), ("not_at_object", "apart", True), ("linked_elsewhere", "apart", "linked"), ("begins_elsewhere", "object", None), ("beside_figure", "figure", None))
                if (names := sorted(k for k in _not_there if mark in _placed[k] and value in (None, _placed[k][mark])))}}
 if _unsure:
     print(f"WARNING: {labels_said(_no_page)}")
@@ -3381,11 +3382,19 @@ if figure_file_problems:
     print("WARNING figure files that were not used:", "; ".join(manifest["figure_file_problems"]))
 if _unsure:
     manifest["labels_without_page"] = _no_page
-# a label right after \\end{figure} or right before the figure is no label in it, but its page was given or refused by the caption of the figure
+# a label right after \\end{figure} or right before the figure is no label in it, but its page was given or refused by the caption of the figure. Two figures can be printed with
+# one number, so the figure of the source and the float that LaTeX made of it are matched by their order and captions, not by the number alone
 for _kind, _list in (("figure", manifest["figures"]), ("table", manifest["tables"])):
-    for _obj in (x for x in _list if not x.get("label") and x.get("number")):
-        if _near := next((k for k, place in _placed.items() for near in place.get("figure", ()) for c in near if c["captions"][0]["names"][1] == _kind and c["number"] == _obj["number"]), None):
-            _obj["label_beside"], _obj["page"] = _near, _obj.get("page") or labels[_near]["page"]
+    _own = [x for x in _list if x.get("number") and not x.get("parent") and not x.get("part")]
+    _made = {f: [c for c in captions if c["names"][1] == _kind] for f, captions in _floats.items()}
+    for _obj, _float in zip(_own, same_float([(x["number"], x.get("caption") or "") for x in _own], _made)):
+        _names = [k for k, place in _placed.items() if len(near := place.get("next_to", ())) == 1 and near[0] in ([_float] if isinstance(_float, str) else _float)]
+        if _obj.get("label") or not _names:
+            continue
+        if isinstance(_float, str):
+            _obj["label_beside"], _obj["page"] = _names[0], _obj.get("page") or next((labels[k]["page"] for k in _names if labels[k]["page"]), None)
+        else:                                                       # nobody can tell which of these floats it is
+            _obj["labels_nearby"] = _names
 if _built.get("missing_from_tex"):
     manifest["missing_from_tex"] = _built["missing_from_tex"]
 if _built.get("latex_error"):
