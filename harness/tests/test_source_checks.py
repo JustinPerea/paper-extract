@@ -900,7 +900,7 @@ def test_reason_for_each_label_without_a_page(td):
     """The report names every label without a page, each with its own reason."""
     river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
     figure = "\\begin{figure}[t]\\rule{6cm}{6cm}\\caption{Samples of the lake.}\\end{figure}"
-    source = ("\\documentclass{article}\\setlength\\textheight{%dpt}\\begin{document}\n\\section{Loads}The gauge stands on the left bank.\\label{sec:away}\n\n" + river * 8 + "Nobody knows how deep the channel was."
+    source = ("\\documentclass{article}\\usepackage{lastpage}\\setlength\\textheight{%dpt}\\begin{document}\n\\section{Loads}The gauge stands on the left bank.\\label{sec:away}\n\n" + river * 8 + "Nobody knows how deep the channel was."
               "\n\n" + figure + "\\label{fig:map}\n\nSnow lies on the hills until May. " + river * 7 + "\\begin{equation}a=b\\label{eq:late}\\end{equation}\n\nIt ends.\n\n" + river * 4 + "\\makeatletter"
               "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{9}}}\\makeatother\\end{document}\n")
     _label_pages(td / "other", source % 380)
@@ -909,10 +909,10 @@ def test_reason_for_each_label_without_a_page(td):
     shutil.copy(td / "other/build/main.pdf", P / "raw/paper.pdf")
     pages, said = _label_pages(P, source % 500)
     assert len(pymupdf.open(P / "build/main.pdf")) == len(pymupdf.open(P / "raw/paper.pdf")) and set(pages.values()) == {None}, (pages, said)
-    assert "not known for 4 of 4 labels" in said and "None was guessed: " in said, said
+    assert "not known for 5 of 5 labels" in said and "None was guessed: " in said, said
     groups = said.split("None was guessed: ")[1].split("; ")
     reason = {name: next(group for group in groups if group.startswith(name)) for name in pages}
-    assert "not at the object" in reason["sec:away"] and "figure next to" in reason["fig:map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"], said
+    assert "not at the object" in reason["sec:away"] and "figure next to" in reason["fig:map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"] and "did not record" in reason["LastPage"], said
 
 
 def _published(P, ours, theirs):
@@ -1009,7 +1009,7 @@ def test_label_number_elsewhere_on_the_page(td):
         "table": (fancy % "\\thepage\\ Rivers and sand of the north" + "\\renewcommand{\\tablename}{Extended Data Table}\\setcounter{table}{1}\\setcounter{page}{2}", "The river carries sand.",
                   "\\begin{table}[h]\\caption{Loads of the river.}\\label{x}\\begin{tabular}{l}sand\\end{tabular}\\end{table}"),
         "heading": (fancy % "2 Methods of the survey" + "\\setcounter{section}{1}", "\\section{Methods of the survey}", "\\subsection*{Data from the gauges}\\label{x}Every gauge was read twice."),
-        "running text": ("\\pagestyle{empty}\\setcounter{section}{1}", "\\section{Methods of the survey}", "Every gauge\\label{x} was read twice."),
+        "running text": ("\\pagestyle{empty}\\setcounter{section}{1}", "\\section{Methods of the survey}", "Every gauge\\label{text:x} was read twice."),
     }
     for name, (preamble, top, bottom) in cases.items():
         main = lambda margin: ("\\documentclass{article}\n\\usepackage{amsmath}\n%s\n\\addtolength{\\topmargin}{%s}\\addtolength{\\textheight}{-%s}\n" % (preamble, margin, margin)
@@ -1019,12 +1019,13 @@ def test_label_number_elsewhere_on_the_page(td):
         ours, _ = _label_pages(P, main("0pt"))
         other, _ = _label_pages(td / "other" / P.name, main("100pt"))
         count = [len(pymupdf.open(p / "build/main.pdf")) for p in (P, td / "other" / P.name)]
-        assert (ours["x"], other["x"], count) == ("1", "2", [2, 2]), (name, ours, other, count)
+        x, = ours                     # a label in running text has a page only when its name says that it marks the text
+        assert (ours[x], other[x], count) == ("1", "2", [2, 2]), (name, ours, other, count)
         shutil.copy(P / "build/main.pdf", P / "raw/paper.pdf")
         assert _label_pages(P, main("0pt"))[0] == ours, name
         shutil.copy(td / "other" / P.name / "build/main.pdf", P / "raw/paper.pdf")
         pages, said = _label_pages(P, main("0pt"))
-        assert pages["x"] is None and "could not be confirmed" in said, (name, pages, said)
+        assert pages[x] is None and "could not be confirmed" in said, (name, pages, said)
 
 
 def test_page_check_rules(td):
@@ -1493,13 +1494,18 @@ def test_label_outside_its_object(td):
              "of a formula in the item after it": ("\n\n" + formula % "" + "\\begin{enumerate}\\item The gauge stands on the left bank.\\label{eq:f}\\end{enumerate}" + after, "article", False),
              "of the item after the list": ("\n\n\\begin{enumerate}\\item The gauge.\\end{enumerate}The bank is low.\\label{item:f}" + after, "article", False),
              "of a line of text": ("\n\nThe gauge stands on the left bank.\\label{line:f}" + after, "article", True),
+             "in the figure before its caption": ("\n\n" + figure.replace("\\centering", "\\centering\\label{f}") % ("t", "") + after, "article", True),
+             "a paragraph between it and the figure": ("\n\n\\label{fig:f}The gauge stands on the left bank.\n\nThe bank is low.\n\n" + float_ + after, "article", False),
+             "in the text, in REVTeX": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "[aps,onecolumn]{revtex4-2}", False),
+             "after a heading in REVTeX": ("\n\n\\section{Loads}\\label{sec:f}" + after, "[aps,onecolumn]{revtex4-2}", True),
+             "in a formula in REVTeX": ("\n\n" + formula % "\\label{eq:f}" + after, "[aps,onecolumn]{revtex4-2}", True),
              "after a heading of titlesec": ("\n\n\\section{Loads}\\label{sec:f}" + after, "[10pt]{article}\\usepackage{titlesec}", True),
              "in a heading": ("\n\n\\section{Loads\\label{sec:f}}" + after, "article", True), "after a heading on the line": ("\n\n\\paragraph{Loads}\\label{sec:f}The gauge stands on the left bank." + after, "article", True),
              "in the text after a heading on the line": ("\n\n\\paragraph{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "article", False),
              "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
              "caption without a float": ("\n\n\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Samples.}\\label{fig:f}\\end{center}" + after, "article", False)}
 
-    stay = "after a heading", "after a heading of titlesec", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text"
+    stay = "after a heading", "after a heading in REVTeX", "in a formula in REVTeX", "after a heading of titlesec", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text"
 
     def pair(name):
         body, cls, stays = kinds[name]
@@ -1508,17 +1514,20 @@ def test_label_outside_its_object(td):
         (ours, labels), (moved, apart), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1, names=True) for height in (500, 300, 498))
         printed = labelpages.Printed(moved)
         there = {printed.at[k][0] for k in [printed.text.find("samplesoftheriver")] if k >= 0}
-        label = next(iter(labels))
+        label = next(name for name in labels if "Page" not in name)
+        assert labels[label]["at"], (name, "the build has to record the label")
         assert name not in stay or "figure" not in labels[label], (name, "the label has an object of its own")
         if there and "in it" not in name and apart[label]["page"] == 1:
             assert labelpages.labels_not_there(moved, moved, apart) or name in stay, (name, "two equal PDFs, and the figure is on the page after the label in both")
-        return name, stays, there, labels[label]["page"], label in labelpages.labels_not_there(ours, moved, labels), labelpages.labels_not_there(ours, same, labels)
+        return name, stays, there, labels[label]["page"], label in labelpages.labels_not_there(ours, moved, labels), [label] * (label in labelpages.labels_not_there(ours, same, labels))      # REVTeX has labels of its own
 
     with ThreadPoolExecutor(4) as pool:
         for name, stays, there, page, lost, lost_too in pool.map(pair, kinds):
             assert page == 1 and (not there or there == {1}), (name, page, there, "the figure has to move")
             assert lost or name in stay, name
             assert bool(lost_too) == (not stays), (name, lost_too)
+    # a label that the build did not record can stand anywhere
+    assert "apart" in labelpages.places("% paper-extract page: 1\n\\newlabel{sec:a}{{1}{1}{}{}{}}\n")["sec:a"]
     # the name says that a formula is meant, and the counter that the label is in none
     text = "% paper-extract page: 1\n% paper-extract at: 5 @\n\\newlabel{eq:a}{{1}{1}{}{}{}}\n"
     assert ["apart" in labelpages.places(text.replace("@", how))["eq:a"] for how in ("h 1 0 of section", "h 1 0 of equation", "m 1 0")] == [True, False, False]

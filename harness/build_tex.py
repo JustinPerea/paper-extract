@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 from texmath import CLASS_THEOREMS  # noqa: E402
 
-BUILD_VERSION = 12       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 13       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -77,12 +77,16 @@ TEX_SETUP = (r"\makeatletter"
              r"\def\pe@last{}\let\pe@headed=0\def\pe@next#1{\ifx\pe@last\@empty\else\if@filesw\immediate\write\@auxout{\@percentchar\space paper-extract before: \pe@last\space#1}\fi\gdef\pe@last{}\fi}"
              r"\def\pe@infloat{\ifnum\pe@float=\z@\global\advance\pe@f\@ne\edef\pe@float{\the\pe@f}\aftergroup\pe@ended\pe@next\pe@float\fi}"
              r"\def\pe@rec#1{\if@filesw\global\advance\pe@m\@ne\pe@draw{/PE\the\pe@m\space MP}\begingroup\edef\x{\write\@auxout{\@percentchar\space paper-extract #1}}\expandafter\endgroup\x\fi}"
-             r"\AddToHook{label}{\pe@rec{at: \the\pe@m\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
+             r"\AddToHook{label}{\pe@label}\def\pe@label{\pe@rec{at: \the\pe@m\space\ifmmode m\else\ifhmode h\ifinner i\fi\else\@ifundefined{@captype}{v}{x}\fi\fi"
              # a label right after a figure, with no paragraph between, is often meant for the figure, which can float to another page
              r"\space\the\pe@n\space\pe@float\ifmmode\else\ifnum\pe@after>\z@\space after \pe@after\fi\fi\ifdefined\@currentcounter\space of \@currentcounter\fi\if0\pe@headed\else\space headed\fi}\ifnum\pe@float=\z@\ifmmode\else\ifhmode\ifinner\pe@wants\fi\else\pe@wants\fi\if0\pe@headed\xdef\pe@last{\the\pe@m}\fi\fi\fi}"
              r"\def\pe@wants{\@ifundefined{@captype}{\global\let\pe@wait=1}{}}"
              r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\gdef\pe@after{0}\gdef\pe@last{}\if2\pe@headed\if@noskipsec\global\let\pe@headed=0\else\global\let\pe@headed=3\fi\else\global\let\pe@headed=0\fi\if1\pe@wait\pe@rec{text: \the\pe@m\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi\fi}"
              r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\pe@infloat}\let\pe@xfloat\@xfloat\def\@xfloat{\pe@infloat\pe@xfloat}"
+             # REVTeX has a \label of its own, without LaTeX's hook, and amsmath keeps a copy of it for formulas. One label in a box that is thrown away shows whether the hook runs
+             r"\def\pe@saw{\global\let\pe@seen=1}\let\pe@seen=0\begingroup\let\pe@label\pe@saw\setbox\z@\hbox{\label{pe}}\endgroup"
+             r"\if0\pe@seen\let\pe@orglabel\label\protected\def\label{\pe@label\pe@orglabel}"
+             r"\ifdefined\ltx@label\let\pe@ltxlabel\ltx@label\protected\def\ltx@label{\pe@label\pe@ltxlabel}\fi\fi"
              r"\let\pe@startsection\@startsection\def\@startsection{\global\let\pe@headed=2\pe@startsection}\g@addto@macro\@afterheading{\global\let\pe@headed=1}"
              # headers and footers are paragraphs of their own, which LaTeX can set between a label and its text
              r"\let\pe@output\@outputpage\def\@outputpage{\let\pe@saved\pe@float\def\pe@float{-1}\pe@output\let\pe@float\pe@saved}"

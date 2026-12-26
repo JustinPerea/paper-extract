@@ -484,7 +484,9 @@ def places(aux):
         # at the heading, or it is named after a float and stands next to one, or its name says that it marks the text
         after, follows, of, headed = lab.pop("after"), before.get(lab["at"]), lab.pop("of"), lab.pop("headed")
         kind = next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
-        if not lab["at"] or lab["float"] or lab.get("long_table"):
+        if not lab["at"]:                                      # not recorded, so nobody knows what it is next to
+            lab["apart"] = "unrecorded"
+        if not lab["at"] or lab["float"]:
             continue
         figures = [figure for figure in (after, follows) if figure]
         if kind == "float" and of not in FLOATS and all(of != c["names"][1] for f in captions.values() for c in f):
@@ -755,7 +757,7 @@ def labels_not_there(ours, theirs, labels):
     def proven(lab):
         n = lab["page"] and lab["page"] - 1
         # LaTeX's number of the page is not that of the sheet when several of its pages are printed on one: the mark has to be on the page as well
-        there = lab["page"] and n < len(ours.pages) and (lab["at"] is None or any(page == n for page, _ in ours.printed(lab["at"])))
+        there = lab["page"] and n < len(ours.pages) and any(page == n for page, _ in ours.printed(lab["at"]))
         own = _own_text(ours, lab) if there else None
         if own is None:
             return False
@@ -824,7 +826,8 @@ def labels_said(record):
     if record.get("why"):
         return f"{said}, because {record['why']}. None was guessed: {', '.join(record['labels'])}"
     groups, left = [], list(record["labels"])
-    for kind, reason in (("not_at_object", "not at the object that the name of the label or a heading after it speaks of"),
+    for kind, reason in (("not_recorded", "our build did not record where it stands: a package wrote it"),
+                         ("not_at_object", "not at the object it is named after, or in running text, where its number is that of the section"),
                          ("beside_figure", "the text at the label or the figure next to it could not be confirmed on the same page of the published PDF"),
                          ("not_confirmed", "the text at the label could not be confirmed on the same page of the published PDF"), (None, "LaTeX recorded no certain page")):
         if names := [name for name in left if kind is None or name in record.get(kind, ())]:

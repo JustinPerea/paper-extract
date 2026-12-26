@@ -781,7 +781,8 @@ if (P / "raw/paper.pdf").is_file():
         labels[k]["page"] = None
 _unsure = sorted(k for k, lab in labels.items() if lab["page"] is None)
 _no_page = {"labels": _unsure, "of": len(labels), **({"why": no_pages} if no_pages else {}), **({"not_confirmed": sorted(_not_there)} if _not_there else {}),
-            **{kind: names for kind, mark in (("not_at_object", "apart"), ("beside_figure", "figure")) if (names := sorted(k for k in _not_there if mark in _placed[k]))}}
+            **{kind: names for kind, mark, value in (("not_recorded", "apart", "unrecorded"), ("not_at_object", "apart", True), ("beside_figure", "figure", None))
+               if (names := sorted(k for k in _not_there if mark in _placed[k] and value in (None, _placed[k][mark])))}}
 if _unsure:
     print(f"WARNING: {labels_said(_no_page)}")
 # cleveref writes \newlabel{key@cref}{{[type][...]...}...}, giving the exact counter type for custom boxes/theorems
