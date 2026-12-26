@@ -168,10 +168,11 @@ class Views:
 
 
 # what link_line adds; no word of it is evidence that the paper's text is there
-VALUES_LINK = re.compile(r" Measured values: `charts/\w+\.csv`\.|; measured values: `charts/\w+\.csv`|[ ;] ?[Mm]easured values: none: [^\n]*? \(section 5b of `validation_report\.md`\)[.]?")
+WORKING = " The files in work/charts/ that the text below names are working files that are not in this folder: what was measured is in this CSV."
+VALUES_LINK = re.compile(r" Measured values: `charts/\w+\.csv`\.(?:" + re.escape(WORKING) + r")?|; measured values: `charts/\w+\.csv`|[ ;] ?[Mm]easured values: none: [^\n]*? \(section 5b of `validation_report\.md`\)[.]?")
 
 
-def link_line(line, fid, csv=None, why=None):
+def link_line(line, fid, csv=None, why=None, working=False):
     """The line under a figure's caption that names its image, with the path of its measured values, or why a chart gives none."""
     if why:
         why = " ".join(re.sub(r"[`*_\[\]<>|\\]", "", why).split())            # it can quote the figure
@@ -184,7 +185,7 @@ def link_line(line, fid, csv=None, why=None):
     if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line:
         return line
     if " The transcription below was written during extraction" in line:
-        return line.replace(" The transcription below was written during extraction", f" Measured values: `{csv}`. The transcription below was written during extraction", 1)
+        return line.replace(" The transcription below was written during extraction", f" Measured values: `{csv}`.{WORKING if working else ''} The transcription below was written during extraction", 1)
     return line.replace("; no caption found)", f"; measured values: `{csv}`; no caption found)", 1)
 
 
@@ -201,10 +202,12 @@ def link_values(P, csvs, none=None):
     for fid, csv, why in [*((f, c, None) for f, c in csvs.items()), *((f, None, w) for f, w in (none or {}).items())]:
         if why and "work/charts/" in V.parts.get(fid, ("",))[0]:          # the note was written from a measurement that is no longer published
             why += ". Chart numbers in the transcription below that cite work/charts/ are estimates which no published measurement confirms"
-        k = next((k for k, l in enumerate(lines) if link_line(l, fid, csv, why) != l), None)
+        working = bool(csv) and "work/charts/" in V.parts.get(fid, ("",))[0]
+        link = lambda l: link_line(l, fid, csv, why, working)
+        k = next((k for k, l in enumerate(lines) if link(l) != l), None)
         if k is None:
             continue
-        before, lines[k] = lines[k], link_line(lines[k], fid, csv, why)
+        before, lines[k] = lines[k], link(lines[k])
         # with the figure's note right below it, the line goes into the note's part, so that parts/<id>.md names the values too
         if lines[k + 1:k + 3] == ["", f"ZZPART{fid}ZZ"]:
             text, pointer = V.parts[fid]
@@ -215,8 +218,8 @@ def link_values(P, csvs, none=None):
         if ocr.exists():                         # on a scan the text before the repairs changes in the same place
             old, repairs = ocr.read_text(), json.loads((O / "ocr_repairs.json").read_text())
             at = old.find(before)
-            if at >= 0 and link_line(before, fid, csv, why) not in old:
-                new = link_line(before, fid, csv, why)
+            if at >= 0 and link(before) not in old:
+                new = link(before)
                 ocr.write_text(old[:at] + new + old[at + len(before):])
                 for r in repairs:
                     r["at"] += (len(new) - len(before)) * (r["at"] > at)

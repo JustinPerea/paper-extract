@@ -2365,6 +2365,17 @@ def test_chart_values_are_published(td):
     part, slim = (P / "out/parts/fig1.md").read_text(), (P / "out/paper.slim.md").read_text()
     assert part.startswith("*Image") and part.count("charts/fig1.csv") == 1 and "Type: seven small charts" in part and part.strip() in (P / "out/paper.md").read_text(), part
     assert "image: `figures/fig1.png` · measured values: `charts/fig1.csv`" in slim and "expanding every pointer in paper.slim.md reproduces paper.md exactly: OK" in validate(P)[2]
+    assert "working files" not in part
+    failures = lambda report: re.search(r"\*\*Verdict: [^\n]*", report).group()
+    before = validate(P)[2]
+    # a note that names a working file, which a reader of out/ does not have: the line above it says so and where the values are, and the note stays as it is
+    note = "Type: seven small charts, given twice. The vertices are in `work/charts/left.json`.\n"
+    (P / "agent/figures/fig1.md").write_text(note)
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli_mod.run_pipeline(str(P), route="tex", ocr="off", quiet=True)
+    report, part = validate(P)[2], (P / "out/parts/fig1.md").read_text()
+    assert (failures(report), words(report)) == (failures(before), words(before)), "the sentence is no evidence and no fault"
+    assert part.count("work/charts/ that the text below names are working files that are not in this folder") == 1 and note.strip() in part and (P / "out/paper.md").read_text().count("are working files that are not in this folder") == 1, part
     shutil.rmtree(P / "agent")
 
     # a changed value fails the run, and so does a file of a figure that is not there; converting again repairs both
