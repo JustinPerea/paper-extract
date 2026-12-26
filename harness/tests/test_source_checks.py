@@ -2393,7 +2393,7 @@ def _measured_paper(P):
     point = lambda x, y, status, **k: {"x": x, "y": y, "runs": [y, y], "status": status, **k}
     reading = {"figure": "fig2", "name": "fig2", "panels": [
         {"panel": 1, "letter": "a", "runs": 2, "series": [{"name": "Trout", "colour": "red", "style": "solid", "points": [
-            point(1.0, 40.0, "confirmed", pixel=40.1), point(9.0, 88.0, "check", why=["runs differ by 9.0% of the y span"])]}]},
+            point(1.0, 40.0, "confirmed", pixel=40.1), point(9.0, 88.0, "check", runs=[84.0, 92.0], why=["runs differ by 9.0% of the y span"])]}]},
         {"panel": "c", "letter": "c", "runs": 2, "value_axis": "x (horizontal chart: points are [category, value])", "series": [
             {"name": "Mass", "colour": "grey", "style": "bars", "points": [point("Pike", 3.5, "one run")]}]}]}
     man = {"figures": [{"id": "fig1", "number": "1", "caption": "A diagram.", "sources": ["d.pdf"]}, {"id": "fig2", "number": "2", "caption": "Fish.", "sources": ["plots/two.png"]}]}
@@ -2415,9 +2415,11 @@ def test_chart_values_say_how_they_were_obtained(td):
     got = [(r["panel"], r["panel_name"], r["series"], r["category"], r["x"], r["y"], r["how_obtained"], r["agreement"]) for r in rows]
     assert got == [
         ("1", "a", "", "", "1.25", "40.12345679", "from pixels", ""),
-        ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
+        ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "", "read by a model", "check"),
         ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
-    assert "runs differ" in rows[2]["note"], rows
+    # 88 is the middle of two readings and lies perhaps between two curves, where nothing is drawn: both readings are given, and no value
+    assert "runs differ" in rows[2]["note"] and "the model read 84 and 92" in rows[2]["note"] and rows[2]["readings"] == "84; 92" and not rows[1]["readings"], rows
+    assert "88" not in (td / "out/charts/fig2.csv").read_text(), rows
     assert all(("measured in the pixels" in r["note"]) == (r["how_obtained"] == "from pixels") for r in rows), "every value from pixels says so"
     data = json.loads((td / "out/charts/fig2.json").read_text())
     pixels, model = data["panels"][0]["measurements"]

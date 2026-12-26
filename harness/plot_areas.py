@@ -2009,15 +2009,17 @@ class Contents:
                 # a bar of value 0 has no height: it lies on the axis of the bars, in the colour and the width of one of them
                 i, seen = 0 if level else 1, set()
                 for s in fills:
-                    if s.fill is None or white(s.fill) or s.box[i + 2] - s.box[i] >= 0.05:
+                    high = s.box[i + 2] - s.box[i]                     # a very small value has a height, and it is kept: only a rectangle without any is a zero
+                    if s.fill is None or white(s.fill) or high >= 0.05:
                         continue
                     side, place = (s.box[1 - i], s.box[3 - i]), round(s.box[1 - i], 1)
-                    like = next((q for q in got if q["stands"] and q["s"].fill == s.fill and q["s"].ink == s.ink and abs(q["from"] - s.box[i]) < 0.1
+                    like = next((q for q in got if q["stands"] and q["s"].fill == s.fill and q["s"].ink == s.ink and min(abs(q["from"] - s.box[i]), abs(q["from"] - s.box[i + 2])) < 0.06
                                  and abs(q["rect"][3 - i] - q["rect"][1 - i] - side[1] + side[0]) < 0.1), None)
                     if like and place not in seen and not any(min(q["rect"][3 - i], side[1]) - max(q["rect"][1 - i], side[0]) > 0.2 for q in got):
                         seen.add(place)
                         self.rect_shapes.add(id(s))
-                        self.bars.append({**like, "from": s.box[i], "to": s.box[i], "rect": tuple(s.box), "s": s, "at": sum(side) / 2, "note": [], "series": None, "err": None, "category": None})
+                        near, far = (s.box[i], s.box[i + 2]) if abs(like["from"] - s.box[i]) <= abs(like["from"] - s.box[i + 2]) else (s.box[i + 2], s.box[i])
+                        self.bars.append({**like, "from": near, "to": far, "rect": tuple(s.box), "s": s, "at": sum(side) / 2, "note": [], "series": None, "err": None, "category": None})
                 got = self.bars
                 self.marks = [m for m in self.marks if not (m.look[0] == "square" and m.s.rects and m.s.rects[0] in used)]
                 # a shadow: bars of one colour that are those of another colour, all moved by the same small step both ways

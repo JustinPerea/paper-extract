@@ -1704,6 +1704,21 @@ def test_bars_without_height_are_zeros(td):
         append(page, f"0 0.6 0 rg {p.X(7.6)} {300 - p.Y(0)} 3 0 re f\n")          # in no colour of the bars: not known
     rows, _ = read(td, draw)
     assert sorted((r["colour"], round(r["y"])) for r in rows if r["mark"] == "bar") == [("#0000ff", 0), ("#0000ff", 50), ("#0000ff", 50), ("#ff0000", 0), ("#ff0000", 39), ("#ff0000", 56)], rows
+    assert all(abs(r["y"]) < 1e-5 for r in rows if round(r["y"]) == 0), rows
+
+    def thin(page):                                      # one point of the page is 0.002: a bar of 0.00008 is 0.04 points high, and no zero
+        p = Plot(page, BOX, [], [-0.1, 0, 0.1, 0.2, 0.3], xlim=(0, 8))
+        page.draw_line((60, p.Y(0)), (400, p.Y(0)), color=BLACK, width=0.5)
+        for k, v in enumerate((0.3, 0.00008, 0, -0.00008, 0.2, None)):
+            x0, x1 = p.X(0.4 + 1.2 * k), p.X(1.3 + 1.2 * k)
+            if v is not None:
+                append(page, f"1 0 0 rg {x0} {300 - p.Y(0):.6f} {x1 - x0} {p.Y(0) - p.Y(v):.6f} re f\n")
+    rows, fig = read(td, thin)
+    bars = [r for r in rows if r["mark"] == "bar"]
+    assert len(bars) == 5 and all(abs(r["y"] - v) < 2e-6 and abs(r["baseline"]) < 2e-6 for r, v in zip(bars, (0.3, 0.00008, 0, -0.00008, 0.2))), bars
+    line = [l.split(",") for l in chart_values.as_csv(fig).split("\n")]
+    y = [float(l[line[0].index("y")]) for l in line[1:] if len(l) > 5 and l[line[0].index("mark")] == "bar"]
+    assert abs(y[1] - 0.00008) < 2e-6 and abs(y[2]) < 2e-6 and abs(y[3] + 0.00008) < 2e-6, y
 
 
 def test_marks_that_were_lost_without_a_word(td):

@@ -27,7 +27,7 @@ from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "segment", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
-           "y_axis", "how_obtained", "agreement", "note", "panel_left_out", "x_label", "y_label"]
+           "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "y_label"]
 SAID = ("elsewhere", "boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
@@ -77,7 +77,7 @@ def _series(name, colour, mark, points, **more):
 
 def _clean(series):
     """The series without points that have no value, and without empty series. A line whose x axis has no numbers keeps its y."""
-    held = lambda s, p: any(k in p for k in ("y", "y_low", "y_high", "x_end")) or "x" in p and ("category" in p or s["mark"] == "reference line")
+    held = lambda s, p: any(k in p for k in ("y", "y_low", "y_high", "x_end", "readings")) or "x" in p and ("category" in p or s["mark"] == "reference line")
     for s in series:
         s["points"] = [p for p in s["points"] if held(s, p)]
     return [s for s in series if s["points"]]
@@ -291,8 +291,13 @@ def _from_model(P, rel, source, axes_of):
             for q in s["points"]:
                 # a horizontal chart's reading is [category, value]: its values lie on the x axis
                 val = {"category": str(q["x"]), "x": q["y"]} if sideways else {"category": q["x"], "y": q["y"]} if isinstance(q["x"], str) else {"x": q["x"], "y": q["y"]}
+                why = [w for w in [*(q.get("why") or []), f"{q['interpolated_runs']} of the readings lies between two points that the model read" if q.get("interpolated_runs") else None] if w]
+                if any(w.startswith("runs differ") for w in why):          # the middle of two different readings is no reading: it can lie between two curves, where nothing is drawn
+                    del val["x" if sideways else "y"]
+                    val["readings"] = "; ".join(f"{v:.10g}" for v in q["runs"])
+                    why = [f"no value: the model read {' and '.join(f'{v:.6g}' for v in q['runs'])}", *why]
                 pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"),
-                            "note": "; ".join(q.get("why") or []) or ("the value is printed in the figure" if q.get("printed") else None if q["status"] == "confirmed" else MODEL_NOTE)})
+                            "note": "; ".join(why) or ("the value is printed in the figure" if q.get("printed") else None if q["status"] == "confirmed" else MODEL_NOTE)})
             name = " / ".join(map(str, s["name"])) if isinstance(s["name"], list) else s["name"]
             series.append(_series(name, s.get("colour"), s.get("style") or "series", pts, follows_in_pixels=s.get("pixel_track")))
         axes = axes_of.get(k)
@@ -418,7 +423,7 @@ def rows(fig):
                     yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
                            **{k: p.get(k) for k in ("segment", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
-                           "y_axis": m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
+                           "y_axis": m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "readings": p.get("readings"), "note": "; ".join(t for t in note if t),
                            "panel_left_out": (lack if k == 0 else "yes") if lack and (missing(m) or s is m["series"][0] and k == 0) else None,
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
 
@@ -567,7 +572,7 @@ def text(fig, csv_path, json_path):
             if missing(m):
                 out.append(f"NOT IN THESE VALUES: {missing(m)}.")
             for s in m["series"]:
-                pts, cols = s["points"], [c for c in ("segment", "category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "note")
+                pts, cols = s["points"], [c for c in ("segment", "category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "readings", "note")
                                           if any(c in p for p in s["points"])]
                 span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in pts if isinstance(p.get(c), (int, float))])]
                 noted = [p["note"] for p in pts if p.get("note")]          # before the range: a reader takes the numbers from it
