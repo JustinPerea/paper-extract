@@ -337,6 +337,10 @@ def one(job):
             (P / rel).write_text(json.dumps({**d, "file": f"work/{name}.pdf"}))
         fig = chart_values.build(P, man).get(name)
         c, bad = compare(truth, fig, boxes, image)
+        import occurrences
+        tol = 2.5 * 72 / truth["dpi"] if image else 0.35
+        report = "\n".join(l for l in chart_values.report(P, P / "out", man)[0] if "Figure 1" in l) if fig is None else None
+        c.update({("second", k): n for k, n in occurrences.score([Truth(p) for p in truth["panels"]], fig, boxes, overlap, tol, report).items()})
     except Exception:
         import traceback
         c, bad = collections.Counter({"stopped": 1}), [("stopped", traceback.format_exc()[-900:])]
@@ -403,12 +407,16 @@ def main():
     print()
     for (_, kind, chart), n in sorted(((k, n) for k, n in total.items() if isinstance(k, tuple) and k[0] == "not said"), key=lambda q: -q[1])[:12]:
         print(f"  {n:6}  not said in the CSV: {kind} in a chart of {chart}")
-    for what in sorted({k[0] for k in total if isinstance(k, tuple) and k[0] != "not said"}):
+    for what in sorted({k[0] for k in total if isinstance(k, tuple) and k[0] not in ("not said", "second")}):
         n = {k: total[(what, k)] for k in ("right", "right, with a note", "wrong, with a note", "wrong", "drawn", "missing, named", "missing")}
         print(f"  {what:34}" + ", ".join(f"{k} {v}" for k, v in n.items() if v))
     print()
     for w, n in why.most_common(o.show):
         print(f"{n:6}  {w}: {' '.join(charts[w])}")
+    second = {k[1]: n for k, n in total.items() if isinstance(k, tuple) and k[0] == "second"}
+    print("\nThe second count (occurrences.py): one row for one observation, both ends of an error bar, and only a sentence about the lost thing names it")
+    for k in sorted(second):
+        print(f"  {second[k]:7}  {k}")
     clean = not (total["wrong"] or total["wrong name"] or total["wrong axis label"] or total["stopped"])
     print("\nNO WRONG VALUE WITHOUT A NOTE" if clean else "\nWRONG VALUES")
     return 0 if clean else 1

@@ -1889,6 +1889,93 @@ def test_one_point_drawn_twice_and_values_at_zero(td):
     assert [("cannot be told from 0" in r["note"]) for r in sorted(rows, key=lambda r: r["x"])] == [True, False, False, False], rows
 
 
+def test_labels_at_uneven_distances_from_their_marks(td):
+    """gnuplot leaves a space before a positive number, so that -10 and 10 stand at different distances from their tick marks (g331008): the marks count, not the middle of the labels.
+    And a mark on the left edge does not make the mirrored tick marks at the right a second axis. Control: a number too far from any mark."""
+    def draw(page, off=1.0):
+        xs = [60 + 45 * k for k in range(5)]
+        for a, b in (((60, 50), (260, 50)), ((60, 250), (260, 250)), ((60, 50), (60, 250)), ((260, 50), (260, 250))):
+            page.draw_line(a, b, width=0.5)
+        for k, x in enumerate(xs):
+            page.draw_line((x, 250), (x, 247), width=0.5)
+            v = 10 * (k - 2)
+            w = pymupdf.get_text_length(str(v), "helv", 8)
+            page.insert_text((x - w / 2 + (off if v > -1 else 0), 262), str(v), fontsize=8)
+        for k in range(5):
+            y = 250 - 45 * k
+            for x in (60, 257):
+                page.draw_line((x, y), (x + 3, y), width=0.5)
+            page.insert_text((44, y + 2.8), str(k), fontsize=8)
+        for d in (-4, 4):                    # a mark on the left edge, its strokes longer than the tick marks
+            page.draw_line((60, 130 + d), (66, 130 + d), color=(0, 0, 0), width=0.5)
+        for k in range(8):
+            page.draw_circle((80 + 20 * k, 230 - 15 * k), 2, color=None, fill=(0, 0, 1))
+    rows, _ = read(td, draw)
+    blue = [r for r in rows if r["colour"] == "#0000ff"]
+    assert len(blue) == 8 and all(abs(r["x"] - (10 * (20 + 20 * k) / 45 - 20)) < 0.01 and abs(r["y"] - (20 + 15 * k) / 45) < 0.01 for k, r in enumerate(blue)), blue
+    assert not any("tick marks were found" in (r["note"] or "") or "second y axis" in (r["note"] or "") for r in blue), blue[0]
+    rows, _ = read(td, lambda page: draw(page, 2.6))
+    assert all(r["x"] is None and "the scale of the x axis could not be read" in r["note"] for r in rows if r["colour"] == "#0000ff"), rows[:2]
+
+
+def test_the_second_count_of_random_charts(td):
+    """occurrences.py: one row for one observation, on its own axis; error bars need both ends; and only a sentence about the lost thing itself names it."""
+    import occurrences
+    import random_charts
+    box = [0, 0, 100, 100]
+
+    def truth(*series, ylim=(0, 2), bbox=box, ylabel=None):
+        base = {"cats": None, "group": None, "name": None, "colour": "#ff0000", "mark": "marker"}
+        return random_charts.Truth({"bbox": bbox, "xlim": [0, 2], "ylim": list(ylim), "xlog": False, "ylog": False, "xlabel": None, "ylabel": ylabel, "kind": "points", "series": [{**base, **s} for s in series]})
+
+    def fig(*ms, without=()):
+        axis = {"label": None, "calibrated": True, "scale": "linear", "printed_ticks": [0, 1, 2], "unit": None}
+        measured = lambda m: {"how_obtained": "from the drawing", "measured_in": "f", "panel_there": m.get("there", 0), **({"y_axis": m["side"]} if "side" in m else {}),
+                              "axes": {"x": axis, "y": {**axis, "label": m.get("ylabel")}}, "gaps": m.get("gaps", []), "not_measured": [],
+                              "series": [{"name": None, "colour": s[0], "mark": s[1], "points": s[2]} for s in m["series"]]}
+        return {"panels": [{"panel": 1 + m.get("there", 0), "name": None, "source_file": "a.pdf", "measurements": [measured(m)]} for m in ms], "panels_without_values": list(without)}
+    run = lambda panels, f, boxes=None, **k: occurrences.score(panels, f, boxes or {("f", 0): box}, random_charts.overlap, **k)
+    dot = lambda x, y, colour="#ff0000", **k: (colour, "marker (circle)", [{"x": x, "y": y, **k}])
+    named = lambda c: {k: v for k, v in c.items() if k.startswith("missing: ")}
+
+    # two axes on one place: B = 15 is lost, and a caution at A says nothing about it
+    A, B = truth({"x": [0.5], "y": [0.5]}, ylabel="L"), truth({"x": [1], "y": [15], "colour": "#0000ff"}, ylim=(10, 20), ylabel="R")
+    only = {"series": [dot(0.5, 0.5, note="nothing else looks like this mark, so it may be an annotation")], "ylabel": "L", "side": "left"}
+    c = run([A, B], fig(only))
+    assert (c["observations right"], c["observations missing"], named(c)) == (1, 1, {"missing: not named": 1}), c
+    right = {"series": [dot(1, 15, "#0000ff")], "side": "right"}
+    c = run([A, B], fig(only, {**right, "ylabel": "R"}))
+    assert (c["observations right"], c["observations missing"], c["axis label right"], c["axis label wrong"]) == (2, 0, 2, 0), c
+    c = run([A, B], fig(only, {**right, "ylabel": "L"}))
+    assert (c["axis label right"], c["axis label wrong"]) == (1, 1), c
+    c = run([A, B], fig({"series": [dot(0.5, 0.5), dot(1, 1, "#0000ff", note="no legend was found")], "side": "left"}))          # 15 given as 1 on the left scale
+    assert (c["observations right"], c["rows wrong"], c["wrong: another note"], c["observations missing"]) == (1, 1, 1, 1), c
+
+    # a reason counts for its own plot only, and no file names nothing
+    two, boxes = [truth({"x": [1], "y": [1]}), truth({"x": [1], "y": [1.5]}, bbox=[120, 0, 220, 100])], {("f", 0): box, ("f", 1): [120, 0, 220, 100]}
+    for panel, want in ((2, {"missing: this plot has no values, with a reason": 1}), (99, {"missing: not named": 1})):
+        c = run(two, fig({"series": [dot(1, 1)]}, without=[{"panel": panel, "name": None, "reason": "no y scale is printed at it"}]), boxes)
+        assert named(c) == want, (panel, c)
+    assert named(run([two[0]], None)) == {"missing: not named": 1} and named(run([two[0]], None, report="- Figure 1: no values")) == {"missing: the figure has no file, and the report gives the reason": 1}
+
+    # error bars: both ends, on every point that is drawn
+    T = [truth({"x": [1], "y": [1], "lo": [0.5], "hi": [1.5], "xlo": [0.8], "xhi": [1.2]})]
+    whole = {"y_low": 0.5, "y_high": 1.5, "x_low": 0.8, "x_high": 1.2}
+    assert (lambda c: (c["upright error bar right"], c["level error bar right"], c["interval faults not named"]))(run(T, fig({"series": [dot(1, 1, **whole)]}))) == (1, 1, 0)
+    c = run(T, fig({"series": [dot(1, 1, y_low=0.5, x_low=0.8, x_high=1.9)], "gaps": ["no series has a name: no legend was found"]}))
+    assert (c["upright error bar partial"], c["level error bar wrong"], c["interval faults not named"]) == (1, 1, 2), c
+    c = run(T, fig({"series": [("#0000ff", "line", [{"x": 0, "y": 0}])]}))
+    assert (c["upright error bars drawn"], c["upright error bar lost with its point"], c["level error bars drawn"]) == (1, 1, 1), c
+    T = [truth({"x": [1, 1], "y": [0.5, 1.5], "lo": [0.3, 1.3], "hi": [0.7, 1.7]})]
+    c = run(T, fig({"series": [("#ff0000", "marker (circle)", [{"x": 1, "y": 0.5, "y_low": 1.3, "y_high": 1.7}, {"x": 1, "y": 1.5, "y_low": 0.3, "y_high": 0.7}])]}))
+    assert (c["observations right"], c["upright error bar wrong"]) == (2, 2), c
+
+    # two series at one place are two observations
+    T = [truth({"x": [1], "y": [1]}, {"x": [1], "y": [1], "colour": "#0000ff"})]
+    c = run(T, fig({"series": [dot(1, 1)]}))
+    assert (c["observations right"], c["observations missing"], c["missing: not named"]) == (1, 1, 1), c
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""

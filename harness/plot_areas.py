@@ -628,6 +628,16 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
             break
     if got is None or None in got[0]:
         got = _one_to_one([l[1] for l in labels], sorted(ticks)) or next((o for some in (ticks.major() if isinstance(ticks, Ticks) else []) if (o := _one_to_one([l[1] for l in labels], some))), None) or got
+    if reach and (got is None or None in got[0]) and len(labels) >= 3:
+        # labels at uneven distances (gnuplot leaves a space before a positive number): each has one mark of its own, and the marks alone are an even scale
+        c = [l[1] for l in labels]
+        for some in levels:
+            near = [min(some, key=lambda t: abs(t - q)) for q in c] if some else []
+            if near and len(set(near)) == len(c) == sum(min(near) - 0.5 <= t <= max(near) + 0.5 for t in some) and max(abs(t - q) for t, q in zip(near, c)) <= 1.5:
+                u = np.array([l[0] for l in labels], float)
+                if any(np.abs(np.polyval(np.polyfit(w, near, 1), w) - near).max() <= 0.1 for w in ([u, np.log10(u)] if np.all(u > 0) else [u])):
+                    got = (near, 0.0)
+                    break
     if got and sum(p is not None for p in got[0]) == len(labels):
         pos, snapped = got[0], len(labels)
     elif got and sum(p is not None for p in got[0]) >= max(3, len(labels) - 1):         # one label without a mark
@@ -1478,7 +1488,10 @@ class Ticks(list):
 
 def _other_marks_at_the_right(b, H, V):
     """Whether the tick marks at the right edge are even and stand at other heights than those at the left: they are of another scale."""
-    left, right = _edge_ticks(b, H, V, "left")[0].major()[0], _edge_ticks(b, H, V, "right")[0].major()[0]
+    L, R = _edge_ticks(b, H, V, "left")[0], _edge_ticks(b, H, V, "right")[0]
+    left, right = L.major()[0], R.major()[0]
+    if right and all(any(abs(t - u) < 0.4 and abs(L.long[u] - R.long[t]) < 0.3 for u in L) for t in right):
+        return False                                 # each has its like at the left, where the strokes of a mark on the edge can be longer than all tick marks
     steps = np.diff(right)
     if len(right) < 2 or len(left) < 2 or np.ptp(steps) > 0.3 or steps.min() < (4 if len(right) > 2 else 15):
         return False
