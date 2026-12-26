@@ -1910,6 +1910,44 @@ def test_one_point_drawn_twice_and_values_at_zero(td):
     assert [("cannot be told from 0" in r["note"]) for r in sorted(rows, key=lambda r: r["x"])] == [True, False, False, False], rows
 
 
+def test_one_error_bar_belongs_to_one_mark(td):
+    """Two marks almost at one place, and the bar of one of them was given to both, without a note (r331014, g332020 of random_charts.py)."""
+    def draw(near):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            pts = [(0.5 + 0.7 * k, 20 + 5 * k) for k in range(10)]
+            p.dots(pts, BLUE)
+            for x, y in p.at(pts):
+                page.draw_line((x, y - 9), (x, y + 6), color=BLUE, width=0.6)
+                for v in (y - 9, y + 6):
+                    page.draw_line((x - 2, v), (x + 2, v), color=BLUE, width=0.6)
+            x, y = p.at(pts)[4]
+            page.draw_circle((x + near, y), 3, color=None, fill=BLUE)
+        return go
+    for near, bars, noted in ((0.18, 10, 1), (0.0, 9, 2), (9.0, 10, 0)):
+        rows, _ = read(td, draw(near))
+        at = [r for r in rows if abs(r["y"] - 40) < 0.01]
+        assert len(rows) == 11 and sum(r["y_low"] is not None for r in rows) == bars, (near, [(r["x"], r["y_low"], r["note"]) for r in at])
+        assert sum("upright strokes run through this point" in (r["note"] or "") for r in at) == noted, (near, [(r["x"], r["y_low"], r["note"]) for r in at])
+
+
+def test_tick_marks_among_error_bars(td):
+    """Error bars that cross the lower edge in the ink of the tick marks hid them, and the scale was fitted to the middle of the labels (g332005)."""
+    def draw(page):
+        for a, b in (((60, 40), (60, 240)), ((60, 240), (400, 240))):
+            page.draw_line(a, b, color=BLACK, width=0.6)
+        for k in range(6):
+            x = 60 + 60 * k
+            page.draw_line((x, 240), (x, 236), color=BLACK, width=0.6), page.draw_line((60, 240 - 36 * k), (64, 240 - 36 * k), color=BLACK, width=0.6)
+            for text, (cx, y) in ((str(10 * k), (x + 1.3, 252)), (str(k), (50, 243 - 36 * k))):
+                page.insert_text((cx - pymupdf.get_text_length(text, fontsize=9) / 2, y), text, fontsize=9)
+        for k in range(12):
+            x, y = 71 + 26.3 * k, 234 + 0.2 * k
+            page.draw_circle((x, y), 2, color=None, fill=BLACK), page.draw_line((x, y - 4 - 0.7 * k), (x, 240.5 + 0.1 * k), color=BLACK, width=0.6)
+    rows, _ = read(td, draw)
+    assert len(rows) == 12 and all(abs(r["x"] - (11 + 26.3 * k) / 6) < 0.01 and "no tick marks were found" not in (r["note"] or "") for k, r in enumerate(rows)), rows[:2]
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

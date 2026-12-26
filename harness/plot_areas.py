@@ -1464,6 +1464,13 @@ def _edge_ticks(b, H, V, side):
         elif c - a >= 0.5 * size:
             grid.append(round(p, 3))
     few = {k: v for k, v in short.items() if len({n for _, n in v}) <= max(3, len(v) // 6)}
+    for k, v in short.items():                       # error bars that cross the edge in the ink of the tick marks: these have one length and one step
+        if k not in few:
+            for n, times in collections.Counter(n for _, n in v).most_common(3):
+                even = sorted(p for p, m in v if m == n)
+                if times >= 4 and np.ptp(np.diff(even)) < 0.3 and np.diff(even).min() > 4:
+                    few[k] = [(p, m) for p, m in v if m == n]
+                    break
     best = max(few.values(), key=len, default=[])
     if len(few) > 1:                                 # major and minor ticks can have different widths
         best = [q for (c, _, cut), v in few.items() if not cut and (c is None or max(c) - min(c) < 0.1) for q in v] or best
@@ -2487,6 +2494,12 @@ class Contents:
                             unsure.append((obj, i, kind))
                             continue
                         ks_ = fit_
+                    # two marks almost at one place and only one of their bars found: it goes to the one it stands on, and to neither when that is not clear
+                    away = abs(pts[i][0] - stems[ks_[0]][0])
+                    close = [abs(p2[j][0] - stems[ks_[0]][0]) for _, p2, o2, k2_, h2 in hits if o2 is obj or k2_ == kind for j, k2 in h2.items() if ks_[0] in k2 and (o2 is not obj or j != i) and math.dist(p2[j], pts[i]) <= 0.3]
+                    if close and not (away < 0.02 and min(close) > 2 * away + 0.02):
+                        unsure.append((obj, i, kind))
+                        continue
                     x, y0, y1, _ = stems[ks_[0]]
                     if min(pts[i][1] - y0, y1 - pts[i][1]) < 0.3 and y1 - y0 > 1.2 and not one_sided(pts, hit, stems):
                         continue                                                                # it only touches the bar of another point
@@ -2600,6 +2613,12 @@ class Contents:
                     others = [q for _, p2, o2, _, h2 in hits if o2 is not obj for j, k2 in h2.items() for q in [p2[j]] if set(k2) & set(ks_) and math.dist(q, pts[i]) > 0.3]
                     twice = [j for j, k2 in hit.items() if j != i and set(k2) & set(ks_) and math.dist(pts[j], pts[i]) > 0.3]
                     if len(ks_) != 1 or others or twice:
+                        if kind == "marks":
+                            obj[i].note.append("which of the level strokes through this point is its error bar could not be told, so it has none here")
+                        continue
+                    away = abs(pts[i][1] - flats[ks_[0]][0])
+                    close = [abs(p2[j][1] - flats[ks_[0]][0]) for _, p2, o2, k2_, h2 in hits if o2 is obj or k2_ == kind for j, k2 in h2.items() if ks_[0] in k2 and (o2 is not obj or j != i) and math.dist(p2[j], pts[i]) <= 0.3]
+                    if close and not (away < 0.02 and min(close) > 2 * away + 0.02):          # as with the upright ones
                         if kind == "marks":
                             obj[i].note.append("which of the level strokes through this point is its error bar could not be told, so it has none here")
                         continue

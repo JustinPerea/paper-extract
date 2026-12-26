@@ -122,6 +122,8 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
                     c[f"{name} error bars drawn"] += 1
                     state = _span([conv(v) if (v := num(hit[4], k)) is not None else None for k in keys], b, tol) if hit else "lost with its point"
                     c[f"{name} error bar {state}"] += 1
+                    if hit and state in ("wrong", "partial") and examples is not None:
+                        examples.append(("error bar", (name, state, colour, X, Y, b, [hit[4].get(k) for k in keys], (hit[4]["note"] or "")[:60])))
                     if hit and state != "right":
                         c["interval faults named at the point" if re.search(FAULT["interval"], hit[4]["note"] or "") else "interval faults named for the plot" if re.search(KIND["interval"], said[id(t)]) else
                           "interval faults: only a count of strokes" if re.search(r"\d+ [\w ]*stroke", said[id(t)]) else "interval faults not named"] += 1
@@ -159,11 +161,14 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
             if kind == "vertex" and None not in (X, Y) and any((s.get("colour") is None or SAME.get(s["colour"], s["colour"]) == colour) and any(_seg(X, Y, *a, *b) <= tol for a, b in zip(pts[k], pts[k][1:])) for k, s in enumerate(t.series) if k in pts):
                 c["rows on a drawn line between its points"] += 1
                 continue
+            if X is None and "the scale of the x axis could not be read" in (r["note"] or "") and any(w[1] == colour and _near(w[3], Y, tol) for w in want):
+                c["rows with the right y and no x, which their note says"] += 1          # the observation itself stays in the missing ones
+                continue
             c["rows wrong"] += 1
             note = r["note"] or ""
             c["wrong: the note is about the fault" if re.search(FAULT["place"], note) else "wrong: another note" if note else "wrong: no note"] += 1
-            if examples is not None and not re.search(FAULT["place"], note):
-                examples.append(("wrong", (kind, colour, X, Y, r["mark"], note[:50])))
+            if examples is not None:
+                examples.append(("wrong, noted" if re.search(FAULT["place"], note) else "wrong", (kind, colour, X, Y, r["mark"], note[:50])))
     return c
 
 
