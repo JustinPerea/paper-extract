@@ -120,6 +120,8 @@ def foreign(lines, grams, joined, norm):
             if sum(len(x) > 1 and x.isalpha() for x in w) < 4 or sum(len(x) > 2 and x.isalpha() for x in w) < 3:
                 continue
             g = list(zip(w, w[1:], w[2:]))
+            if l.startswith("- ") and any(len(x) == 1 for x in w):          # letters of a drawing between the words of a list
+                g = list(zip(*[[x for x in w if len(x) > 1][k:] for k in range(3)])) or g
             if sum(x in grams for x in g) < 0.34 * len(g) and "".join(w) not in joined:
                 bad.append((n, t.strip()))
     return bad

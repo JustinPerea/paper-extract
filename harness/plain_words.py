@@ -17,7 +17,10 @@ _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX 
           "unresolved refs": "A reference in the text points to nothing (??)", "figures": "A figure is missing in paper.md", "tables": "A table is missing in paper.md",
           "other numbers": "A number is not the one that the PDF prints", "order of sentences": "Sentences stand in another order than in the PDF", "wrong place": "A caption, a section, a note or a reference stands at the wrong place",
           "raised characters": "A raised or lowered character is not the one that the PDF prints", "order of paragraphs": "Paragraphs stand in another order than in the PDF",
-          "another title": "The title is not the paper's", "copied text": "paper.md has a passage more often than the PDF prints it", "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF, or a heading has another number",
+          "another title": "The title is not the paper's", "text not in the PDF": "paper.md has text that the PDF does not print", "words joined or cut": "Words are joined or cut in another way than in the PDF",
+          "other captions or headings": "A caption or a heading is not as the PDF prints it", "code not in the PDF": "A piece of code has something that the PDF does not print",
+          "symbols not in the PDF": "A symbol is not the one that the PDF prints", "internal characters": "Marks that paper-extract uses while it works were left in the text or in a table",
+          "nothing compared": "The PDF has text, and none of it could be compared with paper.md", "copied text": "paper.md has a passage more often than the PDF prints it", "signs": "A sign is not the one that the PDF prints", "word order": "Words stand in another order than in the PDF, or a heading has another number",
           "numbered equations": "The number of an equation is missing", "unnumbered equations": "A displayed equation is missing",
           "chart stage stopped": "The charts could not be measured, because a stage of paper-extract stopped with an error", "glyph labels": "A label for an unknown symbol does not fit",
           "fonts not checked": "The fonts of the PDF could not be read, so single letters and symbols can be wrong without a notice",
@@ -60,7 +63,7 @@ def _kind(words):
     return "a word" if len(words) == 1 else f"{len(words)} words"
 
 
-def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=(), misplaced=()):
+def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=(), misplaced=(), halves=0):
     """Lines of Markdown. missing: [(page, missing words in order, the text as printed, the words before it)]; added: [(line, words)] of paper.md that the PDF
     does not print; signs, order and other (numbers): [(page, line, the text as printed, paper.md's text)]; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
     out, decompose = [HEADING, ""], f"`paper-extract decompose {folder}`"
@@ -93,7 +96,7 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
             names = list(dict.fromkeys(c for _, c in left))
             out.append(f"- names of LaTeX commands were left in the text: {', '.join(map(code, names[:6]))} (first in line {left[0][0]}). They are no words of the paper")
         for said, places in (("paper.md has another number than the PDF", other), ("paper.md has another sign than the PDF", signs), ("paper.md has other words in this place, or the same in another order", order)):
-            out += [f"- {said}: page {p}, line {k}: the PDF prints {_said(a, 80)}, paper.md has {_said(b, 80)}" for p, k, a, b in places[:4]]
+            out += [f"- {said}: {f'page {p}, ' if p else ''}line {k}: the PDF prints {_said(a, 80)}, paper.md has {_said(b, 80)}" for p, k, a, b in places[:4]]
             if len(places) > 4:
                 out.append(f"- and {len(places) - 4} more such places (section 1)")
         if misplaced:
@@ -103,7 +106,7 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         for f, text in _WRONG.items():
             if f in failures:
                 out += [f"- {text}"] + [f"  - {t}" for t in tables[:4]] + ([f"  - and {len(tables) - 4} more (section 2)"] if len(tables) > 4 else [])
-        known = {*(["signs"] if signs else []), *(["other numbers"] if other else []), *(["order of sentences", "wrong place"] if misplaced else []), *(["raised characters"] if signs else []), *(["word order", "other words in place"] if order else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
+        known = {*(["signs"] if signs else []), *(["other numbers"] if other else []), *(["order of sentences", "wrong place", "copied text", "other captions or headings"] if misplaced else []), *(["raised characters", "symbols not in the PDF"] if signs else []), *(["word order", "other words in place", "words joined or cut"] if order else []), *(["text not in the PDF"] if added else []), "unaccounted text", "inserted/ungrounded text", "LaTeX left in the text", "latex commands", "missing numbers", "missing signed numbers", *_WRONG}
         out += [f"- {_OTHER.get(f, 'The check named ' + chr(34) + f + chr(34) + ' failed; the report below has the details')}" for f in dict.fromkeys(failures) if f not in known]
         out = out if out[-1] == "" else out + [""]
         lost = [w for m in missing for w in m[1]] + [w for _, ws in added for w in ws]
@@ -135,6 +138,8 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         step.append(notes)
     if unknown:
         step.insert(0, f"{unknown} symbol{'s' * (unknown != 1)} could not be read and {'are' if unknown != 1 else 'is'} shown as ⍰; look {'them' if unknown != 1 else 'it'} up in the PDF.")
+    if halves:
+        out += [f"{'A figure or a table stands' if halves == 1 else f'Figures or tables stand in {halves} places'} in the middle of a sentence in paper.md, as in the paper's source. The sentence goes on behind it.", ""]
     out += ["**Next step:** " + (" ".join(step) if step else "none; nothing is left to do."), ""]
     return out
 

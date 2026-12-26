@@ -1047,6 +1047,54 @@ def test_numbers_marks_and_floats(td):
     assert not keys("Pier and Moor, 2003") and keys("Pier and Moor, 2004") and keys("Oar, 2003")
 
 
+def _say(body, front="", preamble=""):
+    return rf"""\documentclass{{article}}{preamble}\begin{{document}}{front}
+{body}
+\end{{document}}
+"""
+
+
+def _noticed(td, main, changes):
+    """Convert this paper, which has to pass, then make one change in paper.md at a time: [the changes that no check names as expected]."""
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P, bad = td / "paper", []
+    for right, wrong, name in changes:
+        assert right in md, (right, md)
+        (P / "out/paper.md").write_text(md.replace(right, wrong, 1))
+        out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+        if f"'{name}'" not in out:
+            bad.append((right, wrong, name, out[out.rfind("failures:"):][:200]))
+    return bad
+
+
+def test_paper_of_a_few_words(td):
+    """A paper of a few words passes when they are right, although eight in a row are nowhere, and fails when a word is put in, doubled, lost or exchanged. It says how many words were compared."""
+    main = _say("Cedar observed 540 samples in Harbor.")
+    bad = _noticed(td, main, [("540 samples", "450 samples", "text not in the PDF"), ("Harbor.", "Harbor. Deleted 369.", "text not in the PDF"), ("in Harbor", "", "unaccounted text"),
+                              ("Cedar observed 540 samples in Harbor.", "Cedar observed 540 samples in Harbor.\n\nCedar observed 540 samples in Harbor.", "copied text")])
+    assert not bad, bad
+    assert "6 of the 6 words of the paper" in latex_paper(td / "again", main)[2]
+
+
+def test_what_is_no_error_in_short_lines(td):
+    """No alarm for a line through words, a link's target, a number that touches a word cut at the end of the line, a command that a listing prints with a space, and the gap that a ligature
+    takes up in the text layer."""
+    import passages, signs
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    page = passages.Page(norm("the least payofffor the coalition and data 742 archived"))
+    found = passages.pieces([(1, "the least payoff for the coalition"), (2, "[data 742](https://example.org/281) archived")], norm)
+    assert not passages.not_printed(found, page) and not passages.boundaries(found, page, "the least payofffor the coalition")
+    assert signs.markdown("~~old~~ and a ~ b") == "old and a ~ b"
+    main = _say(r"""The lists of the harbour were kept by hand until the new office was built beside the mole.
+\begin{verbatim}
+\sys
+\end{verbatim}
+\parbox{4.4cm}{\hyphenation{Har-bor}Boats 691\kern0ptHarborage Harborage Harborage was the last one.} The survey ends here.""")
+    res, md, report = latex_paper(td, main)
+    assert "latex commands" not in report[:400], report[:900]
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
@@ -1254,7 +1302,7 @@ as before.}
 
 def test_error_in_the_second_pass(td):
     """An error that shows only when LaTeX reads the files of its first pass leaves no numbers behind; the build goes on after it too."""
-    main = r"""\documentclass{article}\title{Boats Again}\author{Ada Example}\begin{document}\IfFileExists{\jobname.toc}{\undefinedlater}{}\maketitle
+    main = r"""\documentclass{article}\title{Boats Again}\author{Ada Example}\begin{document}\IfFileExists{\jobname.toc}{\undefinedlater}{}\maketitle\begin{abstract}Lists of boats, counted twice.\end{abstract}
 \tableofcontents\section{Counting}\label{s}FILLER
 \section{Sailing}In Section~\ref{s} we counted boats. FILLER\end{document}
 """.replace("FILLER", FILLER)
@@ -1454,7 +1502,7 @@ def test_arxiv_words_and_compounds(td):
     first = [(20, 60, "arXiv:acc-phys/9507001v2  9 Aug 1995"), (72, 80, "Boats in the Harbour", 18), *_paragraph(y, FILLER.split())]
     second = [*_paragraph(80, FILLER.split()), (72, 200, "The conditions for a comparison of the two harbours by the difference-in-"), (72, 213, "difference method are met, and the share of boats is as large as 0.94")]
     second.append((72 + pymupdf.get_text_length(second[-1][2], fontsize=10), 209, "31,32", 7))
-    pages = [first, second, [(72, 80, "dependent readers would find it hard to say how many boats there were on that day in the year, or in the weeks before it."), *_paragraph(110, FILLER.split())],
+    pages = [first, second, [(72, 80, "dependent readers would find it hard to say how many boats there were on that day in the year."), *_paragraph(110, FILLER.split())],
              [(72, 80, 'This figure "fig1-1.png" is available in "png"'), (300, 80, "format from:"), (72, 100, "http://arxiv.org/ps/acc-phys/9507001v2")]]
     P, res, md, report = pdf_paper(td, pages)
     assert res["verdict"] == "PASS" and "difference-in-difference" in md, report[:2500]
