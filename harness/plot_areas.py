@@ -668,7 +668,9 @@ def scale(labels, ticks, along, extra_ticks=(), reach=1.5, texts=(), ends=()):
         # 0.1, 0.5, 0.9 at even distances: a logit scale prints them so too. The marks between them say which it is
         inner = sorted(t for t in {round(t, 2) for t in [*ticks, *extra_ticks]} if p.min() + 1 < t < p.max() - 1 and min(abs(t - q) for q in p) > 1)
         steps = np.diff(sorted([*inner, *p]))
-        if len(inner) < 2 or np.ptp(steps) > 0.3:
+        middle, L = (np.sort(p)[1:] + np.sort(p)[:-1]) / 2, np.log(v / (1 - v))
+        apart = np.abs(np.polyval(np.polyfit(p, v, 1), middle) - 1 / (1 + np.exp(-np.polyval(np.polyfit(p, L, 1), middle)))).max()          # near 0.5 both scales give the same numbers
+        if apart > 0.005 * np.ptp(v) and (len(inner) < 2 or np.ptp(steps) > 0.3):
             doubts.append(f"{', '.join(f'{q:g}' for q in sorted(v))} at even distances on the {along} axis fit a logit scale as well as this linear one")
     if log_ok and (not lin_ok or powers >= 2):
         kind, u = "log10", np.log10(v)
@@ -1453,6 +1455,7 @@ class Area:
         self.fit, self.labels, self.ticks = {"x": None, "y": None}, {"x": [], "y": []}, {"x": [], "y": []}
         self.odd, self.holes, self.used, self.side = {"x": [], "y": []}, [], [], {"x": "below", "y": "left"}
         self.claims, self.silent = {}, False
+        self.second_doubts = []
         self.second = None                               # a second y axis on the right: its scale, its labels and why it could not be read
 
 
@@ -1701,6 +1704,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 p0, p1 = (b[1], b[3]) if along == "y" else (b[0], b[2])
                 twin = second[0] and fit and all(abs(place(second[0], p) - place(fit, p)) <= 0.0015 * abs(place(fit, p0) - place(fit, p1)) for p in (p0, p1))
                 if not twin and along == "y" and side == "left":
+                    a.second_doubts = second[1]
                     a.second = (second[0], second[2], second[1][0] if second[1] else "its scale could not be read")
                 if not twin:
                     a.doubts.append(f"the plot has a second {along} axis {'on the right' if along == 'y' else 'at the top'}, and the drawing does not say which marks belong to it: this is the "
@@ -3209,6 +3213,7 @@ def panels(page, words):
                 a.doubts, out_ = [d for d in a.doubts if not twin(d)], None
                 right = copy.copy(a)
                 right.fit, right.labels, right.why = {"x": a.fit["x"], "y": a.second[0]}, {"x": a.labels["x"], "y": a.second[1]}, {k: v for k, v in a.why.items() if k == "x"}
+                right.doubts = [d for d in a.doubts if " y axis" not in d] + [d for d in a.second_doubts if not twin(d)]          # what is doubtful at the left scale is not at the right one
                 right.side, right.odd, right.left_labels = {**a.side, "y": "right"}, {"x": a.odd["x"], "y": []}, a.labels["y"]
                 if a.second[0] is None:
                     right.why["y"] = f"it belongs to the y axis on the right, and {a.second[2]}"

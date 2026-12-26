@@ -2028,7 +2028,19 @@ def test_a_scale_that_can_be_logit(td):
                 page.draw_line((BOX[0] - 2, p.Y(v)), (BOX[0], p.Y(v)), color=BLACK, width=0.8)
             p.dots([(k + 0.5, 0.15 + 0.1 * k) for k in range(7)])
         return go
-    for ys, more, noted in (([0.1, 0.5, 0.9], (), True), ([0.1, 0.5, 0.9], (0.2, 0.3, 0.4, 0.6, 0.7, 0.8), False), ([0.1, 0.3, 0.5, 0.7], (), False), ([0.2, 0.5, 0.8], (0.3,), True)):
+
+    def twin(page):
+        """The doubt is about the left scale, and no doubt about the values on the right one."""
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0.1, 0.5, 0.9], ylim=(0, 1))
+        p.line([(k + 0.5, 0.15 + 0.1 * k) for k in range(7)])
+        page.draw_rect(BOX, color=BLACK, width=0.8)
+        for v in (0, 10, 20, 30, 40):
+            page.draw_line((400, p.Y(v / 40)), (404, p.Y(v / 40)), color=BLACK, width=0.8), p.text(str(v), 407, p.Y(v / 40) + 3)
+        p.line([(k + 0.5, 0.8 - 0.1 * k) for k in range(7)], BLUE)
+        page.draw_rect(BOX, color=BLACK, width=0.8)
+    rows, _ = read(td, twin)
+    assert {(r["y_axis"], "logit" in (r["note"] or "")) for r in rows} == {("left", True), ("right", False)}, rows
+    for ys, more, noted in (([0.1, 0.5, 0.9], (), True), ([0.1, 0.5, 0.9], (0.2, 0.3, 0.4, 0.6, 0.7, 0.8), False), ([0.1, 0.3, 0.5, 0.7], (), False), ([0.2, 0.5, 0.8], (0.3,), True), ([0.48, 0.5, 0.52], (), False)):
         rows, _ = read(td, draw(ys, more))
         assert len(rows) == 7 and all(("logit" in (r["note"] or "")) == noted for r in rows), (ys, more, rows[0])
 
