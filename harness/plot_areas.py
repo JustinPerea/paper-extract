@@ -1563,7 +1563,10 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 short, grid = _edge_ticks(b, H, V, side)
                 labels, unit = units(labels)
                 ls = [(v, mid(w), isinstance(v, PowerLabel)) for v, w in labels]
-                if any(re.match(r"[-−]?0\d", w[4]) or w[0] < (0 if w[4][:1] in "-−" else 0.6) or w[2] > page.rect.width - 0.1 for _, w in labels):
+                # 0.46 at the very edge of the page can only have lost a sign, and numbers without their minus would fall where an axis rises
+                order = [v for _, v in sorted((-mid(w) if along == "y" else mid(w), float(v)) for v, w in labels)]
+                rises = len(order) >= 3 and all(p < q for p, q in zip(order, order[1:])) and all(re.match(r"0?\.\d", w[4]) for _, w in labels if w[0] < 0.6)
+                if any(re.match(r"[-−]?0\d", w[4]) or w[0] < (0 if w[4][:1] in "-−" or rises else 0.6) or w[2] > page.rect.width - 0.1 for _, w in labels):
                     found.append((None, ["a part of its tick labels is cut off"], labels, side, []))
                     continue
                 high = max(w[3] - w[1] for _, w in labels) if not labels[0][1][6] else max(w[2] - w[0] for _, w in labels)

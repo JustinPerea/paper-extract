@@ -1648,6 +1648,18 @@ def test_labels_that_start_at_the_edge_of_the_page(td):
         return go
     rows, _ = read(td, edge("-", 0.4), (400, 280))
     assert [round(r["y"], 1) for r in rows] == [-13, -9, -11], rows
+
+    def small(values):
+        def go(page):
+            p = Plot(page, (24, 30, 364, 240), [0, 2, 4, 6, 8], [0.46, 0.5, 0.54, 0.58], ynums=[""] * 4)
+            for v, printed in zip((0.46, 0.5, 0.54, 0.58), values):
+                page.insert_text((0.4, p.Y(v) + 3), printed, fontsize=9)
+            p.line([(1, 0.47), (3, 0.57), (5, 0.52)], RED)
+        return go
+    rows, _ = read(td, small(["0.46", "0.50", "0.54", "0.58"]), (400, 280))          # 2611.34867 Figure 5
+    assert [round(r["y"], 2) for r in rows] == [0.47, 0.57, 0.52], rows
+    rows, fig = read(td, small(["0.58", "0.54", "0.50", "0.46"]), (400, 280))         # falling: −0.58 to −0.46 can have lost its signs
+    assert not rows and "cut off" in json.dumps(fig["panels_without_values"]), rows
     for first, at in (("", 0.4), ("-", -1.5)):
         rows, fig = read(td, edge(first, at), (400, 280))
         assert not rows and "a part of its tick labels is cut off" in json.dumps(fig["panels_without_values"]), (first, at, rows)
