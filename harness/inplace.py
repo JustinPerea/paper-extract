@@ -4,6 +4,9 @@ The accounting in validate.py asks whether every printed word is somewhere in th
 on, or that a passage was copied to another paragraph. Here every three words that follow each other in a line of paper.md have to follow each other in the PDF. Where they do not, the words
 between the nearest three that do, on each side, are compared with what the PDF prints between the same six words. When the PDF does not have both near each other (a page or a float lies
 between them) or the words belong to a formula with raised or lowered parts, which print in many orders, the place is left alone and counted."""
+import bisect
+import difflib
+import os
 import re
 from collections import Counter, defaultdict
 
@@ -20,6 +23,11 @@ def _same(a, b, other=None):
     if "".join(a) == "".join(b):
         return True
     return len(a) == len(b) and all(x == y or x.isalpha() and re.fullmatch(re.escape(x) + r"\d{1,3}", y) or y.isalpha() and re.fullmatch(re.escape(y) + r"\d{1,3}", x) for x, y in zip(a, b))
+
+
+def _names(u, v):
+    """Two names that differ in their lowered part only: bertbase and bertlarge."""
+    return u.isalpha() and v.isalpha() and len(os.path.commonprefix([u, v])) > 2
 
 
 def _cut_words(pw, mw, found, lo, hi, printed, in_text, hyphen):
@@ -141,7 +149,8 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                     differ.append(cut)
                 continue
             if a is None or b is None:          # with neighbours on one side only: the same words in another order, one word more or one less, or nothing can be said
-                same = [(x, y) for x, y in found if Counter(pw[x:y]) == Counter(ours)]
+                same = [(x, y) for x, y in found if Counter(pw[x:y]) == Counter(ours) or scripts and y - x == n > G
+                        and [_names(u, v) for u, v in zip(pw[x:y], ours) if u != v] == [True]]
                 if not same and not scripts and n > G:
                     for x, y in found:
                         less, more = ((x + 1, y), (x - 1, y)) if a is None else ((x, y - 1), (x, y + 1))
@@ -158,9 +167,10 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                 if not found:
                     alone += 1
                     continue
-            if scripts:          # beside raised and lowered parts: another order of the other words, or one other number
-                found = [(x, y) for x, y in found if y - x == n and (Counter(pw[x:y]) == Counter(ours) or [u.isdigit() and v.isdigit() for u, v in zip(pw[x:y], ours) if u != v] == [True])
-                         and not any(formula(lo + i, lo + i + 1) for i in range(n) if pw[x + i] != ours[i])]
+            if scripts:          # beside raised and lowered parts: another order of the other words, or one other number or name (BERT_{BASE} for BERT_{LARGE})
+                found = [(x, y) for x, y in found if y - x == n and (Counter(pw[x:y]) == Counter(ours) or [u.isdigit() and v.isdigit() for u, v in zip(pw[x:y], ours) if u != v] == [True]
+                                                                     or [_names(u, v) for u, v in zip(pw[x:y], ours) if u != v] == [True])
+                         and (Counter(pw[x:y]) != Counter(ours) and [u.isalpha() for u, v in zip(pw[x:y], ours) if u != v] == [True] or not any(formula(lo + i, lo + i + 1) for i in range(n) if pw[x + i] != ours[i]))]
                 if not found:
                     alone += 1
                     continue
@@ -171,7 +181,9 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
             t = next((t for t, (u, v) in enumerate(zip(theirs[::-1], ours[::-1])) if u != v), 0)
             t = min(t, len(theirs) - i, len(ours) - i)
             core_t, core_o = theirs[max(0, i - 1):len(theirs) - t + 1], ours[max(0, i - 1):len(ours) - t + 1]
-            if f" {' '.join(core_o)} " in raw:
+            # a number that only paper.md has can be one that was taken for the mark of a note: one word on each side is enough then
+            near = 1 if i + t >= len(theirs) and all(w.isdigit() for w in ours[i:len(ours) - t]) else 2
+            if f" {' '.join(ours[max(0, i - near):len(ours) - t + near])} " in raw:
                 continue
             here, there = Counter(core_o), Counter(core_t)
             only = (there - here) + (here - there)
@@ -187,3 +199,128 @@ def compare(pw, mw, spans, formula, raw="", hyphen=lambda x, y: False, other=Non
                 continue
             differ.append((x, y, lo, hi))
     return differ, compared, alone
+
+
+def out_of_order(places):
+    """Which of these places (one for each paragraph of paper.md, where the PDF prints it) are not in the longest run that goes up: the fewest paragraphs that would have to move."""
+    tails, last, before = [], [], []
+    for i, p in enumerate(places):
+        j = bisect.bisect_left(tails, p)
+        tails[j:j + 1], last[j:j + 1] = [p], [i]
+        before.append(last[j - 1] if j else None)
+    stay, i = set(), last[-1] if last else None
+    while i is not None:
+        stay.add(i)
+        i = before[i]
+    return [i for i in range(len(places)) if i not in stay]
+
+
+def home(pw, at, ours):
+    """The stretches of the PDF where this paragraph is printed, by the place that most of its three-word pieces agree on, the best three: [(start, end)]. Of two captions that say nearly the same it is
+    the right one, where a single piece fits both."""
+    votes = Counter()
+    for i in range(len(ours) - G + 1):
+        places = at.get(tuple(ours[i:i + G]), ())
+        if len(places) <= 6:
+            for p in places:
+                votes[(p - i) // 12] += 1
+    if not votes:
+        return []
+    score = lambda d: votes[d] + votes[d + 1]
+    best = sorted(votes, key=score, reverse=True)
+    out = []
+    for d in best:
+        if score(d) >= max(3, 0.3 * (len(ours) - G + 1), score(best[0]) - 4) and all(abs(d - o) > 1 for o in out):
+            out.append(d)
+    return [(max(0, d * 12 - 12), min(len(pw), d * 12 + 24 + len(ours) + 40)) for d in out[:3]]
+
+
+def at_home(pw, mw, spans, formula, raw="", other=None, own_line=()):
+    """Differences between each paragraph and the PDF at the place where it is printed: a word lost from one of two captions that are nearly the same, two entries of the reference list with
+    each other's titles. compare() finds the pieces of such a text in its twin. [(place in pw, end, place in mw, end)]"""
+    at = defaultdict(list)
+    for k in range(len(pw) - G + 1):
+        at[tuple(pw[k:k + G])].append(k)
+    out, ours_all = [], f" {' '.join(mw)} "
+    for s, e in spans:
+        ours = mw[s:e]
+        if 8 <= len(ours) <= 1500 and (places := home(pw, at, ours)):
+            # the place that has most of its words, and of two as good ones the one with fewer differences
+            out += min((_at_one(pw, mw, s, e, lo, hi, formula, raw, ours_all, other, own_line) for lo, hi in places), key=lambda f: (-round(f[0], 1), len(f[1])))[1]
+    return out
+
+
+def _at_one(pw, mw, s, e, lo, hi, formula, raw, ours_all, other, own_line):
+    """at_home() for one paragraph, mw[s:e], and one place, pw[lo:hi]: (the share of its words that stand there, the differences)."""
+    out, ours, theirs = [], mw[s:e], pw[lo:hi]
+    ops = difflib.SequenceMatcher(None, theirs, ours, autojunk=False).get_opcodes()
+    equal = [n for n, o in enumerate(ops) if o[0] == "equal" and o[2] - o[1] >= 2]
+    share = sum(ops[n][2] - ops[n][1] for n in equal) / len(ours)
+    if share >= 0.5:
+        for n in range(equal[0] + 1, equal[-1]):
+            kind, a, b, c, d = ops[n]
+            if kind == "equal" or ops[n - 1][2] - ops[n - 1][1] < 2 or ops[n + 1][2] - ops[n + 1][1] < 2:
+                continue
+            printed, said = theirs[a:b], ours[c:d]
+            # where nearly the whole paragraph stands here, it does not help that another one has the other word
+            if _same(theirs[a - 1:b + 1], ours[c - 1:d + 1], other) or (share < 0.88 or len(ours) < 12) and f" {' '.join(ours[max(0, c - 5):d + 5])} " in raw:
+                continue
+            words = printed and said and all(w.isalpha() and len(w) > 3 for w in printed + said)          # names, also with a lowered part
+            letter = len(printed) == len(said) == 1 and a > 0 and all(len(w) > 2 and w.isalpha() for w in (theirs[a - 1],)) and all(len(w) == 1 and w.isalpha() for w in printed + said)
+            if formula(s + c, s + d) and not words:
+                continue
+            if not said and " ".join(printed) in own_line:          # "Preprint.", alone on its line at the foot of a page
+                continue
+            if not any(len(w) > 2 and w.isalpha() for w in (theirs[a - 1], theirs[b])):          # "v if n" of a formula
+                continue
+            if not letter and (any(len(w) == 1 and w != "a" and not w.isdigit() for w in printed + said) or not any(re.search("[a-z]{2}", w) for w in printed + said)):
+                continue          # a formula, or only a number: signs.py compares those
+            if len(said) > 2 and any(f" {' '.join(t)} " in raw for t in (ours[c:d + 2], ours[max(0, c - 2):d])) and printed or len(printed) > 1 and not said and f" {' '.join(printed)} " in ours_all:
+                continue          # the text goes on behind something that the PDF prints in between
+            if not said and len(printed) > 2 or said and len(printed) > 3 * len(said) + 3:
+                continue          # a note, a head or a figure that the PDF prints in the middle of the paragraph
+            out.append((lo + a - 1, lo + b + 1, s + c - 1, s + d + 1))
+    return share, out
+
+
+def after_each(pw, sentences, labels=frozenset()):
+    """Which sentences the PDF can have right behind each one: {number: {numbers}}. sentences: lists of words. One that the PDF prints more than once is left out. labels: short lines such
+    as headings, as tuples of words; the next sentence can stand behind one of them."""
+    at, starts = defaultdict(list), defaultdict(list)
+    for k in range(len(pw) - 4):
+        at[tuple(pw[k:k + 5])].append(k)
+    for n, w in enumerate(sentences):
+        starts[tuple(w[:5])].append(n)
+    out = {}
+    for n, w in enumerate(sentences):
+        ends = {k for k in at.get(tuple(w[-5:]), ())}
+        if len(ends) > 1:          # "and a batch size of 32" ends several sentences: this one has more words before it
+            m = min(len(w), 14)
+            ends = {k for k in ends if pw[k + 5 - m:k + 5] == w[-m:]}
+        if len(ends) != 1:
+            continue
+        z = ends.pop() + 5
+        for skip in range(min(9, len(pw) - z)):
+            if skip and tuple(pw[z:z + skip]) not in labels and not (skip == 1 and pw[z].isdigit()):          # the number of a point in a list
+                continue
+            m = [t for t in starts.get(tuple(pw[z + skip:z + skip + 5]), ()) if t != n and pw[z + skip:z + skip + min(len(sentences[t]), 12)] == sentences[t][:12]]
+            if m:
+                out[n] = set(m)
+                break
+    return out
+
+
+def spliced(words, at, ours):
+    """Whether this entry of the reference list is made of pieces of different entries: read from its start, the longest piece that the PDF has in one go, then the next one. Behind a piece
+    the PDF goes on with the next, also behind the foot and the head of a page. at: every four words in a row -> their places in words."""
+    k, last = 0, None
+    pieces = []
+    while k < len(ours):
+        best = max(((next((n for n, (u, v) in enumerate(zip(words[p:p + len(ours)], ours[k:])) if u != v), min(len(words) - p, len(ours) - k)), p == last, -p) for p in at.get(tuple(ours[k:k + 4]), ())), default=None)
+        if best is None:
+            k, last = k + 1, None if last is None else last + 1
+            continue
+        n, _, p = best
+        pieces.append((k, -p, n))
+        k, last = k + n, -p + n
+    return [(a[1] + a[2], b[1], b[0]) for a, b in zip(pieces, pieces[1:]) if a[2] >= 5 and b[2] >= 5 and not -3 <= b[1] - (a[1] + a[2]) <= 120]

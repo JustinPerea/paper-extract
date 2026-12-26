@@ -998,6 +998,112 @@ The keeper of the lamp reads the lists aloud on every market day, and the rowers
         assert "inserted/ungrounded text" in out, (wrong, out[-300:])
 
 
+def test_order_of_sentences(td):
+    """inplace.after_each finds the sentence that the PDF prints behind each one, also across a heading and the number of a point in a list; out_of_order names what was moved."""
+    import inplace
+    a, b, c, d = ("the boats left the harbour".split(), "nobody counted them at noon today".split(), "a bell rang twice that day".split(), "then the lamp went out again".split())
+    pdf = [*a, *b, "2", "results", *c, "4", *d]
+    said = lambda *order: inplace.after_each(pdf, list(order), {("2", "results")})
+    assert said(a, b, c, d) == {0: {1}, 1: {2}, 2: {3}}, said(a, b, c, d)
+    assert said(a, c, b, d) == {0: {2}, 2: {1}, 1: {3}}, "the exchanged sentences are not seen"
+    assert inplace.out_of_order([10, 20, 30, 40]) == [] and inplace.out_of_order([10, 40, 20, 30]) == [1]
+
+
+def test_words_at_their_place(td):
+    """inplace.at_home compares a paragraph with the place where the PDF prints it, also where another paragraph has nearly the same words; two names that differ only in their lowered part
+    are two names."""
+    import inplace
+    left = "the share of boats with a lamp in the harbour of the town at noon while the market is open".split()
+    right = "the share of boats without a lamp in the harbour of the town at night when all the rowers sleep".split()
+    pdf = [*left, *"between them stands a long sentence that has nothing to do with either of the two".split() * 6, *right]
+    find = lambda ours: inplace.at_home(pdf, ours, [(0, len(ours))], lambda a, b: False, " " + " ".join(pdf) + " ")
+    assert not find(left) and not find(right)
+    assert find([w.replace("without", "with") for w in right]), "with for without, as in the other caption"
+    assert inplace._names("bertbase", "bertlarge") and not inplace._names("boats", "ships")
+
+
+def test_numbers_marks_and_floats(td):
+    """structure: a number that was put into a formula, the mark of a note behind another word, a table behind one with a higher number, a caption at another figure's file, a key that does
+    not fit its reference; the untouched lines are no alarm."""
+    import structure
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    printed = "we take the span where j ≥ i is used as a bound for all of the boats, and 30 boats have x2 = 0.25 y there"
+    find = lambda t: structure.numbers_nowhere([(1, t)], printed)
+    assert not find(printed) and not find("we take the span where j ≥ i is used as a bound for all of the boats, and 30 boats have x_2 = 0.25 y there")
+    assert find(printed.replace("≥ i is", "≥ i + 30 is")) and find(printed.replace("0.25 y", "0.35 y"))
+    marked = ["we leave out the problematic set.^{8} Both of these models are single models of one single task. More"]
+    marks = lambda t: structure.moved_marks([t], marked, norm)
+    good = "we leave out the problematic set.[^8] Both of these models are single models of one single task. More"
+    assert not marks(good) and marks(good.replace("[^8]", "").replace("single task.", "single task.[^8]"))
+    page = ["**Table 1.** Boats.", "", "*Data: `tables/table01.csv`*", "", "Text.", "", "**Table 2.** Lamps.", "", "*Data: `tables/table02.csv`*"]
+    man = {"figures": [], "tables": [{"id": "table01", "number": "1"}, {"id": "table02", "number": "2"}]}
+    assert not structure.moved_floats(structure.floats(page)) and structure.moved_floats(structure.floats(page[6:] + [""] + page[:6]))
+    assert not structure.captions(structure.floats(page), man, lambda lines: None)
+    assert structure.captions(structure.floats([page[6], *page[1:6], page[0], *page[7:]]), man, lambda lines: None)
+    keys = lambda key, times=1: structure.reference_keys([(1, f"- **[{key}]** Ada Pier and Bo Moor. 2003. Lists of the boats in the harbour.")] * times, norm, lambda t: 1)
+    assert not keys("Pier and Moor, 2003") and keys("Pier and Moor, 2004") and keys("Oar, 2003")
+
+
+def test_things_at_the_wrong_place(td):
+    """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
+    main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Boats of the North}FILLER The first keeper counts the boats before noon\footnote{He came from the north with his two sons and a dog.}. The second keeper reads the lists aloud after the bell. The third keeper writes them down again in the evening.
+
+\begin{table}[h!]\centering\caption{Weight of the boats that left the harbour in the first week of the spring.}\begin{tabular}{lll}boat&weight&crew\\Anna&311&four\\Berta&422&five\\Clara&533&six\\\end{tabular}\end{table}
+
+The mole has a lamp that burns the whole night, and the rowers of the town pay for its oil with a small part of what they earn in the summer.
+
+\section{Lamps of the South}Every lamp in the south is fed with oil from the hills, and it is put out when the sun stands above the roof of the old church\footnote{The church lost its tower in a storm long ago.}.
+
+\begin{table}[h!]\centering\caption{Price of the oil that the lamps of the southern hills burn in one winter.}\begin{tabular}{lll}hill&price&year\\Dora&71&old\\Emil&82&new\\Fritz&93&new\\\end{tabular}\end{table}
+
+A dry summer makes the oil dear, so the keepers buy it early in the year and store it in the cellar below the market, where it stays cold until the days get short.
+
+Nobody knows who built the cellar, but its walls are thick, and its door has three locks whose keys are kept by three families that do not talk to each other.
+
+\newpage The rowers go home late when the harbour is full, and their children wait at the end of the street with bread, cheese and a jug of milk for them.
+
+In the last week of the year the lists are bound into a book, and the oldest keeper signs it on the first page with a pen that is used for nothing else.
+\begin{thebibliography}{9}\bibitem{one} A. Pier. Lists of the boats in the northern harbours. Journal of Harbours, 2003.\bibitem{two} B. Moor. Ropes and their knots in old and new times. Annals of Rowing, 1999.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    Q = td / "pdf_only"
+    (Q / "raw").mkdir(parents=True)
+    shutil.copy2(td / "paper/raw/paper.pdf", Q / "raw/paper.pdf"), shutil.copy2(td / "paper/raw/metadata.json", Q / "raw/metadata.json")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf"], capture_output=True)
+
+    def swap(a, b):
+        def change(md):
+            x, y = (re.search(p, md) for p in (a, b))
+            assert x and y and x.end() <= y.start(), (a, b, bool(x), bool(y))
+            return md[:x.start()] + y.group() + md[x.end():y.start()] + x.group() + md[y.end():]
+        return change
+    line = lambda start: rf"(?m)^[^\n]*{start}[^\n]*$"
+    changes = {"captions": swap(r"Weight of the boats[^\n]*spring\.", r"Price of the oil[^\n]*winter\."), "tables": swap(r"(?m)(?:^\|.*\n)+(?=(?:.*\n)*?.*Price of)", r"(?m)(?:^\|.*\n)+(?=\n*(?:\*Data[^\n]*\n+)?A dry)"),
+               "headings": swap("Boats of the North", "Lamps of the South"), "notes": swap("He came from[^\n]*", "The church lost[^\n]*"), "references": swap(r"Lists of the boats[^\n]*", r"Ropes and their knots[^\n]*"),
+               "doubled reference": lambda md: re.sub(line("Ropes and their knots"), lambda m: m.group() + "\n" + m.group(), md), "paragraphs": swap(line("A dry summer"), line("The rowers go home late")),
+               "sentences": swap("The second keeper[^.]*\\.", "The third keeper[^.]*\\."), "a paragraph moved away": lambda md: (m := re.search(line("The mole has a lamp"), md)) and
+               md.replace(m.group(), "").replace("In the last week", m.group() + "\n\nIn the last week")}
+    for P in (td / "paper", Q):
+        md = (P / "out/paper.md").read_text()
+        assert "**Verdict: PASS" in (P / "out/validation_report.md").read_text(), (P / "out/validation_report.md").read_text()[:1500]
+
+        def one(name):
+            C = td / f"copy_{P.name}_{name.replace(' ', '_')}"
+            shutil.copytree(P, C, symlinks=True)
+            wrong = changes[name](md)
+            assert wrong != md, name
+            (C / "out/paper.md").write_text(wrong)
+            said = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True).stdout
+            failed = re.search(r"(?m)^failures: (\[.*\])", said)
+            return "" if set(json.loads(failed[1].replace("'", '"'))) - {"index ranges", "slim view expansion"} else f"{P.name}: exchanged {name} pass"
+        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
+            bad = [x for x in pool.map(one, changes) if x]
+        assert not bad, bad
+
+
 def test_tilde_in_code_and_addresses(td):
     """In LaTeX ~ is a space, but in a listing, in \\verb and in \\url it is a character that the page prints: "EC & ~B" is not "EC & B"."""
     main = r"""\documentclass{article}\usepackage{url}\title{Signs of Code}\author{Ada Example}\date{}\begin{document}\maketitle
