@@ -3346,6 +3346,9 @@ def _panel(a, c, areas, runs, skip):
         p["letter"] = a.letter
     if unread:
         p["labels_unread"] = f"the label of the {' and the '.join(unread)} axis could not be read for certain"
+    empty = [k for k, got_ in (("x", xl), ("y", yl)) if not got_ and k not in unread and a.labels[k] and not (k == "x" and named)]
+    if empty:
+        p["labels_absent"] = f"no label was found at the {' and the '.join(empty)} axis"
     told = any(d.get("series") for d in [*markers, *lines, *bars, *bands])
     read_ = len({id(e.words[0]) for g in a.groups for e in g[1] if re.search(r"[^\W\d_]", e.words[0][4])}) >= 2
     if c.box_places:

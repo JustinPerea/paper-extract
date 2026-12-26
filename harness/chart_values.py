@@ -28,7 +28,7 @@ from views import link_values
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "y_label"]
-SAID = ("elsewhere", "boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
+SAID = ("elsewhere", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
              "Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note",
@@ -635,7 +635,7 @@ def without_values(report, figure):
     """The lines of section 5b of a validation report about a figure ("3") that has no file in out/charts/."""
     part = report.split("## 5b. Values measured in charts", 1)[-1].split("\n## ", 1)[0] if "## 5b. Values" in report else ""
     name = rf"Figure {re.escape(figure)}" if re.match(r"\w*\d", figure) and not figure.startswith("unnumbered") else rf"unnumbered figure `{re.escape(figure)}`"
-    return [l for l in part.split("\n") if re.match(rf"- {name}(?=[,:])", l) or re.search(rf"no scale was found in .*{name}\b", l)]
+    return [l for l in part.split("\n") if re.match(rf"- {name}(?=[,:])", l) or re.search(rf"no plot with axes was found in .*{name}\b", l)]
 
 
 def files(figs):
@@ -661,7 +661,7 @@ def report(P, O, man):
     if have:
         lines.append(f"{len(have)} of {len(man['figures'])} figures have measured values in `out/charts/`. They are measurements, not text of the paper.")
     else:
-        lines.append(f"- no measured values: no chart with a readable scale was found in the {len(man['figures'])} figures")
+        lines.append(f"- no measured values: none of the {len(man['figures'])} figures gave any" + (". The reasons, plot by plot:" if any(v["panels_without_values"] for v in figs.values()) else ""))
     for v in have:
         lines.append(f"- {name(v)}: `charts/{v['figure']}.csv` and `.json`; {len(v['panels'])} panel{'s' * (len(v['panels']) != 1)}; "
                      + ", ".join(f"{n} {h}" for h, n in v["values"].items()))
@@ -675,7 +675,7 @@ def report(P, O, man):
             lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f": drawn but not measured: {q['what']}")
     rest = [name({"number": f.get("number"), "figure": f["id"]}) for f in man["figures"] if f["id"] not in figs]
     if rest:
-        lines.append(f"- no scale was found in {', '.join(rest)}: a diagram, a picture, or a chart whose axes could not be read")
+        lines.append(f"- no plot with axes was found in {', '.join(rest)}: a diagram, a picture, or a chart that was not recognised as one")
     saved = {f.name: f.read_text() for f in C.glob("*") if f.is_file()} if C.is_dir() else {}
     bad = [n for n in sorted({*want, *saved}) if n not in saved or n not in want or not _same(want[n], saved[n])]
     if bad:

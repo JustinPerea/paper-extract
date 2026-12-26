@@ -1605,12 +1605,13 @@ def cmd_read(args):
         if cf.exists():
             import chart_values as chart_values_mod  # local import
             print("\n" + chart_values_mod.text(json.loads(cf.read_text()), cf.with_suffix(".csv"), cf))
-        elif (O / "validation_report.md").exists():
+        said = []
+        if not cf.exists() and (O / "validation_report.md").exists():
             import chart_values as chart_values_mod  # local import
             said = chart_values_mod.without_values((O / "validation_report.md").read_text(), key[3:] if key.startswith("fig") else key)
             if said:
                 print(f"\n--- no measured values of {key} ---\n" + "\n".join(said))
-        if not pf.exists() and not jf.exists() and not cf.exists():
+        if not pf.exists() and not jf.exists() and not cf.exists() and not said:
             raise SystemExit(f"figure {args.figure!r} not found in {O}")
         return 0
 

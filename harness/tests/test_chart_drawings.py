@@ -1508,7 +1508,10 @@ def test_the_csv_says_what_is_missing(td):
     assert first and all("Perch, Trout" in r["panel_left_out"] and "closed outline" in r["panel_left_out"] for r in first) and all(r["panel_left_out"] for r in rows), rows
     assert "panel_left_out" in chart_values.as_csv(fig).split("\n")[0] and "Perch, Trout" in chart_values.as_csv(fig) and "Perch, Trout" in chart_values.text(fig, "a.csv", "a.json")
     rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP))
-    assert not any(r["panel_left_out"] for r in rows), rows
+    assert {r["panel_left_out"] for r in rows} == {"no label was found at the x and the y axis", "yes"}, rows          # nothing else is missing
+    page_ = lambda page: (Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), page.insert_text((215, 275), "Weeks", fontsize=9), page.insert_text(pymupdf.Point(38, 150), "Fish", fontsize=9, rotate=90))
+    rows, _ = read(td, page_)
+    assert not any(r["panel_left_out"] for r in rows) and rows[0]["x_label"] == "Weeks" and rows[0]["y_label"] == "Fish", rows
 
     def blue(page):                                     # the colour beside a text, where it is there once: the reader can find the series
         draw(page), page.draw_line((80, 73), (100, 73), color=BLUE, width=1), page.insert_text((106, 76), "Pike", fontsize=9)
@@ -1771,7 +1774,7 @@ def test_a_plot_that_was_not_found_is_named(td):
     rows, _ = read(td, draw, (640, 300))
     assert "1 line and 9 marks stand outside the plots that were found" in rows[0]["panel_left_out"], rows[0]
     rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP), (640, 300))
-    assert not rows[0]["panel_left_out"], rows[0]
+    assert "outside the plots" not in rows[0]["panel_left_out"], rows[0]
 
 
 def test_highlighted_points_that_are_not_clipped(td):

@@ -2767,7 +2767,7 @@ def test_read_prints_chart_values(td):
     _measured_paper(td)
     f = td / "work/charts/fig2_raster.json"
     raster = json.loads(f.read_text())
-    raster["panels"][0]["series"][0]["curves"] = [[[k / 10, k / 7] for k in range(500)]]
+    raster["panels"][0]["series"][0]["curves"] = [[[k / 60, k / 70] for k in range(500)]]          # on its axis, which is printed to 10
     f.write_text(json.dumps(raster))
     chart_values.main(td)
     (td / "out/parts").mkdir()
@@ -2781,6 +2781,11 @@ def test_read_prints_chart_values(td):
     assert len(out.splitlines()) < 100
     (td / "out/charts/fig2.json").rename(td / "out/charts/unnumbered1.json")
     assert "504 values" in read("unnumbered1").stdout and read("7").returncode != 0
+    # a figure without any file of its own, whose omission the report records: the reason, and no "not found"
+    (td / "out/validation_report.md").write_text("# Validation report\n\n## 5b. Values measured in charts\n\n- Figure 8, panel 1: no values from the drawing: only one number is printed\n\n## 6. More\n")
+    eight = read("8")
+    assert eight.returncode == 0 and "only one number is printed" in eight.stdout and "not found" not in eight.stderr + eight.stdout, (eight.stdout, eight.stderr)
+    assert read("9").returncode != 0 and "not found" in read("9").stderr
 
 
 def test_scaled_pictures_give_their_memory_back(td):
