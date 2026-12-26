@@ -32,10 +32,14 @@ def _opens(s, k, begins, closes):
     if _OPENS.match(s, k) or not _NAMED.match(s, k):
         return bool(_OPENS.match(s, k))
     m = re.compile("[<>\"']").search(s, k + 1)          # outside quotation marks no tag has another < in it
-    return begins and not s[:k].strip() or (closes or s.rfind(">") > k) and not (m and m[0] == "<")
+    # ... unless it stands in an address: there it is written as &lt;, and stops nothing
+    stopped = m and m[0] == "<" and not _HAS_ADDRESS.search(s, k, m.start())
+    return begins and not s[:k].strip() or (closes or s.rfind(">") > k) and not stopped
 
 
 _EMOJI = re.compile(r":(?:[a-z][a-z0-9_+-]*|[+-]1|100|1234):")          # GitHub shows ":boat:" as a picture
+_HAS_ADDRESS = re.compile(r"(?:://|www\.|@|mailto:|xmpp:)", re.I)
+_ADDRESS_AT_END = re.compile(_HAS_ADDRESS.pattern + r"\S*\Z", re.I)
 _ENTITY = re.compile(r"&(?=#\d{1,7};|#[xX][0-9A-Fa-f]{1,6};|[A-Za-z][A-Za-z0-9]*;)")
 
 # Characters that nobody sees: the controls of old terminals, marks that turn the direction of the text around ("Trojan Source"), and letters that only programs read. A line break
@@ -106,9 +110,10 @@ def _safe(c, address):
 
 
 def _in_address(s, k, address):
-    """Whether the character behind s[k] can belong to a printed address: from https://, www. or an @ to the next space."""
+    """Whether the character behind s[k] can belong to a printed address: from https://, www. or the @ of an e-mail address to the
+    next space. "mAP@.5" is none."""
     c = s[k]
-    return not c.isspace() and (address or c == "@" or c == ":" and (s.startswith("://", k) or s[max(0, k - 6):k].lower().endswith(("mailto", "xmpp"))) or c == "." and s[max(0, k - 3):k].lower() == "www")
+    return not c.isspace() and (address or c == "@" and s[max(0, k - 1):k].strip() and s[k + 1:k + 2].isalnum() or c == ":" and (s.startswith("://", k) or s[max(0, k - 6):k].lower().endswith(("mailto", "xmpp"))) or c == "." and s[max(0, k - 3):k].lower() == "www")
 
 
 def _line(s, marks, closes, dollars=False, targets=False):
@@ -129,14 +134,11 @@ def _line(s, marks, closes, dollars=False, targets=False):
     return "".join(out)
 
 
-_HAS_ADDRESS = re.compile(r"(?:://|www\.|@|mailto:|xmpp:)", re.I)
-
-
 def rich(t, start=False, cell=False):
     """esc() for text that cell_to_text() has read: **bold** and `code` in it are ours. Should the paper print such marks itself, they make bold text or code and nothing else."""
     out, at, s = [], 0, clean(t)
     for m in re.finditer(r"\*\*(?=\S)([^*`\n]+?)(?<=\S)\*\*|`([^`\n]+)`", s):
-        if m[2] and (re.search(_HAS_ADDRESS.pattern + r"\S*\Z", s[max(at, m.start() - 2000):m.start()], re.I) or s[max(0, m.start() - 1):m.start()].strip() and _HAS_ADDRESS.search(m[2])):
+        if m[2] and (_ADDRESS_AT_END.search(s[max(at, m.start() - 2000):m.start()]) or s[max(0, m.start() - 1):m.start()].strip() and _HAS_ADDRESS.search(m[2])):
             continue          # an address takes the backtick beside it into itself
         out += [s[at:m.start()], (m[1], m[2])]
         at = m.end()
@@ -201,7 +203,12 @@ def settle(md, links=(), bare=True):
             rest = "\\" + rest          # it would make a table of the line before it, and cut the code in that line in two
         table = bool(rest) and (table or rest.startswith("|"))
         cells = _cells(rest) if table else [rest]
-        out.append(lead + "|".join(_inline(c, links, bare, dollars, targets, not n, k < last_close) for n, c in enumerate(cells)))
+        # a line with | that is no table for the reader is one piece there: a tag or an address can go on over the |
+        done, address, closing = [], False, max((n for n, c in enumerate(cells) if ">" in c), default=-1)
+        for n, c in enumerate(cells):
+            done.append(_inline(c, links, bare, dollars, targets, not n, k < last_close or n < closing, address))
+            address = bare and bool(_ADDRESS_AT_END.search(c) or address and not re.search(r"\s", c))
+        out.append(lead + "|".join(done))
         k += 1
     return "\n".join(out)
 
@@ -225,8 +232,8 @@ def _shows(shown, address):
     return re.sub(r"^https?://(?:(?:dx\.)?doi\.org/|arxiv\.org/abs/)?", "", address) == unescaped(shown)
 
 
-def _inline(s, links, bare, dollars, targets=False, begins=True, closes=True):
-    out, k, end, address = [], 0, len(s), False
+def _inline(s, links, bare, dollars, targets=False, begins=True, closes=True, address=False):
+    out, k, end = [], 0, len(s)
     alone = set()          # lengths of runs of backticks that have no partner further on
     while k < end:
         c, after = s[k], s[k + 1:k + 2]

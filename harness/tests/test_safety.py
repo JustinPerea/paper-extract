@@ -376,7 +376,7 @@ def test_random_strings_make_no_html_and_no_link(td):
             assert f(f(t)) == f(t), (t, f(t), f(f(t)))
     # what two reviews found alive in files that had been checked
     for t in ("Head \\\\<img src=x onerror=tbl>", "tlmgr \\\\`` a ` <script>alert(2)</script> [evil2](https://evil.example/2) `", "H<javascript:alert(4)>", "[click\\\\](https://evil.example)", "- item\n\n    <img src=x onerror=1>",
-              "a <img src=x\nonerror=1> b", "https://e.example/\\<img src=x>", "$`a$ <img src=x> `", "| `a | <img src=x> ` |", "a `x | <b>`\n---|---", "[a\nb]: https://e.example\n\n[a b]", "&lt;b> &#60;b>", "```\n<b>\n``` x\n<i>"):
+              "a <img src=x\nonerror=1> b", "https://e.example/\\<img src=x>", "$`a$ <img src=x> `", "| `a | <img src=x> ` |", "a `x | <b>`\n---|---", "[a\nb]: https://e.example\n\n[a b]", "&lt;b> &#60;b>", "a <img src=xm@e.example]<img src=x>", "|a <img src=https://e.example/|>", "|a\nwww.e.example|_)><javascript:x>", "```\n<b>\n``` x\n<i>"):
         for name, (write, addresses) in WRITERS.items():
             assert not judge.works(write(t), addresses=addresses), (name, t, write(t))
     # the judge itself sees what it should
@@ -402,6 +402,7 @@ def test_what_a_paper_prints_can_be_read(td):
         assert same(judge._said(p)) == same(t), (t, safetext.settle(safetext.esc(t, start=True)), judge._said(p))
     for t in ("0<f_C<1", "i<I_j are", "a < b", "x_{i}^{*} = [0, 1)", "mAP@[.5, .95]: 21.2", "(<90% error)", "SXS:BBH:0305", "f(x) = {y | y > 0}", "C:\\boats", "$100", "(***q < 0.001)", "[12, 14]", "R^2 & 5 % # 3", "3 <= n"):
         assert safetext.settle(safetext.esc(t)) == t, (t, safetext.settle(safetext.esc(t)))
+    assert safetext.report("- mAP@.5 and mAP@[.5, .95] and me@e.example") == "- mAP@.5 and mAP@[.5, .95] and me&#64;e.example"
     for t, md in (("<EOS>", "\\<EOS>"), ("a\\<b>", "a\\\\\\<b>"), ("[a](b)", "[a\\](b)"), ("&lt;", "\\&lt;"), ("# 3 boats", "\\# 3 boats"), ("> a", "\\> a"), ("https://e.example/<b>", "https://e.example/&lt;b>")):
         assert safetext.settle(safetext.esc(t, start=True)) == md, (t, safetext.settle(safetext.esc(t, start=True)))
     assert safetext.clean("a\u202eb\x00c\r\nd\u2028e\x1b[31m\U000e0041") == "abc\nd\ne[31m"
