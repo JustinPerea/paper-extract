@@ -1999,6 +1999,26 @@ def test_a_pasted_picture_of_a_plot(td):
     assert sum(r["mark"].startswith("marker") for r in rows) == 6, rows
 
 
+def test_the_first_number_of_the_plot_below(td):
+    """2611.31334 Figure 13: plots that touch. The "1.0" of the lower one stands at the lower end of the upper one and made its numbers repeat: the upper plot had no values, and no x scale from
+    the lower one. Control: a number that repeats within one plot is still a reason to give nothing."""
+    def draw(again=None):
+        def go(page):
+            for k, (y0, y1) in enumerate(((30, 130), (130, 230))):
+                p = Plot(page, (60, y0, 360, y1), [0, 5, 10] if k else [], [0.2, 0.4, 0.6, 0.8, 1.0], ynums=["0.2", "0.4", "0.6", again or "0.8", "1.0"] if not k else ["0.2", "0.4", "0.6", "0.8", "1.0"],
+                         xlim=(0, 10), ylim=(0, 1))
+                page.draw_rect(p.box, color=BLACK, width=0.8)
+                for x in (0, 5, 10):
+                    page.draw_line((p.X(x), y1), (p.X(x), y1 - 3), color=BLACK, width=0.8)
+                p.line([(1, 0.9 - 0.1 * k), (4, 0.5), (9, 0.1 + 0.1 * k)], RED if k else BLUE)
+        return go
+    rows, fig = read(td, draw())
+    assert [(r["panel"], round(r["x"], 3), round(r["y"], 3)) for r in rows] == [(1, 1, 0.9), (1, 4, 0.5), (1, 9, 0.1), (2, 1, 0.8), (2, 4, 0.5), (2, 9, 0.2)], (rows, fig.get("panels_without_values"))
+    assert "the scale is that of the plot under it" in rows[0]["note"] and not any("does not explain" in (r["note"] or "") for r in rows), rows
+    rows, fig = read(td, draw("0.6"))
+    assert {r["panel"] for r in rows} == {2} and "repeat" in fig["panels_without_values"][0]["reason"], (rows, fig)
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):

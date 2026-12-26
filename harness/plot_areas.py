@@ -1480,6 +1480,27 @@ def _edge_ticks(b, H, V, side):
     return Ticks(longest), sorted(set(grid))
 
 
+def _without_neighbours(labels, b, along, got, boxes, mid):
+    """The numbers of an axis without the one at its end that is the first number of the plot that touches it there (2611.31334 Figure 13: 1.0 of the lower plot under 0.2 of the upper one).
+    Only when the numbers contradict each other with it, and are an even scale without it."""
+    order = sorted(labels, key=lambda q: mid(q[1]))
+    v = [float(q[0]) for q in order]
+    runs_ = lambda v: len(v) >= 3 and (all(p < q for p, q in zip(v, v[1:])) or all(p > q for p, q in zip(v, v[1:])))
+    if len(order) < 4 or runs_(v):
+        return labels
+    lo, hi = (1, 3) if along == "y" else (0, 2)
+    for k in (-1, 0):
+        w, edge = order[k][1], b[hi] if k else b[lo]
+        rest = [q for q in order if q[1] is not w]
+        near = [o for o in boxes if o is not b and abs((o[lo] if k else o[hi]) - edge) < 2 and min(o[2 if along == "y" else 3], b[2 if along == "y" else 3]) - max(o[0 if along == "y" else 1], b[0 if along == "y" else 1]) > 20
+                and any(q[1] is w for some in got[id(o)] for q in some)]
+        if near and abs(mid(w) - edge) < 6 and runs_([float(q[0]) for q in rest]):
+            u, p = np.array([float(q[0]) for q in rest]), np.array([mid(q[1]) for q in rest])
+            if any(np.abs(np.polyval(np.polyfit(z, p, 1), z) - p).max() < 0.6 for z in ([u, np.log10(u)] if np.all(u > 0) else [u])):
+                return rest
+    return labels
+
+
 def _why_no_numbers(b, along, runs, ss):
     """Why the numbers that stand beside an axis were not found: they are drawn as shapes, or they are printed sideways or slanted. None when nothing like a number stands there."""
     near = (lambda q: b[0] - 40 <= q[0] and q[2] <= b[0] + 1 and b[1] - 6 <= (q[1] + q[3]) / 2 <= b[3] + 6) if along == "y" else (lambda q: b[3] - 1 <= q[1] and q[3] <= b[3] + 30 and b[0] - 12 <= (q[0] + q[2]) / 2 <= b[2] + 12)
@@ -1602,6 +1623,9 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 if not labels:
                     continue
                 mid = (lambda w: (w[1] + w[3]) / 2) if along == "y" else (lambda w: (w[0] + w[2]) / 2)
+                cleaned = _without_neighbours(labels, b, along, got, boxes, mid)
+                theirs = [w for _, w in labels if not any(w is o for _, o in cleaned)]          # the number of the plot it touches
+                a.used, labels = a.used + theirs, cleaned
                 short, grid = _edge_ticks(b, H, V, side)
                 labels, unit = units(labels)
                 ls = [(v, mid(w), isinstance(v, PowerLabel)) for v, w in labels]
@@ -1727,6 +1751,8 @@ def borrow(areas, words, ss):
                 a.why[along] = f"the numbers at its {along} axis are slanted ({', '.join(w[7] for w in slanted[:6])}), and which tick mark each belongs to could not be read"
                 continue
             at = [w for w in words if ((b[3] + 1 <= w[1] <= b[3] + 12 and b[0] - 5 <= (w[0] + w[2]) / 2 <= b[2] + 5) if along == "x" else (0 <= b[0] - w[2] <= 9 and b[1] - 3 <= (w[1] + w[3]) / 2 <= b[3] + 3))]
+            # what is the number of another plot, or stands in it, is not printed at this one
+            at = [w for w in at if not any(o is not a and (any(q is w for q in o.used) or o.b[0] <= (w[0] + w[2]) / 2 <= o.b[2] and o.b[1] <= (w[1] + w[3]) / 2 <= o.b[3]) for o in areas)]
             if at:
                 one = [w for w in at if NUMBER.fullmatch(w[4].strip()) or POWER.fullmatch(w[7].strip())]
                 a.why[along] = f"only one number ({one[0][7]}) is printed at its {along} axis, and a scale needs two" if len(one) == 1 == len(at) else f"what is printed at its {along} axis could not be read as a scale"
