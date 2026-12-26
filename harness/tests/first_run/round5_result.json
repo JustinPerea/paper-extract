@@ -442,7 +442,8 @@
     "order of sentences"
    ],
    "unknown_symbols": 0,
-   "verdict_when_measured": "PASS"
+   "verdict_when_measured": "PASS",
+   "words_found_when_measured": 100.0
   },
   {
    "id": "2304.14820v3",

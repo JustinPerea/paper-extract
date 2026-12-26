@@ -1,5 +1,8 @@
 {
  "list": "round1.json",
+ "not_at_arxiv": [
+  "1709.06452v2"
+ ],
  "results": [
   {
    "id": "2110.08317v1",

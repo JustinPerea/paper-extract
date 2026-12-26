@@ -98,7 +98,8 @@
     "missing numbers"
    ],
    "unknown_symbols": 0,
-   "verdict_when_measured": "PASS"
+   "verdict_when_measured": "PASS",
+   "words_found_when_measured": 100.0
   },
   {
    "id": "1705.06262v2",
@@ -271,7 +272,8 @@
     "raised characters"
    ],
    "unknown_symbols": 0,
-   "verdict_when_measured": "PASS"
+   "verdict_when_measured": "PASS",
+   "words_found_when_measured": 100.0
   },
   {
    "id": "q-bio/0601008v1",

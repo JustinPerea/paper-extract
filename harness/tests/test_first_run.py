@@ -1144,6 +1144,21 @@ def test_what_is_no_error_in_short_lines(td):
     assert "latex commands" not in report[:400], report[:900]
 
 
+def test_zero_is_a_measurement(td):
+    """measure.py: a share of 0 is printed as 0 and counts, a share that was not measured is a dash and does not; SCAN is no PASS; the median is exact."""
+    sys.path.insert(0, str(HARNESS / "tests/first_run"))
+    import measure
+    row = lambda k, verdict, words, **more: {"id": f"x{k}", "field": "f", "year": 2000, "latex_source": k % 2 == 0, "verdict": verdict, "words_found": words, "seconds": 1, "reasons": [], "unknown_symbols": 0, **more}
+    rows = [row(0, "PASS", 100.0), row(1, "SCAN", 99.87), row(2, "FAIL", 0), row(3, "FAIL", None), row(4, "NONE", None), row(5, "FAIL", 99.88, verdict_when_measured="PASS")]
+    lines = measure.table(rows).splitlines()
+    share = [l.split("|")[7].strip() for l in lines[2:8]]
+    assert share == ["100.0", "99.87", "0", "—", "—", "99.88"], share
+    assert "1 of 6 end with PASS; with LaTeX source 1 of 3, without 0 of 3. 1 more end with SCAN" in lines[-1] and "1 without a verdict" in lines[-1], lines[-1]
+    c = measure.counts([{"id": f"x{k}"} for k in range(8)], rows)
+    assert (c["drawn"], c["not_loaded"], c["attempts"], c["without_verdict"], c["words_measured"], c["PASS"], c["SCAN"], c["PASS_when_measured"]) == (8, 2, 6, 1, 4, 1, 1, 2), c
+    assert measure.median([99.87, 99.88]) == "99.875" and measure.median([0, None]) == "0" and measure.median([None]) is None and measure.median([99.84, 99.85, 0]) == "99.84"
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle

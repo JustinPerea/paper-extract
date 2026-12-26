@@ -2,8 +2,10 @@
 """Run the papers of a list once, each with a plain `run` and without agent files, and write what came out: ids and numbers, no text of a paper.
 
 usage: measure.py list.json papers_folder --out result.json [--harness DIR] [--workers 3] [--only id ...]
+       measure.py --show list.json result.json [list.json result.json ...]
 The papers' own files must be in papers_folder/<id>/raw. A run that ended before is not repeated, unless --only names it."""
 import argparse
+import collections
 import concurrent.futures
 import json
 import os
@@ -11,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 import time
+from decimal import Decimal
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 KINDS = {"unaccounted text": "words missing", "inserted/ungrounded text": "words added", "LaTeX left in the text": "LaTeX left", "latex commands": "LaTeX left",
@@ -35,18 +38,55 @@ def one(paper, folder, harness):
             **({"latex_not_used": (fell.get("error") or fell.get("stage", ""))[:160]} if fell else {}), "reasons": res["failures"], "unknown_symbols": text.count("⍰")}
 
 
+def shown(x):
+    """A number that was measured, also when it is 0; a dash when nothing was measured."""
+    return "—" if x is None else str(x)
+
+
+def median(numbers):
+    """The middle value, or the exact mean of the two middle ones: the recorded values have two decimals, so this has at most three, and nothing is rounded. None without a number."""
+    w = sorted(Decimal(str(x)) for x in numbers if x is not None)
+    return format(((w[(len(w) - 1) // 2] + w[len(w) // 2]) / 2).normalize(), "f") if w else None
+
+
+def counts(papers, results):
+    """What a round consists of. A paper is drawn; it has a row when its files could be loaded and a run was started; a run can end without a verdict (more than 30 minutes, NONE) and with a
+    verdict but no share of words (a stage stopped). SCAN is no PASS. verdict_when_measured and words_found_when_measured keep what the first run gave, where later checks judge otherwise."""
+    words = [r.get("words_found") for r in results]
+    first = collections.Counter(r.get("verdict_when_measured") or r["verdict"] for r in results)
+    now = collections.Counter(r["verdict"] for r in results)
+    return {"drawn": len(papers), "not_loaded": len({p["id"] for p in papers} - {r["id"] for r in results}), "attempts": len(results), "without_verdict": now["NONE"],
+            "words_measured": sum(x is not None for x in words), "words_median": median(words), "PASS": now["PASS"], "SCAN": now["SCAN"], "FAIL": now["FAIL"], "PASS_when_measured": first["PASS"]}
+
+
 def table(results):
     out = ["| Paper | Field | Year | Source | Route | Verdict | Words found | Seconds | Reasons | ⍰ |", "|---|---|---:|---|---|---|---:|---:|---|---:|"]
     for r in results:
-        out.append(f"| {r['id']} | {r['field']} | {r['year']} | {'LaTeX' if r['latex_source'] else 'PDF'} | {r.get('route', '')} | {r['verdict']} | {r.get('words_found') or ''} | "
-                   f"{r['seconds']} | {'; '.join(dict.fromkeys(KINDS.get(x, x) for x in r['reasons']))} | {r.get('unknown_symbols') or ''} |")
-    good = [r for r in results if r["verdict"] in ("PASS", "SCAN")]
-    out += ["", f"{len(good)} of {len(results)} end with PASS or SCAN; with LaTeX source {sum(r['latex_source'] for r in good)} of {sum(r['latex_source'] for r in results)}, "
-            f"without {sum(not r['latex_source'] for r in good)} of {sum(not r['latex_source'] for r in results)}."]
+        out.append(f"| {r['id']} | {r['field']} | {r['year']} | {'LaTeX' if r['latex_source'] else 'PDF'} | {r.get('route', '')} | {r['verdict']} | {shown(r.get('words_found'))} | "
+                   f"{r['seconds']} | {'; '.join(dict.fromkeys(KINDS.get(x, x) for x in r['reasons']))} | {shown(r.get('unknown_symbols'))} |")
+    of = lambda verdict, rows: sum(r["verdict"] == verdict for r in rows)
+    latex, other = [r for r in results if r["latex_source"]], [r for r in results if not r["latex_source"]]
+    out += ["", f"{of('PASS', results)} of {len(results)} end with PASS; with LaTeX source {of('PASS', latex)} of {len(latex)}, without {of('PASS', other)} of {len(other)}. {of('SCAN', results)} more end with SCAN, "
+            f"which says nothing about letters read wrongly, and {of('NONE', results)} without a verdict."]
     return "\n".join(out)
 
 
+def show(files):
+    """The rounds of these lists and results, one line each, and their sum. Shares of words are not summed: a median of all rounds is in the last line."""
+    rows, papers, results = [], [], []
+    for p, r in zip(files[::2], files[1::2]):
+        papers.append(json.loads(pathlib.Path(p).read_text())["papers"])
+        results.append(json.loads(pathlib.Path(r).read_text())["results"])
+        rows.append((pathlib.Path(r).stem, counts(papers[-1], results[-1])))
+    if len(rows) > 1:
+        rows.append(("all", counts(sum(papers, []), sum(results, []))))
+    keys = list(rows[0][1])
+    return "\n".join(["| | " + " | ".join(keys) + " |", "|---|" + "---:|" * len(keys), *(f"| {n} | " + " | ".join(shown(c[k]) for k in keys) + " |" for n, c in rows)])
+
+
 def main():
+    if sys.argv[1:2] == ["--show"]:
+        return print(show(sys.argv[2:]))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("list", type=pathlib.Path)
     ap.add_argument("folder", type=pathlib.Path)
