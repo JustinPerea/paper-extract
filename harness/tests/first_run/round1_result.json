@@ -549,13 +549,16 @@
    "year": 2016,
    "latex_source": false,
    "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 355,
    "seconds": 4,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "text among the authors"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "quant-ph/9802025v5",

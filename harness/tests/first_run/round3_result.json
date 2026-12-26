@@ -85,13 +85,16 @@
    "year": 2019,
    "latex_source": false,
    "licence": "http://creativecommons.org/licenses/by-nc-sa/4.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 4504,
    "seconds": 74,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "drawing text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "1002.4820v1",
@@ -204,6 +207,7 @@
    "route": "pdf",
    "latex_not_used": "compile failed (engine=pdflatex, exit codes [1, 1, 1]); see ./2407.05115v1/build/l1.log",
    "reasons": [
+    "text among the authors",
     "order of paragraphs",
     "order of sentences",
     "wrong place"
@@ -387,13 +391,16 @@
    "year": 2018,
    "latex_source": false,
    "licence": "http://creativecommons.org/licenses/by-nc-sa/4.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 4340,
    "seconds": 14,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "text among the authors"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2203.00684v1",
@@ -502,7 +509,7 @@
    "route": "pdf",
    "reasons": [
     "inserted/ungrounded text",
-    "other captions or headings",
+    "text among the authors",
     "other words in place",
     "order of paragraphs",
     "copied text"

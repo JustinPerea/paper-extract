@@ -531,13 +531,16 @@
    "year": 2015,
    "latex_source": false,
    "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 7163,
    "seconds": 44,
    "route": "pdf",
-   "reasons": [],
-   "unknown_symbols": 383
+   "reasons": [
+    "text among the authors"
+   ],
+   "unknown_symbols": 383,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "hep-ph/0510033v1",
