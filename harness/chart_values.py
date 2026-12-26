@@ -53,7 +53,7 @@ def unit_of(label):
 
 def _what(items):
     """A list of what a stage saw in a plot and did not measure, as words: "3 filled shapes, 1 curve"."""
-    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(error bar|mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area|bar|bracket|piece|dot|band)\b", r"\1\2s",
+    plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(error bar|value|mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area|bar|bracket|piece|dot|band)\b", r"\1\2s",
                                                   re.sub(r"^box\b", "boxes", w), count=1)
     return ", ".join(f"{q['count']} {plural(q['what'], q['count'])}".replace("lines that goes on", "lines that go on") for q in items)
 
@@ -96,6 +96,7 @@ def _needs_x(series):
     keep = [s for s in series if s["mark"] == "bar" or s["mark"] == "reference line" and "y" in s["points"][0] or s["mark"].startswith("marker")]
     for s in keep:
         for p in s["points"] if s["mark"].startswith("marker") else []:
+            p.pop("x", None)                             # a place on a scale that was not accepted is no value
             p["note"] = "; ".join(n for n in (p.get("note"), NO_X.replace("its", "the")) if n)
     return keep, sum(len(s["points"]) for s in series if s not in keep)
 
@@ -215,6 +216,9 @@ def _from_drawing(P, rel, source):
                **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
 
 
+BEYOND = "value beyond the numbers of the x axis (of the plot beside it)"
+
+
 def _pixel_series(p):
     """(series, {what was seen and is left out: how many}). Left out is what is wrong more often than right in charts whose data is known
     (harness/tests/random_charts.py --form png): bars, the dots of dotted lines, the edges of bands, straight lines across the plot, short pieces of lines, and
@@ -222,6 +226,10 @@ def _pixel_series(p):
     out, gone = [], {}
     drop = lambda what, n: gone.update({what: gone.get(what, 0) + n}) if n else None
     width = p["plot_box_px"][2] - p["plot_box_px"][0] if p.get("plot_box_px") else 0
+    # behind the last printed number an axis goes on for less than one step: what lies further out belongs to the plot beside it
+    ticks = sorted(t[0] for t in (p.get("raw_x") or {}).get("ticks") or [])
+    step = ticks[1] - ticks[0] if len(ticks) >= 3 and max(abs(b - a - (ticks[1] - ticks[0])) for a, b in zip(ticks, ticks[1:])) < 1e-6 * max(1, abs(ticks[-1])) else None
+    away = lambda x: step is not None and isinstance(x, (int, float)) and not ticks[0] - 1.05 * step <= x <= ticks[-1] + 1.05 * step
     # bars of one plot have one width, and none of them is a square; a lone rectangle on the axis can be anything
     wide = sorted(b["px"][2] - b["px"][0] for s in p.get("series") or [] for b in s.get("bars") or [] if b.get("px"))
     common = wide[len(wide) // 2] if wide else 0
@@ -230,7 +238,8 @@ def _pixel_series(p):
         c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
         said = lambda **at: next((u["note"] for u in s.get("unsure") or [] if all(u.get(k) == v for k, v in at.items())), None)
         drop("rectangle (a bar, or a part of something else)", len(s.get("bars") or []))
-        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or [] if not has_bars], **more))
+        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or [] if not has_bars and not away(m.get("x"))], **more))
+        drop(BEYOND, sum(away(m.get("x")) for m in s.get("markers") or []) if not has_bars else 0)
         drop("mark beside bars", len(s.get("markers") or []) if has_bars else 0)
         drop("dot of a dotted line", len(s.get("dotted_line_dots") or []))
         dots, X = len(s.get("markers") or []), p.get("x_axis")
@@ -240,6 +249,8 @@ def _pixel_series(p):
                 drop("short piece of a line" if not has_bars else "line beside bars", 1)
                 continue
             note = said(x=[t[0][0], t[-1][0]]) if t else None
+            drop(BEYOND, sum(away(x) for x, _ in t))
+            t = [q for q in t if not away(q[0])]
             out.append(_series(None, c, "line", [{"x": x, "y": y, "note": note} for x, y in t], **more))
         drop("straight line across the plot", len(s.get("horizontal_lines_y") or []) + len(s.get("vertical_lines_x") or []))
     drop("band", len(p.get("bands") or []))
@@ -252,6 +263,10 @@ def _pixel_series(p):
 def _from_pixels(P, rel, source, labels):
     """The panels of one raster_chart.py file."""
     ch = json.loads((P / rel).read_text())
+    n = ch.get("axes_without_panel") or 0
+    lone = [f"the image has {n} more set{'s' * (n > 1)} of axis numbers whose plot could not be measured"] if n else []
+    parts = [r["letter"] for r in ch.get("unread_regions") or [] if r.get("letter")]
+    lone += [f"nothing was measured in part{'s' * (len(parts) > 1)} {', '.join(parts)} of the image"] if parts else []
     for p in ch.get("panels") or []:
         k, axes, trouble = p["panel"], {}, p.get("scale_trouble") or {}
         for a in ("x", "y"):
@@ -259,14 +274,14 @@ def _from_pixels(P, rel, source, labels):
             axes[a] = _axis(labels.get((k, a)), "linear" if A else None, [t[0] for t in A["ticks"]] if A else [],
                             **({"one_pixel": A["units_per_pixel"], "largest_tick_label_error": A["max_tick_residual"], "error_given": "in units of the axis"} if A else {}),
                             **({"label_read_by": "a model"} if labels.get((k, a)) else {}))
-        found, gone = _pixel_series({**p, "x_axis": p.get("x_axis") if "x" not in trouble else None})
+        found, gone = _pixel_series({**p, "raw_x": p.get("x_axis"), "x_axis": p.get("x_axis") if "x" not in trouble else None})
         series, left = (_clean(found) if axes["y"]["calibrated"] and not p.get("heat_map") else []), 0
         if not axes["x"]["calibrated"]:       # without a scale raster_chart.py gives a line's place as a column of the image, which is no value
             series, left = _needs_x(series)
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
                "exactness": "in images of charts whose data is known (random_charts.py), three of five such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
                             "two of five did not: they belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note. A plot of the image whose axes were not found is not listed",
-               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()),
+               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()), "gaps": lone if p is ch["panels"][0] else [],
                **({"why": trouble.get("y") or ("the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "it looks like a heat map or a photo" if p.get("heat_map")
                                                else trouble.get("x") or NO_X if left else "nothing in its plot area is sure enough to publish: " + _what([{"what": w, "count": n} for w, n in sorted(gone.items())]) if gone
                                                else "no markers or lines were found in its plot area")} if not series else {})}
@@ -312,6 +327,30 @@ def _from_model(P, rel, source, axes_of):
                "exactness": "an estimate by eye. confirmed values are within 0.5% of the length of the y axis (or 2 pixels) of the pixel measurement; "
                             "runs agree means the runs are that close to each other, which a shared mistake survives; for the others there is no bound",
                **({"why": "the model gave no values for it"} if not any(s["points"] for s in series) else {})}
+
+
+def _two_scales(pixels, read):
+    """An image with a second y axis: the pixel measurement knows the left one only. Where the reading of a plot has series on another scale, only the traces that confirmed a series on
+    the left one keep their values."""
+    for m in pixels:
+        ticks = m["axes"]["y"]["printed_ticks"]
+        mate = next((r for r in read if r["index"] == m["index"]), None)
+        if not mate or len(ticks) < 2 or not m["series"]:
+            continue
+        lo, hi = min(ticks), max(ticks)
+        heights = {id(s): [p["y"] for p in s["points"] if isinstance(p.get("y"), (int, float))] for s in mate["series"]}
+        other = [s["name"] or "unnamed" for s in mate["series"] if len(heights[id(s)]) >= 3 and (max(heights[id(s)]) < lo - 0.5 * (hi - lo) or min(heights[id(s)]) > hi + 0.5 * (hi - lo))]
+        if not other or len(other) == len(mate["series"]):
+            continue
+        good = {str(s.get("follows_in_pixels") or "").split(" ")[0] for s in mate["series"] if sum(p.get("agreement") == "confirmed" for p in s["points"]) >= 3} - {""}
+        gone = [s for s in m["series"] if s["colour"] not in good]
+        m["series"] = [s for s in m["series"] if s["colour"] in good]
+        n = sum(len(s["points"]) for s in gone)
+        said = f"the plot has a second y axis: {', '.join(other)} {'is' if len(other) == 1 else 'are'} read on another scale than the one measured in pixels"
+        m["remarks"] = [*(m.get("remarks") or []), said]
+        m["gaps"] = [*(m.get("gaps") or []), said + (f"; {n} pixel values that no reading confirms on this scale are left out" if n else "")]
+        if not m["series"]:
+            m["why"] = said
 
 
 # ---------- one figure ----------
@@ -360,7 +399,9 @@ def figure_values(P, man, f):
             axes_of = {m["index"]: m["axes"] for m in got}
             found += got
         if name in readings:
-            found += _from_model(P, f"work/charts/{readings[name].name}", source, axes_of)
+            read = list(_from_model(P, f"work/charts/{readings[name].name}", source, axes_of))
+            _two_scales([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
+            found += read
     if not found and not missing:
         return None
     # a figure of several files: the ones that no stage found a scale in (one with a single file is named in the report as a whole)

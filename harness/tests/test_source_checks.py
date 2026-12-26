@@ -2440,6 +2440,33 @@ def test_chart_values_say_how_they_were_obtained(td):
     assert [r["category"] for r in _chart_rows(td, "fig2") if "disputed" in r["note"]] == ["Pike"]
 
 
+def test_images_with_two_scales_or_two_plots(td):
+    """2611.32084 Figure 4: an image has a second y axis, which the pixel measurement does not know. The saved readings show it: the trace that confirms a series on the left scale keeps its
+    values, the other one has none. 2611.34867 Figure U4: marks behind the last number of the x axis belong to the plot beside it. Plots whose axes were found and not measured are named."""
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    line = lambda color, pts: {"color": color, "markers": [], "curves": [pts]}
+    births, salary = [[x, 1000 - 10 * (x - 2012)] for x in range(2012, 2025)], [[x, 750 + 5 * (x - 2012)] for x in range(2012, 2025)]
+    raster = {"figure": "fig1", "axes_without_panel": 1, "unread_regions": [{"letter": "b", "box_px": [0, 0, 9, 9]}], "panels": [
+        {"panel": 1, "x_axis": axis([2012, 2016, 2020, 2024]), "y_axis": axis([1050, 950, 850, 750]), "plot_box_px": [0, 0, 13, 100], "series": [line("#000000", births), line("#868686", salary)]},
+        {"panel": 2, "x_axis": axis([0, 10, 20]), "y_axis": axis([2, 1, 0]), "plot_box_px": [0, 0, 40, 40], "series": [{"color": "#ff0000", "curves": [], "markers": [
+            {"x": 5.0, "y": 1.0, "px": [1, 1]}, {"x": 31.0, "y": 1.5, "px": [1, 1]}, {"x": 33.0, "y": 1.6, "px": [1, 1]}]}]}]}
+    pt = lambda x, y, status: {"x": x, "y": y, "runs": [y, y], "status": status}
+    reading = {"figure": "fig1", "name": "fig1", "panels": [{"panel": 1, "runs": 2, "series": [
+        {"name": "Births", "colour": "black", "style": "solid", "pixel_track": "#000000 curve 0", "points": [pt(*q, "confirmed") for q in births[:5]]},
+        {"name": "Salary", "colour": "grey", "style": "solid", "points": [pt(x, 5 + 0.1 * k, "runs agree") for k, (x, _) in enumerate(salary[:5])]}]}]}
+    for rel, what in (("work/manifest.json", {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}), ("work/charts/fig1_raster.json", raster), ("work/charts/fig1_reading.json", reading)):
+        (td / rel).parent.mkdir(parents=True, exist_ok=True)
+        (td / rel).write_text(json.dumps(what))
+    chart_values.main(td)
+    rows = _chart_rows(td, "fig1")
+    pixels = [r for r in rows if r["how_obtained"] == "from pixels"]
+    assert {r["colour"] for r in pixels if r["panel"] == "1"} == {"#000000"} and [r["x"] for r in pixels if r["panel"] == "2"] == ["5.0"], pixels
+    assert "a second y axis: Salary is read on another scale" in pixels[0]["panel_left_out"] and "13 pixel values" in pixels[0]["panel_left_out"], pixels[0]
+    assert "nothing was measured in part b of the image" in pixels[0]["panel_left_out"], pixels[0]
+    assert "1 more set of axis numbers" in pixels[0]["panel_left_out"] and "2 values beyond the numbers of the x axis" in [r for r in pixels if r["panel"] == "2"][0]["panel_left_out"], [r["panel_left_out"] for r in pixels]
+    assert [r["y"] for r in rows if r["series"] == "Salary"][0] == "5.0", rows
+
+
 def test_chart_values_of_files_with_one_name(td):
     """work/charts/ holds one file for a/plot.pdf and b/plot.pdf. Its values go only to the figure whose file was measured."""
     axis = {"slope": 1.0, "intercept": 0.0, "max_residual": 0.0, "ticks": [{"value": 0.0, "pos": 0}, {"value": 9.0, "pos": 9}]}
