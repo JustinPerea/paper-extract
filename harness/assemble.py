@@ -229,6 +229,9 @@ def vector_text_block(f):
     """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order, after the
     labels the LaTeX sets around the panels."""
     out, srcs = [], f.get("sources") or []
+    # "(a) North" under a part of the figure is published as the caption of Figure 1a, so it is no word of the drawing
+    flat = lambda t: re.sub(r"[\W_]+", "", t).lower()
+    under_parts = {flat(g["caption"]) for g in man["figures"] if g.get("caption") and f.get("number") and re.fullmatch(re.escape(str(f["number"])) + "[a-z]", str(g.get("number") or ""))}
     if f.get("source_text"):
         out.append(f"- around the panels (typed in the LaTeX): {f['source_text']}")
     paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
@@ -237,7 +240,7 @@ def vector_text_block(f):
     for k, s, cj in paths:
         if cj.exists():
             blocks = [b.get("text_marked", b["text"]).replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"]
-                      if b["text"].strip()]
+                      if b["text"].strip() and flat(b["text"]) not in under_parts]
             if blocks:
                 out += ([f"Panel {k + 1} (`{s}`):"] if len(srcs) > 1 else []) + [f"- {b}" for b in blocks]
     if not out:
