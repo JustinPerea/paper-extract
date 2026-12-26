@@ -1748,6 +1748,7 @@ if not man.get("scan"):
     odd_captions = passages.captions(_authored, _page, _words_of) + [(n, t) for n, t in passages.headings(_authored, [p.get_text("words") for p in _doc], _words_of)]
     _order = passages.reordered(_authored, _page, _words_of)
     _bare_signs, _signs_bare = passages.sign_row(_found, pages)
+    _odd_code = passages.code_lines(_listing, [(n, c) for n, l in _authored if n >= _front_end for c in re.findall(r"(?<!`)`([^`]+)`(?!`)", l)], _page, pages, norm)
     _odd_symbols = passages.symbols(_found, "".join(pages), pages)
     _odd_symbols += [(n, f"{x} is missing", t) for n, x, t in passages.lost_symbols(_found, md, pages)]
     _heads = {tuple(_words_of(l)[-3:]) for l in _full if l.startswith("#")}
@@ -1760,6 +1761,7 @@ if not man.get("scan"):
     if len(pw) < 200:          # a formula is often printed in another order; in a paper of a few lines it is looked at all the same
         _not_there += [x for x in passages.surplus(_found, _page, pages) if x not in _not_there]
     cut_words += [(n, "no quotation mark", w) for n, w in passages.quotes_in_words(_authored, _page)]
+    _marks_left = passages.private(md + "".join(f.read_text(errors="ignore") for f in sorted((O / "tables").glob("*.csv"))), "".join(pages))
     _halves = passages.interrupted([(n, l) for n, l in _authored if n not in FLOAT_LINES and not l.startswith(("**Figure", "**Table"))],
                                    {n for n, l in enumerate(_full) if l.startswith(("**Figure", "**Table"))}, _page, _words_of)
     report += ["", f"- Sentence by sentence: {_pieces_read:,} of the {_pieces_all:,} words of the paper in paper.md, its front matter included, stand in the PDF as whole sentences or lines; {_signs_bare:,} short ones "
@@ -1770,7 +1772,9 @@ if not man.get("scan"):
                                 ("other captions or headings", "a caption or a heading that the PDF prints in another way", [(n, f"the PDF prints {code(t)}") for n, t in odd_captions]),
                                 ("word order", "the words of a line in another order", [(n, f"the PDF prints {code(t)}") for n, t in _order]),
                                 ("signs", "another sign in a short line", [(n, f"the PDF prints {code(a)}, paper.md has {code(b)}") for n, a, b in _bare_signs]),
-                                ("symbols not in the PDF", "a symbol that the PDF has nowhere", [(n, f"{x} in {code(t)}") for n, x, t in _odd_symbols])):
+                                ("symbols not in the PDF", "a symbol that the PDF has nowhere", [(n, f"{x} in {code(t)}") for n, x, t in _odd_symbols]),
+                                ("code not in the PDF", "code with a word or a mark that is not printed there", [(n, code(w)) for n, w in _odd_code]),
+                                ("internal characters", "marks of this program that were left behind", [(-1, f"{len(_marks_left)} different characters for private use")] if _marks_left else [])):
         if _rows:
             report += [f"  - {_what}: {len(_rows)}"] + [f"  - {f'L{n + 1}' if n >= 0 else 'paper.md or a table'}: {t}" for n, t in _rows[:20]]
             if _name not in failures:

@@ -1077,6 +1077,40 @@ def test_paper_of_a_few_words(td):
     assert "6 of the 6 words of the paper" in latex_paper(td / "again", main)[2]
 
 
+def test_front_matter_and_short_lines(td):
+    """Text that is not printed, or printed once and there twice, is found before the first heading, among the authors, in a point of a list, in a caption and as a heading's number."""
+    main = _say(r"""\section{Results}The lists of the harbour were kept by hand until the new office was built beside the mole. The boats came home late, and their crews were tired.
+\begin{itemize}\item $<$5 days of rain\item No gain for Atlas \emph{today}\item Yes is $+$ here\end{itemize}
+\begin{figure}[h!]\centering\fbox{Drawing}\caption{No gain}\end{figure}
+\section{Northwest}The survey ends here.""", front=r"\maketitle", preamble=r"\title{Lists of the Harbour}\author{Ada Example}\date{}")
+    bad = _noticed(td, main, [("## 1 Results", "Deleted 369\n\n## 1 Results", "text not in the PDF"), ("> Ada Example", "> Ada Example\n> Figure 1: No gain", "copied text"),
+                              ("> Ada Example", "> Ada Example\n> The survey ends here.", "copied text"), ("> Ada Example", "> Ada Example\n> Bo Sample", "text not in the PDF"),
+                              ("<5 days", "5 days", "signs"), ("Atlas *today*", "Atlas*today*", "words joined or cut"), ("Northwest", "North west", "words joined or cut"), ("## 1 Results", "## Results", "other captions or headings"),
+                              ("**Figure 1.** No gain", "**Figure 1.** Gain", "other captions or headings"), ("Yes is + here", "Yes is ✓ here", "symbols not in the PDF")])
+    assert not bad, bad
+
+
+def test_code_and_marks_of_our_own(td):
+    """A listing with a command that LaTeX carries out, and the characters with which the converter marks places while it works, are not the paper's text."""
+    main = _say(r"""The lists of the harbour were kept by hand until the new office was built beside the mole.
+\begin{lstlisting}
+A Salem B
+\end{lstlisting}
+The survey ends here.""", preamble=r"\usepackage{listings}")
+    bad = _noticed(td, main, [("A Salem B", "A !\\textbf{Salem}! B", "code not in the PDF"), ("A Salem B", "A |Salem| B", "code not in the PDF"), ("survey ends", "survey \ue500 ends", "internal characters")])
+    assert not bad, bad
+
+
+def test_order_in_a_short_reference_and_a_table_in_a_sentence(td):
+    """The year behind the title in a reference of three words is another order; a table that the source has in the middle of a sentence is only said, because every word is right."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    page = passages.Page(norm("Harbor was the final station. Site Zone Lake North. References Kite. 2018. Results. Pier. Boats. 1999"))
+    assert passages.reordered([(1, "- **[Kite, 2018]** Kite. *Results.* 2018")], page, norm) and not passages.reordered([(1, "- **[Pier, 1999]** Pier. *Boats.* 1999")], page, norm)
+    cut = [(1, "Harbor was"), (9, "the final station.")]
+    assert passages.interrupted(cut, {4}, page, norm) and not passages.interrupted(cut, set(), page, norm) and not passages.interrupted([(1, "Harbor was the final station."), (9, "Kite.")], {4}, page, norm)
+
+
 def test_what_is_no_error_in_short_lines(td):
     """No alarm for a line through words, a link's target, a number that touches a word cut at the end of the line, a command that a listing prints with a space, and the gap that a ligature
     takes up in the text layer."""
@@ -1093,29 +1127,6 @@ def test_what_is_no_error_in_short_lines(td):
 \parbox{4.4cm}{\hyphenation{Har-bor}Boats 691\kern0ptHarborage Harborage Harborage was the last one.} The survey ends here.""")
     res, md, report = latex_paper(td, main)
     assert "latex commands" not in report[:400], report[:900]
-
-
-def test_order_in_a_short_reference_and_a_table_in_a_sentence(td):
-    """The year behind the title in a reference of three words is another order; a table that the source has in the middle of a sentence is only said, because every word is right."""
-    import passages
-    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
-    page = passages.Page(norm("Harbor was the final station. Site Zone Lake North. References Kite. 2018. Results. Pier. Boats. 1999"))
-    assert passages.reordered([(1, "- **[Kite, 2018]** Kite. *Results.* 2018")], page, norm) and not passages.reordered([(1, "- **[Pier, 1999]** Pier. *Boats.* 1999")], page, norm)
-    cut = [(1, "Harbor was"), (9, "the final station.")]
-    assert passages.interrupted(cut, {4}, page, norm) and not passages.interrupted(cut, set(), page, norm) and not passages.interrupted([(1, "Harbor was the final station."), (9, "Kite.")], {4}, page, norm)
-
-
-def test_front_matter_and_short_lines(td):
-    """Text that is not printed, or printed once and there twice, is found before the first heading, among the authors, in a point of a list, in a caption and as a heading's number."""
-    main = _say(r"""\section{Results}The lists of the harbour were kept by hand until the new office was built beside the mole. The boats came home late, and their crews were tired.
-\begin{itemize}\item $<$5 days of rain\item No gain for Atlas \emph{today}\item Yes is $+$ here\end{itemize}
-\begin{figure}[h!]\centering\fbox{Drawing}\caption{No gain}\end{figure}
-\section{Northwest}The survey ends here.""", front=r"\maketitle", preamble=r"\title{Lists of the Harbour}\author{Ada Example}\date{}")
-    bad = _noticed(td, main, [("## 1 Results", "Deleted 369\n\n## 1 Results", "text not in the PDF"), ("> Ada Example", "> Ada Example\n> Figure 1: No gain", "copied text"),
-                              ("> Ada Example", "> Ada Example\n> The survey ends here.", "copied text"), ("> Ada Example", "> Ada Example\n> Bo Sample", "text not in the PDF"),
-                              ("<5 days", "5 days", "signs"), ("Atlas *today*", "Atlas*today*", "words joined or cut"), ("Northwest", "North west", "words joined or cut"), ("## 1 Results", "## Results", "other captions or headings"),
-                              ("**Figure 1.** No gain", "**Figure 1.** Gain", "other captions or headings"), ("Yes is + here", "Yes is ✓ here", "symbols not in the PDF")])
-    assert not bad, bad
 
 
 def test_things_at_the_wrong_place(td):

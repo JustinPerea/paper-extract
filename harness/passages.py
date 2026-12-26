@@ -229,6 +229,30 @@ def _trail(t):
     return m.group(1) if m else ""
 
 
+def code_lines(lines, inline, page, pages, norm):
+    """Lines of a listing, and code in the text, with a word that the PDF prints nowhere, or with a mark such as $ or | that it does not print there: (line, word or mark). LaTeX can carry out
+    a command inside a listing, between two such marks."""
+    known, out = set(page.words), []
+    text = "\n".join(signs._plain(p) for p in pages)
+    at = [k for k, c in enumerate(text) if c.isalnum()]
+    row = "".join(text[k].lower()[:1] for k in at)
+    for n, l in [*lines, *inline]:
+        if odd := next((w for w in norm(l) if len(w) > 2 and re.search("[a-z]{2}", w) and w not in known and w not in page.joined), None):
+            out.append((n, odd))
+            continue
+        if not (marks := set(re.sub(r"\\(?![A-Za-z])", "", l)) & set("$|\\!@")):
+            continue
+        j = "".join(x.lower()[:1] for x in signs._plain(l) if x.isalnum())
+        p = row.find(j) if len(j) > 1 else -1
+        missing = marks if p >= 0 else set()
+        while p >= 0 and missing:
+            missing = missing & (marks - set(text[max(0, at[p] - 6):at[p + len(j) - 1] + 7]))
+            p = row.find(j, p + 1)
+        if missing:
+            out.append((n, " ".join(sorted(missing))))
+    return out
+
+
 _ALIKE = str.maketrans("∼⋆∗◦•′″−–—∣│❘⟨⟩〈〉", "~****'\"---|||<><>")
 
 
@@ -254,6 +278,11 @@ def symbols(found, text, pages):
                 out.append((n, x, c))
                 break
     return out
+
+
+def private(text, printed):
+    """Characters for private use that the PDF does not have: this program marks places with them while it works."""
+    return sorted(set(re.findall("[\ue000-\uf8ff]", text)) - set(printed))
 
 
 def reordered(lines, page, norm, longest=20):
