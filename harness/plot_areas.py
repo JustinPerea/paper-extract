@@ -200,6 +200,9 @@ def drawn_dashes(ss):
     return out
 
 
+KERNED = re.compile(r"[AR][TVWYvwyCGOQU]|D[AVWY]|[FP][Aaeo]|[TVWY][AOacdegimnopqrsuvwyz]|L[TVWYy]|[KXO][ACGOTVWXYaeouwy]|[vwyrk][aceo]|[a-z][vwyT]|[BS][AVWYw]|[a-z][VWY]")
+
+
 def text_runs(page, ss=()):
     """The pieces of text as they were written, one after the other: [(x0, y0, x1, y1, text, number, upward, marked, open)]. The words of the text layer are
     sorted by place, so labels that touch or lie over each other come out mixed; what one drawing program wrote in one go does not. upward: 0 for level text,
@@ -254,7 +257,10 @@ def text_runs(page, ss=()):
                 script = size < 0.95 * whole and abs(high) > 0.08 * size and abs(high) < 0.8 * whole
                 level = abs(high) <= 0.08 * whole
                 near = -0.35 * whole < along < 0.9 * whole
-                if near and (level and seq == p["seq"] or script and 0 <= seq - p["seq"] <= 3):              # a drawn minus can stand between a 10 and its exponent
+                pair = p["text"][-1:] + c
+                kerned = abs(high) < 0.005 * size and seq == p["seq"] + 1 and abs(size - whole) < 0.001 and sp["font"] == p["font"] and ink == p["ink"] and pair.isalpha() and (
+                    abs(along) < 0.03 * size or -0.16 * size < along < 0 and KERNED.fullmatch(pair) is not None)          # some programs place a word anew after a kerned pair
+                if near and (level and seq == p["seq"] or kerned or script and 0 <= seq - p["seq"] <= 3):              # a drawn minus can stand between a 10 and its exponent
                     raised = script and high > 0
                     if along > 0.17 * size and not p["text"].endswith(" "):
                         p["text"] += " "
@@ -291,7 +297,7 @@ def text_runs(page, ss=()):
                 p["b"], p["at"] = (min(q[0], b[0]), min(q[1], b[1]), max(q[2], b[2]), max(q[3], b[3])), base
                 p["open"] = p["open"] or strange
                 continue
-            p = {"text": c, "marks": [(c, False)], "b": b, "last": b, "size": size, "up": up, "base": base, "at": base, "seq": seq, "open": strange, "font": sp["font"]}
+            p = {"text": c, "marks": [(c, False)], "b": b, "last": b, "size": size, "up": up, "base": base, "at": base, "seq": seq, "open": strange, "font": sp["font"], "ink": ink}
             out.append(p)
     # a character can be drawn as a shape, such as a bracket that its font lacks: it touches the text on the same line
     glyphs = [s.box for s in ss if s.kind == "f" and len(s.subs) == 1 and s.w < 10 and 4 < s.h < 30 and s.h > 1.5 * s.w]
@@ -1089,11 +1095,12 @@ def legend_entries(ss, marks, rest, words):
     samples = [e for e in samples if not (ground(e) and any(abs((o.x0 + o.x1 - e.x0 - e.x1) / 2) < 0.8 and abs(o.y - e.y) < 0.8 for k in (-1, 0, 1) for o in real[round(e.y) + k]))]
     seen = lambda e: not e.home or e.home[0] - 1 <= (e.x0 + e.x1) / 2 <= e.home[2] + 1 and e.home[1] - 1 <= e.y <= e.home[3] + 1
     samples = [e for e in samples if seen(e)]
-    if len(samples) > 4000:
-        return []
-    out = []
+    out, level = [], collections.defaultdict(list)             # the words by height: a page can hold tens of thousands of small shapes
+    for w in words:
+        for k in range(int(w[1] - 3) // 8, int(w[3] + 3) // 8 + 1):
+            level[k].append(w)
     for e in samples:
-        near = [w for w in words if w[1] - 3 <= e.y <= w[3] + 3 and w[0] - e.x1 < 200 and e.x0 - w[2] < 200]
+        near = [w for w in level.get(int(e.y) // 8, ()) if w[1] - 3 <= e.y <= w[3] + 3 and w[0] - e.x1 < 200 and e.x0 - w[2] < 200]
         if not near:
             continue
         for side, (w, alone) in _beside(near, e.x0, e.x1, e.y, 4 if e.line and e.x1 - e.x0 >= 8 else 2.2).items():             # pgfplots centres the texts

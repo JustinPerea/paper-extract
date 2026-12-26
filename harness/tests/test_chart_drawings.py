@@ -1555,6 +1555,30 @@ def test_square_marks_among_error_bars_are_no_boxes(td):
     assert all(close(r["y"] - r["y_low"], half.get(r["colour"], 6) * 80 / 210, 0.02) for r in sure(rows)) and len(sure(rows)) == 21, rows
 
 
+def test_a_legend_beside_a_map_and_words_in_pieces(td):
+    """2611.34798 Figure 2: a bar chart with a legend beside a map of thousands of small shapes, and words that the program wrote in pieces, a new one after each kerned pair."""
+    font = pymupdf.Font("helv")
+
+    def pieces(page, x, y, *parts):                     # each piece starts at the end of the one before it, pulled back as the pair is kerned
+        for text, back in parts:
+            page.insert_text((x - 9 * back, y), text, fontsize=9)
+            x += font.text_length(text, 9) - 9 * back
+
+    def draw(page):
+        for k in range(4200):
+            page.draw_rect((410 + k % 70 * 3, 30 + k // 70 * 3, 412.4 + k % 70 * 3, 32.4 + k // 70 * 3), color=None, fill=(0.9, 0.5 * (k % 3) / 3, 0.2))
+        p = Plot(page, (60, 30, 380, 240), [0, 1], [0, 20, 40, 60, 80], xnums=["", ""])
+        for k, (ink, h) in enumerate(((RED, 30), (BLUE, 45), (RED, 52), (BLUE, 25))):
+            x = 100 + 28 * k + 90 * (k // 2)
+            page.draw_rect((x, p.Y(h), x + 28, p.Y(0)), color=None, fill=ink)
+        for ink, y in ((RED, 40), (BLUE, 54)):
+            page.draw_rect((290, y, 306, y + 6), color=None, fill=ink)
+        pieces(page, 312, 46.5, ("SCA", 0), ("T", 0.074), ("TER", 0)), pieces(page, 312, 60.5, ("P", 0), ("AND", 0.074), ("A", 0))
+        pieces(page, 200, 275, ("Group", 0), ("A", -0.4))         # two texts with a space between them are not one word
+    rows, _ = read(td, draw, (640, 300))
+    assert sorted((r["series"], round(r["y"])) for r in rows if r["mark"] == "bar") == [("PANDA", 25), ("PANDA", 45), ("SCATTER", 30), ("SCATTER", 52)], rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
