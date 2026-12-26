@@ -2,6 +2,7 @@
 rows of the published CSV. test_source_checks.py runs them. random_charts.py does the same with hundreds of random charts of four plotting programs."""
 import json
 import math
+import re
 import pathlib
 import sys
 
@@ -1577,6 +1578,36 @@ def test_a_legend_beside_a_map_and_words_in_pieces(td):
         pieces(page, 200, 275, ("Group", 0), ("A", -0.4))         # two texts with a space between them are not one word
     rows, _ = read(td, draw, (640, 300))
     assert sorted((r["series"], round(r["y"])) for r in rows if r["mark"] == "bar") == [("PANDA", 25), ("PANDA", 45), ("SCATTER", 30), ("SCATTER", 52)], rows
+
+
+def test_points_with_names_in_them_and_arrows_between_them(td):
+    """2611.34624 Figure 2: circles with h0, h1 … in them are the data, and the heads of the curved arrows between them are not. 2001.08361 Figure 19: among the lines of a plot, one
+    with two points only, and short, is data too, with a note."""
+    pts = [(7, 8), (4.5, 25), (3, 60), (1.5, 40), (2.2, 70)]
+
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        at = p.at(pts)
+        for a, b in zip(at, at[1:]):
+            n = math.dist(a, b)
+            u, v = ((b[0] - a[0]) / n, (b[1] - a[1]) / n), (-(b[1] - a[1]) / n, (b[0] - a[0]) / n)
+            tip = (b[0] - 14 * u[0], b[1] - 14 * u[1])
+            foot = (tip[0] - 8 * u[0], tip[1] - 8 * u[1])
+            page.draw_bezier(a, (a[0] + n * u[0] / 3 + 6 * v[0], a[1] + n * u[1] / 3 + 6 * v[1]), (a[0] + n * u[0] / 2 + 6 * v[0], a[1] + n * u[1] / 2 + 6 * v[1]), tip, color=BLACK, width=1.5)
+            page.draw_polyline([tip, (foot[0] + 4 * v[0], foot[1] + 4 * v[1]), (foot[0] - 4 * v[0], foot[1] - 4 * v[1])], color=None, fill=BLACK, closePath=True)
+        for k, (x, y) in enumerate(at):
+            page.draw_circle((x, y), 12, color=BLUE if k % 2 else RED, fill=(1, 1, 1), width=2), p.text(f"h{k}", x, y + 3, "middle")
+    rows, _ = read(td, draw)
+    assert sorted((round(r["x"], 2), round(r["y"], 1)) for r in rows) == sorted((x, float(y)) for x, y in pts), rows
+    assert all(re.search(r'a circle with "h\d" in it', r["note"]) for r in rows), rows
+
+    def short(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for q, ink in (([(1, 70), (2, 40), (4, 25), (7, 20)], RED), ([(2, 72), (3, 50), (5, 35), (7, 30)], BLUE), ([(6, 60), (7, 50)], GREEN)):
+            append(page, f"q 60 60 340 210 re W n {ink[0]} {ink[1]} {ink[2]} RG 1 w " + " ".join(f"{x} {300 - y} {'l' if k else 'm'}" for k, (x, y) in enumerate(p.at(q))) + " S Q\n")
+    rows, _ = read(td, short)
+    two = [r for r in rows if close(r["y"], 60) or close(r["y"], 50, 0.05) and close(r["x"], 7)]
+    assert len(rows) == 10 and len(two) == 2 and all("a series of two points, or a line that leads to something" in r["note"] for r in two), rows
 
 
 def test_random_chart_drawings(td):

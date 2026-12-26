@@ -1830,6 +1830,9 @@ class Contents:
             """Whether a straight stroke runs through the middle of a mark and on: an error bar, and no shaft that ends at it."""
             (ax, ay), (bx, by) = q[0], q[-1]
             n = math.dist(q[0], q[-1]) or 1
+            x0, y0, x1, y1 = m.s.box
+            if sum(x0 - 0.3 <= x <= x1 + 0.3 and y0 - 0.3 <= y <= y1 + 0.3 for x, y in (q[0], q[-1])) == 1 and n > 1.5 * m.size:
+                return False                             # a shaft that runs up to the tip of its head
             t = ((m.x - ax) * (bx - ax) + (m.y - ay) * (by - ay)) / n
             return len(q) == 2 and abs((m.x - ax) * (by - ay) - (m.y - ay) * (bx - ax)) / n < 0.35 and 0.5 < t < n - 0.5
         count = collections.Counter(m.look for m in points)
@@ -1855,6 +1858,9 @@ class Contents:
         inner = {m.look for m in self.every if any(h[0] < m.x < h[2] and h[1] < m.y < h[3] for h in self.a.holes)}
         cut_here = any(s.home for s in own)
         total = collections.Counter(m.look for m in self.every)
+        at_end = lambda m: any(c == m.look[1] and math.dist(p, (m.x, m.y)) < 0.9 * m.size and not through(m, q) for p, c, q in ends)
+        # triangles that point in all directions, each at the end of a stroke in its colour, are heads of arrows, however many there are
+        heads = {k for k in count if k[0].startswith("triangle") and k[0].endswith("turned") and all(at_end(m) for m in points if m.look == k)}
         for m in points:
             if m.look[0] == "square" and m.size > 5 and boxed(m):
                 self.left["box of a box plot (its median, quartiles and whiskers)"] += 1
@@ -1879,7 +1885,7 @@ class Contents:
                     aside += 1
                     continue
                 m.note.append("this mark is not cut to the plot area as the others are, so it may belong to another plot or be an annotation")
-            if m.look[0].startswith("triangle") and m.s.fill is not None and count[m.look] <= 3 and any(c == m.look[1] and math.dist(p, (m.x, m.y)) < 0.9 * m.size and not through(m, q) for p, c, q in ends) \
+            if m.look[0].startswith("triangle") and m.s.fill is not None and (count[m.look] <= 3 or m.look in heads) and at_end(m) \
                     and (m.look[0].endswith("turned") or not on_line(m)) and self._arrow(m, points, on_line):
                 self.heads.append({"colour": m.look[1], "center_pt": [round(m.x, 1), round(m.y, 1)]})
                 continue
@@ -2207,7 +2213,11 @@ class Contents:
                 self.left["stroke drawn outside the clip of the data"] += 1
                 continue
             if len(p) == 2 and max(x1 - x0, y1 - y0) < 0.15 * max(W, H) and plain(s) not in named:
-                self.left["short straight stroke"] += 1
+                same = [q for o, q, _, _ in pieces if o is not s and len(q) >= 3 and o.home == s.home and (o.dash, o.width) == (s.dash, s.width)]
+                if s.home and len(same) >= 2 and math.dist(*p) > 12:
+                    self._line(s, p, "a short straight stroke that is drawn as the lines of the plot are: a series of two points, or a line that leads to something")
+                else:
+                    self.left["short straight stroke"] += 1
                 continue
             if len(p) == 2:
                 if s.dash not in (None, "[] 0") and plain(s) in named or self.cut or plain(s) in named:
@@ -2908,7 +2918,15 @@ def panels(page, words):
     marks, rest = marks_of(ss)
     # an outline with a text or another mark inside is a frame
     within = lambda m, x, y: m.s.box[0] < x < m.s.box[2] and m.s.box[1] < y < m.s.box[3]
-    for m in [m for m in marks if m.look[2] and m.size > 6]:
+    held = lambda m: [w for w in runs if within(m, (w[0] + w[2]) / 2, (w[1] + w[3]) / 2)]
+    ring = lambda m: m.look[0] == "circle" and any(a.fit["x"] and a.fit["y"] and a.b[0] < m.x < a.b[2] and a.b[1] < m.y < a.b[3] for a in areas)
+    rings = [(m, held(m)) for m in marks if m.look[2] and m.size > 6 and ring(m)]
+    rings = [(m, ws) for m, ws in rings if ws and sum(len(w[4]) for w in ws) <= 4 and not any(w[6] for w in ws)]
+    for m, ws in rings:                              # points with their names in them: three or more circles of one size, between two scales
+        if sum(abs(o.size - m.size) < 0.1 for o, _ in rings) >= 3:
+            runs = [w for w in runs if not any(w is o for o in ws)]              # no text beside another mark
+            m.note.append(f"a circle with \"{' '.join(w[7] for w in ws)}\" in it: a point with its name, or a number that the text refers to")
+    for m in [m for m in marks if m.look[2] and m.size > 6 and not m.note]:
         if any(within(m, (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in runs) or sum(o.look == m.look for o in marks) == 1 and any(o is not m and o.size < 0.5 * m.size and within(m, o.x, o.y) for o in marks):
             marks = [o for o in marks if o is not m]
             rest.append(m.s)
@@ -3148,6 +3166,7 @@ def _panel(a, c, areas, runs, skip):
         legend = f" (the legend has: {', '.join(c.legend_names[:12])}{', …' * (len(c.legend_names) > 12)})" if c.legend_names else ""
         p["names_unread"] = ("some series have no name: no entry of the legend has their look and theirs alone" + legend if told else
                              "no series has a name: there may be a legend, but which entry belongs to which series could not be read for certain" + legend if read_ else
+                             f"no series has a name: \"{c.legend_names[0]}\" stands beside a mark or a line as in a legend, and nothing shows for certain that it is one" if len(c.legend_names) == 1 else
                              "no series has a name: no legend was found")
     for name, what in (("bands", bands), ("reference_lines", levels), ("legend_symbols", c.symbols), ("axis_frames", c.frames), ("arrowheads", c.heads), ("doubts", a.doubts), ("scale_from", getattr(a, "shared", [])),
                        ("why", a.why)):
