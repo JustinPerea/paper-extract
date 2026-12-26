@@ -1785,7 +1785,15 @@ class Contents:
                 self.names = {q: v for q, v in self.names.items() if q != k and k not in q}
         sure = self.samples = [e for g in groups if g[0] for e in g[1]]
         maybe = [e for g in groups if not g[0] for e in g[1]]
-        self.legend_names = list(dict.fromkeys(e.words[0][7] for g in [*here, *beside] for e in g[1] if re.search(r"[^\W\d_]", e.words[0][4])))
+        hue = lambda e: e.mark.look[1] if e.mark else e.patch[1] if e.patch else e.line[1] if e.line else None
+        inks = collections.defaultdict(set)              # the texts of the legend, each with the colour beside it when there is one only
+        for g in [*here, *beside]:
+            for e in g[1]:
+                if re.search(r"[^\W\d_]", e.words[0][4]):
+                    inks[e.words[0][7]].add(hue(e) and "#%02x%02x%02x" % tuple(round(255 * v) for v in hue(e)))
+        self.legend_names = list(inks)
+        each = collections.Counter(c for v in inks.values() for c in v)
+        self.legend_inks = {k: next(iter(v)) for k, v in inks.items() if len(v) == 1 and None not in v and each[next(iter(v))] == 1}
         points, own = self._boxes(points, own)
         self._marks(points, sure, own, groups)
         strokes, fills = [], []
@@ -1814,7 +1822,7 @@ class Contents:
                 self.left["mark printed as a character"] += n
         dark = any(s.fill is not None and sum(s.fill) < 1.5 and s.alpha[1] > 0.5 and any(_inside(b, r, 1.5) for r in s.rects) for s in rest)
         dark = dark or any((i & pymupdf.Rect(b)).get_area() > 0.25 * pymupdf.Rect(b).get_area() for i in images)
-        pale = sum(white(s.ink) and s.w > 0.2 * (b[2] - b[0]) and any(len(q) >= 3 for q in s.subs) for s in own if s.kind == "s" and s.ink is not None) if dark else 0
+        pale = sum(white(s.ink) and (s.w > 0.2 * (b[2] - b[0]) or s.h > 0.2 * (b[3] - b[1])) and any(len(q) >= 3 for q in s.subs) for s in own if s.kind == "s" and s.ink is not None) if dark else 0
         if pale:
             self.left["white line on a dark ground or an image"] += pale
         shown = [i for i in images if (i & pymupdf.Rect(b)).get_area() > 0.02 * pymupdf.Rect(b).get_area()]
@@ -2186,6 +2194,9 @@ class Contents:
                     self._line(s, p, None if is_named or n > 2 else "this is one straight stroke, and nothing shows whether it is data")
                 continue
             elif max(x1 - x0, y1 - y0) < 14 and len(p) <= 4:
+                if len(p) >= 3 and s.parts == 1 and not closed and any(len(q) >= 5 and math.dist(q[0], q[-1]) > 14 for q in s.subs):
+                    self._line(s, p)                     # a contour is cut where its label stands: a short piece of it is no arrow
+                    continue
                 small.append((s, p))
                 continue
             if closed and s.kind == "s":
@@ -3163,7 +3174,7 @@ def _panel(a, c, areas, runs, skip):
         where = f" (at {', '.join(spots)})" if all(spots) and n <= 40 else ""
         p["boxes_unread"] = f"{n} box{'es' * (n > 1)} of a box plot{where}: the median, the quartiles and the whiskers are not measured"
     if len(nameless) >= 2 or nameless and (told or read_):
-        legend = f" (the legend has: {', '.join(c.legend_names[:12])}{', …' * (len(c.legend_names) > 12)})" if c.legend_names else ""
+        legend = f" (the legend has: {', '.join(n + (f' beside {c.legend_inks[n]}' if n in c.legend_inks else '') for n in c.legend_names[:12])}{', …' * (len(c.legend_names) > 12)})" if c.legend_names else ""
         p["names_unread"] = ("some series have no name: no entry of the legend has their look and theirs alone" + legend if told else
                              "no series has a name: there may be a legend, but which entry belongs to which series could not be read for certain" + legend if read_ else
                              f"no series has a name: \"{c.legend_names[0]}\" stands beside a mark or a line as in a legend, and nothing shows for certain that it is one" if len(c.legend_names) == 1 else

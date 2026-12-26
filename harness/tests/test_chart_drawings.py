@@ -1476,6 +1476,11 @@ def test_the_csv_says_what_is_missing(td):
     rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP))
     assert not any(r["panel_left_out"] for r in rows), rows
 
+    def blue(page):                                     # the colour beside a text, where it is there once: the reader can find the series
+        draw(page), page.draw_line((80, 73), (100, 73), color=BLUE, width=1), page.insert_text((106, 76), "Pike", fontsize=9)
+    rows, _ = read(td, blue)
+    assert "the legend has: Perch, Trout, Pike beside #0000ff)" in rows[0]["panel_left_out"], rows[0]
+
 
 def test_hatching_tells_series_apart(td):
     """grouped-410006, stacked-410023, grouped-730136: bars of one colour that differ only in their hatching get the names of the legend's samples, and their categories."""
@@ -1608,6 +1613,22 @@ def test_points_with_names_in_them_and_arrows_between_them(td):
     rows, _ = read(td, short)
     two = [r for r in rows if close(r["y"], 60) or close(r["y"], 50, 0.05) and close(r["x"], 7)]
     assert len(rows) == 10 and len(two) == 2 and all("a series of two points, or a line that leads to something" in r["note"] for r in two), rows
+
+
+def test_contour_lines_and_their_short_pieces(td):
+    """2611.34867 Figure U1: the lines of a map are cut where their numbers stand. A piece of three points is a part of the line, and white lines are named as left out."""
+    up, piece = [(6, 80), (6.2, 60), (6.5, 45), (6.9, 32), (7.1, 28)], [(7.4, 12), (7.42, 10), (7.45, 8)]
+
+    def draw(page):
+        page.draw_rect(BOX, color=None, fill=(0, 0.1, 0.4))
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for ink, pieces in (((1, 1, 1), [[(1, 80), (1.1, 60), (1.2, 0)]]), (BLACK, [up, piece])):
+            path = " ".join(f"{x} {300 - y} {'l' if k else 'm'}" for q in pieces for k, (x, y) in enumerate(p.at(q)))
+            append(page, f"q 60 60 340 210 re W n {ink[0]} {ink[1]} {ink[2]} RG 1.5 w {path} S Q\n")
+    rows, fig = read(td, draw)
+    said = left_out(rows) + json.dumps([fig.get("panels_without_values"), fig.get("drawn_but_not_measured")])
+    assert "1 white line on a dark ground or an image" in said, said
+    assert [(round(r["x"], 2), round(r["y"], 1)) for r in rows if r["mark"] == "line"] == up + piece, rows
 
 
 def test_random_chart_drawings(td):

@@ -55,7 +55,7 @@ def _what(items):
     """A list of what a stage saw in a plot and did not measure, as words: "3 filled shapes, 1 curve"."""
     plural = lambda w, n: w if n == 1 else re.sub(r"^((?:[\w-]+ )*?)(error bar|mark|line|stroke|stripe|cell|rectangle|shape|outline|curve|image|area|bar|bracket|piece|dot|band)\b", r"\1\2s",
                                                   re.sub(r"^box\b", "boxes", w), count=1)
-    return ", ".join(f"{q['count']} {plural(q['what'], q['count'])}" for q in items)
+    return ", ".join(f"{q['count']} {plural(q['what'], q['count'])}".replace("lines that goes on", "lines that go on") for q in items)
 
 
 def _hex(c):
