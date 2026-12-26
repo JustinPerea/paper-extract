@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A crop_read.py reader that runs an OpenAI model through the Codex CLI (ChatGPT login, no API key).
 
-crop_read.py passes the prompt as the last argument, in the packet directory. The prompt names its image files by
-absolute path; they are attached with `codex exec -i`, so the model sees them as images instead of having to open
+crop_read.py passes the prompt as the last argument, in the packet directory. The prompt names its image files
+relative to it; they are attached with `codex exec -i`, so the model sees them as images instead of having to open
 them. The model's last message is printed for crop_read.py to parse. Codex runs read-only and keeps no session.
 usage: PAPER_EXTRACT_READER_2='<python> harness/codex_reader.py [--model gpt-6.2-sol] [--effort medium]'
 """
-import os, pathlib, re, subprocess, sys, tempfile
+import os, pathlib, subprocess, sys, tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
@@ -22,10 +22,10 @@ model = opt["--model"]
 prompt = args[-1]
 cwd_root = pathlib.Path.cwd().resolve()
 images = []
-for p in dict.fromkeys(re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt)):
-    rp = pathlib.Path(p).resolve()
+for p in sb_mod.images_in(prompt):
+    rp = (cwd_root / p).resolve()
     if rp.is_file() and rp.is_relative_to(cwd_root):
-        images.append(str(rp))
+        images.append(str(rp.relative_to(cwd_root)))        # Codex can show the model the path it is given
 with tempfile.TemporaryDirectory() as d:
     last = os.path.join(d, "last.txt")
     cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as d:
         tmp_dir=pathlib.Path(d),
         cli_name="codex",
     )
-    r = subprocess.run(wrapped, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+    r = sb_mod.run(wrapped, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300, env=sb_mod.agent_env(["codex"]))
     if r.returncode != 0 or not os.path.exists(last):
         sys.stderr.write(r.stderr[-2000:] or r.stdout[-2000:])
         sys.exit(r.returncode or 1)

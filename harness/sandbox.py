@@ -18,9 +18,12 @@ Modes:
 """
 import os
 import pathlib
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import uuid
 
 HARNESS_DIR = pathlib.Path(__file__).resolve().parent
 VALID_MODES = ("auto", "seatbelt", "docker", "none")
@@ -47,6 +50,45 @@ _CLI_STATE_PATHS = {
     "claude": (".claude", ".claude.json"),
     "codex": (".codex",),
 }
+
+
+# The environment of an agent or a chart reader. It reads a paper that anybody can have written, so it gets the names it needs and no others: not the key for
+# `extract`, and nothing else that happens to be set in the user's shell. harness/README.md explains the list.
+_BASE_NAMES = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TMPDIR", "TZ",
+               "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+               "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
+_BASE_PREFIXES = ("LC_", "PAPER_EXTRACT_")
+_SIGN_IN_NAMES = {          # from each program's documentation, December 2026
+    "claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
+               "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE"),
+    "codex": ("CODEX_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_CA_CERTIFICATE"),
+    "droid": ("FACTORY_API_KEY",),
+}
+_DOCKER_NAMES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")      # for the docker program; they do not enter the container
+
+
+def _agents_in(cmd) -> set[str]:
+    """Which of the agents we know a command starts: the program itself, or our reader for it (`python .../claude_reader.py`)."""
+    stems = {pathlib.PurePath(str(t)).stem for t in list(cmd or ())[:3] if len(str(t)) < 1000 and "\n" not in str(t)}
+    return {name for name in _SIGN_IN_NAMES if stems & {name, f"{name}_reader"}}
+
+
+def agent_env(*commands, base=None, **own) -> dict:
+    """The environment for these commands: what a program needs to start, our own settings, what the agents in them need to sign in, and the names in
+    PAPER_EXTRACT_AGENT_ENV. `own` is added as it is."""
+    base = os.environ if base is None else base
+    names = set(_BASE_NAMES) | {n for cmd in commands for agent in _agents_in(cmd) for n in _SIGN_IN_NAMES[agent]}
+    names |= {n for n in base.get("PAPER_EXTRACT_AGENT_ENV", "").replace(",", " ").split()}
+    try:
+        names |= set(_DOCKER_NAMES) if resolve_backend() == "docker" else set()
+    except (RuntimeError, ValueError):
+        pass                    # wrap_command() says what is wrong with the sandbox
+    return {k: v for k, v in base.items() if k in names or k.startswith(_BASE_PREFIXES)} | own
+
+
+def images_in(prompt: str) -> list[str]:
+    """The image files a chart prompt names: `Image 1, ...: figure.png` in the folder where the reader starts, or full paths."""
+    return list(dict.fromkeys(re.findall(r"(?m)^Image[^\n]*: ([^\s/]+\.(?:png|jpe?g))$", prompt, re.I) + re.findall(r"(/\S+?\.(?:png|jpe?g))", prompt, re.I)))
 
 
 def _sbpl_quote(path_str: str) -> str:
@@ -257,6 +299,7 @@ def _wrap_docker(cmd: list[str], *, mode: str, cwd: pathlib.Path, rw_dirs, ro_di
     image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
     docker_cmd = [
         "docker", "run", "--rm", "-i",
+        "--name", f"paper-extract-{uuid.uuid4().hex}",       # so that run() can stop it
         "--entrypoint", "",       # our image starts paper-extract, which would take the command for an argument
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
@@ -330,6 +373,30 @@ def wrap_command(
             net = (os.environ.get("PAPER_EXTRACT_WORKER_NO_NET") != "1") if allow_network is None else allow_network
         return _wrap_docker(cmd, mode=mode, cwd=cwd, rw_dirs=rw, ro_dirs=ro, allow_network=net, variables=env), "docker"
     return list(cmd), "none"
+
+
+def stop_container(cmd, env=None):
+    """Stop and remove the container that `cmd`, a command of wrap_command(), started. Any other command needs nothing."""
+    if [str(c) for c in cmd[:2]] != ["docker", "run"] or "--name" not in cmd:
+        return
+    name = cmd[cmd.index("--name") + 1]
+    try:
+        r = subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+        said = "" if r.returncode == 0 or "No such container" in r.stderr else r.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        said = str(ex)
+    if said:
+        print(f"WARNING: the container {name} may still run; stop it with `docker rm -f {name}` ({said[:200]})", file=sys.stderr)
+
+
+def run(cmd, **options):
+    """subprocess.run() for a command of wrap_command(). At a time limit, or when the user stops the run, Python ends only the `docker` program; the container
+    belongs to Docker and would go on, so it is stopped here."""
+    try:
+        return subprocess.run(cmd, **options)
+    except BaseException:
+        stop_container(cmd, options.get("env"))
+        raise
 
 
 def make_sandbox_tmpdir(prefix: str = "pe_sb_") -> tempfile.TemporaryDirectory:

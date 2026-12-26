@@ -14,7 +14,6 @@ Usage:
 import argparse
 import concurrent.futures
 import json
-import os
 import pathlib
 import re
 import shlex
@@ -237,7 +236,7 @@ def run_one(
                 tmp_dir=pathlib.Path(stmp),
                 cli_name="claude",
             )
-            env = dict(os.environ, TMPDIR=stmp, CLAUDE_CODE_TMPDIR=stmp) if active_sb != "none" else None
+            env = sb_mod.agent_env(["claude"], **({"TMPDIR": stmp, "CLAUDE_CODE_TMPDIR": stmp} if active_sb != "none" else {}))
             cp = subprocess.run(
                 wrapped,
                 cwd=str(sb_dir),

@@ -2,16 +2,21 @@
 
 Run by run_all.py; on its own: .venv/bin/python harness/tests/test_first_run.py [part of a test's name ...]
 """
+import concurrent.futures
 import contextlib
+import inspect
 import io
 import json
 import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from unittest import mock
 
 import pymupdf
 
@@ -648,6 +653,321 @@ def test_heads_that_come_in_pieces(td):
         assert sorted(t for (p, _, _), t in said.items() if p == n) == sorted(t for t in row if not t.isdigit()), (n, said)
 
 
+def test_labels_are_no_heads(td):
+    """Lines that stand alone at the top of several pages and differ only in their number are no running head: "Table 1", "Figure 2", "Lemma 4", "Theorem 3 holds for boats". A
+    head whose number counts with the pages, or stays, is one."""
+    import pdftext
+    def heads(rows):
+        doc = pymupdf.open()
+        for n, t in enumerate(rows):
+            page = doc.new_page(width=400, height=600)
+            for k, x in enumerate([t] if isinstance(t, str) else t):
+                page.insert_text((40 + 200 * k, 40), x, fontsize=9)
+            page.insert_text((40, 120), f"The {['first', 'second', 'third', 'fourth', 'fifth'][n]} harbour is wide at its mouth", fontsize=10)
+        return sorted(set(pdftext.running_heads(doc).values())), pdftext.Margins(doc)
+    for t in ("Table {}", "TABLE {}.", "Figure S{}", "Fig. {}:", "Appendix {}", "Lemma {}", "Table {} (continued)", "Exhibit {}"):
+        rows = [t.format("ABCDE"[n] if "App" in t else n + 1) for n in range(5)]
+        said, margins = heads(rows)
+        assert said == [] and not any(margins.is_head(r, n) for n, r in enumerate(rows)), (t, said)
+    rows = [f"Theorem {n} holds for boats" for n in (3, 4, 9, 11, 17)]          # the first two count with the pages, the others do not
+    said, margins = heads(rows)
+    assert said == [] and not any(margins.is_head(r, n) for n, r in enumerate(rows)), said
+    for rows in ([f"Boats and rivers, page {n + 7} of 40" for n in range(5)], ["Journal of Boats 15 (1929)"] * 5, [["Journal of Boats", str(n + 200)] for n in range(5)]):
+        said, margins = heads(rows)
+        assert len({t for t in said if not t.isdigit()}) in (1, 5), said
+        assert all(margins.is_head(r if isinstance(r, str) else " ".join(r), n) for n, r in enumerate(rows)), rows
+    said, margins = heads(["Journal of Boats", "Journal of Boats", "And for a wide river its", "Journal of Boats", "Journal of Boats"])
+    assert said == ["Journal of Boats"] and not margins.is_head("And for a wide river its", 2) and margins.is_head("Journal of Boats", 3)
+
+
+def test_tables_with_their_label_at_the_top_of_a_page(td):
+    """Five tables at the end of a PDF, each with its label alone on the first line of a page: paper.md has all five labels, and a paper.md without one of them fails."""
+    doc = pymupdf.open()
+    for n in range(5):
+        page = doc.new_page()
+        for x, y, text in _paragraph(100, FILLER.split(), 8):
+            page.insert_text((x, y), text, fontsize=11)
+    for n in range(5):
+        page = doc.new_page()
+        page.insert_text((280, 60), f"Table {n + 1}", fontsize=11)
+        page.insert_text((200, 78), ["Boats in spring", "Rain by month", "Wages of rowers", "Depth of rivers", "Length of oars"][n], fontsize=11)
+        for r in range(6):
+            for c, t in enumerate(("Place", "First", "Second") if not r else (f"Town {'ABCDEF'[r]}", f"{n + 1}{r}.{r + 2}", f"{r + 3}{n}.{r}")):
+                page.insert_text((150 + 110 * c, 110 + 16 * r), t, fontsize=10)
+    P = td / "paper"
+    doc.save(td / "boats.pdf")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(td / "boats.pdf"), "--dir", str(P)], capture_output=True)
+    md = (P / "out/paper.md").read_text()
+    for n in range(1, 6):
+        assert re.search(rf"Table {n}\b", md), (n, md[-1500:])
+    assert "unnumbered" not in md
+    k = [m.start() for m in re.finditer(r"Table 3\b", md)]
+    (P / "out/paper.md").write_text(re.sub(r"Table 3\b", "Table", md))
+    out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+    assert k and "failures: []" not in out, out[-600:]
+
+
+def _live(markdown, bare=True):
+    """What works in this Markdown as HTML or as a link, by pandoc's reading of GitHub's Markdown. bare: also a printed address, which leads where it says."""
+    html = subprocess.run(["pandoc", "-f", "gfm" if bare else "gfm-autolink_bare_uris", "-t", "html"], input=markdown, capture_output=True, text=True).stdout
+    return re.findall(r"<(?:a|img|script|b|details|h1)\b[^>]*>", html.split("</h1>", 1)[-1])
+
+
+def test_a_paper_cannot_write_into_the_report(td):
+    """Text of a paper does not become HTML or a link in validation_report.md: an error message of its LaTeX, words of its pages, names of glyphs and files, with backticks or without."""
+    import plain_words
+    import safetext
+    bad = ["<img src=x onerror=1>", "`<script>alert(1)</script>", "[boats](https://example.org)", "``` <b>x</b> `y` <b>", "\\`<b>x</b>`", "<https://example.org>", "www.example.org/a", "a ` b", "![b](c)", "[b][c]", "<!-- x"]
+    for b in bad:
+        for line in (f"- {b}", f"- {safetext.code(b)}", f"- said: {b} and `more` {b}"):
+            assert not _live(f"# Report\n\n- one ` tick\n{safetext.harmless(line)}\n\n{safetext.harmless('[c]: https://example.org')}\n"), (b, line, safetext.harmless(line))
+    assert safetext.harmless("- `a < b` and 3 < 4, **bold** (`x_1`)") == "- `a < b` and 3 < 4, **bold** (`x_1`)"
+    lines = plain_words.explain("FAIL", ["unaccounted text"], 100, [(1, ["boats"], "boats` <img src=x>", "`[a](https://example.org)")], [(3, ["`<b>x</b>"])], [], [], [], "papers/x", fell_back="`<b>! an error</b>")
+    text = "\n".join(lines)
+    assert not _live("# R\n\n" + text), text
+    assert "<img src=x>" in plain_words.from_report(safetext.harmless(text + "\n## 1"))          # readable in the terminal
+    main = r"""\documentclass{article}\title{Errors}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER\errmessage{`<img src=x onerror=1> [boats](https://example.org)} FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    _, _, report = latex_paper(td, main)
+    assert "onerror=1" in report and not _live(report), [l for l in report.split("\n") if "onerror" in l]
+    P = td / "stopped"
+    P.mkdir()
+    with contextlib.redirect_stderr(io.StringIO()):
+        cli_mod._stopped_report(P, "2 prepare TeX", 1, "Traceback (most recent call last):\nFileNotFoundError: `<img src=x>` [a](https://example.org)", "tex", False)
+    said = (P / "out/validation_report.md").read_text()
+    assert "FileNotFoundError" in said and not _live(said), said
+
+
+def test_a_paper_cannot_write_html_into_paper_md(td):
+    """What a paper prints as "<img ...>" or "[a](address)" is no HTML and no link in paper.md: in a subscript, in a table outside a float, in a paragraph that pandoc cannot read, in
+    a formula. "<EOS>" stays readable, and so do "<" in a formula and in the text, and code."""
+    main = r"""\documentclass{article}\usepackage{fixltx2e}\title{Signs}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The end is marked by \textless EOS\textgreater{} and H\textsubscript{\textless img src=x onerror=1\textgreater} is bad. We take 3 \textless{} 4 and $a < b$ and $i<j$ with $x<img>y$.
+
+\begin{tabular}{ll}\multicolumn{2}{c}{Boats \textless img src=x onerror=2\textgreater}\\ one & [boats](https://example.org/t) \\ 1 \textless{} 2 & two\end{tabular}
+
+FILLER \begin{tabular}{l} [boats](https://example.org/p) \textless img src=x onerror=3\textgreater{} and 5 \textless{} 6 \verb|a FILLER
+
+\begin{verbatim}
+if a <b> c
+\end{verbatim}
+FILLER
+\end{document}
+""".replace("FILLER", FILLER)
+    P = td / "paper"
+    latex_paper(td, main.replace("\\begin{tabular}{l} [", "[").replace("\\verb|a", ""))
+    md = (P / "out/paper.md").read_text()
+    body = md[md.index("Counting"):]
+    live = [t for t in _live(body, bare=False) if t.startswith(("<img", "<script")) or "example.org" in t]
+    assert not live and body.count("onerror") >= 2, (live, body)
+    for said in ("EOS", "3 \\< 4", "a < b", "i<j", "if a <b> c"):
+        assert said in body, (said, body)
+    assert "<EOS>" not in body.replace("\\<EOS>", "")
+    # the paragraph reader for what pandoc cannot read, and the reader of pandoc's HTML tables
+    import safetext
+    import texmath
+    own_text, unescape, _, _ = _functions("assemble.py", "own_text", "unescape_prose", "table_of", "plain_html", re=re, LT="\ue010", no_links=safetext.no_links, no_html=safetext.no_html,
+                                          cell_to_text=texmath.cell_to_text, small_script=texmath.small_script)
+    done = lambda t: safetext.no_html(unescape(t).replace("\ue010", "<"))
+    for t in (own_text(r"[a](https://example.org) \textless img src=x\textgreater{} and 5 \textless{} 6"), r"H<sub>\<img src=x\></sub> and x<sup>\[a\]\(https://example.org\)</sup>",
+              "<table><tr><td>&lt;img src=x&gt;</td><td>[a](https://example.org) 5 &lt; 6</td></tr></table>", '<a href="#t" data-reference="t">1</a> and \\<img src=x\\>'):
+        out = done(t)
+        assert not _live(out, bare=False) and "\\\\" not in out, (t, out)
+    assert "5 < 6" in done(own_text(r"5 \textless{} 6")) and done("CO<sub>2</sub> and 1<sup>st</sup>") == "CO₂ and 1^{st}"
+
+
+def _functions(script, *names, **space):
+    """These functions of a script that runs as a whole, to be tested without a paper."""
+    import ast
+    text = (HARNESS / script).read_text()
+    for f in ast.walk(ast.parse(text)):
+        if isinstance(f, ast.FunctionDef) and f.name in names:
+            exec(ast.get_source_segment(text, f), space)
+    return [space[n] for n in names]
+
+
+def test_boxes_in_text_whatever_pandoc_does(td):
+    """The words of \\mbox{$\\gamma$-rays} stay in the text because the box is taken away before pandoc reads it: some versions of pandoc keep such a box, others drop it."""
+    from texmath import find_group
+    boxes, = _functions("prepare_tex.py", "boxes_in_text", re=re, find_group=find_group)
+    assert boxes(r"The \mbox{$\gamma$-rays} and \mbox {two $x$ boats} left.") == r"The $\gamma$-rays and two $x$ boats left."
+    for kept in (r"In $a \mbox{ if $b$} c$ here", r"\begin{equation} a \mbox{ when $b$ } \end{equation}", r"\[ a \mbox{ when $b$ } \]", r"A \mbox{plain box}"):
+        assert boxes(kept) == kept, kept
+
+
+def test_heads_in_pieces_in_the_pdf_route(td):
+    """A line of the page that the PDF stores as several pieces, all of them heads, is a head for the PDF route too, also with a page number; a line with one word more is text."""
+    of_heads, = _functions("assemble_pdf.py", "_of_heads", re=re)
+    known = {"BOATS:A.", "EXAMPLE", "Proc.ofRope"}
+    for said in ("BOATS:A.EXAMPLEProc.ofRope", "168BOATS:A.EXAMPLE", "EXAMPLE", "BOATS:A.EXAMPLE171"):
+        assert of_heads(said, known), said
+    for said in ("BOATS:A.EXAMPLEandthetext", "171", "Therope", "", "EXAMPLES"):
+        assert not of_heads(said, known), said
+
+
+def test_run_that_was_killed_while_it_compared(td):
+    """While the PDF is read to compare it with the LaTeX result, that result lies aside. A run that is killed then leaves it there: the next run puts it back, and compares again.
+    It is left alone while the run that put it there is still going."""
+    P = td / "paper"
+    for d in ("out", "work/charts"):
+        (P / ".latex_route" / d).mkdir(parents=True)
+    (P / ".latex_route/out/paper.md").write_text("from the LaTeX")
+    (P / ".latex_route/work/charts/fig1.json").write_text("{}")
+    (P / "out").mkdir()
+    (P / "out/paper.md").write_text("half a PDF")
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (P / ".latex_route/run").write_text(str(os.getpid()))
+    cli_mod._put_back(P)
+    assert (P / "out/paper.md").read_text() == "half a PDF" and (P / ".latex_route").exists()
+    (P / ".latex_route/run").write_text(str(gone.pid))
+    cli_mod._put_back(P)
+    assert (P / "out/paper.md").read_text() == "from the LaTeX" and (P / "work/charts/fig1.json").exists() and not (P / ".latex_route").exists()
+    # a real kill in the middle of the comparison, and what the run after it does
+    stage = f"import pathlib, time; pathlib.Path({str(td / 'started')!r}).touch(); time.sleep(60)"
+    code = (f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import cli, pathlib, os\n"
+            f"cli._pdf_is_better(pathlib.Path({str(P)!r}), [('2 PDF route', [sys.executable, '-c', {stage!r}])], dict(os.environ), {{'accounted': 50.0}}, True)")
+    run = subprocess.Popen([PY, "-c", code], start_new_session=True)
+    for _ in range(300):
+        if (td / "started").exists():
+            break
+        time.sleep(0.1)
+    os.killpg(run.pid, signal.SIGKILL)
+    run.wait()
+    assert (P / ".latex_route/out/paper.md").exists() and not (P / "out/paper.md").exists()
+    tried = []
+    with mock.patch.object(cli_mod, "_run_stage", lambda cmd, *a, **k: tried.append(cmd) or (1, "")):
+        cli_mod._put_back(P)
+        assert (P / "out/paper.md").read_text() == "from the LaTeX"
+        cli_mod._pdf_is_better(P, [("2 PDF route", ["x"])], {}, {"accounted": 50.0}, True)
+    assert tried == [["x"]] and (P / "out/paper.md").read_text() == "from the LaTeX" and not (P / ".latex_route").exists()
+    assert "_put_back(P)" in inspect.getsource(cli_mod.run_pipeline)
+
+
+def test_with_care(td):
+    """\"Can you use it?\" is a plain yes only when words of the text are missing and nothing else: a number, a "not", a sign, a word that was put in, a table, a figure or an unread
+    font gives "with care", and the line above names the place."""
+    import plain_words
+    lost = lambda w: [(3, w.split(), w, "the boats of")]
+    said = lambda failures, **k: "\n".join(plain_words.explain("FAIL", failures, 9000, k.pop("missing", []), k.pop("added", []), [], [], [], "papers/x", **k))
+    plain = said(["unaccounted text"], missing=lost("the harbour"))
+    assert "**Can you use it?** Yes. Only words" in plain and "with care" not in plain, plain
+    for text, place in ((said(["unaccounted text"], missing=lost("in 1929")), "page 3"), (said(["unaccounted text"], missing=lost("not")), "page 3"), (said(["unaccounted text"], missing=lost("2026a")), "page 3"),
+                        (said(["inserted/ungrounded text"], added=[(4, ["not"])]), "line 4"), (said(["inserted/ungrounded text"], added=[(4, ["rope"])]), "line 4"),
+                        (said(["signs"], signs=[(2, 7, "5 % of", "5 of")]), "page 2, line 7"), (said(["other numbers"], other=[(2, 7, "in 99.9 percent", "in 9.99 percent")]), "page 2, line 7"), (said(["word order"], order=[(2, 7, "3 and 5", "5 and 3")]), "page 2, line 7"),
+                        (said(["figures"]), "A figure is missing"), (said(["tables"]), "A table is missing"), (said(["fonts not checked"]), "fonts"),
+                        (said(["unaccounted text"], missing=lost("the harbour"), unknown=2), "page 3")):
+        assert "**Can you use it?** Yes, with care" in text and place in text, text
+    fifty = [(p, ["rope"], "rope", "a") for p in range(1, 50)] + lost("1929")
+    assert '"1929"' in said(["unaccounted text"], missing=fifty)          # among many places, the number is one of those that are shown
+
+
+def test_order_carries_meaning(td):
+    """Words of a formula that the PDF cuts in another way are the same words only in the printed order: no letters or digits in another order, no part of a longer number, none used
+    twice, and no "not"."""
+    import itertools
+    from collections import Counter, defaultdict
+    cut, = _functions("validate.py", "cut_elsewhere", re=re, itertools=itertools, Counter=Counter, defaultdict=defaultdict, NEGATIONS={"not", "no"}, operator_letters=defaultdict(list),
+                      operator_glyphs=defaultdict(Counter))
+    same = lambda printed, ours: cut(printed.split(), [1] * len(printed.split()), ours.split(), Counter())
+    for printed, ours in (("a2k", "a 2k"), ("a 2k", "a2k"), ("lett", "l e t t"), ("c1 c2 1 2", "c 1 1 2 c 2"), ("dk 3", "d k 3"), ("expression 5", "expression13 5")):
+        assert same(printed, ours), (printed, ours)
+    for printed, ours in (("28", "82"), ("83 8", "38 8"), ("1 28", "12 8"), ("13 3", "133"), ("12", "21"), ("2014", "2104"), ("2 m", "12"), ("2023", "1023"), ("2026a", "9026a"), ("12", "1 2"), ("2", "12"),
+                          ("a2k", "ak2"), ("is", "this"), ("candidate", "candidates"), ("a a", "a"), ("a2k a", "a 2k"), ("not", "n o t"), ("the boats", "the")):
+        assert not same(printed, ours), (printed, ours)
+
+
+def test_not_beside_another(td):
+    """A short word that was put in is found although its letters stand inside a word that the PDF prints there: "not" in "another", "no" in "know", "or" in "work"."""
+    main = r"""\documentclass{article}\title{Letters Inside Words}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER To support the work of another reader we know that they cannot count the boats before noon. The list is short.
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report)
+    P = td / "paper"
+    for right, wrong in (("To support", "Not to support"), ("of another reader", "of not another reader"), ("we know that", "we know no that"), ("the work of", "the work or of"), ("they cannot", "they cannot not")):
+        assert right in md
+        (P / "out/paper.md").write_text(md.replace(right, wrong))
+        out = subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True, text=True).stdout
+        assert "inserted/ungrounded text" in out, (right, wrong, out[-300:])
+
+
+CHANGES = r"""\documentclass{article}\usepackage{graphicx}\usepackage{verbatim}\title{Changes That Turn a Result}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting the Boats}FILLER The first reader reaches 83.8\% on the lists of 2012, which is a 28\% gain, and 1.28 million boats were seen in 14 harbours. FILLER
+To support the work of another reader, we counted $a^2 K + 3 b_1$ boats beside $n \times 512$ rowers, and $p < 0.05$ holds for the lists of 2026a and Hausdorff pairs. FILLER
+The temperature was $-3$ degrees on 5 days and 7 nights, see Table 1 and Figure 1 for more. The set of 1,024 ropes is kept at the quay \cite{one,two}. The keeper of the quay reads the lists aloud on every market day, and the rowers of the town correct them.
+
+\begin{figure}[h!]\centering\fbox{Boat 2 of 128 and 34}\caption{The share of 128 boats with 34 rowers each, after 12 weeks in the harbour of the town.}\end{figure}
+
+The mole has no list and no lamp, so its rowers are not connected with the independent keepers\footnote{The first keeper came from the north with two sons, the second one from the south with ten.}, and Pagel's $\lambda$ was $10^{-9}$ there. An independent reader is connected with nobody.
+
+A bell is rung when the last boat is home, so that the lamp at the end of the mole can be put out. The readers of the lists agree in 96.5\% of all cases, and they never met before the end of the year.
+\begin{thebibliography}{9}\bibitem{one} A. Pier. Lists of boats. 2003.\bibitem{two} B. Moor. Ropes. 1999.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER, 1).replace("FILLER", "Nobody knows who wrote the oldest of these lists, but its paper is dry and its ink is still black.", 1).replace(
+    "FILLER", "In winter the harbour is closed for ships with a deep keel, while small boats can still pass the chain.", 1).replace("FILLER", "The town keeps them all.")
+
+
+def test_changes_that_must_be_found(td):
+    """One small change in paper.md at a time, in the text beside formulas, in a caption, and with the same letters and digits in another order: each fails, on both routes, and the
+    lines at the top of the report say that care is needed."""
+    res, md, report = latex_paper(td, CHANGES)
+    passes(res, md, report)
+    Q = td / "pdf_only"
+    (Q / "raw").mkdir(parents=True)
+    shutil.copy2(td / "paper/raw/paper.pdf", Q / "raw/paper.pdf"), shutil.copy2(td / "paper/raw/metadata.json", Q / "raw/metadata.json")
+    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf"], capture_output=True)
+    changes = [("83.8", "38.8"), ("83.8", "8.38"), ("83.8", "883.8"), ("83.8%", "83.8"), ("of 2012", "of 2102"), ("28% gain", "82% gain"), ("1.28 million", "12.8 million"), ("1.28 million", "128 million"),
+               ("in 14 harbours", "in 41 harbours"), ("in 14 harbours", "in 144 harbours"), ("To support", "Not to support"), ("of another reader", "of not another reader"), ("512", "521"),
+               ("0.05", "0.50"), ("2026a", "9026a"), ("2026a", "2062a"), ("-3 degrees", "3 degrees"), ("on 5 days", "on −5 days"), ("5 days and 7 nights", "7 days and 5 nights"), ("Table 1", "Table 11"),
+               ("Figure 1 for", "Figure 2 for"), ("1,024", "1,042"), ("128 boats with", "182 boats with"), ("34 rowers each", "43 rowers each"), ("34 rowers each", "rowers each"), ("12 weeks", "21 weeks"),
+               ("they never met", "they met"), ("met before", "not met before"), ("96.5%", "96.5"), ("p < 0.05", "p > 0.05"), ("96.5%", "9.65%"), ("96.5%", "965%"), ("## 1 Counting", "## 2 Counting"), ("Counting the Boats", "Boats the Counting"),
+               ("has no list and no lamp", "has list and no lamp"), ("no list and no lamp", "no list and lamp"), ("the independent keepers", "the in dependent keepers"), ("not connected", "notconnected"), ("The mole has no list", "The not mole has no list"),
+               ("Lists of boats", "Boats of lists"), ("from the north with two sons, the second one from the south with ten", "from the south with two sons, the second one from the north with ten"),
+               ("1 Counting the Boats", "1 No Counting the Boats"), ("1,024 ropes", "1.024 ropes"), ("ink is still black.", "ink is still black. The keeper of the quay reads the lists aloud on every market day."),
+               ("mole can be put out. The", "mole can be put out? The"), ("−9", "9"), ("before the end of the year", "before the year of the end"), ("Table 1 and Figure 1", "Table 1 and Figure 3"), ("we counted", "we never counted"), ("the work of another", "the work not of another")]
+    for P in (td / "paper", Q):
+        md = (P / "out/paper.md").read_text()
+        verdict = re.search(r"\*\*Verdict: (\w+)", (P / "out/validation_report.md").read_text())[1]
+        assert verdict == "PASS", (P, (P / "out/validation_report.md").read_text()[:1500])
+
+        def one(k, right, wrong):
+            right = next((x for x in (right, right.replace("-", "−"), right.replace("−", "-"), right.replace("−", "{-")) if x in md), right)
+            if md.count(right) < 1:
+                return f"no {right!r} in {P.name}"
+            C = td / f"copy_{P.name}_{k}"
+            shutil.copytree(P, C, symlinks=True)
+            at = md.rindex(right) if "rowers each" in right or "boats with" in right else md.index(right)
+            (C / "out/paper.md").write_text(md[:at] + wrong + md[at + len(right):])
+            said = subprocess.run([PY, "-B", str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True).stdout
+            text = (C / "out/validation_report.md").read_text()
+            failed = re.search(r"(?m)^failures: (\[.*\])", said)          # paper.md alone was changed, so the slim view and the index never fit
+            if not set(json.loads(failed[1].replace("'", '"'))) - {"index ranges", "slim view expansion"}:
+                return f"{P.name}: {right!r} as {wrong!r} passes"
+            return "" if "with care" in text else f"{P.name}: {right!r} as {wrong!r} is said to be usable without care"
+        with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
+            bad = [x for x in pool.map(lambda a: one(*a), [(k, *c) for k, c in enumerate(changes)]) if x]
+        assert not bad, bad
+
+
+def test_tilde_in_code_and_addresses(td):
+    """In LaTeX ~ is a space, but in a listing, in \\verb and in \\url it is a character that the page prints: "EC & ~B" is not "EC & B"."""
+    main = r"""\documentclass{article}\usepackage{url}\title{Signs of Code}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Counting}FILLER The lists are at \url{https://example.org/~ada/lists} and \verb|a = ~b| turns the bits of~all boats. The next lines count them \cite{one}.
+\begin{verbatim}
+last = seen & ~gone
+\end{verbatim}
+FILLER
+\begin{thebibliography}{9}\bibitem{one} A. Pier. Lists. \url{https://example.org/~pier/a.pdf}.\end{thebibliography}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "https://example.org/~ada/lists", "a = ~b", "bits of all boats", "last = seen & ~gone", "https://example.org/~pier/a.pdf")
+
+
 def test_scan_with_old_text(td):
     """A scan that carries somebody's older OCR as hidden text is read again from its images by a plain run; a page with visible text keeps it."""
     import ocr_pdf
@@ -680,7 +1000,7 @@ def test_report_in_plain_words(td):
     import plain_words
     say = lambda *a, **k: "\n".join(plain_words.explain(*a, "papers/x", **k))
     small = say("FAIL", ["unaccounted text"], 10000, [(17, ["example", "org", "lists"], "https://example.org/lists", "read the")], [], [], [], [])
-    assert all(t in small for t in ("3 of the 10,000 words", "0.03%", "page 17: a web address, \"https://example.org/lists\", after \"read the\"", "**Can you use it?** Yes.",
+    assert all(t in small for t in ("3 of the 10,000 words", "0.03%", "page 17: a web address, `\"https://example.org/lists\"`, after `\"read the\"`", "**Can you use it?** Yes.",
                                     "decompose papers/x", "nothing is wrong on your side")), small
     large = say("FAIL", ["unaccounted text", "table rows differ from the page"], 100, [(1, ["a"] * 9, "a a a", "")], [], [], [], ["table01.csv row 2: other numbers"])
     assert "Not as it is: 9% of the words" in large and "table01.csv row 2" in large and "--route pdf" in large, large
@@ -696,7 +1016,7 @@ def test_report_in_plain_words(td):
     (P / "out/paper.md").write_text(md.replace("evening", "", 1))
     subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
     report = (P / "out/validation_report.md").read_text()
-    assert report.index("**Verdict: FAIL**") < report.index("## In plain words") < report.index("## 1. Text accounting") and 'a word, "evening' in report, report[:2500]
+    assert report.index("**Verdict: FAIL**") < report.index("## In plain words") < report.index("## 1. Text accounting") and 'a word, `"evening' in report, report[:2500]
 
 
 def test_old_and_faulty_latex(td):
@@ -973,15 +1293,13 @@ def test_letters_of_symbol_fonts(td):
 
 def test_list_with_something_unreadable(td):
     """When pandoc cannot read a paper as a whole, and not one of its lists either, the list keeps its numbers."""
-    import ast
-    source = (HARNESS / "assemble.py").read_text()
-    part = next(n for n in ast.parse(source).body if getattr(n, "name", None) == "by_items")
+    from safetext import no_links
     from texmath import cell_to_text
-    space = {"re": re, "cell_to_text": cell_to_text, "pandoc": lambda t: (None, "") if "\\begin" in t or "broken" in t else (t.strip(), "")}
-    exec(compile(ast.Module([part], []), "assemble.py", "exec"), space)
-    said = space["by_items"]("Before:\\begin{enumerate}\n \\item one boat\n\\item a \\emph{broken} one\n\\end{enumerate} After.")
+    by_items, _ = _functions("assemble.py", "by_items", "own_text", re=re, cell_to_text=cell_to_text, no_links=no_links, LT="\ue010",
+                             pandoc=lambda t: (None, "") if "\\begin" in t or "broken" in t else (t.strip(), ""))
+    said = by_items("Before:\\begin{enumerate}\n \\item one boat\n\\item a \\emph{broken} one\n\\end{enumerate} After.")
     assert said == "Before:\n\n1. one boat\n\n2. a broken one\n\nAfter.", said
-    assert space["by_items"]("No list.") is None
+    assert by_items("No list.") is None
 
 
 def test_area_of_a_drawn_figure(td):

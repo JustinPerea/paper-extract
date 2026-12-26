@@ -26,6 +26,7 @@ PY = str(REPO / ".venv/bin/python")
 HARNESS = REPO / "harness"
 sys.path.insert(0, str(HARNESS))
 from corpus import papers_root  # noqa: E402
+from sandbox import agent_env  # noqa: E402
 
 HARD8 = [
     "2611.34624",
@@ -164,6 +165,7 @@ def _run_claude(cwd: pathlib.Path, prompt: str, model: str = "opus", timeout: in
             "--model", model,
         ],
         cwd=str(cwd),
+        env=agent_env(["claude"]),
         capture_output=True,
         text=True,
         timeout=timeout,

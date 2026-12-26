@@ -5,6 +5,8 @@ Run by run_all.py; on its own: .venv/bin/python harness/tests/test_source_checks
 import argparse
 import contextlib
 import csv
+import hashlib
+import inspect
 import io
 import json
 import os
@@ -15,7 +17,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from unittest import mock
 
 import numpy as np
 import pymupdf
@@ -1339,7 +1343,7 @@ def _build(P, files, main="main.tex", env=None):
     """Compile a paper made of `files` ({name: text}) without an OS sandbox. (finished process, text of the PDF or None)"""
     for name, text in files.items():
         (P / "raw/src" / name).parent.mkdir(parents=True, exist_ok=True)
-        (P / "raw/src" / name).write_text(text)
+        (P / "raw/src" / name).write_bytes(text if isinstance(text, bytes) else text.encode())
     cp = subprocess.run([PY, "-B", str(HARNESS / "build_tex.py"), str(P), "--force"], capture_output=True, text=True,
                         env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none", **(env or {})})
     pdf = P / "build" / (pathlib.Path(main).stem + ".pdf")
@@ -1528,6 +1532,71 @@ def test_drawing_in_raw_postscript(td):
             assert build_tex.raw_postscript(work, "main") == expected, code
 
 
+def test_drawing_that_the_log_cuts_off(td):
+    """pdfLaTeX's log has the first 64 characters of a PostScript command: a drawing whose painting comes later, stands on several lines, or in the paper's own .sty or .cls file is
+    reported too, and a long command that paints nothing is not."""
+    long = "ps: gsave " + "/boat 12 def /river 14 def " * 4
+    main = "\\documentclass{article}\\usepackage{boats}\n\\begin{document}\nA river.\\drawboat\n%s\n\\end{document}\n"
+    cases = {"late": (long + "0 0 moveto 9 9 lineto stroke", 1), "lines": ("ps: gsave\n/boat 12 def /river 14 def /harbour 99 def /quay 7 def\n/oar 3 def 0 0 moveto\n9 9 lineto stroke", 1), "none": (long, 0)}
+    for name, (code, expected) in cases.items():
+        for suffix, files in {"tex": {"main.tex": main % ("\\special{%s}" % code), "boats.sty": "\\def\\drawboat{}\n"},
+                              "sty": {"main.tex": main % "", "boats.sty": "\\def\\drawboat{\\special{%s}}\n" % code}}.items():
+            P = td / f"{name}_{suffix}"
+            cp, _ = _build(P, files)
+            missing = json.loads((P / "build/paper_extract.json").read_text())["missing_figures"]
+            assert cp.returncode == 0 and len(missing) == expected, (name, suffix, missing, cp)
+
+
+def test_results_that_the_paper_ships(td):
+    """Files of the paper with the names of our own results do not count as such: its main.pdf and main.aux when LaTeX stops, a paper_extract.json that says that all is done, an
+    .aux in a folder. Its .bbl is kept, and so is the .aux of another paper that \\externaldocument reads."""
+    made = {"version": build_tex.BUILD_VERSION, "missing_figures": [], "pages_built": 1, "pages_arxiv": 1}
+    forged = "\\relax\n\\newlabel{fig:boat}{{99}{99}}\n"
+    shipped = {"main.aux": forged, "MAIN.OUT": "x", "main.log": "x", "main.bcf": "x", "l1.log": "x", "x.log": "Interpreting PS code failed", "error.txt": "x", "paper_extract.json": json.dumps(made),
+               "part/one.aux": "% paper-extract figure: boat-eps-converted-to.pdf\n"}
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "somebody's own copy")
+    P = td / "stops"
+    cp, _ = _build(P, {"main.tex": "\\documentclass{article}\n\\begin{document}\n\\end{document}\n", **shipped, "main.pdf": doc.tobytes()})
+    for again in (1, 2):
+        assert cp.returncode and not any((P / "build" / n).exists() for n in ("main.pdf", "paper_extract.json")) and "newlabel" not in (
+            (P / "build/main.aux").read_text() if (P / "build/main.aux").exists() else ""), (again, cp.stdout[-300:])
+        cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True, env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
+    P = td / "runs"
+    cp, _ = _build(P, {"main.tex": "\\documentclass{article}\\usepackage{xr}\\externaldocument{other}\n\\begin{document}\nSee \\ref{fig:boat} and \\cite{ada}.\\include{part/one}\n"
+                       "\\bibliography{lost}\n\\end{document}\n", "part/one.tex": "A river.\n", **shipped, "other.aux": forged,
+                       "main.bbl": "\\begin{thebibliography}{1}\\bibitem{ada} Ada Example, Boats.\\end{thebibliography}\n"})
+    text = pymupdf.open(P / "build/main.pdf")[0].get_text()
+    assert cp.returncode == 0 and "See 99 and [1]" in text and json.loads((P / "build/paper_extract.json").read_text())["missing_figures"] == [], text
+    (P / "build/paper_extract.json").write_text("[broken")
+    cp = subprocess.run([PY, str(HARNESS / "build_tex.py"), str(P)], capture_output=True, text=True, env={**os.environ, "PAPER_EXTRACT_SANDBOX": "none"})
+    assert cp.returncode == 0 and json.loads((P / "build/paper_extract.json").read_text())["version"] == build_tex.BUILD_VERSION, cp.stderr[-300:]
+
+
+def test_names_for_kpsewhich(td):
+    """The name of a paper's class goes to kpsewhich as a name only: nothing that starts like an option or leads elsewhere, with a time limit, and without the program there is no crash."""
+    import ast
+    code = (HARNESS / "prepare_tex.py").read_text()
+    space = {n: __import__(n) for n in ("re", "shutil", "subprocess", "pathlib")}
+    exec(ast.get_source_segment(code, next(n for n in ast.parse(code).body if isinstance(n, ast.FunctionDef) and n.name == "tex_file")), space)
+    assert code.count('"kpsewhich"') == code.count('"kpsewhich"', code.index("def tex_file"), code.index("# the journal names of the class")), "kpsewhich is called elsewhere too"
+    tools, asked = td / "tools", td / "asked"
+    tools.mkdir()
+    (tools / "kpsewhich").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{asked}'\necho '{td}/boats.cls'\n")
+    (tools / "kpsewhich").chmod(0o755)
+    (td / "boats.cls").write_text("a class")
+    with mock.patch.dict(os.environ, {"PATH": f"{tools}:/usr/bin:/bin"}):
+        for bad in ("-var-value=HOME", "--format=tfm", ".hidden", "../boats.cls", "a b.cls", "$(id).cls", "_x.cls", "a..b", ""):
+            assert space["tex_file"](bad) == "" and not asked.exists(), bad
+        assert space["tex_file"]("boats.cls") == "a class"
+        said = asked.read_text().split("\n")
+        assert "--no-mktex=tex" in said and said.index("--") == said.index("boats.cls") - 1
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("kpsewhich", 1)) as run:
+            assert space["tex_file"]("boats.cls") == "" and run.call_args.kwargs["timeout"] <= 60
+    with mock.patch.dict(os.environ, {"PATH": str(td / "nothing")}):
+        assert space["tex_file"]("boats.cls") == ""
+
+
 def test_eps_time_limit(td):
     """All EPS figures of a paper share one time limit; the figures it leaves out are named with that reason."""
     (td / "bin").mkdir()
@@ -1611,7 +1680,7 @@ def test_xdvipdfmx_finds_no_program(td):
         (td / "bin" / tool).write_text(f"#!/bin/sh\n: > '{td}/started_{tool}'\nexit 1\n")
         (td / "bin" / tool).chmod(0o755)
     env = {"PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nA river.\\special{PST: 45 RotBegin} It turns.\\special{PST: RotEnd}\n\\end{document}\n"
+    main = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nA river.\\special{PST: 45 RotBegin} It turns.\\special{PST: RotEnd}\n\nThe first list names every boat that leaves the harbour before noon.\n\\end{document}\n"
     P = td / "p"
     (P / "raw/src").mkdir(parents=True)
     shutil.copy2(td / "bin/gs", P / "raw/src/gs")      # an empty PATH would mean the paper's own folder
@@ -1853,6 +1922,138 @@ def test_command_names_from_a_linked_bbl_file(td):
     assert not named()
 
 
+def test_agents_see_only_the_names_they_need(td):
+    """A stand-in agent writes down the names in its environment, as `decompose`, `--audit`, a chart reader and the two readers of ours start it: no secret of
+    the shell and no other agent's key is among them, and what it needs and what the user lists is."""
+    secrets = {"OPENROUTER_API_KEY": "made-up", "MADE_UP_SECRET": "made-up", "GH_TOKEN": "made-up", "AWS_SECRET_ACCESS_KEY": "made-up"}
+    keys = {"ANTHROPIC_API_KEY": "made-up", "CODEX_API_KEY": "made-up", "FACTORY_API_KEY": "made-up"}
+    (td / "bin").mkdir()
+    for name in ("claude", "codex", "droid", "own-agent"):
+        (td / f"bin/{name}").write_text(f"#!{PY}\nimport os, pathlib, sys\n"
+                                        f"with open({str(td)!r} + '/seen_{name}', 'a') as f: f.write(' '.join(sorted(os.environ)) + '\\n')\n"
+                                        "if 'agent' in os.listdir('.') and not sys.stdin.isatty(): pathlib.Path('agent/note').write_text('x')\n"
+                                        "print('{\"series\": []}')\n")
+        (td / f"bin/{name}").chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not re.match(r"PAPER_EXTRACT_(?:AGENT|READER|DOCKER)", k)}
+    env |= {**secrets, **keys, "PATH": f"{td / 'bin'}{os.pathsep}{os.environ['PATH']}", "LC_TIME": "C", "HTTPS_PROXY": "http://127.0.0.1:9", "SSL_CERT_FILE": "/x.pem",
+            "LISTED_BY_USER": "yes", "PAPER_EXTRACT_AGENT_ENV": "LISTED_BY_USER, NOT_SET", "PAPER_EXTRACT_SANDBOX": "none"}
+    P = td / "paper"
+    (P / "agent").mkdir(parents=True), (P / "work").mkdir()
+    (P / "work/prompt.md").write_text("Write the notes.")
+    script = "import sys, pathlib; sys.path.insert(0, sys.argv[1]); import cli\nP = pathlib.Path(sys.argv[2])\n"
+    for start in ("agent='claude'", "agent='codex'", "agent='droid'", "agent_cmd='own-agent {prompt_file}'"):          # what both decompose and --audit call
+        cp = subprocess.run([PY, "-c", script + f"cli._run_agent_worker(P, P / 'work/prompt.md', {start}, quiet=True)", str(HARNESS), str(P)], capture_output=True, text=True, env=env)
+        assert cp.returncode == 0, cp.stderr
+    D = P / "work/reading/fig1"
+    D.mkdir(parents=True)
+    reader = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import crop_read as c\nD = pathlib.Path(sys.argv[2])\n"
+              "for n, cmd in enumerate((['own-agent'], [sys.executable, sys.argv[1] + '/claude_reader.py'], [sys.executable, sys.argv[1] + '/codex_reader.py']), 1): c.run_reader(D, 1, n, 'Read it.', cmd, True)")
+    cp = subprocess.run([PY, "-c", reader, str(HARNESS), str(D)], capture_output=True, text=True, env=env)
+    assert cp.returncode == 0, cp.stderr
+    wanted = {"claude": "ANTHROPIC_API_KEY", "codex": "CODEX_API_KEY", "droid": "FACTORY_API_KEY", "own-agent": None}
+    for name, times in (("claude", 2), ("codex", 2), ("droid", 1), ("own-agent", 2)):
+        runs = (td / f"seen_{name}").read_text().splitlines()
+        assert len(runs) == times, (name, runs)
+        for seen in map(set, map(str.split, runs)):
+            assert not seen & set(secrets) and seen & set(keys) == {wanted[name]} - {None}, (name, sorted(seen))
+            assert {"PATH", "LC_TIME", "HTTPS_PROXY", "SSL_CERT_FILE", "LISTED_BY_USER", "PAPER_EXTRACT_SANDBOX"} <= seen, (name, sorted(seen))
+
+
+def test_prompts_name_no_folder_of_the_user(td):
+    """The prompts for `decompose`, `--audit` and the chart readers name files relative to the folder where the agent starts. Only our README has a full path,
+    because it is outside. The answer of a model to an old prompt with full paths is still used."""
+    P = td / "home/ada.brook/papers/2401.00001"
+    for d in ("agent/figures", "work/charts", "work/reading/fig1", "out/figures", "out/tables"):
+        (P / d).mkdir(parents=True)
+    man = {"route": "tex", "figures": [{"id": "fig1", "number": "1", "caption": "Flow of a river."}], "tables": [{"id": "table01"}], "equations": [{"id": "eq1", "number": "1"}]}
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    (P / "out/validation_report.md").write_text(f"# Validation report\n\n**Verdict: FAIL** (failures: unaccounted text)\n\n**Warnings**\n\n- see {P}/work/log.txt in {P}.\n")
+    for f in ("out/paper.md", "out/index.json", "out/equations.json", "out/tables/table01.csv", "agent/figures/fig2.md", "agent/overview.md", "work/charts/fig1_raster.json"):
+        (P / f).write_text("{}")
+    wl = cli_mod.build_worklist(P)
+    texts = [cli_mod._write_decompose_prompt(P, wl, 1).read_text()] + [cli_mod._write_audit_prompt(P, focus, wl).read_text() for focus in cli_mod.AUDIT_FOCUSES]
+    readme = str(HARNESS / "README.md")
+    for text in texts:
+        assert "ada.brook" not in text.replace(readme, "") and "`out/" in text and "Write ONLY inside `agent/`" in text, text
+    assert "see work/log.txt in ." in texts[0] and "`out/paper.md`" in texts[0], texts[0]
+    # chart readers
+    import crop_read
+    import sandbox
+    D = P / "work/reading/fig1"
+    images = "Image 1, the whole figure (for the legend and context): {}figure.png\nImage 2, one panel of it: {}panel2.png"
+    form = dict(number="1", caption="Flow, as in /data/x.txt.", target="this chart")
+    prompt = crop_read.PROMPT.format(images=images.format("", ""), **form)
+    assert "{D" not in "".join(inspect.getsource(crop_read.packets).split()) and "folder where you start" in prompt
+    assert sandbox.images_in(prompt) == ["figure.png", "panel2.png"] and sandbox.images_in("Read /tmp/a.png") == ["/tmp/a.png"]
+    before = crop_read.PROMPT.replace(", in the folder where you start;", ";").format(images=images.format(f"{D}/", f"{D}/"), **form)
+    elsewhere = re.sub(r"/\S*?/work/reading/", "<paper>/work/reading/", before)
+    for old in (before, elsewhere):          # what the key was made of until December 2026
+        key = hashlib.sha256((old + "reader --fast" + "1").encode()).hexdigest()[:16]
+        assert crop_read._key_matches(key, prompt, ["reader", "--fast"], 1, D), old
+        assert not crop_read._key_matches(key, prompt.replace("Flow", "Depth"), ["reader", "--fast"], 1, D)
+    # the comparison takes the saved answer to the old prompt, and leaves out one to another prompt
+    (P / "work/charts/fig1_raster.json").write_text(json.dumps({"figure": "fig1", "panels": [{"panel": 1, "plot_box_px": [0, 0, 9, 9], "series": [], "x_axis": None, "y_axis": None}]}))
+    (D / "panel1.prompt.txt").write_text(prompt)
+    for n, asked in ((1, elsewhere), (2, elsewhere.replace("Flow", "Depth"))):
+        key = hashlib.sha256((asked + "reader --fast" + str(n)).encode()).hexdigest()[:16]
+        (D / f"panel1.run{n}.meta.json").write_text(json.dumps({"key": key, "command": ["reader", "--fast"], "exit": 0, "stderr": ""}))
+        (D / f"panel1.run{n}.txt").write_text(json.dumps({"x_axis": {"ticks": [0, 9]}, "y_axis": {"ticks": [0, 9]}, "series": [{"name": "flow", "points": [[1, n]]}]}))
+    out = crop_read.compare(P, "fig1")
+    assert len(out["problems"]) == 1 and out["problems"][0].startswith("panel1.run2.txt: answer to an older prompt"), out
+    (D / "panel1.prompt.txt").write_text(before.replace(str(D), "/elsewhere/paper/work/reading/fig1"))          # a prompt file that is as old as the answer
+    assert len(crop_read.compare(P, "fig1")["problems"]) == 1
+
+
+def test_requests_name_the_project(td):
+    """Check for the project URL and the absence of an email address in the User-Agent."""
+    import fetch
+    asked = []
+    opener = fetch.urllib.request.Request
+    try:
+        fetch.urllib.request.Request = lambda url, headers=None, **k: asked.append(headers) or opener(url, headers=headers, **k)
+        with contextlib.suppress(Exception):
+            fetch.get("http://127.0.0.1:9/paper.pdf")
+        with contextlib.suppress(Exception):
+            fetch.get("https://192.0.2.1/paper.pdf")
+    finally:
+        fetch.urllib.request.Request = opener
+    for headers in [fetch.UA, *asked]:
+        said = headers["User-Agent"]
+        assert "https://github.com/JustinPerea/paper-extract" in said and "@" not in said and "mailto" not in said, said
+
+
+def test_container_ends_at_the_time_limit(td):
+    """At the time limit of a tool its container is stopped too: Python ends only the `docker` program. With a stand-in for docker, and with a real container
+    when this computer has one."""
+    (td / "bin").mkdir()
+    (td / "bin/docker").write_text(f'#!/bin/sh\necho "$@" >> {td}/calls\n[ "$1" = run ] && exec sleep 30\nexit 0\n')
+    (td / "bin/docker").chmod(0o755)
+    (td / "src").mkdir()
+    (td / "src/tree.eps").write_text(EPS + "showpage\n")
+    limit, path = build_tex.EPS_TIMEOUT, os.environ["PATH"]
+    try:
+        os.environ["PATH"], build_tex.EPS_TIMEOUT = f"{td / 'bin'}{os.pathsep}{path}", 1
+        if can_run(shutil.which("gs"), "time limit of a container", "ghostscript is not installed"):
+            failed = build_tex.convert_eps(td / "src", "docker")
+            calls = (td / "calls").read_text().splitlines()
+            name = re.search(r"--name (\S+)", calls[0])
+            assert "took over 1 seconds" in failed["tree.eps"] and name and calls[1:] == [f"rm -f {name[1]}"], (failed, calls)
+    finally:
+        os.environ["PATH"], build_tex.EPS_TIMEOUT = path, limit
+    image = os.environ.get("PAPER_EXTRACT_DOCKER_IMAGE", "paper-extract:latest")
+    there = shutil.which("docker") and subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0
+    if can_run(there, "time limit of a real container", f"docker does not run here or has no image {image}"):
+        cmd, _ = build_tex.sb_mod.wrap_command(["sleep", "120"], mode="tex", requested="docker", build_dir=td, tmp_dir=td, env={})
+        listed = lambda: subprocess.run(["docker", "ps", "-aq", "--filter", f"name={cmd[cmd.index('--name') + 1]}"], capture_output=True, text=True).stdout.strip()
+        seen = []
+        threading.Timer(4, lambda: seen.append(listed())).start()
+        try:
+            build_tex.sb_mod.run(cmd, capture_output=True, timeout=6)
+            raise AssertionError("the time limit was not reached")
+        except subprocess.TimeoutExpired:
+            assert seen and seen[0] and not listed(), (seen, listed())
+
+
 def test_docker_command(td):
     """In a container the command itself starts, not the image's own program, as the user who runs this, with the TeX settings and no other variable."""
     sb = build_tex.sb_mod
@@ -1875,7 +2076,7 @@ def test_docker_command(td):
     assert given["openin_any"] == given["openout_any"] == "p" and given["shell_escape"] == "f" and given["MKTEXPK"] == "0" and "SYSVAR" in given["TEXFORMATS"]
     assert options[options.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     for made in (tex, reader):
-        assert made[made.index("--entrypoint") + 1] == "" and made.index("--entrypoint") < made.index(image) and not [part for part in made if "BOX.TEST" in part], made
+        assert made[made.index("--entrypoint") + 1] == "" and made.index("--entrypoint") < made.index(image) and not [part for part in made if "[BOX.TEST]" in part], made          # Use the full marker to avoid matches in temporary paths.
 
 
 def test_link_in_a_closed_folder(td):

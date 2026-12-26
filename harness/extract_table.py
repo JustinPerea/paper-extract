@@ -517,7 +517,9 @@ def verify_quote(
 
 # ---------------- OpenRouter API + per-paper tool-calling loop ----------------
 
-def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
+def _or_call(payload: dict, api_key: str, retries: int = 6, before_retry=None) -> dict:
+    """The answer to one request. A try that gets no answer, or an error of the server, may still be charged: before_retry(charged) is called before each further try, so that
+    the money for it is set aside again, and an error it raises ends the call. What was lost is counted in lost_calls, of the answer or of the error, unless before_retry counts it."""
     body = json.dumps(payload).encode("utf-8")
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -526,36 +528,43 @@ def _or_call(payload: dict, api_key: str, retries: int = 6) -> dict:
     last_err, lost = None, 0
     for attempt in range(retries):
         req = urllib.request.Request(OPENROUTER_URL, data=body, headers=headers, method="POST")
+        charged, wait = False, 2.0 * (attempt + 1)
         try:
             with urllib.request.urlopen(req, timeout=240) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            err_obj = data.get("error") if isinstance(data, dict) else None
-            if err_obj and not data.get("choices"):
-                code = int(err_obj.get("code") or 0) if str(err_obj.get("code") or "").isdigit() else 0
-                last_err = RuntimeError(f"OpenRouter JSON error {code}: {str(err_obj)[:300]}")
-                if code in (429, 500, 502, 503, 504) or "timeout" in str(err_obj).lower():
-                    time.sleep(min(2.0 * (attempt + 1), 30.0))
-                    continue
-                raise last_err
-            if lost and isinstance(data, dict):
-                data["lost_calls"] = lost
-            return data
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:500]
             last_err = RuntimeError(f"HTTP {e.code}: {err_body}")
+            charged = e.code >= 500 or e.code == 408
             if e.code == 402 and "in_flight" in err_body:
-                retry_after = float(e.headers.get("Retry-After") or 30)
-                time.sleep(min(retry_after, 90.0))
-                continue
-            if e.code in (429, 500, 502, 503, 504):
-                retry_after = float(e.headers.get("Retry-After") or (2.0 * (attempt + 1)))
-                time.sleep(min(retry_after, 60.0))
-                continue
-            raise last_err
+                wait = min(float(e.headers.get("Retry-After") or 30), 90.0)
+            elif e.code in (429, 500, 502, 503, 504):
+                wait = min(float(e.headers.get("Retry-After") or wait), 60.0)
+            else:
+                last_err.lost_calls = lost + charged
+                raise last_err
         except Exception as e:
-            last_err = e
-            lost += 1           # sent, but no answer came: it may still be charged
-            time.sleep(2.0 * (attempt + 1))
+            last_err, charged = e, True          # sent, but no answer came
+        else:
+            err_obj = data.get("error") if isinstance(data, dict) else None
+            if not err_obj or data.get("choices"):
+                if lost and isinstance(data, dict):
+                    data["lost_calls"] = lost
+                return data
+            code = int(err_obj.get("code") or 0) if isinstance(err_obj, dict) and str(err_obj.get("code") or "").isdigit() else 0
+            last_err = RuntimeError(f"OpenRouter JSON error {code}: {str(err_obj)[:300]}")
+            charged, wait = code not in (400, 401, 402, 403, 404, 429), min(wait, 30.0)
+            if code not in (429, 500, 502, 503, 504) and "timeout" not in str(err_obj).lower():
+                last_err.lost_calls = lost + charged
+                raise last_err
+        if attempt + 1 == retries:
+            lost += charged
+            break
+        if before_retry:
+            before_retry(charged)
+        else:
+            lost += charged
+        time.sleep(wait)
     last_err.lost_calls = lost
     raise last_err
 
@@ -897,17 +906,32 @@ def extract_paper(
             if accepted_cells is None:
                 raise
             break               # the answers of the last submission are paid for, and their quotes are checked
-        cost = most
+        cost, held = most, bool(budget)
+
+        def again(charged: bool) -> None:
+            """Before another try: the one that got no answer is counted as spent, and its highest cost is set aside anew."""
+            nonlocal total_cost, held
+            if not charged:
+                return
+            total_cost += most
+            if budget:
+                budget.settle(most, most)
+                held = False
+                budget.take(most)
+                held = True
+
         try:
-            resp = call_fn(payload, api_key)
+            resp = call_fn(payload, api_key, before_retry=again) if call_fn is _or_call else call_fn(payload, api_key)
             usage = resp.get("usage") or {}
             cost = (float(usage["cost"]) if usage.get("cost") is not None else most) + most * int(resp.get("lost_calls") or 0)
         except Exception as e:
             cost = most * int(getattr(e, "lost_calls", 0))
             e.cost = total_cost + cost
-            raise
+            if not isinstance(e, OverBudget) or accepted_cells is None:
+                raise
+            break               # as above: what the last submission gave is paid for
         finally:
-            if budget:
+            if held:
                 budget.settle(most, cost)
         total_in += int(usage.get("prompt_tokens") or 0)
         total_out += int(usage.get("completion_tokens") or 0)
@@ -1908,8 +1932,8 @@ def add_extract_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--workers", type=int, default=4, help="Parallel paper workers (default: 4)")
     ap.add_argument("--max-turns", type=int, default=14, help="Max tool turns per paper (default: 14)")
     ap.add_argument("--budget-usd", type=float, default=2.0, help="Most money to spend in this run, in US dollars, over all papers and workers (default: 2.0). Before each "
-                         "call the most it can cost is set aside, so the counted cost never goes over. One rest cannot be excluded: a call that OpenRouter answers with an error "
-                         "may be charged without our seeing the amount, and prices can change during a run")
+                         "call, and before each new try of a call that failed, the most it can cost is set aside, so the counted cost never goes over. A try that got no answer or an "
+                         "error of the server is counted at its highest cost, because it may be charged. One rest cannot be excluded: prices can change during a run")
     ap.add_argument("--price", metavar="IN,OUT", help="The model's highest prices in dollars per million tokens, for a model whose price OpenRouter does not list")
     ap.add_argument("--resume", action="store_true",
                     help="Keep the rows that matrix.json in --out-dir already has, and ask only for the papers that are missing there")
