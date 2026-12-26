@@ -2863,6 +2863,10 @@ def test_tick_labels_that_nearly_touch(td):
     for turn in (False, True):
         assert "9900 9950 10000 10050 10100 10150 10200 10250 10300" in " ".join(b["text"] for b in page_with(ticks, turn)).replace("\n", " "), page_with(ticks, turn)
         assert any(b["text"] == "123456789012" for b in page_with(["123456789012"], turn))
+        for gap in (0.012, 0.0):          # no gap to see: each number is a text command of its own (hosted first run, arndt2.eps: turned by 90 degrees)
+            assert "9900 9950 10000 10050 10100 10150 10200 10250 10300" in " ".join(b["text"] for b in page_with(ticks, turn, gap)).replace("\n", " "), (gap, page_with(ticks, turn, gap))
+        one = page_with(["".join(ticks[2:])], turn)          # one command for all digits: no evidence, so nothing is split, and it is marked
+        assert [b["text"] for b in one] == ["".join(ticks[2:])] and one[0]["digits_in_a_row"] and not any(b.get("digits_in_a_row") for b in page_with(ticks, turn)), one
         assert "10 7 99 4123 5" not in " ".join(b["text"] for b in page_with(["10", "7", "99", "4123", "5"], turn)), "no even steps"
 
 

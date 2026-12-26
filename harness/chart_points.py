@@ -274,6 +274,7 @@ def _numbers_apart(page, words):
     long = [k for k, w in enumerate(words) if re.fullmatch(r"\d{6,}", w[4])]
     if not long:
         return words
+    shown = None
     out, lines = list(words), [l for b in page.get_text("rawdict")["blocks"] for l in b.get("lines", [])]
     for k in long:
         w = pymupdf.Rect(words[k][:4]) + (-0.5, -0.5, 0.5, 0.5)
@@ -290,9 +291,16 @@ def _numbers_apart(page, words):
             gaps = [gap(a, b) / size for (a, size), (b, _) in zip(chars, chars[1:])]
             cut = [j + 1 for j, g in enumerate(gaps) if g > 0.05]
             parts = [words[k][4][i:j] for i, j in zip([0, *cut], [*cut, None])]
-            steps = {int(b) - int(a) for a, b in zip(parts, parts[1:])}
-            if len(parts) >= 3 and len(steps) == 1 and steps != {0} and all(abs(g) < 0.02 for g in gaps if g <= 0.05):
+            even = lambda parts: len(parts) >= 3 and len(steps := {int(b) - int(a) for a, b in zip(parts, parts[1:])}) == 1 and steps != {0}
+            if even(parts) and all(abs(g) < 0.02 for g in gaps if g <= 0.05):
                 out[k] = (*words[k][:4], " ".join(parts), *words[k][5:])
+                break
+            # no gap to see: but the file writes each number with a command of its own
+            shown = shown if shown is not None else [("".join(chr(c[0]) for c in s["chars"]).strip(), s["bbox"]) for s in page.get_texttrace()]
+            pieces = [(t, b) for t, b in shown if t.isdigit() and w.contains(pymupdf.Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))]
+            pieces = [t for t, b in sorted(pieces, key=lambda q: q[1][side] if up else -q[1][side])]
+            if "".join(pieces) == words[k][4] and even(pieces):
+                out[k] = (*words[k][:4], " ".join(pieces), *words[k][5:])
             break
     return out
 
@@ -325,6 +333,8 @@ def _text_blocks(page):
             continue
         text = "\n".join(plain[b[5]]) if b[5] in plain else b[4].strip()
         blk = {"bbox": [round(b[0]), round(b[1]), round(b[2]), round(b[3])], "text": text.strip()}
+        if re.search(r"(?<!\d)\d{11,}(?!\d)", text):          # longer than any number of an axis: nothing in the file shows where one ends
+            blk["digits_in_a_row"] = True
         m = "\n".join(marked.get(b[5], [])).strip()
         if m and m != blk["text"] and re.search(r"[_^]\{", m):
             blk["text_marked"] = m

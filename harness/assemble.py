@@ -228,7 +228,7 @@ def pgfplots_in_transcription(f, body):
 def vector_text_block(f):
     """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order, after the
     labels the LaTeX sets around the panels."""
-    out, srcs = [], f.get("sources") or []
+    out, srcs, touching = [], f.get("sources") or [], False
     if f.get("source_text"):
         out.append(f"- around the panels (typed in the LaTeX): {f['source_text']}")
     paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
@@ -238,12 +238,14 @@ def vector_text_block(f):
         if cj.exists():
             blocks = [b.get("text_marked", b["text"]).replace("\n", " ") for b in json.loads(cj.read_text())["text_blocks"]
                       if b["text"].strip()]
+            touching |= any(b.get("digits_in_a_row") for b in json.loads(cj.read_text())["text_blocks"])
             if blocks:
                 out += ([f"Panel {k + 1} (`{s}`):"] if len(srcs) > 1 else []) + [f"- {b}" for b in blocks]
     if not out:
         return None
     return ("Text printed inside the figure, machine-extracted from the vector PDF in block order "
-            "(positions and meaning not interpreted; raised and lowered characters are marked ^{…} and _{…}):\n\n"
+            "(positions and meaning not interpreted; raised and lowered characters are marked ^{…} and _{…}"
+            + ("; a long run of digits here can be several numbers of an axis that touch each other: read them in the figure" if touching else "") + "):\n\n"
             + "\n".join(out))
 
 
