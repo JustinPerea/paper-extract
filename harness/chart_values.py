@@ -216,6 +216,7 @@ def _from_drawing(P, rel, source):
                **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
 
 
+IMAGE = "this plot is an image: only its marks and lines are measured, no error bars, bands or bars without a printed value"
 BEYOND = "value beyond the numbers of the x axis (of the plot beside it)"
 
 
@@ -233,18 +234,39 @@ def _pixel_series(p):
     # bars of one plot have one width, and none of them is a square; a lone rectangle on the axis can be anything
     wide = sorted(b["px"][2] - b["px"][0] for s in p.get("series") or [] for b in s.get("bars") or [] if b.get("px"))
     common = wide[len(wide) // 2] if wide else 0
+    # the pale colour of a band is its line's colour thinned with white: the edges of its area are no line
+    rgb = lambda c: [int(c[i:i + 2], 16) for i in (1, 3, 5)] if re.fullmatch(r"#[0-9a-f]{6}", c or "") else None
+    strong = [b for s in p.get("series") or [] if (b := rgb(s.get("color"))) and max(b) - min(b) > 60]          # a grey line is no thinned black one
+
+    def pale(c):
+        c = rgb(c)
+        for b in strong if c else []:
+            share = [(255 - u) / (255 - v) for u, v in zip(c, b) if v < 215]
+            if len(share) >= 2 and max(share) < 0.6 and max(share) - min(share) < 0.08 and all(u > 235 for u, v in zip(c, b) if v >= 215):
+                return True
+        return False
     has_bars = not wide and any(s.get("bars") for s in p.get("series") or []) or len(wide) >= 2 and sum(abs(w - common) <= max(2, 0.12 * common) for w in wide) >= max(2, 0.6 * len(wide))
     for s in p.get("series") or []:
         c, more = s.get("color"), {"ink": "black or grey, by lightness" if s.get("neutral") else None}
         said = lambda **at: next((u["note"] for u in s.get("unsure") or [] if all(u.get(k) == v for k, v in at.items())), None)
-        drop("rectangle (a bar, or a part of something else)", len(s.get("bars") or []))
-        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in s.get("markers") or [] if not has_bars and not away(m.get("x"))], **more))
+        # a bar with its value printed over it, where both say the same, is certain; the other rectangles are more often wrong than right
+        sure = [b for b in s.get("bars") or [] if b.get("agrees")]
+        out.append(_series(None, c, "bar", [{"x": b.get("x"), "category": b.get("category"), "y": b["top"], "note": f"the figure prints {b['printed']:g} over this bar" + ("; its category was read with OCR" if b.get("category") else "")} for b in sure], **more))
+        drop("rectangle (a bar, or a part of something else)", len(s.get("bars") or []) - len(sure))
+        given = [m for m in s.get("markers") or [] if not has_bars and not away(m.get("x"))]
+        if len(given) == 2 and all(m.get("px") for m in given) and abs(given[0]["px"][0] - given[1]["px"][0]) <= 2:          # one above the other and nothing else in this colour
+            drop("end of an interval", 2)
+            given = []
+        out.append(_series(None, c, "marker", [{"x": m.get("x"), "y": m["y"], "note": m.get("note")} for m in given], **more))
         drop(BEYOND, sum(away(m.get("x")) for m in s.get("markers") or []) if not has_bars else 0)
         drop("mark beside bars", len(s.get("markers") or []) if has_bars else 0)
         drop("dot of a dotted line", len(s.get("dotted_line_dots") or []))
         dots, X = len(s.get("markers") or []), p.get("x_axis")
         for t in s.get("curves") or []:
             reach = abs(t[-1][0] - t[0][0]) / (X["units_per_pixel"] if X else 1) if t else 0
+            if pale(c):
+                drop("edge of a filled band", 1)
+                continue
             if has_bars or len(t) < 8 or reach < (0.5 if dots >= 5 else 0.2) * width:
                 drop("short piece of a line" if not has_bars else "line beside bars", 1)
                 continue
@@ -281,7 +303,10 @@ def _from_pixels(P, rel, source, labels):
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
                "exactness": "in images of charts whose data is known (random_charts.py), three of five such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
                             "two of five did not: they belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note. A plot of the image whose axes were not found is not listed",
-               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()), "gaps": lone if p is ch["panels"][0] else [],
+               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()), "gaps": [*(lone if p is ch["panels"][0] else []), IMAGE],
+               "raw_bars": [(s.get("color"), b["px"], b["top"]) for s in p.get("series") or [] for b in s.get("bars") or [] if b.get("px")],
+               "raw_y": _axis(labels.get((k, "y")), "linear", [t[0] for t in p["y_axis"]["ticks"]], one_pixel=p["y_axis"]["units_per_pixel"], largest_tick_label_error=p["y_axis"]["max_tick_residual"],
+                              error_given="in units of the axis") if p.get("y_axis") else None,
                **({"why": trouble.get("y") or ("the scale of its y axis could not be read" if not axes["y"]["calibrated"] else "it looks like a heat map or a photo" if p.get("heat_map")
                                                else trouble.get("x") or NO_X if left else "nothing in its plot area is sure enough to publish: " + _what([{"what": w, "count": n} for w, n in sorted(gone.items())]) if gone
                                                else "no markers or lines were found in its plot area")} if not series else {})}
@@ -313,7 +338,7 @@ def _from_model(P, rel, source, axes_of):
                     del val["x" if sideways else "y"]
                     val["readings"] = "; ".join(f"{v:.10g}" for v in q["runs"])
                     why = [f"no value: the model read {' and '.join(f'{v:.6g}' for v in q['runs'])}", *why]
-                pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"),
+                pts.append({**val, "agreement": q["status"], "runs": q["runs"], "pixel_value": q.get("pixel"), "printed_in_figure": q.get("printed"),
                             "note": "; ".join(why) or ("the value is printed in the figure" if q.get("printed") else None if q["status"] == "confirmed" else MODEL_NOTE)})
             name = " / ".join(map(str, s["name"])) if isinstance(s["name"], list) else s["name"]
             series.append(_series(name, s.get("colour"), s.get("style") or "series", pts, follows_in_pixels=s.get("pixel_track")))
@@ -327,6 +352,34 @@ def _from_model(P, rel, source, axes_of):
                "exactness": "an estimate by eye. confirmed values are within 0.5% of the length of the y axis (or 2 pixels) of the pixel measurement; "
                             "runs agree means the runs are that close to each other, which a shared mistake survives; for the others there is no bound",
                **({"why": "the model gave no values for it"} if not any(s["points"] for s in series) else {})}
+
+
+def _bars_that_agree(pixels, read):
+    """Bars measured in an image are more often wrong than right (random_charts.py --form png), so they are only counted. Where a reading has the number printed over each bar of a colour,
+    and the bars of that colour, from left to right, end there, they are certain, and so is their scale: these are given."""
+    for m in pixels:
+        mate = next((r for r in read if r["index"] == m["index"]), None)
+        ticks = (m.get("raw_y") or {}).get("printed_ticks") or []
+        if not mate or len(ticks) < 2:
+            continue
+        span, new, bad = max(ticks) - min(ticks), [], 0
+        for s in mate["series"]:
+            colour = str(s.get("follows_in_pixels") or "").split(" ")[0]
+            bars, pts = sorted((px, top) for c, px, top in m.get("raw_bars") or [] if c == colour), [p for p in s["points"] if "category" in p and isinstance(p.get("y"), (int, float))]
+            if len(bars) < 3 or len(bars) != len(s["points"]) or len(pts) != len(bars):
+                continue
+            near = [abs(top - p["y"]) <= 0.012 * span for (_, top), p in zip(bars, pts)]
+            bad += near.count(False)
+            if all(near) and all(p.get("printed_in_figure") for p in pts):
+                new.append(_series(None, colour, "bar", [{"category": p["category"], "y": top, "note": f"the figure prints {p['y']:g} over this bar"} for (_, top), p in zip(bars, pts)]))
+        if new and not bad:
+            m["series"] = [s for s in m["series"] if s["mark"] != "bar"] + new
+            m["axes"] = {**m["axes"], "y": m["raw_y"]}
+            m.pop("why", None)
+            n = sum(len(s["points"]) for s in new)
+            for w in m.get("not_measured") or []:
+                w["count"] -= n if w["what"].startswith("rectangle") else 0
+            m["not_measured"] = [w for w in m.get("not_measured") or [] if w["count"] > 0]
 
 
 def _two_scales(pixels, read):
@@ -400,6 +453,7 @@ def figure_values(P, man, f):
             found += got
         if name in readings:
             read = list(_from_model(P, f"work/charts/{readings[name].name}", source, axes_of))
+            _bars_that_agree([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
             _two_scales([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
             found += read
     if not found and not missing:

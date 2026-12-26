@@ -2462,9 +2462,41 @@ def test_images_with_two_scales_or_two_plots(td):
     pixels = [r for r in rows if r["how_obtained"] == "from pixels"]
     assert {r["colour"] for r in pixels if r["panel"] == "1"} == {"#000000"} and [r["x"] for r in pixels if r["panel"] == "2"] == ["5.0"], pixels
     assert "a second y axis: Salary is read on another scale" in pixels[0]["panel_left_out"] and "13 pixel values" in pixels[0]["panel_left_out"], pixels[0]
+    assert all("no error bars, bands or bars" in r["panel_left_out"] for r in pixels if r["panel_left_out"] != "yes"), pixels
     assert "nothing was measured in part b of the image" in pixels[0]["panel_left_out"], pixels[0]
     assert "1 more set of axis numbers" in pixels[0]["panel_left_out"] and "2 values beyond the numbers of the x axis" in [r for r in pixels if r["panel"] == "2"][0]["panel_left_out"], [r["panel_left_out"] for r in pixels]
     assert [r["y"] for r in rows if r["series"] == "Salary"][0] == "5.0", rows
+
+
+def test_bars_of_an_image_with_their_printed_values(td):
+    """2611.32326 Figure 7: bars measured in an image are only counted, unless the number printed over each of them says the same. The pairs go by colour and order, not by a label that OCR
+    misread. The pale edge of a band and the two ends of one interval are no data."""
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    bars = lambda tops, x0: [{"x": None, "category": c, "top": t, "px": [x0 + 40 * k, 10, x0 + 40 * k + 15, 90]} for k, (c, t) in enumerate(zip(("P1", "P2", "PS"), tops))]
+    empty = {"markers": [], "curves": [], "bars": []}
+
+    def run(last):
+        raster = {"figure": "fig1", "panels": [
+            {"panel": 1, "x_axis": None, "y_axis": axis([100, 50, 0]), "scale_trouble": {"y": "something printed at the end of its y axis"}, "plot_box_px": [0, 0, 200, 100],
+             "series": [{**empty, "color": "#2a78d6", "bars": bars([59.7, 15.6, last], 0)}, {**empty, "color": "#eb6834", "bars": bars([99.9, 83.8, 88.0], 16)}]},
+            {"panel": 2, "x_axis": axis([0, 10, 20]), "y_axis": axis([2, 1, 0]), "plot_box_px": [0, 0, 40, 40], "series": [
+                {**empty, "color": "#eb6834", "curves": [[[k, 1.0 + 0.01 * k] for k in range(20)]]}, {**empty, "color": "#f7c4b1", "curves": [[[k, 1.2] for k in range(20)]]},
+                {**empty, "color": "#232323", "markers": [{"x": 5.0, "y": 0.5, "px": [10, 30]}, {"x": 5.0, "y": 1.5, "px": [11, 10]}]}]}]}
+        pts = lambda ys: [{"x": c, "y": y, "runs": [y, y], "status": "confirmed", "printed": True} for c, y in zip(("P1", "P2", "P5"), ys)]
+        reading = {"figure": "fig1", "name": "fig1", "panels": [{"panel": 1, "runs": 2, "series": [
+            {"name": "Water", "colour": "blue", "style": "bars", "pixel_track": "#2a78d6 bars", "points": pts([60.0, 16.0, 36.0])},
+            {"name": "Salt", "colour": "orange", "style": "bars", "pixel_track": "#eb6834 bars", "points": pts([100.0, 84.0, 88.0])}]}]}
+        for rel, what in (("work/manifest.json", {"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}), ("work/charts/fig1_raster.json", raster), ("work/charts/fig1_reading.json", reading)):
+            (td / rel).parent.mkdir(parents=True, exist_ok=True)
+            (td / rel).write_text(json.dumps(what))
+        chart_values.main(td)
+        return [r for r in _chart_rows(td, "fig1") if r["how_obtained"] == "from pixels"]
+    rows = run(35.9)
+    assert [(r["colour"], r["category"], r["y"]) for r in rows if r["mark"] == "bar"] == [("#2a78d6", "P1", "59.7"), ("#2a78d6", "P2", "15.6"), ("#2a78d6", "P5", "35.9"),
+                                                                                          ("#eb6834", "P1", "99.9"), ("#eb6834", "P2", "83.8"), ("#eb6834", "P5", "88.0")], rows
+    other = [r for r in rows if r["panel"] == "2"]
+    assert {(r["mark"], r["colour"]) for r in other} == {("line", "#eb6834")} and "1 edge of a filled band" in other[0]["panel_left_out"] and "2 end" in other[0]["panel_left_out"], other
+    assert not [r for r in run(55.0) if r["mark"] == "bar"], "one bar that does not end at its number: the scale or the pairs are wrong"
 
 
 def test_chart_values_of_files_with_one_name(td):

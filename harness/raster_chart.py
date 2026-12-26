@@ -1384,11 +1384,14 @@ def scale_trouble(arr, words, p):
         if zone.shape[0] < 3 or zone.shape[1] < 3:
             continue
         ink = zone.min(2) < 140
+        # a word of three letters makes its line a text: "peak +18.5 at 60 min" over the plot is a subtitle, and its numbers are no factor
+        text = [w for w in words if w["conf"] >= 50 and re.search(r"[A-Za-z]{3}", w["t"])]
+        line = lambda w: any(o is not w and abs(o["cy"] - w["cy"]) < 0.5 * lh and max(o["x0"] - w["x1"], w["x0"] - o["x1"]) < 12 * lh for o in text)
         for w in words:
             if w["x0"] < x1 and w["x1"] > x0 and w["y0"] < y1 and w["y1"] > y0:
                 if _FACTOR.fullmatch(w["t"]):
                     out[a] = f"a factor ({w['t']}) is printed at the end of its {a} axis"
-                elif w["conf"] >= 50 and re.search(r"[A-Za-z]{3}|^\W*[a-z]\W*$", w["t"]):
+                elif w["conf"] >= 50 and (re.search(r"[A-Za-z]{3}|^\W*[A-Za-z]\W*$", w["t"]) or line(w)):
                     ink[max(0, int(w["y0"]) - y0 - 2):max(0, int(w["y1"]) - y0 + 3), max(0, int(w["x0"]) - x0 - 2):max(0, int(w["x1"]) - x0 + 3)] = False
         if a not in out:
             rows, cols = np.nonzero(ink.any(1))[0], np.nonzero(ink.any(0))[0]
@@ -1461,6 +1464,18 @@ def analyse(arr, tol, want=()):
                 s = measure(arr, words, p, None, tol, band, ignore)
                 if any(s[kk] for kk in ("bars", "markers", "dotted_line_dots", "curves")):
                     series.append(dict(s, neutral=True))
+        # a number printed right over a bar that says what was measured: the bar and its value are certain
+        for q in ([] if not p["y"] else [q for s in series for q in s["bars"]]):
+            x0, y0, x1, _ = q["px"]
+            span = abs(p["y"]["labels"][0]["v"] - p["y"]["labels"][-1]["v"]) or 1
+            tall = max(8, int(np.median([n["y1"] - n["y0"] for n in p["y"]["labels"]])))
+            over = [w for w in words if re.fullmatch(r"[-−+]?\d+(?:\.\d+)?%?", w["t"]) and x0 - 2 <= (w["x0"] + w["x1"]) / 2 <= x1 + 2 and -3 <= y0 - w["y1"] <= 1.6 * (w["y1"] - w["y0"])]
+            if not over and sum(len(s["bars"]) for s in series) <= 40:          # read again on its own: the pass over the whole image misses many small numbers
+                over = [w for w in ocr_strip(arr, x0 - tall // 2, y0 - 2 * tall, x1 + tall // 2, y0 - 1) if re.fullmatch(r"[-−+]?\d+(?:\.\d+)?%?", w["t"])]
+            if len(over) == 1:
+                v = float(over[0]["t"].replace("−", "-").rstrip("%"))
+                q["printed"] = v
+                q["agrees"] = abs(v - q["top"]) <= 0.012 * span
         entry = {"panel": k, "plot_box_px": p["box"], "x_axis": ax(p["x"]), "y_axis": ax(p["y"]), "series": series}
         if not want and (bands := band_fills(arr, p)):
             entry["bands"] = bands
