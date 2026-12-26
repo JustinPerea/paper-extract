@@ -901,7 +901,7 @@ def test_reason_for_each_label_without_a_page(td):
     river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
     figure = "\\begin{figure}[t]\\rule{6cm}{6cm}\\caption{Samples of the lake.}\\end{figure}"
     source = ("\\documentclass{article}\\setlength\\textheight{%dpt}\\begin{document}\n\\section{Loads}The gauge stands on the left bank.\\label{sec:away}\n\n" + river * 8 + "Nobody knows how deep the channel was."
-              "\n\n" + figure + "\\label{map}\n\nSnow lies on the hills until May. " + river * 7 + "\\begin{equation}a=b\\label{eq:late}\\end{equation}\n\nIt ends.\n\n" + river * 4 + "\\makeatletter"
+              "\n\n" + figure + "\\label{fig:map}\n\nSnow lies on the hills until May. " + river * 7 + "\\begin{equation}a=b\\label{eq:late}\\end{equation}\n\nIt ends.\n\n" + river * 4 + "\\makeatletter"
               "\\immediate\\write\\@auxout{\\string\\newlabel{early}{{7}{9}}}\\makeatother\\end{document}\n")
     _label_pages(td / "other", source % 380)
     P = td / "ours"
@@ -912,7 +912,7 @@ def test_reason_for_each_label_without_a_page(td):
     assert "not known for 4 of 4 labels" in said and "None was guessed: " in said, said
     groups = said.split("None was guessed: ")[1].split("; ")
     reason = {name: next(group for group in groups if group.startswith(name)) for name in pages}
-    assert "not at the object" in reason["sec:away"] and "figure next to" in reason["map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"], said
+    assert "not at the object" in reason["sec:away"] and "figure next to" in reason["fig:map"] and "could not be confirmed" in reason["eq:late"] and "no certain page" in reason["early"], said
 
 
 def _published(P, ours, theirs):
@@ -1460,12 +1460,12 @@ def test_label_right_after_a_figure(td):
     river = "The river carries sand and gravel from the hills to the sea, and it cuts new channels into the plain every spring. "
     frost = "Late frost covers the bank of the lake while the wind turns, and the storm moves on to the delta in the north. "
     source = ("\\documentclass{article}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + "Nobody knows how deep the old channel under the village once was.\n\n\\begin{figure}[t]\\centering\\rule{6cm}{6cm}\\caption{Samples of the river.}"
-              "\\end{figure}%s\\label{f}\n\nSnow lies on the northern hills until the first warm week of May. " + frost * 12 + "\n\\end{document}\n")
+              "\\end{figure}%s\\label{fig:f}\n\nSnow lies on the northern hills until the first warm week of May. " + frost * 12 + "\n\\end{document}\n")
     for name, between in ("blank", "\n"), ("same line", ""), ("a paragraph", "\n\nThe gauge stands on the left bank.\n\n"):
         (ours, labels), (moved, there), (same, _) = (random_labels.build(td / f"{name}{height}", source % (height, between), passes=1) for height in (500, 330, 498))
-        assert labels["f"]["page"] == there["f"]["page"] == 1 and [bool(lab.get("figure")) for lab in (labels["f"], there["f"])] == [name != "a paragraph"] * 2, name
-        assert "f" in labelpages.labels_not_there(ours, moved, labels) or name == "a paragraph", name
-        assert labelpages.labels_not_there(ours, same, labels) == [], name
+        assert labels["fig:f"]["page"] == there["fig:f"]["page"] == 1 and [bool(lab.get("figure")) for lab in (labels["fig:f"], there["fig:f"])] == [name != "a paragraph"] * 2, name
+        assert "fig:f" in labelpages.labels_not_there(ours, moved, labels), name
+        assert labelpages.labels_not_there(ours, same, labels) == ["fig:f"] * (name == "a paragraph"), name
 
 
 def test_label_outside_its_object(td):
@@ -1480,24 +1480,31 @@ def test_label_outside_its_object(td):
     formula = "\\begin{align}a+b+c &= d+e+f \\\\ g+h &= k%s\\end{align}"
     float_ = figure % ("t", "")
     #        name: (what stands after the first paragraph, the class, has the label a page when nothing moves)
-    kinds = {"before the figure": ("\n\n\\label{f}\n" + float_ + after, "article", True), "end of the paragraph": ("\\label{f}\n\n" + float_ + after, "article", True),
-             "after it in IEEEtran": ("\n\n" + float_ + "\\label{f}" + after, "[journal,onecolumn]{IEEEtran}", True), "in it in IEEEtran": ("\n\n" + figure % ("t", "\\label{f}") + after, "[journal,onecolumn]{IEEEtran}", True),
+    kinds = {"before the figure": ("\n\n\\label{fig:f}\n" + float_ + after, "article", True), "end of the paragraph": ("\\label{fig:f}\n\n" + float_ + after, "article", True),
+             "after it in IEEEtran": ("\n\n" + float_ + "\\label{fig:f}" + after, "[journal,onecolumn]{IEEEtran}", True), "in it in IEEEtran": ("\n\n" + figure % ("t", "\\label{f}") + after, "[journal,onecolumn]{IEEEtran}", True),
              "a paragraph between": ("\n\n" + float_ + "\n\nThe gauge stands on the left bank.\\label{fig:f}" + after, "article", False),
              "before a heading": ("\\label{f}\n\n\\section{Loads}" + after, "article", False), "after a formula": ("\n\n" + formula % "" + "\\label{eq:f}" + after, "article", False),
-             "after a formula, text goes on": ("\n\n" + formula % "" + "\\label{eq:f}\n" + after.strip(), "article", False), "of a figure in a formula": ("\n\n" + float_ + "\n\n" + formula % "\\label{fig:f}" + after, "article", False), "a paragraph before the figure": ("\n\n\\label{f}The gauge stands on the left bank.\n\n" + float_ + after, "article", True), "after a counter stepped by hand": ("\n\n\\refstepcounter{hyp}Hypothesis \\thehyp.\n\nThe gauge stands on the left bank.\\label{fig:f}\n" + float_ + after, "article", True),
+             "after a formula, text goes on": ("\n\n" + formula % "" + "\\label{eq:f}\n" + after.strip(), "article", False), "of a figure in a formula": ("\n\n" + float_ + "\n\n" + formula % "\\label{fig:f}" + after, "article", False), "a paragraph before the figure": ("\n\n\\label{text:f}The gauge stands on the left bank.\n\n" + float_ + after, "article", True), "after a counter stepped by hand": ("\n\n\\refstepcounter{hyp}Hypothesis \\thehyp.\n\nThe gauge stands on the left bank.\\label{fig:f}\n" + float_ + after, "article", True),
              "in the text of a section": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "article", False),
+             "of the section in its text": ("\n\n\\section{Loads}The gauge stands on the left bank.\\label{sub:f}" + after, "article", False),
+             "of the theorem in its proof": ("\n\n\\begin{thm}The river bends to the south.\\end{thm}\n\nProof. The gauge stands on the left bank.\\label{thm:f}" + after, "article", False),
+             "in the theorem": ("\n\n\\begin{thm}\\label{thm:f}The river bends to the south.\\end{thm}" + after, "article", True),
+             "without a telling name": ("\n\n" + float_ + "\n\nThe gauge stands on the left bank.\\label{flowMap}" + after, "article", False),
+             "of a formula in the item after it": ("\n\n" + formula % "" + "\\begin{enumerate}\\item The gauge stands on the left bank.\\label{eq:f}\\end{enumerate}" + after, "article", False),
+             "of the item after the list": ("\n\n\\begin{enumerate}\\item The gauge.\\end{enumerate}The bank is low.\\label{item:f}" + after, "article", False),
+             "of a line of text": ("\n\nThe gauge stands on the left bank.\\label{line:f}" + after, "article", True),
              "in a heading": ("\n\n\\section{Loads\\label{sec:f}}" + after, "article", True), "after a heading on the line": ("\n\n\\paragraph{Loads}\\label{sec:f}The gauge stands on the left bank." + after, "article", True),
              "in the text after a heading on the line": ("\n\n\\paragraph{Loads}The gauge stands on the left bank.\\label{sec:f}" + after, "article", False),
              "after a heading": ("\n\n\\section{Loads}\\label{f}\n\n" + float_ + after, "article", True), "in a formula": ("\n\n" + formula % "\\label{eq:f}" + after, "article", True),
              "caption without a float": ("\n\n\\begin{center}\\rule{2cm}{1cm}\\captionof{figure}{Samples.}\\label{fig:f}\\end{center}" + after, "article", False)}
 
-    stay = "after a heading", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure"
+    stay = "after a heading", "in a heading", "after a heading on the line", "in a formula", "a paragraph before the figure", "in the theorem", "of a line of text"
 
     def pair(name):
         body, cls, stays = kinds[name]
         cls = cls if cls.startswith("[") else "{%s}" % cls
-        source = "\\documentclass%s\\usepackage{amsmath,caption}\\newcounter{hyp}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + first + body + "\n\\end{document}\n"
-        (ours, labels), (moved, apart), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1) for height in (500, 300, 498))
+        source = "\\documentclass%s\\usepackage{amsmath,caption}\\newcounter{hyp}\\newtheorem{thm}{Theorem}\\setlength\\textheight{%dpt}\\begin{document}\n" + river * 12 + first + body + "\n\\end{document}\n"
+        (ours, labels), (moved, apart), (same, _) = (random_labels.build(td / f"{name}{height}", source % (cls, height), passes=1, names=True) for height in (500, 300, 498))
         printed = labelpages.Printed(moved)
         there = {printed.at[k][0] for k in [printed.text.find("samplesoftheriver")] if k >= 0}
         label = next(iter(labels))
@@ -1514,10 +1521,11 @@ def test_label_outside_its_object(td):
     # the name says that a formula is meant, and the counter that the label is in none
     text = "% paper-extract page: 1\n% paper-extract at: 5 @\n\\newlabel{eq:a}{{1}{1}{}{}{}}\n"
     assert ["apart" in labelpages.places(text.replace("@", how))["eq:a"] for how in ("h 1 0 of section", "h 1 0 of equation", "m 1 0")] == [True, False, False]
-    # the same for a figure and a section. A float of the paper's own kind has a counter of its own, and LaTeX before 2020 names no counter
+    # the same for a figure and a section. A float of the paper's own kind has a counter of its own
     program = "% paper-extract caption: 3 v 100 1 program Program\n"
     for name, how, apart in (("fig:a", "m 1 0 of equation", True), ("fig:a", "h 1 0 of program", False), ("sec:a", "h 1 0 of section", True), ("sec:a", "v 1 0 of section headed", False),
-                             ("sec:a", "h 1 0", False)):
+                             ("a", "h 1 0 of section", True), ("a", "v 1 0 of ", True), ("a", "h 1 0 of note", True), ("fn:a", "h 1 0 of footnote", False), ("eq:a", "h 1 0 of enumi", True),
+                             ("eq:a", "h 1 0 of parentequation", False), ("a", "m 1 0 of section", False), ("thm:a", "m 1 0 of equation", True), ("thm:a", "h 1 0 of lemma", False), ("thm:a", "h 1 0 of section", True)):
         assert ("apart" in labelpages.places(program + text.replace("@", how).replace("eq:a", name))[name]) == apart, (name, how)
     # a table over pages has a number 1, and so has the section of the next label
     text = "% paper-extract page: 1\n\\@writefile{lot}{\\contentsline {table}{\\numberline {1}{Loads}}{1}{}}\n% paper-extract at: 5 v 1 0 of %s\n\\newlabel{a}{{1}{1}{}{}{}}\n"

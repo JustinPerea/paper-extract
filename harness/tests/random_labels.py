@@ -297,15 +297,20 @@ class Document:
         return f"{self.parts[0]}{size}\n\\begin{{document}}\n{self.parts[1]}\n\n{extra}\n\n{self.parts[2]}\n\nThe end.\n\\end{{document}}\n"
 
 
-def build(folder, source, passes=2):
-    """(the finished PDF, what the build recorded about each label)"""
+def build(folder, source, passes=2, names=False):
+    """(the finished PDF, what the build recorded about each label). Most tests put a label with a short name, {a}, into some text to ask for the page of that text. In a paper
+    such a label has no page, because nothing says what it is meant for: `names` keeps that rule for names without a colon too."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "main.tex").write_text(source)
     for _ in range(passes):
         cp = subprocess.run(build_tex.tex_command("pdflatex", "main.tex"), cwd=folder, capture_output=True, text=True, errors="replace")
         if cp.returncode:
             raise RuntimeError(next((line for line in cp.stdout.splitlines() if line.startswith("!")), cp.stdout[-200:]))
-    return folder / "main.pdf", labelpages.places((folder / "main.aux").read_text(errors="replace"))
+    labels = labelpages.places((folder / "main.aux").read_text(errors="replace"))
+    for name in labels:
+        if not names and ":" not in name:
+            labels[name].pop("apart", None)
+    return folder / "main.pdf", labels
 
 
 def true_pages(lab, printed=None):

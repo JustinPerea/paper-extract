@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import sandbox as sb_mod  # noqa: E402
 from texmath import CLASS_THEOREMS  # noqa: E402
 
-BUILD_VERSION = 11       # raise it when a build of the same source comes out differently, so that older ones are made again
+BUILD_VERSION = 12       # raise it when a build of the same source comes out differently, so that older ones are made again
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
@@ -83,7 +83,7 @@ TEX_SETUP = (r"\makeatletter"
              r"\def\pe@wants{\@ifundefined{@captype}{\global\let\pe@wait=1}{}}"
              r"\AddToHook{para/begin}{\ifnum\pe@float=\z@\gdef\pe@after{0}\gdef\pe@last{}\if2\pe@headed\if@noskipsec\global\let\pe@headed=0\else\global\let\pe@headed=3\fi\else\global\let\pe@headed=0\fi\if1\pe@wait\pe@rec{text: \the\pe@m\space\the\pe@n}\global\let\pe@wait=0\global\advance\pe@n\@ne\fi\fi}"
              r"\AddToHook{begindocument/end}{\g@addto@macro\@floatboxreset{\pe@infloat}\let\pe@xfloat\@xfloat\def\@xfloat{\pe@infloat\pe@xfloat}"
-             r"\let\pe@startsection\@startsection\def\@startsection{\pe@next{heading}\global\let\pe@headed=2\pe@startsection}\g@addto@macro\@afterheading{\global\let\pe@headed=1}"
+             r"\let\pe@startsection\@startsection\def\@startsection{\global\let\pe@headed=2\pe@startsection}\g@addto@macro\@afterheading{\global\let\pe@headed=1}"
              # headers and footers are paragraphs of their own, which LaTeX can set between a label and its text
              r"\let\pe@output\@outputpage\def\@outputpage{\let\pe@saved\pe@float\def\pe@float{-1}\pe@output\let\pe@float\pe@saved}"
              r"\let\pe@caption\caption\protected\def\caption{\pe@mark\pe@caption}}"

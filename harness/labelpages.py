@@ -46,10 +46,11 @@ PIXEL = 130           # of 255: so much a pixel can differ from all pixels aroun
                       # is drawn at quarters of a pixel; between two signs such as + and - it is 153 and more
 BLOCK = 10            # of 255: and so much the mean of 16 x 16 pixels (up to 7 there), for pale colours
 ON = 800              # letters: so far the text from a label on is compared, sign by sign
-SECTIONS = r"part|chapter|(?:sub)*(?:section|paragraph|appendix)|app|note|(?:mp)?footnote"          # the counters whose number a label outside its object gets; REVTeX leaves that of a note behind
+SECTIONS = r"part|chapter|(?:sub)*(?:section|paragraph|appendix)|app|note"          # the counters whose number a label in running text gets; REVTeX leaves that of a note behind
 # how authors name labels: fig:map, eq-loss, tab_1
 FLOATS = "figure", "table", "algorithm", "algocf", "lstlisting", "listing", "scheme", "plate"
-KINDS = {"heading": "sec|section|ssec|sssec|subsec|subsection|subsubsec|subsubsection|app|appendix|chap|chapter|ch|par|paragraph", "float": "fig|figure|tab|table|tbl|alg|algo|algorithm|lst|listing|scheme|plate", "formula": "eq|eqn|equation"}
+KINDS = {"heading": "sec|section|ssec|sssec|subsec|subsection|subsubsec|subsubsection|app|appendix|chap|chapter|ch|par|paragraph", "float": "fig|figure|tab|table|tbl|alg|algo|algorithm|lst|listing|scheme|plate", "formula": "eq|eqn|equation", "text": "text|line",
+         "statement": "thm|theorem|lem|lemma|prop|proposition|cor|corollary|def|definition|claim|conj|conjecture|rem|remark|obs|observation|ass|assumption|item|it"}
 SHIFT = 3             # points: so much further a line or drawing of a formula can stand, with other spaces or a larger index
 LONG = 30             # letters: of a longer line only the first part counts, because the published PDF may end the line, and the page, earlier
 
@@ -478,22 +479,23 @@ def places(aux):
     for name, lab in out.items():
         lab["start"] = starts.get(lab.pop("next"))
         lab["captions"] = captions.get(lab["float"], [])
-        # A label outside its object. Its number is then that of a section, and the object is what it is next to: the figure that ends right before it or that follows
-        # with no paragraph between, or the heading that follows. The author's name for it can say what it is
-        after, follows, of = lab.pop("after"), before.get(lab["at"]), lab.pop("of")
+        # Where a label may stand. LaTeX gives it the number of the object it is in. In the text of a section, or of a proof, that is the number of the section, whose heading can
+        # be pages before, and the author may mean anything near: the figure above, the theorem before the proof. Then only what is certain gives it a page: it stands
+        # at the heading, or it is named after a float and stands next to one, or its name says that it marks the text
+        after, follows, of, headed = lab.pop("after"), before.get(lab["at"]), lab.pop("of"), lab.pop("headed")
         kind = next((kind for kind, names in KINDS.items() if re.match(rf"(?:{names})s?(?![a-z])", name.lower())), "")
-        # a float has a counter of its own: fig:map with the number of a formula or of a hypothesis is in the text around the figure
-        outside = not of or bool(re.fullmatch(SECTIONS, of)) or kind == "float" and of not in FLOATS and all(of != c["names"][1] for f in captions.values() for c in f)
-        headed = lab.pop("headed")
-        if kind == "heading" and of is not None and not headed and not lab["float"] and lab["at"]:        # sec:data in the text of the section, whose heading can be pages before
-            lab["apart"] = True
-        if lab["at"] and not lab["float"] and (lab["mode"] != "m" or kind == "float" and of) and not lab.get("long_table") and (outside or after):
-            figures = [after] * bool(after) + [follows] * (outside and follows not in (None, "heading") and kind in ("", "float"))
-            if outside and (follows == "heading" or kind == "formula" or kind == "float" and not figures):
-                lab["apart"] = True
-            elif figures:                                     # each one is checked like a label in its caption
+        if not lab["at"] or lab["float"] or lab.get("long_table"):
+            continue
+        figures = [figure for figure in (after, follows) if figure]
+        if kind == "float" and of not in FLOATS and all(of != c["names"][1] for f in captions.values() for c in f):
+            if figures:                                       # each one is checked like a label in its caption
                 lab["figure"] = [[{"page": lab["page"], "at": c["from"][0], "mode": c["from"][1], "number": c["number"], "float": f, "start": None, "captions": [c]}
                                   for c in captions.get(f, [])] for f in figures]
+            else:
+                lab["apart"] = True
+        elif kind == "heading" and not headed or kind == "statement" and "equation" in (of or "") or lab["mode"] != "m" and (
+                kind == "formula" and "equation" not in (of or "") or kind in ("", "statement") and not headed and re.fullmatch(SECTIONS, of or "section")):
+            lab["apart"] = True
     return out
 
 
