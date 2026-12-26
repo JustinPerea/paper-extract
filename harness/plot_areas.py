@@ -3209,11 +3209,16 @@ def _panel(a, c, areas, runs, skip):
             p = (x, y)[k]
             if p is not None and (lo is None or p > lo + 0.5) and (hi is None or p < hi - 0.5):
                 out.append(text)
+        for p, along, fit in ((x, "x", fx), (y, "y", fy)):       # 0.001 on an axis to 1000: the mark lies on the 0 line, and what differs from 0 is less than the drawing can hold
+            if p is not None and fit and not fit.get("scale") and fit.get("slope"):
+                v, step = abs((X if along == "x" else Y)(p)), 0.01 * abs(fit["slope"])
+                if 0.03 * step < v < step:
+                    out.append(f"{along} cannot be told from 0 here: one hundredth of a point on the page is {step:.2g}, and the digits mean nothing")
         return out
     low = lambda p, q: sorted((Y(p), Y(q))) if fy else (None, None)                       # the axis can run downwards
     join = lambda ns: "; ".join(dict.fromkeys([*ns, *a.doubts])) or None
     put = lambda d, ns: {**d, **({"note": n} if (n := join(ns)) else {})}
-    markers, cloud, lines, bars, bands, levels = [], [], [], [], [], []
+    markers, cloud, lines, bars, bands, levels, given = [], [], [], [], [], [], []
     for m in c.marks:
         ns = notes(m.x, m.y, m.note)
         if m.size < 2 and not ns and not m.series and m.bar is None and m.across is None and not a.doubts:
@@ -3230,6 +3235,16 @@ def _panel(a, c, areas, runs, skip):
                 d["across"] = sorted((X(m.across[0]), X(m.across[1])))
             ns += [t for t in (m.across[2], None if fx else "its level error bar has no value, because the x axis has no scale") if t]
         markers.append(put(d, ns))
+        given.append(m)
+    # a vertex of a line and the mark drawn on it are one point
+    at_ = collections.defaultdict(list)
+    for li, l in enumerate(c.lines):
+        for vi, (x, y) in enumerate(l["pts"]):
+            at_[round(x), round(y)].append((x, y, l["s"].ink, li, vi))
+    for d, m in zip(markers, given):
+        on = [(li, vi) for i in (-1, 0, 1) for j in (-1, 0, 1) for x, y, ink, li, vi in at_.get((round(m.x) + i, round(m.y) + j), ()) if ink == m.look[1] and math.dist((x, y), (m.x, m.y)) < 0.05]
+        if len(on) == 1:
+            d["vertex_of"] = list(on[0])
     for l in c.lines:
         s = l["s"]
         d = {"stroke": s.ink, "width": s.width, "dashes": s.dash, "series": l["series"], "points": [[X(x), Y(y)] for x, y in l["pts"]]}

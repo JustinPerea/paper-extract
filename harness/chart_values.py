@@ -26,7 +26,7 @@ from safetext import code, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
-COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "segment", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
+COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "y_label"]
 SAID = ("elsewhere", "boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
 METHODS = {
@@ -123,7 +123,9 @@ def _drawn_series(p, segment=0):
     """The series of one measurement. Points of lines have the number of their unbroken piece: only points with the same number are joined in the picture. segment: the last number used."""
     out = []
     said = lambda *ns: "; ".join(dict.fromkeys(n for n in ns if n)) or None
-    for l in p.get("lines") or []:
+    twice = {tuple(m["vertex_of"]) for m in p.get("markers") or [] if m.get("vertex_of")}          # one point, drawn as a vertex of a line and as a mark
+    same = lambda li, vi: f"{p.get('side', 'line')} {li + 1}, point {vi + 1}"
+    for li, l in enumerate(p.get("lines") or []):
         cut, bars = set(l.get("clipped_vertices") or []), {e.get("at", (e["x"], e["y"])): e for e in l.get("error_bars") or []}
         per = {int(k): n for k, n in (l.get("point_notes") or {}).items()}
         right, across = l.get("points_y2") or [], {e["at"]: e for e in l.get("level_bars") or []}
@@ -134,13 +136,13 @@ def _drawn_series(p, segment=0):
             e = bars.get(k) or bars.get((x, y)) or {}
             f = across.get(k) or {}
             pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"), "x_low": f.get("lo"), "x_high": f.get("hi"),
-                        "y_right_axis": right[k][1] if k < len(right) else None, "segment": segment,
+                        "y_right_axis": right[k][1] if k < len(right) else None, "segment": segment, "same_point": same(li, k) if (li, k) in twice else None,
                         "note": said(CUT if k in cut else None, LEAVES if k in breaks else None, RETURNS if k - 1 in breaks else None, per.get(k), e.get("note"), f.get("note"), l.get("note"))})
         out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dash=_dash(l.get("dashes")), line_width=l.get("width"), drawn_as=l.get("kind")))
     by = {}
     for m in p.get("markers") or []:
         by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape")), []).append(
-            {"x": m.get("x"), "y": m.get("y"), "y_low": m.get("lo"), "y_high": m.get("hi"), **dict(zip(("x_low", "x_high"), m.get("across") or ())), "note": m.get("note")})
+            {"x": m.get("x"), "y": m.get("y"), "y_low": m.get("lo"), "y_high": m.get("hi"), **dict(zip(("x_low", "x_high"), m.get("across") or ())), "same_point": same(*m["vertex_of"]) if m.get("vertex_of") else None, "note": m.get("note")})
     out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (name, colour, shape), pts in by.items()]
     by = {}
     for b in p.get("bars") or []:
@@ -422,7 +424,7 @@ def rows(fig):
                             f"reaches to x = {p['x_end']}" if "x_end" in p else None]
                     yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
-                           **{k: p.get(k) for k in ("segment", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
+                           **{k: p.get(k) for k in ("segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
                            "y_axis": m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "readings": p.get("readings"), "note": "; ".join(t for t in note if t),
                            "panel_left_out": (lack if k == 0 else "yes") if lack and (missing(m) or s is m["series"][0] and k == 0) else None,
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
@@ -572,7 +574,7 @@ def text(fig, csv_path, json_path):
             if missing(m):
                 out.append(f"NOT IN THESE VALUES: {missing(m)}.")
             for s in m["series"]:
-                pts, cols = s["points"], [c for c in ("segment", "category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "readings", "note")
+                pts, cols = s["points"], [c for c in ("segment", "same_point", "category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "readings", "note")
                                           if any(c in p for p in s["points"])]
                 span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in pts if isinstance(p.get(c), (int, float))])]
                 noted = [p["note"] for p in pts if p.get("note")]          # before the range: a reader takes the numbers from it

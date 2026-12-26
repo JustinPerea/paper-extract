@@ -1869,6 +1869,23 @@ def test_error_bars_of_points_close_above_each_other(td):
     assert [r["y_low"] is None for r in rows] == [False, False, True, True, False, False] and all("can be error bars of it or of another point" in r["note"] for r in rows[2:4]), rows
 
 
+def test_one_point_drawn_twice_and_values_at_zero(td):
+    """2611.34798 Figure 5: a point drawn as a vertex of a line and as a mark is one observation, and both rows name it. Marks of another series at the same place are not that point.
+    m01077-multi: 0.001 on an axis that runs to 1000 lies on the 0 line, and its digits come from the rounding in the file."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP, RED), p.dots(UP, RED), p.dots([UP[2], (6.5, 70)], BLUE, 2)
+    rows, _ = read(td, draw)
+    line, marks = [r["same_point"] for r in rows if r["mark"] == "line"], [r["same_point"] for r in rows if r["mark"] != "line" and r["colour"] == "#ff0000"]
+    assert line == marks and len(set(line)) == 5 and None not in line and all(r["same_point"] is None for r in rows if r["colour"] == "#0000ff"), rows
+
+    def zero(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 250, 500, 750, 1000])
+        p.dots([(1, 0.012), (3, 0), (5, 0.6), (7, 400)])
+    rows, _ = read(td, zero)
+    assert [("cannot be told from 0" in r["note"]) for r in sorted(rows, key=lambda r: r["x"])] == [True, False, False, False], rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
