@@ -149,7 +149,7 @@ model. An agent can still tell its model by itself where it was started.
 
 **What a paper prints is text.** It must not become HTML, a picture or a link in a file that somebody opens, so (`safetext.py`):
 - text goes into our Markdown through one function (`esc()`, or `rich()` for text read from LaTeX), which puts a backslash before each character that would start something, whatever
-  stands before it: `\<EOS>`, `[a\](b)`, `\&lt;`. Where nothing can start, nothing is changed: `i<I_j`, `[0, 1)`, `x_{i}^{*}`;
+  stands before it: `\<EOS>`, `[a\](b)`, `\&lt;`. Right behind a printed address it is `&lt;` instead, because an address takes a backslash into itself. Where nothing can start, nothing is changed: `i<I_j`, `[0, 1)`, `x_{i}^{*}`;
 - the last step before every file writes the whole document again (`settle()`) and lets through only what we write: fences at the margin, code on one line, footnote marks, addresses in `<>`,
   and links whose address the paper has too, in the text or the links of its PDF, its LaTeX, or arXiv's facts about it (`work/links.json`). This holds for agent files as well: an agent
   can write `<EOS>`, and `paper.md` has `\<EOS>`. A new block needs no thought;

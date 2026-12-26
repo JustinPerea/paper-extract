@@ -16,7 +16,7 @@ import safetext
 
 INSIDE = "--inside-the-guard"
 STOPPED = 3                     # exit code of validate.py when the check did not get to its end. 1: it did, and the paper failed
-SECONDS = (180, 10, 1800)       # for a paper, for each of its pages, and at most. The slowest of the 20 test papers needs about 20
+SECONDS = (180, 10, 1800)       # for a paper, for each of its pages, and at most. The slowest of the 20 test papers took 53 seconds by the clock, with other work on the computer
 BY_THE_CLOCK = 3600             # for a check that waits for something instead of working
 
 

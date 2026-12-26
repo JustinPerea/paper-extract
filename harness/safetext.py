@@ -1,6 +1,6 @@
 r"""Text of a paper in our Markdown files. A paper can be written by anybody, and what it says must not become HTML or a link of ours in a file that somebody trusts.
 
-Two steps, and each would do alone:
+Two steps. The second alone keeps the files safe; the first keeps what the paper prints readable, above all its own backslashes:
 
 1. esc() is for text as the paper prints it, at the place where it enters our Markdown. It looks at the text only, never at a backslash that stands before a character: such a
    backslash is the paper's own, and gets one too. What our own text puts behind it, only settle() can see. rich() is esc() for our own reading of LaTeX, which marks bold text and code; link(), code() and fence() write the rest.
