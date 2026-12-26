@@ -2192,6 +2192,9 @@ def test_a_side_that_only_the_order_tells(td):
     assert len(rows) == 8 and all("only the order in which the file draws things" in r["note"] for r in rows), rows
     assert "there it reads 200" in rows[0]["note"] and [r["y_axis"] for r in rows] == ["left"] * 4 + ["right"] * 4, rows
     assert "there it reads 80" in rows[4]["note"], rows[4]
+    assert all("Unverified axis" in r["note"] and "wrong scale" in r["note"] for r in rows)
+    ranges = [line for line in chart_values.text(fig, "a.csv", "a.json").splitlines() if ", line: " in line]
+    assert len(ranges) == 2 and all(line.index("wrong scale") < line.index(", x ") for line in ranges), ranges
     rows, fig = read(td, _two_scales("LRab", print_=False), (540, 360))
     assert not rows and "neither the print nor the drawing shows" in fig["panels_without_values"][0]["reason"], (rows, fig)
     path = sorted(td.glob("chart*.pdf"), key=lambda p: int(p.stem[5:]))[-1]
@@ -2292,14 +2295,17 @@ def test_layers_of_one_colour(td):
     base = lambda parts, k: sum(part[k] for part in parts)
     want = {"A": [(0, first[k]) for k in range(4)], "C": [(base((first, second), k), base((first, second, third), k)) for k in range(4)]}
     for how in ("path", "path swapped", "layer by layer", "layer by layer swapped", "column by column", "column by column swapped"):
-        rows, _ = read(td, draw(how))
+        rows, fig = read(td, draw(how))
         red = {n: [(round(r["baseline"]), round(r["y"])) for r in sorted((r for r in rows if r["layer"] == n), key=lambda r: r["x"])] for n in ("1 of 2", "2 of 2")}
         assert list(red.values()) == ([want["C"], want["A"]] if "swapped" in how else [want["A"], want["C"]]), (how, red)
         assert len(rows) == 12 and not any(r["layer"] for r in rows if r["colour"] == "#0000ff") and "2 layers in #ff0000" in rows[0]["panel_left_out"], (how, rows[0])
         assert all(("taken from the order" in (r["note"] or "")) == ("path" not in how) for r in rows if r["layer"]), (how, rows)
+        assert all(("Unverified layer" in r["note"]) == bool(r["layer"]) for r in rows)
+        assert all("Unverified layer" in v for v in (chart_values.as_csv(fig), chart_values.as_json(fig), chart_values.text(fig, "a.csv", "a.json")))
     rows, _ = read(td, draw("layer by layer", gone=[("C", 2)]))
     red = [r for r in rows if r["colour"] == "#ff0000"]
     assert len(red) == 7 and not any(r["layer"] for r in red) and all("which of them belong together is not known" in r["note"] for r in red), red
+    assert all("Unverified layer" in r["note"] for r in red)
     rows, _ = read(td, draw("layer by layer", gone=[("C", k) for k in range(4)]))
     assert len(rows) == 8 and not any(r["layer"] or r["note"] for r in rows), rows
 
@@ -2465,6 +2471,7 @@ def test_a_work_file_of_an_older_version(td):
     rows = list(chart_values.rows(fig))
     assert [round(r["y"]) for r in rows if r["colour"] == "#0000ff"] == [80, 65, 85, 70] and "made by an older version" in rows[0]["panel_left_out"] and all("did not look for a second y axis" in r["note"] for r in rows), rows
     assert "made by an older version" in chart_values.text(fig, "a.csv", "a.json")
+    assert all("Unverified axis" in r["note"] and "wrong scale" in r["note"] for r in rows)
     # a version in between did look for the second axis, and gave a line to it because of the order of the drawing, or because that axis was left over
     chart_points_file = {**chart_points.analyse(str(f.parent.parent.parent / f"{f.stem}.pdf")), "file": f"{f.stem}.pdf"}
     for reads in (None, ["two y axes"], chart_points.READS):
@@ -2473,6 +2480,17 @@ def test_a_work_file_of_an_older_version(td):
         rows, fresh = list(chart_values.rows(fig)), reads == chart_points.READS
         assert {r["y_axis"] for r in rows} == {"left", "right"} and all(("measured by an older version" in (r["note"] or "")) != fresh for r in rows), (reads, rows)
         assert all(("made by an older version" in v) != fresh for v in (rows[0]["panel_left_out"] or "", chart_values.as_csv(fig), json.dumps(fig), chart_values.text(fig, "a.csv", "a.json"))), (reads, rows[0])
+        if fresh:
+            # A previously published JSON carries no indication that the scale decision was revisited.
+            assert "wrong scale" not in chart_values.text(fig, "a.csv", "a.json")
+            for m in fig["panels"][0]["measurements"]:
+                for s in m["series"]:
+                    s.pop("warnings", None)
+            before = json.dumps(fig)
+            saved = chart_values.text(fig, "a.csv", "a.json")
+            ranges = [line for line in saved.splitlines() if ", line: " in line or "printed labels" in line]
+            assert len(ranges) == 4 and all("Unverified axis" in line and "wrong scale" in line for line in ranges), ranges
+            assert json.dumps(fig) == before and "Remeasure" in saved
 
 
 def test_one_colour_on_two_axes(td):

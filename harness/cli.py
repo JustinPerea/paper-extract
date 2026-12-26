@@ -1604,7 +1604,7 @@ def cmd_read(args):
         cf = _confined(O / "charts", f"{key}.json")
         if cf.exists():
             import chart_values as chart_values_mod  # local import
-            print("\n" + chart_values_mod.text(json.loads(cf.read_text()), cf.with_suffix(".csv"), cf))
+            print("\n" + chart_values_mod.text(json.loads(cf.read_text()), cf.with_suffix(".csv"), cf, chart_values_mod.stopped_methods(P)))
         said = []
         if not cf.exists() and (O / "validation_report.md").exists():
             import chart_values as chart_values_mod  # local import

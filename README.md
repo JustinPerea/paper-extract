@@ -106,7 +106,8 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
   superscript, is not noticed. `harness/README.md` ("What accounting cannot see") has the measured rates.
 - **A scan is only as good as its OCR** until somebody corrects it from the page images.
 - **Charts:** line, bar (also stacked and horizontal) and scatter charts, bands and histograms are measured. Pie charts, the boxes of box plots, violins, heat maps and surfaces are not.
-  A value the tool doubts has a note, and what it did not read is named in the same file. A value without a note can still be wrong: compare the ones you rely on with the printed axis.
+  Check the `note` beside each value and the warnings beside each range in `read --figure`. Two points can lie on different curves, and a line can follow the other y axis.
+  A text `PASS` does not verify any chart value. Check the printed axis and series before relying on a number, even one without a warning.
 - **PDFs without LaTeX source** lose the layout of formulas inside sentences. Some fonts hide their characters; those are
   printed as `⍰` until an agent labels them.
 - **Results depend on versions.** Another version of PyMuPDF or Tesseract may split words or lines differently.
