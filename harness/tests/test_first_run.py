@@ -1411,14 +1411,26 @@ def test_text_is_no_author(td):
     pages = [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), (72, 124, "Department of Boats, University of the Harbour"), *_paragraph(150, FILLER.split()), *_paragraph(230, FILLER.split())]]
     P, res, md, report = pdf_paper(td, pages)
     assert res["verdict"] == "PASS" and "> Ada Pier and Bo Moor" in md and "> The first reader" not in md and "\nThe first reader counts" in md, md
-    # an agent's header that has the first paragraph, as an abstract: it stands there and not once more below; the other paragraph is text
+    # the paragraph that the page prints twice stands there twice, whole, as two paragraphs below the title block
+    assert [l for l in md.split("\n") if "first reader" in l] == [FILLER.strip()] * 2 and md.index("> Department of Boats") < md.index(FILLER.strip()), md
+    # an agent's header that has the first paragraph, as an abstract: it stands there and not once more below; the other paragraph is text. A header without the printed title has lost it, and the run fails
     first, other = FILLER, "Every lamp on the mole is lit at dusk by the youngest rower, and it burns until the last boat is back in the harbour."
     Q, _, _, _ = pdf_paper(td / "two", [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor"), *_paragraph(150, first.split()), *_paragraph(260, other.split())]])
     (Q / "agent").mkdir(exist_ok=True)
-    (Q / "agent/header.md").write_text(f"**Authors:** Ada Pier and Bo Moor\n\n> {first}\n")
-    subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf"], capture_output=True)
-    md = (Q / "out/paper.md").read_text()
-    assert md.count("The first reader counts") == 1 and md.count("Every lamp on the mole") == 1, md
+    for title in ("", "# Boats in the Harbour\n\n"):
+        (Q / "agent/header.md").write_text(f"{title}**Authors:** Ada Pier and Bo Moor\n\n> {first}\n")
+        (Q / "out/paper.md").unlink()
+        cp = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(Q), "--dir", str(Q), "--route", "pdf", "--json"], capture_output=True, text=True)
+        res, md = json.loads(cp.stdout[cp.stdout.index("{"):]), (Q / "out/paper.md").read_text()
+        assert res["route"] == "pdf" and res["stopped_in"] is None, (cp.returncode, res, cp.stderr[-1500:])
+        if not title:
+            assert cp.returncode == 1 and res["verdict"] == "FAIL" and "unaccounted text" in res["failures"], (cp.returncode, res)
+    assert cp.returncode == 0 and res["verdict"] == "PASS" and res["failures"] == [], (cp.returncode, res)
+    lines = md.split("\n")
+    at = {t: [n for n, l in enumerate(lines) if t in l] for t in ("# Boats in the Harbour", "**Authors:** Ada Pier and Bo Moor", first.strip(), "*Extracted by the PDF route", other)}
+    assert all(len(n) == 1 for n in at.values()) and md.count("first reader") == 1 and md.count("lamp on the mole") == 1, (at, md)
+    (printed,), (names,), (abstract,), (end,), (text,) = at.values()
+    assert printed < names < abstract < end < text and lines[abstract].strip() == "> " + first.strip() and lines[text] == other, (at, md)          # the header ends above the note on the route
     man = json.loads((P / "work/manifest.json").read_text())
     man["title_block"]["author"].append(FILLER)
     (P / "work/manifest.json").write_text(json.dumps(man))
