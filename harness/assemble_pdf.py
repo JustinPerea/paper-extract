@@ -500,7 +500,7 @@ for pg in layout.pages:
         # an agent that names a page-1 block's class says it is body text, not part of the title block
         if cls == "section-header" or id(b) in reclassed or (pno == 0 and lines and re.match(r"^(Abstract|ABSTRACT)\b", lines[0])):
             seen_heading = True
-        if not seen_heading and pno == 0 and cls in ("text", "list-item", "caption", "footnote"):
+        if not seen_heading and pno == 0 and cls in ("text", "list-item", "caption", "footnote") and not CAPTION.match(" ".join(lines)):          # a caption belongs to its table, never to the authors
             front += lines
             continue
         items.append({"cls": cls, "page": pno + 1, "rect": r, "lines": lines, "box": b})
