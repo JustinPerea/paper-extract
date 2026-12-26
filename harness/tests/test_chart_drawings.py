@@ -476,7 +476,7 @@ def test_stems_and_level_error_bars(td):
             page.draw_line((p.X(x - 0.8), p.Y(y)), (p.X(x + 0.7), p.Y(y)), color=RED, width=1)
         p.dots(pts)
     rows, fig = read(td, level)
-    assert {r["mark"] for r in rows} == {"marker (circle)"} and "level error bar" in said(fig), (rows, said(fig))
+    assert {r["mark"] for r in rows} == {"marker (circle)"} and all(close(r["x_low"], r["x"] - 0.8) and close(r["x_high"], r["x"] + 0.7) for r in rows), rows
 
     def caps(page):
         p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
@@ -1289,6 +1289,243 @@ def test_a_note_under_a_legend(td):
     assert {r["series"] for r in rows} == {"Perch", "Trout n = 24"}, rows
     rows, _ = read(td, lambda page: draw(page, 10, -0.7))
     assert "Trout n = 24" not in {r["series"] for r in rows} and len(rows) == 6, rows
+
+
+def left_out(rows):
+    """What the CSV itself says is missing from the panel."""
+    return "; ".join(dict.fromkeys(r["panel_left_out"] for r in rows if r["panel_left_out"] and r["panel_left_out"] != "yes"))
+
+
+def test_error_bars_in_both_directions(td):
+    """error_xy-420342, error_xy-730082, error_x-410029: level error bars, with and without caps, give x_low and x_high, beside upright ones and alone. The legend shows its symbols
+    with such bars around them, and they are named all the same."""
+    spots = [(1, 20, 0.4, 0.9, 6), (3, 55, 0.7, 0.5, 9), (5, 35, 1.0, 0.6, 4), (7, 52, 0.3, 0.8, 11)]
+
+    def draw(page, up=True, caps=True):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+
+        def bars(x, y, lo, hi, dy, ink):
+            page.draw_line((lo, y), (hi, y), color=ink, width=1)
+            if up:
+                page.draw_line((x, y - dy), (x, y + dy), color=ink, width=1)
+            if caps:
+                for e in (lo, hi):
+                    page.draw_line((e, y - 3), (e, y + 3), color=ink, width=1)
+                for e in (y - dy, y + dy) if up else ():
+                    page.draw_line((x - 3, e), (x + 3, e), color=ink, width=1)
+            page.draw_circle((x, y), 2, color=None, fill=ink)
+        for k, ink in enumerate((RED, BLUE)):
+            for x, y, a, b, c in spots:
+                bars(p.X(x), p.Y(y + 9 * k), p.X(x - a), p.X(x + b), 210 / 80 * c, ink)
+            bars(110 + 90 * k, 16, 106 + 90 * k, 114 + 90 * k, 4, ink), p.text(("Perch", "Trout")[k], 122 + 90 * k, 19)
+    for up in (True, False):
+        for caps in (True, False):
+            rows, _ = read(td, lambda page: draw(page, up, caps))
+            got = sorted((r["series"] or "" if caps else "", r["x"], r["x_low"], r["x_high"], r["y"], r["y_low"]) for r in sure(rows) if r["x_low"])
+            want = sorted((n if caps else "", x, x - a, x + b, y + 9 * k, y + 9 * k - c if up else None) for k, n in enumerate(("Perch", "Trout")) for x, y, a, b, c in spots)
+            assert len(got) == 8 and all((not caps or g[0] == w[0]) and all(p is q is None or close(p, q) for p, q in zip(g[1:], w[1:])) for g, w in zip(got, want)), (up, caps, got, want)
+
+
+def test_a_single_point_with_its_bar(td):
+    """vertical_interval_without_connecting_line: one mark, one upright or level stroke through it. A stroke that fits two ways is named at the point."""
+    def draw(page, level):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        x, y = p.X(4), p.Y(40)
+        page.draw_line((x - 40, y) if level else (x, y - 40), (x + 40, y) if level else (x, y + 40), color=BLUE, width=1)
+        page.draw_circle((x, y), 2, color=BLUE, fill=BLUE)
+    for level in (False, True):
+        (r,), _ = read(td, lambda page: draw(page, level))
+        lo, hi, half = (r["x_low"], r["x_high"], 40 / 42.5) if level else (r["y_low"], r["y_high"], 40 / 210 * 80)
+        assert close(lo, (4 if level else 40) - half) and close(hi, (4 if level else 40) + half), r
+
+    def two(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.dots([(1, 20), (3, 50), (5, 30), (7, 60)], BLUE)
+        page.draw_line((p.X(3), p.Y(35)), (p.X(3), p.Y(65)), color=BLUE, width=1)
+    rows, _ = read(td, two)
+    assert [bool("upright stroke runs through" in r["note"]) for r in rows] == [r["x"] and abs(r["x"] - 3) < 0.1 for r in rows], rows
+
+
+def test_boxes_of_a_box_plot_are_named_with_their_places(td):
+    """box-410001, box-410079: every box is counted and named with its category in the CSV itself, whether it is filled, outlined or a square, and no part of it is data."""
+    def draw(page, kind):
+        p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 8))
+        for k, (q1, med, q3) in enumerate(((20, 27, 40), (30, 34, 45), (25, 30.5, 36.4))):
+            x = p.X(1.5 + 2.5 * k)
+            r = (x - 15, p.Y(q3), x + 15, p.Y(q1))
+            if kind == "polyline":
+                page.draw_polyline([(r[0], r[1]), (r[0], r[3]), (r[2], r[3]), (r[2], r[1]), (r[0], r[1])], fill=(.3, .4, .8), color=None)
+            else:
+                page.draw_rect(r, color=BLACK, fill=(.3, .4, .8) if kind == "filled" else None, width=1)
+            page.draw_line((r[0], p.Y(med)), (r[2], p.Y(med)), color=RED, width=1)
+            for a, b in ((q1, q1 - 10), (q3, q3 + 12)):
+                page.draw_line((x, p.Y(a)), (x, p.Y(b)), color=BLACK, width=1), page.draw_line((x - 7, p.Y(b)), (x + 7, p.Y(b)), color=BLACK, width=1)
+            p.dots([(1.5 + 2.5 * k, 70)], RED, 2), p.text(("Inn", "Main", "Elbe")[k], x, 253, "middle")
+    for kind in ("filled", "open", "polyline"):
+        rows, fig = read(td, lambda page: draw(page, kind))
+        assert len(rows) == 3 and all(close(r["y"], 70) for r in rows) and "3 boxes of a box plot (at Inn, Main, Elbe): the median, the quartiles and the whiskers are not measured" in left_out(rows), (kind, rows)
+        assert "stroke" not in left_out(rows) and "rectangle" not in left_out(rows), left_out(rows)
+        assert "NOT IN THESE VALUES: 3 boxes" in chart_values.text(fig, "a.csv", "a.json")
+
+    def bars(page):                                      # bars with error bars are no boxes
+        p = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 8))
+        for k, h in enumerate((30, 55, 42)):
+            p.bar(1.5 + 2.5 * k, h, 1), page.draw_line((p.X(1.5 + 2.5 * k), p.Y(h - 6)), (p.X(1.5 + 2.5 * k), p.Y(h + 6)), color=BLACK, width=1), p.text("abc"[k], p.X(1.5 + 2.5 * k), 253, "middle")
+    rows, _ = read(td, bars)
+    assert [round(r["y"]) for r in rows] == [30, 55, 42] and all(close(r["y_high"], r["y"] + 6) for r in rows) and "box" not in left_out(rows), rows
+
+
+def test_a_line_with_a_gap_keeps_its_short_pieces(td):
+    """missing-410090, missing-950168, shallow_segment_before_gap: the pieces of one path before and after a gap are data, however short or level they are."""
+    for pieces in ([[(0.2, 30), (0.5, 33)], [(2, 40), (3, 20), (5, 60), (7, 50)]], [[(0.2, 30), (0.3, 31)], [(2, 40), (3, 20), (5, 60), (7, 50)]],
+                   [[(1, 40), (1.6, 40.15)], [(5, 20), (6, 60)]], [[(1, 20), (3, 50), (5, 30)], [(7, 40), (7.3, 44)]]):
+        def draw(page):
+            p, path = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]), page.new_shape()
+            for q in pieces:
+                for a, b in zip(p.at(q), p.at(q[1:])):
+                    path.draw_line(a, b)
+            path.finish(color=BLUE, width=1, closePath=False), path.commit()
+        rows, _ = read(td, draw)
+        want = [q for piece in pieces for q in piece]
+        assert len(sure(rows)) == len(want) and all(close(r["x"], x) and close(r["y"], y) for r, (x, y) in zip(rows, want)), (want, rows)
+
+
+def test_bars_painted_through_their_own_form(td):
+    """clipped_fill_survives, short_bar_keeps_endpoint: a rectangle that is painted through a clip is as large as what can be seen of it."""
+    def draw(page):
+        Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 8))
+        p = Plot.__new__(Plot)
+        p.page, p.box, p.xlim, p.ylim, p.xlog, p.ylog = page, BOX, (0, 8), (0, 80), False, False
+        for k, h in enumerate((40, 5, 60)):
+            x0, x1, y = p.X(1 + 2.5 * k), p.X(1.4 + 2.5 * k), p.Y(h)
+            append(page, f"q {x0} 60 {x1 - x0} {240 - y} re W n 0 0 1 rg {x0} {300 - 255} {x1 - x0} {255 - y} re f Q\n")
+            page.insert_text(((x0 + x1) / 2 - 3, 253), "ABC"[k], fontsize=9)
+    rows, _ = read(td, draw)
+    assert [(r["mark"], r["category"]) for r in rows] == [("bar", c) for c in "ABC"] and all(close(r["y"], v) and close(r["baseline"], 0) for r, v in zip(rows, (40, 5, 60))), rows
+
+
+def test_the_axes_of_an_inset_are_no_data(td):
+    """inset: the axis lines and tick marks of the small plot are no line, no error bar and no reference line of the plot around it."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        Plot(page, (240, 60, 380, 130), [10, 15, 20], [10, 15, 20]).dots([(15, 15)], BLUE)
+        p.dots([(1, 20), (2, 30), (3, 25)], RED)
+    rows, _ = read(td, draw)
+    assert sorted((r["mark"], round(r["x"]), round(r["y"])) for r in rows) == [("marker (circle)", 1, 20), ("marker (circle)", 2, 30), ("marker (circle)", 3, 25), ("marker (circle)", 15, 15)], rows
+    assert not any(r["y_low"] or r["x_low"] for r in rows), rows
+
+
+def test_whiskers_are_no_shafts_and_letters_name_a_plot(td):
+    """opposing_triangles_with_whiskers_survive: triangles of two series with short level bars are points. lower_panel_title: the printed (b) is the name of its plot."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        for x, y, d, ink in ((2, 20, -1, BLUE), (6, 60, 1, RED)):
+            a, b = p.X(x), p.Y(y)
+            page.draw_line((a - 2.8, b), (a + 2.8, b), color=ink)
+            page.draw_polyline([(a, b + 2 * d), (a + 2, b - 2 * d), (a - 2, b - 2 * d), (a, b + 2 * d)], color=ink, fill=ink, closePath=True)
+        page.draw_circle((p.X(4), p.Y(40)), 2, color=BLUE, fill=BLUE), p.text("(b)", 62, 24)
+    rows, _ = read(td, draw)
+    assert sorted(round(r["x"]) for r in rows) == [2, 4, 6] and {r["panel_name"] for r in rows} == {"(b)"}, rows
+
+
+def test_why_a_scale_was_not_read(td):
+    """rotated_label_snaps_to_marker, offset-410014: slanted numbers are named as slanted, and an offset keeps its raised digits: ×10¹+10⁶ is not ×101+106."""
+    def slanted(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [], ylim=(0, 80))
+        for v in (0, 40, 80):
+            page.draw_line((56, p.Y(v)), (60, p.Y(v)), color=BLACK, width=0.8)
+            at = pymupdf.Point(36, p.Y(v) + 11)
+            page.insert_text(at, f"{v}.0", fontsize=9, morph=(at, pymupdf.Matrix(35)))
+        p.dots([(2, 20), (4, 60)])
+    _, fig = read(td, slanted)
+    why = json.dumps(fig["panels_without_values"])
+    assert "slanted" in why and "40.0" in why and "no y scale is printed" not in why, why
+
+    def offset(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 0.2, 0.4, 0.6, 0.8, 1])
+        p.line([(1, 0.2), (3, 0.7), (6, 0.5)])
+        ops = "BT /helv 9 Tf 60 274 Td (\\32710) Tj /helv 6 Tf 4 Ts (1) Tj /helv 9 Tf 0 Ts (+10) Tj /helv 6 Tf 4 Ts (6) Tj ET\n"
+        page.insert_text((200, 290), " ", fontname="helv", fontsize=9), append(page, ops)
+    rows, fig = read(td, offset)
+    text = json.dumps(fig, ensure_ascii=False)
+    assert not rows and "×10^{1}+10^{6}" in text and "×101+106" not in text, text[:900]
+
+
+def test_the_csv_says_what_is_missing(td):
+    """A reader of the CSV sees that names are missing, which names the legend has, and that something was drawn and not measured, without opening the JSON."""
+    def draw(page):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        p.line(UP), p.line([(x, 85 - y) for x, y in UP], RED)
+        for k, name in enumerate(("Perch", "Trout")):
+            page.draw_line((80, 45 + 14 * k), (100, 45 + 14 * k), color=RED, width=1), p.text(name, 106, 48 + 14 * k)
+        page.draw_polyline([(300, 100), (340, 90), (350, 130), (300, 100)], color=GREEN, width=1, closePath=True)
+    rows, fig = read(td, draw)
+    first = [r for k, r in enumerate(rows) if k == 0 or r["panel_left_out"] != "yes"]
+    assert first and all("Perch, Trout" in r["panel_left_out"] and "closed outline" in r["panel_left_out"] for r in first) and all(r["panel_left_out"] for r in rows), rows
+    assert "panel_left_out" in chart_values.as_csv(fig).split("\n")[0] and "Perch, Trout" in chart_values.as_csv(fig) and "Perch, Trout" in chart_values.text(fig, "a.csv", "a.json")
+    rows, _ = read(td, lambda page: Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80]).line(UP))
+    assert not any(r["panel_left_out"] for r in rows), rows
+
+
+def test_hatching_tells_series_apart(td):
+    """grouped-410006, stacked-410023, grouped-730136: bars of one colour that differ only in their hatching get the names of the legend's samples, and their categories."""
+    tiles = {"P1": "", "P2": "0 0 m 72 72 l S", "P3": "0 0 m 72 72 l S 0 72 m 72 0 l S"}
+
+    def draw(page, stacked):
+        p, doc = Plot(page, BOX, [], [0, 20, 40, 60, 80], xlim=(0, 4)), page.parent
+        refs = {}
+        for name, strokes in tiles.items():
+            refs[name] = doc.get_new_xref()
+            doc.update_object(refs[name], "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 72 72]/XStep 72/YStep 72/Resources<<>>>>")
+            doc.update_stream(refs[name], f"0 0 1 rg 0 0 72 72 re f 0 0 0 RG 1 w {strokes}".encode())
+        for k in range(4):
+            p.text("ABCD"[k], p.X(k + 0.5), 253, "middle")
+        for j, name in enumerate(("Train", "Test", "Holdout")):
+            page.insert_text((100 + 80 * j, 46), name, fontsize=8)
+        kind, res = doc.xref_get_key(page.xref, "Resources")
+        where, key = (int(res.split()[0]), "Pattern") if kind == "xref" else (page.xref, "Resources/Pattern")
+        doc.xref_set_key(where, key, "<<" + "".join(f"/{n} {x} 0 R" for n, x in refs.items()) + ">>")
+        for j, name in enumerate(tiles):
+            paint = "0 0 1 rg" if name == "P1" else f"/Pattern cs /{name} scn"
+            append(page, f"{paint} {80 + 80 * j} 254 16 6 re f")
+            for k in range(4):
+                h, lo = 10 + 4 * j + 3 * k, sum(10 + 4 * i + 3 * k for i in range(j)) if stacked else 0
+                x0, w = p.X(k + (0.2 if stacked else 0.2 + 0.2 * j)), 340 / 4 * (0.6 if stacked else 0.2)
+                append(page, f"{paint} {x0} {300 - p.Y(lo)} {w} {p.Y(lo) - p.Y(lo + h)} re f")
+    for stacked in (False, True):
+        rows, _ = read(td, lambda page: draw(page, stacked))
+        got = sorted((r["series"], r["category"], round(r["y"] - r["baseline"])) for r in rows)
+        assert got == sorted((n, "ABCD"[k], 10 + 4 * j + 3 * k) for j, n in enumerate(("Train", "Test", "Holdout")) for k in range(4)) and {r["colour"] for r in rows} == {"#0000ff"}, (stacked, got)
+
+
+def test_the_frame_of_a_figure_is_no_legend(td):
+    """Two points of m200000 (seed 200000 of random_charts.py) were lost: the rectangle around the whole figure was taken for the frame of its legend, and points left of
+    the words of the legend for its symbols."""
+    colours = ((RED, BLUE, GREEN, BLACK), ((1, 0.6, 0), (0.6, 0, 1), (0, 0.6, 1), (0.6, 0.6, 0)))          # each plot has its own
+    data = [[(1.03, 43.5), (3, 50), (5, 30), (7, 60)], [(1.03, 32), (4, 70), (6, 15), (7.5, 20)], [(3, 20), (4, 40), (6, 55)], [(2.5, 10), (5, 60), (7, 35)]]
+
+    def draw(page):
+        page.draw_rect((2, 2, 798, 118), color=None, fill=(1, 1, 1))
+        for left, inks in zip((0, 390), colours):                                       # two plots, each with its legend
+            p = Plot(page, (60 + left, 8, 400 + left, 98), [0, 2, 4, 6, 8], [0, 40, 80])
+            for q, ink in zip(data, inks):                          # cut to the plot, as matplotlib does it; the symbols of the legend are not
+                for x, y in p.at(q):
+                    append(page, f"q {60 + left} 22 340 90 re W n {ink[0]} {ink[1]} {ink[2]} rg {x - 2} {120 - y - 2} m {x + 2} {120 - y - 2} l {x} {120 - y + 2} l h f Q\n")
+            for k, (name, ink) in enumerate(zip(("Perch", "Trout", "Pike", "Eel"), inks)):
+                page.draw_circle((96 + left, 36 + 13 * k), 2, color=None, fill=ink), p.text(name, 112 + left, 39 + 13 * k)
+    rows, _ = read(td, draw, (800, 120))
+    have = {(r["panel"], r["colour"], round(r["x"], 2)) for r in rows if "triangle" in r["mark"]}
+    assert have == {(k, "#%02x%02x%02x" % tuple(round(255 * v) for v in ink), x) for k, inks in enumerate(colours, 1) for q, ink in zip(data, inks) for x, _ in q}, rows
+
+
+def test_plain_numbers_on_a_logarithmic_axis(td):
+    """The numbers 2 to 7 on an axis whose marks stand as a logarithm has them, and evenly: from the drawing to the values of the CSV."""
+    def draw(page, log):
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [2, 3, 4, 5, 6, 7], ylog=log)
+        p.line([(1, 2.5), (3, 6.5), (6, 14 ** 0.5)])
+    for log in (True, False):
+        rows, fig = read(td, lambda page: draw(page, log))
+        assert [round(r["y"], 3) for r in rows] == [2.5, 6.5, 3.742] and fig["panels"][0]["measurements"][0]["axes"]["y"]["scale"] == ("log10" if log else "linear"), (log, rows)
 
 
 def test_random_chart_drawings(td):

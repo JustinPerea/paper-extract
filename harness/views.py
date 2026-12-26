@@ -168,11 +168,19 @@ class Views:
 
 
 # what link_line adds; no word of it is evidence that the paper's text is there
-VALUES_LINK = re.compile(r" Measured values: `charts/\w+\.csv`\.|; measured values: `charts/\w+\.csv`")
+VALUES_LINK = re.compile(r" Measured values: `charts/\w+\.csv`\.|; measured values: `charts/\w+\.csv`|[ ;] ?[Mm]easured values: none: [^\n]*? \(section 5b of `validation_report\.md`\)[.]?")
 
 
-def link_line(line, fid, csv):
-    """The line under a figure's caption that names its image, with the path of its measured values."""
+def link_line(line, fid, csv=None, why=None):
+    """The line under a figure's caption that names its image, with the path of its measured values, or why a chart gives none."""
+    if why:
+        why = " ".join(re.sub(r"[`*_\[\]<>|\\]", "", why).split())            # it can quote the figure
+        said, csv = f"none: {why} (section 5b of `validation_report.md`)", "measured values: none"
+        if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line.lower():
+            return line
+        if " The transcription below was written during extraction" in line:
+            return line.replace(" The transcription below was written during extraction", f" Measured values: {said}. The transcription below was written during extraction", 1)
+        return line.replace("; no caption found)", f"; measured values: {said}; no caption found)", 1)
     if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line:
         return line
     if " The transcription below was written during extraction" in line:
@@ -180,8 +188,8 @@ def link_line(line, fid, csv):
     return line.replace("; no caption found)", f"; measured values: `{csv}`; no caption found)", 1)
 
 
-def link_values(P, csvs):
-    """Name the measured values of each figure, {figure id: path of its CSV}, in the line under its caption, in paper.md, paper.slim.md and parts/. The charts
+def link_values(P, csvs, none=None):
+    """Name the measured values of each figure, {figure id: path of its CSV}, or why a chart has none, {figure id: reason}, in the line under its caption, in paper.md, paper.slim.md and parts/. The charts
     are measured after the PDF route has written these files, so they are written again from work/views.json."""
     W, O = P / "work", P / "out"
     if not (W / "views.json").exists():
@@ -190,23 +198,23 @@ def link_values(P, csvs):
     doc, V = kept["doc"], Views(O, json.loads((P / "raw/metadata.json").read_text()), json.loads((W / "manifest.json").read_text()))
     V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
     lines, ocr = doc.split("\n"), W / "paper_ocr.md"
-    for fid, csv in csvs.items():
-        k = next((k for k, l in enumerate(lines) if link_line(l, fid, csv) != l), None)
+    for fid, csv, why in [*((f, c, None) for f, c in csvs.items()), *((f, None, w) for f, w in (none or {}).items())]:
+        k = next((k for k, l in enumerate(lines) if link_line(l, fid, csv, why) != l), None)
         if k is None:
             continue
-        before, lines[k] = lines[k], link_line(lines[k], fid, csv)
+        before, lines[k] = lines[k], link_line(lines[k], fid, csv, why)
         # with the figure's note right below it, the line goes into the note's part, so that parts/<id>.md names the values too
         if lines[k + 1:k + 3] == ["", f"ZZPART{fid}ZZ"]:
             text, pointer = V.parts[fid]
             text = f"{lines[k]}\n\n{text}"
             image = re.search(r"`figures/[^`]+`", before).group()
-            V.parts[fid] = (text, re.sub(r"omitted \(\d+ tokens\)", f"omitted ({count_tokens(text)} tokens)", pointer, count=1) + f" · image: {image} · measured values: `{csv}`")
+            V.parts[fid] = (text, re.sub(r"omitted \(\d+ tokens\)", f"omitted ({count_tokens(text)} tokens)", pointer, count=1) + f" · image: {image} · measured values: " + (f"`{csv}`" if csv else "none, see there why"))
             del lines[k:k + 2]
         if ocr.exists():                         # on a scan the text before the repairs changes in the same place
             old, repairs = ocr.read_text(), json.loads((O / "ocr_repairs.json").read_text())
             at = old.find(before)
-            if at >= 0 and link_line(before, fid, csv) not in old:
-                new = link_line(before, fid, csv)
+            if at >= 0 and link_line(before, fid, csv, why) not in old:
+                new = link_line(before, fid, csv, why)
                 ocr.write_text(old[:at] + new + old[at + len(before):])
                 for r in repairs:
                     r["at"] += (len(new) - len(before)) * (r["at"] > at)

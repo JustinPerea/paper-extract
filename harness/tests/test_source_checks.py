@@ -43,7 +43,7 @@ import tablecheck  # noqa: E402
 from needs import FAILED, PAPERS, SKIPPED, Skip, attempt, can_run, restored, summary  # noqa: E402
 from numtrace import Pool, parse  # noqa: E402
 from texmath import cell_to_text, tex_to_text  # noqa: E402
-from views import Views, link_values, without_explanations  # noqa: E402
+from views import VALUES_LINK, Views, link_values, without_explanations  # noqa: E402
 
 PY = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
 
@@ -2386,7 +2386,7 @@ def _measured_paper(P):
     ink = lambda **k: {"color": "#ff0000", "bars": [], "markers": [], "dotted_line_dots": [], "horizontal_lines_y": [], "vertical_lines_x": [], "curves": [], **k}
     raster = {"figure": "fig2", "image": {"source": "plots/two.png"}, "unread_regions": [{"letter": "c", "box_px": [0, 0, 9, 9]}], "panels": [
         {"panel": 1, "letter": "a", "x_axis": axis([0, 5, 10]), "y_axis": axis([0, 50, 100]), "series": [
-            ink(markers=[{"x": 1.25, "y": 40.12345678, "px": [1, 1]}], curves=[[[2.5, 41.5], [3.5, 42.5]]])]},
+            ink(markers=[{"x": 1.25, "y": 40.123456789, "px": [1, 1]}], curves=[[[2.5, 41.5], [3.5, 42.5]]])]},
         {"panel": 2, "letter": "b", "x_axis": None, "y_axis": axis([0, 1]), "series": [
             ink(bars=[{"x": None, "category": "Stock", "top": 0.75, "px": [0, 0, 10, 40]}, {"x": None, "category": "Bond", "top": 0.5, "px": [30, 0, 40, 30]}], curves=[[[133, 0.5]]])]},
         {"panel": 3, "x_axis": axis([0, 5]), "y_axis": None, "series": [ink(markers=[{"x": 3.0, "y": 777.0, "px": [1, 1]}])]}]}
@@ -2414,7 +2414,7 @@ def test_chart_values_say_how_they_were_obtained(td):
     rows = _chart_rows(td, "fig2")
     got = [(r["panel"], r["panel_name"], r["series"], r["category"], r["x"], r["y"], r["how_obtained"], r["agreement"]) for r in rows]
     assert got == [
-        ("1", "a", "", "", "1.25", "40.12345678", "from pixels", ""),
+        ("1", "a", "", "", "1.25", "40.12345679", "from pixels", ""),
         ("1", "a", "Trout", "", "1.0", "40.0", "read by a model", "confirmed"), ("1", "a", "Trout", "", "9.0", "88.0", "read by a model", "check"),
         ("4", "c", "Mass", "Pike", "3.5", "", "read by a model", "one run")], got
     assert "runs differ" in rows[2]["note"], rows
@@ -2641,13 +2641,13 @@ def test_extract_treats_chart_values_as_measurements(td):
     (O / "paper.md").write_text("# Fish\n\nThe trout weighed 41.5 grams in spring.\n")
     files = extract_table._list_bundle_files(O, bundle="full")
     assert files[-1] == "charts/fig2.csv" and "charts/fig2.json" not in files and "paper.md" in files, files
-    row = next(l for l in (O / "charts/fig2.csv").read_text().splitlines() if "40.12345678" in l)
-    got = extract_table.verify_quote(O, row, "charts/fig2.csv", "40.12345678")
+    row = next(l for l in (O / "charts/fig2.csv").read_text().splitlines() if "40.12345679" in l)
+    got = extract_table.verify_quote(O, row, "charts/fig2.csv", "40.12345679")
     assert (got["verified"], got["source_kind"], got["matched_file"]) == (True, "chart_measurement", "charts/fig2.csv"), got
     assert extract_table.verify_quote(O, "The trout weighed 41.5 grams", "paper.md", "41.5")["source_kind"] == "paper_verbatim"
     # a quote that differs in its spaces is looked for in a chart file only when it names that file
     spaced = row.replace("from pixels", "from  pixels")
-    assert extract_table.verify_quote(O, spaced, "charts/fig2.csv", "40.12345678")["verified"] and extract_table.verify_quote(O, spaced, "paper.md", "40.12345678")["status"] == "unverified"
+    assert extract_table.verify_quote(O, spaced, "charts/fig2.csv", "40.12345679")["verified"] and extract_table.verify_quote(O, spaced, "paper.md", "40.12345679")["status"] == "unverified"
 
 
 def test_link_to_values_on_a_scan(td):
@@ -2769,6 +2769,94 @@ def test_tick_labels_that_nearly_touch(td):
         assert "9900 9950 10000 10050 10100 10150 10200 10250 10300" in " ".join(b["text"] for b in page_with(ticks, turn)).replace("\n", " "), page_with(ticks, turn)
         assert any(b["text"] == "123456789012" for b in page_with(["123456789012"], turn))
         assert "10 7 99 4123 5" not in " ".join(b["text"] for b in page_with(["10", "7", "99", "4123", "5"], turn)), "no even steps"
+
+
+def test_numbers_that_differ_in_the_last_digit(td):
+    """A number of a quote supports a value that is written the same or rounded, however small or long it is, and no other one."""
+    import numtrace
+    ok = lambda claimed, source: numtrace.value_match(numtrace.parse(claimed)[0], numtrace.parse(source)[0])
+    assert all(ok(*q) for q in (("40.12345679", "40.12345679"), ("40.12", "40.12345679"), ("3e-10", "3e-10"), ("7%", "0.07"), ("0.29", "29%"), ("1,234,567,891", "1234567891")))
+    assert not any(ok(*q) for q in (("40.12345678", "40.12345679"), ("40.123456789", "40.12345679"), ("3e-10", "5e-10"), ("1234567891", "1234567892"), ("0.0000000012", "0.0000000021")))
+
+
+def test_ten_digits_on_every_path(td):
+    """work/charts/ has 40.123456789. JSON, CSV and `read` give it with ten digits, 40.12345679, and `extract` finds a quote with that number and no quote with another one."""
+    _measured_paper(td)
+    chart_values.main(td)
+    O = td / "out"
+    (O / "paper.md").write_text("# Fish\n\nNo number here.\n")
+    raw = json.loads((td / "work/charts/fig2_raster.json").read_text())["panels"][0]["series"][0]["markers"][0]["y"]
+    data = json.loads((O / "charts/fig2.json").read_text())
+    y = next(p["y"] for q in data["panels"] for m in q["measurements"] for s in m["series"] for p in s["points"] if p.get("x") == 1.25)
+    assert raw == 40.123456789 and y == 40.12345679, (raw, y)
+    row = next(l for l in (O / "charts/fig2.csv").read_text().splitlines() if ",1.25," in l)
+    assert ",40.12345679," in row and "40.123456789" not in row, row
+    assert "40.12345679" in chart_values.text(data, "a.csv", "a.json")
+    verify = lambda quote, value: extract_table.verify_quote(O, quote, "charts/fig2.csv", value)
+    assert verify(row, "40.12345679")["verified"]
+    for quote, value in ((row, "40.12345678"), (row, "41.12345679"), (row, "40.123456789"), (row.replace("40.12345679", "40.12345678"), "40.12345678"), (row.replace("40.12345679", "14.12345679"), "14.12345679")):
+        assert not verify(quote, value)["verified"], (quote, value, verify(quote, value))
+
+
+def test_numbers_that_contradict_each_other(td):
+    """An axis printed 6, 4, 5, 3, 2 gives no values, and the reason with the printed numbers stands in the report, in the JSON or, when no plot of the figure has values, in
+    paper.md's line under the figure and in `read --figure`. The same axis in order gives its values, from the drawing through the scale to the CSV."""
+    def draw(path, *plots):
+        doc = pymupdf.open()
+        page = doc.new_page(width=360 * len(plots), height=300)
+        for j, printed in enumerate(plots):
+            x0 = 60 + 360 * j
+            page.draw_line((x0, 30), (x0, 250)), page.draw_line((x0, 250), (x0 + 260, 250))
+            for k, t in enumerate(printed):
+                y = 40 + 200 * k / (len(printed) - 1)
+                page.draw_line((x0 - 4, y), (x0, y)), page.insert_text((x0 - 12, y + 3.5), t, fontsize=10)
+            for k in range(4):
+                page.draw_line((x0 + 80 * k, 250), (x0 + 80 * k, 254)), page.insert_text((x0 - 3 + 80 * k, 266), str(k), fontsize=10)
+            page.draw_polyline([(x0 + 20, 140), (x0 + 120, 90), (x0 + 220, 190)], color=(0.1, 0.3, 0.8), width=1.2)
+        doc.save(path)
+    bad, good = ["6", "4", "5", "3", "2"], ["6", "5", "4", "3", "2"]
+    for d in ("raw/src", "work", "out/parts"):
+        (td / d).mkdir(parents=True)
+    draw(td / "raw/src/one.pdf", bad), draw(td / "raw/src/two.pdf", bad, good)
+    man = {"src_root": "raw/src", "figures": [{"id": "fig1", "number": "1", "sources": ["one.pdf"]}, {"id": "fig2", "number": "2", "sources": ["two.pdf"]}], "tables": [], "equations": []}
+    (td / "work/manifest.json").write_text(json.dumps(man))
+    (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
+    line = lambda k: f"*Image: `figures/fig{k}.png` (page {k} of the PDF). The transcription below was written during extraction; it is not text from the paper.*"
+    V = Views(td / "out", {"id": "x", "title": "Fish"}, man)
+    V.write("\n\n".join(["# Fish", "**Figure 1.** Trout.", line(1), V.part("fig1", "A note.", "note"), "**Figure 2.** Pike.", line(2), "The end.", ""]))
+    chart_points.paper_mode(td)
+    chart_values.main(td)
+    why = "the numbers of its y axis contradict each other (from top to bottom: 6, 4, 5, 3, 2)"
+    rows = _chart_rows(td, "fig2")
+    assert [(r["panel"], round(float(r["x"]), 3), round(float(r["y"]), 3)) for r in rows] == [("2", 0.25, 4.0), ("2", 1.5, 5.0), ("2", 2.75, 3.0)], rows
+    data = json.loads((td / "out/charts/fig2.json").read_text())
+    assert not (td / "out/charts/fig1.csv").exists() and why in data["panels_without_values"][0]["reason"] and why in chart_values.text(data, "a.csv", "a.json")
+    said, failures = chart_values.report(td, td / "out", man)
+    assert not failures and sum(why in l for l in said) == 2, said
+    (td / "out/validation_report.md").write_text("# Validation report\n" + "\n".join(said) + "\n\n## 6. More\n")
+    full = (td / "out/paper.md").read_text()
+    assert f"Measured values: none: {why}" in full and "Measured values: `charts/fig2.csv`." in full, full
+    assert VALUES_LINK.sub("", full).count("The transcription below") == 2 and "contradict" not in VALUES_LINK.sub("", full), "the check of the text does not see our sentence"
+    read = lambda fid: subprocess.run([PY, str(HARNESS / "cli.py"), "read", str(td), "--figure", fid], capture_output=True, text=True).stdout
+    assert "no measured values of fig1" in read("1") and why in read("1") and why in read("2") and "4.0" in read("2"), (read("1"), read("2"))
+
+
+def test_only_the_parts_of_one_product_are_joined(td):
+    """4, ×, 10 and a raised 0 that the PDF writes one by one are the tick label 4 × 10^0. A 4 that stands a line lower, or a number and a power beside each other, are none."""
+    import plot_areas
+    size = 10
+
+    def runs(*pieces):
+        page = pymupdf.open().new_page(width=300, height=200)
+        for x, y, text, s in pieces:
+            page.insert_text((x, y), text, fontsize=s)
+        return [w[7] for w in plot_areas.products(plot_areas.text_runs(page))]
+    ten = pymupdf.get_text_length("10", fontsize=size)
+    power = lambda x, y: ((x, y, "10", size), (x + ten, y - 4, "0", 7))
+    assert runs((83, 100, "4", size), (91.5, 100, "×", size), *power(100, 100)) == ["4 × 10^{0}"]
+    assert "4 × 10^{0}" not in runs((83, 112, "4", size), (91.5, 100, "×", size), *power(100, 100)), "another line"
+    assert sorted(runs((83, 100, "4", size), *power(100, 100))) == ["10^{0}", "4"], "no sign between them"
+    assert "4 × 10^{0}" not in runs((60, 100, "4", size), (91.5, 100, "×", size), *power(100, 100)), "too far away"
 
 
 def test_requests_to_openrouter_name_nobody(td):

@@ -27,7 +27,8 @@ from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
-           "how_obtained", "agreement", "note", "x_label", "y_label"]
+           "how_obtained", "agreement", "note", "panel_left_out", "x_label", "y_label"]
+SAID = ("boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
              "Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note",
@@ -122,18 +123,19 @@ def _drawn_series(p):
     for l in p.get("lines") or []:
         cut, bars = set(l.get("clipped_vertices") or []), {e.get("at", (e["x"], e["y"])): e for e in l.get("error_bars") or []}
         per = {int(k): n for k, n in (l.get("point_notes") or {}).items()}
-        right = l.get("points_y2") or []
+        right, across = l.get("points_y2") or [], {e["at"]: e for e in l.get("level_bars") or []}
         pts = []
         for k, (x, y) in enumerate(l["points"]):
             e = bars.get(k) or bars.get((x, y)) or {}
-            pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"),
+            f = across.get(k) or {}
+            pts.append({"x": x, "y": y, "y_low": e.get("lo"), "y_high": e.get("hi"), "x_low": f.get("lo"), "x_high": f.get("hi"),
                         "y_right_axis": right[k][1] if k < len(right) else None,
-                        "note": said(CUT if k in cut else None, per.get(k), e.get("note"), l.get("note"))})
+                        "note": said(CUT if k in cut else None, per.get(k), e.get("note"), f.get("note"), l.get("note"))})
         out.append(_series(l.get("series"), _hex(l.get("stroke") or l.get("fill")), "line", pts, dash=_dash(l.get("dashes")), line_width=l.get("width"), drawn_as=l.get("kind")))
     by = {}
     for m in p.get("markers") or []:
         by.setdefault((m.get("series"), _hex(m.get("stroke") or m.get("fill")), m.get("shape")), []).append(
-            {"x": m.get("x"), "y": m.get("y"), "y_low": m.get("lo"), "y_high": m.get("hi"), "note": m.get("note")})
+            {"x": m.get("x"), "y": m.get("y"), "y_low": m.get("lo"), "y_high": m.get("hi"), **dict(zip(("x_low", "x_high"), m.get("across") or ())), "note": m.get("note")})
     out += [_series(name, colour, f"marker ({(shape or 'unknown').replace('_', ' ')})", pts) for (name, colour, shape), pts in by.items()]
     by = {}
     for b in p.get("bars") or []:
@@ -196,8 +198,9 @@ def _from_drawing(P, rel, source):
         more = p.get("not_measured") or []
         if not series and not why and more:
             why = "nothing in its plot area could be read as data: " + _what(more)
-        yield {"name": p.get("title"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
-               "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in ("names_unread", "labels_unread") if p.get(k))],
+        yield {"name": p.get("title"), "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
+               "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
+               "gaps": [p[k] for k in SAID if p.get(k)],
                "exactness": _exactness(p),
                **({"why": why or "no marks were found in its plot area"} if not series else {})}
 
@@ -362,7 +365,7 @@ def figure_values(P, man, f):
                     p["note"] = "; ".join(t for t in (p.get("note"), "disputed: someone compared it with the image and found it wrong") if t)
         q["measurements"].append({"how_obtained": m["how"], "measured_in": m["file"], "panel_there": m["index"], "axes": m["axes"],
                                   "exactness": m["exactness"], "series": m["series"], **({"why": m["why"]} if m.get("why") else {}),
-                                  **{k: m[k] for k in ("remarks", "not_measured", "left_out") if m.get(k)}})
+                                  **{k: m[k] for k in ("remarks", "gaps", "not_measured", "left_out") if m.get(k)}})
     without = [{"panel": q["panel"], "name": q["name"], "reason": f"{m['how_obtained']}: {m['why']}"} for q in panels.values() for m in q["measurements"] if m.get("why")]
     with_values = [{**q, "measurements": [m for m in q["measurements"] if m["series"]]} for q in panels.values()]
     with_values = [q for q in with_values if q["measurements"]]
@@ -384,18 +387,28 @@ def _disputed(P, fid):
     return set(json.loads(f.read_text()).get(fid) or []) if f.exists() else set()
 
 
+def missing(m):
+    """What a measurement of a panel does not hold, in words: "" when nothing is known to be missing."""
+    more = [w for w in m.get("not_measured") or [] if not w["what"].startswith("box of a box plot")]          # gaps says it with their places
+    parts = [*(m.get("gaps") or []), *([f"drawn but not measured: {_what(more)}"] if more else []),
+             *([f"{m['left_out']} value{'s' * (m['left_out'] != 1)} of lines or dots left out: {NO_X}"] if m.get("left_out") else [])]
+    return "; ".join(parts)
+
+
 def rows(fig):
-    """The CSV rows of a figure, one dict per value."""
+    """The CSV rows of a figure, one dict per value. panel_left_out says at the first row of each series what is missing from the panel, and "yes" at the others."""
     for q in fig["panels"]:
         for m in q["measurements"]:
+            lack = missing(m)
             for s in m["series"]:
-                for p in s["points"]:
+                for k, p in enumerate(s["points"]):
                     note = [p.get("note"), f"right-hand y axis: {p['y_right_axis']}" if "y_right_axis" in p else None,
                             f"reaches to x = {p['x_end']}" if "x_end" in p else None]
                     yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
                            **{k: p.get(k) for k in ("category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
                            "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
+                           "panel_left_out": (lack if k == 0 else "yes") if lack else None,
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
 
 
@@ -448,6 +461,26 @@ def build(P, man=None):
     man = man or json.loads((P / "work/manifest.json").read_text())
     got = {f["id"]: figure_values(P, man, f) for f in man.get("figures") or [] if f.get("id")}
     return {fid: tidy(v) for fid, v in got.items() if v}
+
+
+def why_none(v):
+    """Why a figure in which plots with axes were found has no values at all, in one sentence; None for a figure with values and for one that is no chart."""
+    without = [q for q in v["panels_without_values"] if "panel" in q]
+    if v["panels"] or not without:
+        return None
+    by = {}
+    for q in without:
+        by.setdefault(re.sub(r"^from (?:the drawing|pixels): ", "", q["reason"]), []).append(q["panel"])
+    most = sorted(by.items(), key=lambda kv: -len(kv[1]))[:2]
+    say = [f"{f'panel{chr(115) * (len(n) > 1)} ' + ', '.join(map(str, n[:6])) + (' and others' if len(n) > 6 else '') + ': ' if len(without) > 1 else ''}{why[:260]}" for why, n in most]
+    return "; ".join(say) + ("; others for other reasons" if len(by) > 2 else "")
+
+
+def without_values(report, figure):
+    """The lines of section 5b of a validation report about a figure ("3") that has no file in out/charts/."""
+    part = report.split("## 5b. Values measured in charts", 1)[-1].split("\n## ", 1)[0] if "## 5b. Values" in report else ""
+    name = rf"Figure {re.escape(figure)}" if re.match(r"\w*\d", figure) and not figure.startswith("unnumbered") else rf"unnumbered figure `{re.escape(figure)}`"
+    return [l for l in part.split("\n") if re.match(rf"- {name}(?=[,:])", l) or re.search(rf"no scale was found in .*{name}\b", l)]
 
 
 def files(figs):
@@ -520,6 +553,8 @@ def text(fig, csv_path, json_path):
         for m in q["measurements"]:
             out += ["", f"Panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + f", {m['how_obtained']}. "
                     + "; ".join(axis(a.replace("y_right", "right-hand y"), A) for a, A in m["axes"].items())]
+            if missing(m):
+                out.append(f"NOT IN THESE VALUES: {missing(m)}.")
             for s in m["series"]:
                 pts, cols = s["points"], [c for c in ("category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "note")
                                           if any(c in p for p in s["points"])]
@@ -545,12 +580,13 @@ def main(paper):
     P = pathlib.Path(paper).resolve()
     O, C = P / "out", P / "out/charts"
     shutil.rmtree(C, ignore_errors=True)          # generated: a figure that is gone must not leave a file
-    out = files(build(P))
+    figs = build(P)
+    out = files(figs)
     if out:
         C.mkdir(parents=True)
     for name, text in out.items():
         (C / name).write_text(text)
-    link_values(P, {name[:-4]: f"charts/{name}" for name in out if name.endswith(".csv")})
+    link_values(P, {name[:-4]: f"charts/{name}" for name in out if name.endswith(".csv")}, {fid: w for fid, v in figs.items() if (w := why_none(v))})
     # index.json is written before this stage: name the files with their figure, as it does with a table's CSV
     ix = O / "index.json"
     if ix.exists():
