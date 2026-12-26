@@ -327,15 +327,43 @@ def test_powers_of_ten(td):
 
 
 def test_second_axis(td):
-    """With a second scale on the right, the drawing does not say which line belongs to which: every value says so."""
-    def draw(page):
+    """2611.34867 Figure 5: a plotting program draws one axis after the other, each with its tick marks and its lines, so the order shows which line belongs to which scale. Where
+    both axes come first and both lines after them nothing shows it: then there are no values, and the reason names the two scales."""
+    x0, y0, x1, y1 = BOX
+
+    def draw(order):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80], frame=False)
+
+            def frame():
+                for a, b in (((x0, y0), (x0, y1)), ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1)), ((x0, y0), (x1, y0))):
+                    page.draw_line(a, b, color=BLACK, width=0.8)
+
+            def right():
+                for v, text in ((0, "0.0"), (40, "0.5"), (80, "1.0")):
+                    page.draw_line((x1, p.Y(v)), (x1 + 4, p.Y(v)), color=BLACK, width=0.8), p.text(text, x1 + 7, p.Y(v) + 3)
+                at = pymupdf.Point(x1 + 36, 150)
+                page.insert_text(at, "Share", fontsize=9, rotate=90)
+            step = {"F": frame, "R": right, "1": lambda: p.line(UP), "2": lambda: p.line([(x, 70 - y / 2) for x, y in UP], BLUE)}
+            for k in order:
+                step[k]()
+        return go
+    for order in ("1FR2F", "F1RF2", "F1R2"):             # matplotlib; pgfplots; one frame for both
+        rows, _ = read(td, draw(order))
+        got = {(r["colour"], r["y_axis"], round(r["x"], 2), round(r["y"], 3)) for r in rows}
+        assert got == {("#ff0000", "left", x, y) for x, y in UP} | {("#0000ff", "right", x, round((70 - y / 2) / 80, 3)) for x, y in UP}, (order, rows)
+        assert not any("second y axis" in r["note"] for r in rows) and all("Share" in (r["y_label"] or "") for r in rows if r["y_axis"] == "right"), rows
+    rows, fig = read(td, draw("FR12"))
+    assert not rows and "two y axes (left 0 to 80, right 0.0 to 1.0)" in json.dumps(fig["panels_without_values"]), (rows, fig["panels_without_values"])
+
+    def colour_bar(page):                                # 2611.34798 Figure S4: numbers beside a colour bar are no second axis
         p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
-        for v, text in ((0, "0.0"), (40, "0.5"), (80, "1.0")):
-            page.draw_line((BOX[2], p.Y(v)), (BOX[2] + 4, p.Y(v)), color=BLACK, width=0.8)
-            p.text(text, BOX[2] + 7, p.Y(v) + 3)
-        p.line(UP), p.line([(x, 70 - y / 2) for x, y in UP], BLUE)
-    rows, _ = read(td, draw)
-    assert len(rows) == 10 and all("second y axis" in r["note"] for r in rows), rows
+        p.line(UP)
+        page.draw_rect((410, 36, 418, 234), color=BLACK, fill=(0.5, 0.2, 0.6), width=0.8)
+        for k in range(3):
+            page.draw_line((418, 44 + 90 * k), (421, 44 + 90 * k), color=BLACK, width=0.8), page.insert_text((424, 47 + 90 * k), str(100 - 50 * k), fontsize=9)
+    rows, _ = read(td, colour_bar)
+    assert [(round(r["x"], 2), round(r["y"], 1)) for r in rows] == UP and not any(r["note"] and "second y axis" in r["note"] for r in rows), rows
 
 
 def test_text_drawn_as_shapes(td):
@@ -396,9 +424,9 @@ def test_numbers_at_the_right_edge(td):
     rows, _ = read(td, draw(False))
     got = [round(r["y"], 1) for r in rows if r["colour"] == "#ff0000"]
     assert got == [2, 7.5, 5], got
-    rows, _ = read(td, draw(True))
-    red = [r for r in rows if r["colour"] == "#ff0000"]
-    assert red and all("second y axis" in r["note"] for r in red), red
+    rows, fig = read(td, draw(True))
+    assert not any(r["colour"] == "#ff0000" for r in rows) and any("two y axes" in q["reason"] for q in fig["panels_without_values"]), (rows, fig["panels_without_values"])
+    assert any(r["colour"] == "#0000ff" for r in rows), rows
 
 
 def test_numbers_that_stand_beside_their_tick_marks(td):

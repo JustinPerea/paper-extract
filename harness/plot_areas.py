@@ -12,6 +12,7 @@ One rule stands behind everything here: a value is given only when the drawing e
 
 panels(page, words) returns them in reading order. random_charts.py measures this against charts whose data is known."""
 import collections
+import copy
 import math
 import re
 import unicodedata
@@ -1436,6 +1437,7 @@ class Area:
         self.fit, self.labels, self.ticks = {"x": None, "y": None}, {"x": [], "y": []}, {"x": [], "y": []}
         self.odd, self.holes, self.used, self.side = {"x": [], "y": []}, [], [], {"x": "below", "y": "left"}
         self.claims, self.silent = {}, False
+        self.second = None                               # a second y axis on the right: its scale, its labels and why it could not be read
 
 
 def _edge_ticks(b, H, V, side):
@@ -1613,15 +1615,22 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 a.doubts += doubts
             a.used += [w for _, w in labels] + said
             if len(found) == 1 and along == "y" and side == "left" and _other_marks_at_the_right(a.b, H, V):
+                a.second = (None, [], "no numbers are printed at it")
                 a.doubts.append("the tick marks at the right edge are those of a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
             elif len(found) == 1 and along == "y" and side == "left" and _written_at_the_right(a.b, runs, [w for _, w in labels], boxes, H, V, ss):
                 a.doubts.append("something is written along the right edge as on a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
+            if len(found) == 2 and along == "y" and side == "left":
+                x0 = min(w[0] for _, w in found[1][2])      # the numbers of a colour bar, which has a frame of its own beside the plot, are no axis of the plot
+                if any(b[2] + 1 < s.box[0] and s.box[2] < x0 + 1 and s.w > 2 and s.h > 0.4 * (b[3] - b[1]) and s.box[1] > b[1] - 3 and s.box[3] < b[3] + 3 for s in ss):
+                    found = found[:1]
             if len(found) == 2:
                 second = found[1]
                 a.used += [w for _, w in second[2]]
                 place = lambda f, p: value(f, p)
                 p0, p1 = (b[1], b[3]) if along == "y" else (b[0], b[2])
                 twin = second[0] and fit and all(abs(place(second[0], p) - place(fit, p)) <= 0.0015 * abs(place(fit, p0) - place(fit, p1)) for p in (p0, p1))
+                if not twin and along == "y" and side == "left":
+                    a.second = (second[0], second[2], second[1][0] if second[1] else "its scale could not be read")
                 if not twin:
                     a.doubts.append(f"the plot has a second {along} axis {'on the right' if along == 'y' else 'at the top'}, and the drawing does not say which marks belong to it: this is the "
                                     f"{'left' if along == 'y' else 'lower'} scale")
@@ -2934,7 +2943,11 @@ def axis_words(area, runs, others, skip):
         if high and not any(w is not high[0] and not w[6] and abs(w[3] - high[0][3]) < 2 and any(q[0] < (w[0] + w[2]) / 2 < q[2] for q in peers if q != b) for w in runs):
             title = None
     yl = None
-    if area.labels["y"] and area.side["y"] == "left" or len(lefts) >= 2:
+    if area.side["y"] == "right" and hasattr(area, "left_labels"):          # the label of the second axis, printed upwards beside its numbers
+        edge_ = max((w[2] for _, w in area.labels["y"]), default=b[2] + 4)
+        ws = [w for w in free if w[6] == 1 and -2 <= w[0] - edge_ <= 30 and abs((w[1] + w[3]) / 2 - cy) <= max(3, 0.05 * (b[3] - b[1]))]
+        yl = ws[0][7] if len(ws) == 1 and not ws[0][8] else None
+    elif area.labels["y"] and area.side["y"] == "left" or len(lefts) >= 2:
         left = min([w[0] for _, w in area.labels["y"]] or [w[0] for w in lefts])
         ws = [w for w in free if w[6] == 1 and left - 30 <= w[2] <= left + 2 and abs((w[1] + w[3]) / 2 - cy) <= max(3, 0.05 * (b[3] - b[1]))]
         near = [o.b[2] for o in others if o is not area and o.b[2] < b[0] and o.b[1] < b[3] and o.b[3] > b[1]]
@@ -3062,13 +3075,84 @@ def panels(page, words):
         a.letter = letters.get(k_)
         a.all_runs = everything
         a.others, a.groups = [o.b for o in areas if o is not a], groups
-        c = Contents(a, marks, rest, groups, images, [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a) or facet(g, a)], everything)
+        far_legends = [g for g in outside if len(areas) == 1 or home[id(g)] is a or home[id(g)] is None and speaks_for(g, a) or facet(g, a)]
+        if a.second and not a.silent and a.fit["y"]:
+            got = _two_axes(a, ss, marks, rest, groups)
+            twin = lambda d: "second y axis" in d and "this is the left scale" in d
+            if got:                                      # each half with its own scale: one plot, two measurements
+                a.doubts, out_ = [d for d in a.doubts if not twin(d)], None
+                right = copy.copy(a)
+                right.fit, right.labels, right.why = {"x": a.fit["x"], "y": a.second[0]}, {"x": a.labels["x"], "y": a.second[1]}, {k: v for k, v in a.why.items() if k == "x"}
+                right.side, right.odd, right.left_labels = {**a.side, "y": "right"}, {"x": a.odd["x"], "y": []}, a.labels["y"]
+                if a.second[0] is None:
+                    right.why["y"] = f"it belongs to the y axis on the right, and {a.second[2]}"
+                for half, side in ((a, "left"), (right, "right")):
+                    ms, rs = ([o for o in things if not got[side](o)] for things in (marks, rest))
+                    q = _panel(half, Contents(half, ms, rs, groups, images, far_legends, everything), areas, runs, skip)
+                    if q and side == "left":
+                        out_ = {**q, "side": "left"}
+                        out.append(out_)
+                    elif q and out_ and any(q.get(k) for k in ("markers", "lines", "bars", "bands", "point_cloud", "not_measured")):
+                        out_["right"] = {**q, "side": "right"}
+                if out_:
+                    out_["sides_from"] = "the plot has two y axes: which lines and marks belong to which is taken from the order in which the drawing was made (each axis with its tick marks and its data)"
+                continue
+            if a.second[1]:                              # two printed scales, and nothing shows which of them a line follows: a number from one of them would be a guess
+                span = lambda ls: " to ".join(f(ls, key=lambda q: float(q[0]))[1][7] for f in (min, max))
+                a.why["y"] = f"the plot has two y axes (left {span(a.labels['y'])}, right {span(a.second[1])}), and nothing in the drawing shows which of them its lines and marks belong to"
+                a.fit["y"], a.doubts = None, [d for d in a.doubts if not twin(d)]
+        c = Contents(a, marks, rest, groups, images, far_legends, everything)
         if not a.silent:
             out.append(_panel(a, c, areas, runs, skip))
     out = [p for p in out if p]
     if out and (more := _elsewhere(areas, rest, marks, groups)):
         next((p for p in out if any(p.get(k) for k in ("markers", "lines", "bars", "bands", "point_cloud"))), out[0])["elsewhere"] = more
     return out
+
+
+def _two_axes(a, ss, marks, rest, groups):
+    """{"left": test, "right": test}: whether a mark or a shape belongs to the data of the OTHER axis; None when the order of drawing does not show it. A plotting program draws
+    one axis after the other, each as one block: matplotlib its tick marks, lines and then the frame, pgfplots tick marks, frame and then the lines."""
+    b = a.b
+    inside = lambda s: b[0] - 1 <= s.x <= b[2] + 1 and b[1] - 1 <= s.y <= b[3] + 1
+    own = [s for s in ss if b[0] - 18 <= s.x <= b[2] + 18 and b[1] - 18 <= s.y <= b[3] + 18 or _same(s.box, b, 1.5)]
+    level = [s for s in own if s.kind == "s" and s.h < 0.05 and 0.5 < s.w <= 16]
+    at = lambda s, x: min(abs(s.box[0] - x), abs(s.box[2] - x)) < 1.3
+    left = [t["pos"] for t in a.fit["y"]["ticks"]]
+    right = [t["pos"] for t in a.second[0]["ticks"]] if a.second[0] else [s.y for s in level if at(s, b[2]) and not any(abs(s.y - t) < 0.6 for t in left)]
+    near = lambda s, ts: any(abs(s.y - t) < 0.6 for t in ts)
+    one, two = [s.n for s in level if at(s, b[0]) and near(s, left)], [s.n for s in level if at(s, b[2]) and near(s, right) and not (near(s, left) and any(at(o, b[0]) and abs(o.y - s.y) < 0.1 and abs(o.n - s.n) < 3 for o in level))]
+    if len(one) < 2 or len(two) < 2:
+        return None
+    if max(one) < min(two):
+        first, second, order = one, two, ("left", "right")
+    elif max(two) < min(one):
+        first, second, order = two, one, ("right", "left")
+    else:
+        return None
+    edge = lambda s: s.kind == "s" and (s.w < 0.05 and s.h > 0.9 * (b[3] - b[1]) and (abs(s.x - b[0]) < 1.3 or abs(s.x - b[2]) < 1.3) or s.h < 0.05 and s.w > 0.9 * (b[2] - b[0]) and (abs(s.y - b[1]) < 1.3 or abs(s.y - b[3]) < 1.3)
+                                        or _same(s.box, b, 1.3) and (s.rects or len(s.subs) == 1 and len(s.subs[0]) <= 5))
+    grid = lambda s: s.kind == "s" and (s.w < 0.05 and s.box[1] < b[1] + 1.3 and s.box[3] > b[3] - 1.3 or s.h < 0.05 and s.box[0] < b[0] + 1.3 and s.box[2] > b[2] - 1.3)
+    keys = {id(e.mark.s) for g in groups for e in g[1] if e.mark} | {e.n for g in groups for e in g[1]}
+    ticks = lambda s: s.kind == "s" and max(s.w, s.h) <= 16 and (at(s, b[0]) or at(s, b[2]) or min(abs(s.box[1] - b[3]), abs(s.box[3] - b[3]), abs(s.box[1] - b[1]), abs(s.box[3] - b[1])) < 1.3) and min(s.w, s.h) < 0.05
+    ground = lambda s: s.fill is not None and any(_same(r, b, 2) for r in s.rects)
+    data = [o.s.n for o in marks if inside(o.s) and o.s.n not in keys] + [s.n for s in rest if inside(s) and not (edge(s) or grid(s) or ticks(s) or ground(s) or s.n in keys or white(s.ink or s.fill)) and max(s.w, s.h) > 3]
+    if not data:
+        return None
+    frames = [s.n for s in own if edge(s)]
+    between = [n for n in frames if max(first) < n < min(second)]
+    if between and max(frames) > max(second) and max(data) < max(frames):
+        bound = max(between)
+        if any(n < min(first) and any(f < min(first) for f in frames) for n in data):
+            return None
+    elif min(data) > max(first) and any(n < min(second) for n in data) and any(n > max(second) for n in data) and not any(min(second) < n < max(second) for n in data):
+        bound = max(n for n in data if n < min(second))
+    else:
+        return None
+    n_of = lambda o: (o.s if isinstance(o, Mark) else o)
+    kept = lambda o: not inside(n_of(o)) or edge(n_of(o)) or ticks(n_of(o)) or ground(n_of(o))
+    before, after = (lambda o: not kept(o) and n_of(o).n > bound), (lambda o: not kept(o) and n_of(o).n <= bound)
+    return dict(zip(order, (before, after)))
 
 
 def _elsewhere(areas, rest, marks, groups):

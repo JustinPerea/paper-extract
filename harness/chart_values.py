@@ -27,7 +27,7 @@ from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
-           "how_obtained", "agreement", "note", "panel_left_out", "x_label", "y_label"]
+           "y_axis", "how_obtained", "agreement", "note", "panel_left_out", "x_label", "y_label"]
 SAID = ("elsewhere", "boxes_unread", "names_unread", "labels_unread")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
@@ -173,7 +173,7 @@ def _from_drawing(P, rel, source):
     outlined, panels = ch.get("axis_calibration") == "ocr_vector", ch.get("panels") or []
     if not panels and ch.get("x_axis") and ch.get("y_axis"):      # rows and columns of numbers, but no plot area they belong to
         panels = [{"x_axis": ch.get("x_axis"), "y_axis": ch.get("y_axis"), "no_area": True}]
-    for k, p in enumerate(panels):
+    for k, p in ((k, q) for k, p in enumerate(panels) for q in (p, p.get("right")) if q):          # a plot with two y axes is one plot with two measurements
         axes = {"x": _drawn_axis(p.get("x_axis"), p.get("x_label")), "y": _drawn_axis(p.get("y_axis"), p.get("y_label"))}
         if p.get("y2_axis"):
             axes["y_right"] = _drawn_axis(p["y2_axis"], None)
@@ -199,8 +199,8 @@ def _from_drawing(P, rel, source):
         if not series and not why and more:
             rest = [w for w in more if not (p.get("boxes_unread") and w["what"].startswith("box of a box plot"))]
             why = "nothing in its plot area could be read as data: " + "; ".join([*([p["boxes_unread"]] if p.get("boxes_unread") else []), *([_what(rest)] if rest else [])])
-        yield {"name": p.get("title"), "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
-               "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
+        yield {"name": p.get("title"), "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": DRAWING, "side": p.get("side"), "axes": axes, "series": series, "left_out": left if series else 0,
+               "not_measured": more, "remarks": [*([p["sides_from"]] if p.get("sides_from") else []), *(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
                "gaps": [p[k] for k in SAID if p.get(k)],
                "exactness": _exactness(p),
                **({"why": "; ".join(w for w in (why or "no marks were found in its plot area", p.get("elsewhere")) if w)} if not series else {})}
@@ -364,7 +364,7 @@ def figure_values(P, man, f):
             for p in s["points"]:
                 if {p.get("category"), s["name"]} & disputed:
                     p["note"] = "; ".join(t for t in (p.get("note"), "disputed: someone compared it with the image and found it wrong") if t)
-        q["measurements"].append({"how_obtained": m["how"], "measured_in": m["file"], "panel_there": m["index"], "axes": m["axes"],
+        q["measurements"].append({"how_obtained": m["how"], "measured_in": m["file"], "panel_there": m["index"], **({"y_axis": m["side"]} if m.get("side") else {}), "axes": m["axes"],
                                   "exactness": m["exactness"], "series": m["series"], **({"why": m["why"]} if m.get("why") else {}),
                                   **{k: m[k] for k in ("remarks", "gaps", "not_measured", "left_out") if m.get(k)}})
     without = [{"panel": q["panel"], "name": q["name"], "reason": f"{m['how_obtained']}: {m['why']}"} for q in panels.values() for m in q["measurements"] if m.get("why")]
@@ -408,7 +408,7 @@ def rows(fig):
                     yield {"panel": q["panel"], "panel_name": q["name"], "series": s["name"], "colour": p.get("colour") or s["colour"], "dash": s.get("dash"),
                            "line_width": s.get("line_width"), "mark": s["mark"],
                            **{k: p.get(k) for k in ("category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
-                           "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
+                           "y_axis": m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "note": "; ".join(t for t in note if t),
                            "panel_left_out": (lack if k == 0 else "yes") if lack else None,
                            "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
 
