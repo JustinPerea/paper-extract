@@ -1398,6 +1398,10 @@ def test_text_is_no_author(td):
     assert "text among the authors" in failed and "`The first reader counts every boat" in said, (failed, said[:2500])
     P, res, md, report = pdf_paper(td / "short", [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier, Department of Boats, University of the Harbour, Quay Street 12, Cedar Town"), (72, 140, "Cedar has 810 boats, 47 rowers and 3 lamps.")]])
     assert "> Cedar has 810 boats, 47 rowers and 3 lamps." in md and res["failures"] == ["text among the authors"], (res["failures"], md)          # a wrong reading of the PDF route, and named
+    res, md, report = latex_paper(td / "title", r"\documentclass{article}\title{Boats}\author{Ada Example}\date{}\begin{document}\maketitle\end{document}")          # nothing else is printed
+    passes(res, md, report, "> Ada Example")
+    P, res, md, report = pdf_paper(td / "names", [[(72, 80, "Boats in the Harbour", 18), (72, 110, "Ada Pier and Bo Moor of the harbour"), (72, 124, "Department of Boats, University of the Harbour, Quay Street 12, Cedar Town")]])
+    assert "text among the authors" not in res["failures"], res["failures"]
     for t in ("Ada Pier, Bo Moor and the members of the boat group of the harbour of Cedar", "Received 3 May 2019; revised 7 June 2019; accepted in its final form on the last day of the year.",
               "These authors contributed equally to this work.", "Correspondence to the first author at ada@example.org, who keeps the lists of the harbour for all of us."):
         assert not passages.is_prose(t), t
