@@ -197,7 +197,8 @@ def _from_drawing(P, rel, source):
             why = (p.get("why") or {}).get("x") or NO_X if left and not series else None
         more = p.get("not_measured") or []
         if not series and not why and more:
-            why = "nothing in its plot area could be read as data: " + _what(more)
+            rest = [w for w in more if not (p.get("boxes_unread") and w["what"].startswith("box of a box plot"))]
+            why = "nothing in its plot area could be read as data: " + "; ".join([*([p["boxes_unread"]] if p.get("boxes_unread") else []), *([_what(rest)] if rest else [])])
         yield {"name": p.get("title"), "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": DRAWING, "axes": axes, "series": series, "left_out": left if series else 0,
                "not_measured": more, "remarks": [*(p.get("scale_from") or []), *(p.get("doubts") or []), *(p[k] for k in SAID if p.get(k))],
                "gaps": [p[k] for k in SAID if p.get(k)],
