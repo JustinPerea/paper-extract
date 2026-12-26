@@ -3125,6 +3125,12 @@ def test_pale_edges_of_a_line_are_no_marks(td):
     for line in (True, False):
         s = picture(line, real)
         assert [tuple(int(v) for v in m["px"]) for m in s[0]["markers"]][-3:] == real and len(s[0]["markers"]) == 3, (line, s)
+    # 2611.31536 Figure 5: a small spot where pale points overlap, 4 pixels from a dark mark, is ink of its own; its note says what is not known. A strip of 14 by 1 pixels is an edge
+    arr = np.full((60, 60, 3), 255, np.uint8)
+    arr[20:32, 30:42], arr[24:28, 23:26], arr[45, 20:34], arr[46:50, 20:34] = dark, pale, pale, dark
+    series = [{"color": "#a8d3ff", "markers": [{"x": 1, "y": 1, "px": [24.0, 26.0]}, {"x": 2, "y": 2, "px": [27.0, 45.0]}]}, {"color": "#3678cb", "markers": []}]
+    raster_chart.edges_are_no_marks(arr, series)
+    assert [m["x"] for m in series[0]["markers"]] == [1] and series[0]["edge_dots"] == 1 and "several points that overlap" in series[0]["markers"][0]["note"], series
     # the edge as a line, and a pale line of its own: scales of 2 units for a pixel in x, and of -1 with 200 at the top in y
     arr = np.full((200, 300, 3), 255, np.uint8)
     for x in range(20, 280):

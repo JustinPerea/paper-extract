@@ -1447,10 +1447,13 @@ def unjoined(track, ink, other, step):
     return out
 
 
+PALE = "a pale spot beside a stronger ink of its hue: it can be several points that overlap, and which one stands where is not known"
+
+
 def edges_are_no_marks(arr, series, X=None, Y=None):
     """Where a dark line or dot ends in the white around it, an image has pale pixels of the same hue. They were a series of their own, and pieces of them its marks (2611.32326 Figure 6: 17 marks along the edges
-    of a blue line). Where the plot has a stronger ink of the same hue, a pale mark counts only with a spot of its own colour, 2 by 3 pixels, and a pale line that runs along the stronger ink only when it has
-    such a spot at one of its points: a real line in a second blue has them, also where it runs beside the first. X, Y: the scales, value = a * pixel + b."""
+    of a blue line). Where the plot has a stronger ink of the same hue, a pale mark counts only as a connected spot of its colour, 8 pixels or more and 3 wide and high: an edge is a strip. It can still be several
+    pale points that overlap (2611.31536 Figure 5), and its note says so. A pale line that runs along the stronger ink counts only when it has 2 by 3 pixels of its colour at one of its points: a real line in a second blue has them, also where it runs beside the first. X, Y: the scales, value = a * pixel + b."""
     rgb = lambda s: tuple(int(s["color"][k:k + 2], 16) for k in (1, 3, 5))
     for s in series:
         if s.get("neutral") or not s["markers"] and not s.get("curves"):
@@ -1468,9 +1471,32 @@ def edges_are_no_marks(arr, series, X=None, Y=None):
         def solid(x, y, reach):
             own = np.abs(around(x, y, reach) - np.array(c)).max(2) <= 16
             return any(own[i:i + h_, j:j + w_].all() for h_, w_ in ((2, 3), (3, 2)) for i in range(own.shape[0] - h_ + 1) for j in range(own.shape[1] - w_ + 1))
-        kept = [m for m in s["markers"] if solid(*(int(round(v)) for v in m["px"]), 4)]
+
+        def spot(x, y):
+            """The width, the height and the pixels of the largest connected spot of this colour that comes within 2 pixels of a point."""
+            own, best = np.abs(around(x, y, 7) - np.array(c)).max(2) <= 24, (0, 0, 0)
+            todo = {(int(i), int(j)) for i, j in zip(*np.nonzero(own))}
+            while todo:
+                queue, cells = [todo.pop()], []
+                while queue:
+                    i, j = queue.pop()
+                    cells.append((i, j))
+                    for q in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                        if q in todo:
+                            todo.remove(q)
+                            queue.append(q)
+                top, left = min(y, 7), min(x, 7)          # where the point is in this piece of the image
+                if any(max(abs(i - top), abs(j - left)) <= 2 for i, j in cells) and len(cells) > best[2]:
+                    best = (np.ptp([j for _, j in cells]) + 1, np.ptp([i for i, _ in cells]) + 1, len(cells))
+            return best
+        kept = []
+        for m in s["markers"]:
+            wide, high, n = spot(*(int(round(v)) for v in m["px"]))
+            if n >= 8 and min(wide, high) >= 3:
+                kept.append({**m, "note": "; ".join(t for t in (m.get("note"), PALE) if t)})
         if len(kept) < len(s["markers"]):
-            s["edge_dots"], s["markers"] = len(s["markers"]) - len(kept), kept
+            s["edge_dots"] = len(s["markers"]) - len(kept)
+        s["markers"] = kept
         if Y and s.get("curves"):
             place = lambda q: [int(round((v - A["b"]) / A["a"] if A else v)) for v, A in zip(q, (X, Y))]
             beside = lambda x, y: any((np.abs(around(x, y, 4) - np.array(d)).max(2) <= 30).any() for d in stronger)
