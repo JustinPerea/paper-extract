@@ -1365,9 +1365,13 @@ The survey goes on.
     P = td / "paper"
     points = [l for l in md.split("\n") if l.startswith("- ")]
     assert points.count("- Panel 628") == 2 and {"- α", "- Depth", "- South 7"} <= set(points), points
-    for k, (old, new, figure) in enumerate((("- α", "- α\n- South 7", 1), ("- α", "- β", 1), ("- Depth", "- Death", 1), ("- α", "- α\n- α", 1), ("- South 7", "- South 7\n- Panel 628", 2))):
+    not_drawn, too_often, lost = "is not in the drawing", "stands there more often than in the drawing", "is in the drawing and not in the list"
+    for k, (old, new, figure, named) in enumerate((("- α", "- α\n- South 7", 1, [("South 7", not_drawn)]), ("- α", "- β", 1, [("β", not_drawn), ("α", lost)]),
+                                                   ("- Depth", "- Death", 1, [("Death", not_drawn), ("Depth", lost)]), ("- α", "- α\n- α", 1, [("α", too_often)]),
+                                                   ("- South 7", "- South 7\n- Panel 628", 2, [("Panel 628", not_drawn)]))):
         failed, said = _rewritten(P, td / f"copy{k}", **{"part": [(old, new)]})
-        assert "drawing text" in failed and re.search(rf"  - L\d+: `Figure {figure}: ", said), (old, new, failed, said[:2500])
+        found = re.findall(r"  - L\d+: `Figure (\d+): ([^`]*)` (is .*|stands .*)", said)
+        assert "drawing text" in failed and found == [(str(figure), *x) for x in named], (old, new, failed, found, said[:2500])
 
 
 def test_the_list_is_no_witness_for_itself(td):
