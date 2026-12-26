@@ -1,6 +1,6 @@
 # Chart values, sixth round (26 December 2026)
 
-The three files before this one stay as they were written. This one covers the changes after `87ecb73`; its numbers are those of the chart code `cd5b6be`; `8d33db4` after it changes one sentence for images. Charts of papers are not in it: their accounting is in the
+The three files before this one stay as they were written. This one covers the changes after `87ecb73`; its numbers are those of the chart code `cd5b6be`; `8d33db4` after it changes one sentence for images, and `25258b3` which work files are written when nothing was measured. Charts of papers are not in it: their accounting is in the
 private corpus, `chart_accounting/`. **No rate here says how often a value of a real paper is wrong.** All charts below were used for repairs before; nothing here is an unseen test.
 
 ## What was wrong
@@ -22,6 +22,9 @@ private corpus, `chart_accounting/`. **No rate here says how often a value of a 
 | the numbers of the next plot close to this one | "the plot has two y axes", and no value | they belong to the axis line where their tick marks stand | `cd5b6be` |
 
 The message of `aeec080` names only the last of its six causes; it holds all six, with their tests.
+
+**A fault of this round's own repair:** `a3b00bf` wrote a work file for every image of the PDF route, without a field that the validator reads, and two of the 20 papers stopped in the last stage. No small test had shown it; the
+conversion of all papers did. `25258b3` repairs it, with a test that runs the PDF route on an image.
 
 ## Old work files
 
