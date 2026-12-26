@@ -25,7 +25,8 @@ These charts showed faults that were then repaired (5 values and 7 names in two 
 |---|---|---:|---:|---|
 | matplotlib, pgfplots, gnuplot, R | 300000 | 1,300 | 133,813 | 0 values, 6 rows with a wrong name in one chart (repaired since) |
 | the same | 331000 to 334000 | 1,220 | 119,194 | 0 |
-| the same, last code | 341000 to 343000 | 885 | 87,639 | 0 |
+| the same | 341000 to 343000 | 885 | 87,639 | 0 |
+| all of these and the 26 families, code of `2570972` | 351000 | 350 | 21,666 | 0 |
 | 26 families, matplotlib, seaborn, ReportLab | 500000 | 520 | 9,428 | 22 values in three charts: bars of one colour in groups (repaired since) |
 | the same | 510000, 520000, 531000, 532000 | 2,496 | 44,802 | 0 |
 
