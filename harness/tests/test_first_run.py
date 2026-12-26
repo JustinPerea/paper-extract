@@ -1345,6 +1345,40 @@ def test_integral_and_prime(td):
         assert said(own.replace(wrong, right, 1), agent=False)[1] == ["equation 1 meaning"], wrong
 
 
+def test_captions_told_by_their_words(td):
+    """The number of a caption is the one that the page prints in front of its words, also in another type, in a line of its own or before the end of a page. A caption that the page prints
+    without a number has none, whatever "Table 2" in a sentence or the numbers of an axis say; and calling it unnumbered is no invented text."""
+    import passages
+    norm = lambda t: re.findall(r"[^\W_]+", t.lower())
+    say = lambda label, page, **k: passages.caption_numbers([(1, f"**{label}.** Rates of the boats")], passages.Page(norm(page), **k), norm)
+    text = " They count them. Table 2 shows the rates. "
+    for page in ("Table 2: Rates of the boats", "Table\n2: Rates of the boats", "Table2. Rates of the boats", "Table 7\n2: Rates of the boats"):
+        assert not say("Table 2", text + page) and say("Table (unnumbered)", text + page) == [(1, "Table 2: Rates of the boats")], page
+    for page in (text + "Rates of the boats", "given in table. 2.5 3.0 Rates of the boats"):
+        assert not say("Table (unnumbered)", page) and say("Table 2", page) == [(1, "Rates of the boats, without a number")], page
+    gauge = r"\makeatletter\renewcommand{\@makecaption}[2]{%s}\makeatother"
+    for name, cap, right in (("wrapped", r"\centerline{Table}\centerline{\thetable: #2}", "Table 2"), ("bare", r"\centerline{#2}", "Table (unnumbered)")):
+        main = r"\documentclass{article}\title{Rates of Boats}\author{Ada Example}\date{}" + gauge % cap + r"\begin{document}\maketitle\section{Sites}Table 2 shows the rates. " + FILLER + r"""
+
+\setcounter{table}{1}\begin{table}[h!]\centering\caption{Rates of the boats}\begin{tabular}{ll}arm&value\\East&948\\West&139\\\end{tabular}\end{table}
+\end{document}
+"""
+        res, md, report = latex_paper(td / name, main)
+        said = re.search(r"\*\*(Table [^*]*)\.\*\* Rates", md)[1]
+        P = td / name / "paper"
+        for k, label in enumerate(("Table 2", "Table (unnumbered)")):
+            C = td / name / f"copy{k}"
+            shutil.copytree(P, C, symlinks=True)
+            man = json.loads((C / "work/manifest.json").read_text())
+            man["tables"][0]["number"] = "2" if k == 0 else None
+            (C / "work/manifest.json").write_text(json.dumps(man))
+            shutil.rmtree(td / name / f"view{k}", ignore_errors=True)
+            in_doc = f"**{said}.**" in json.loads((C / "work/views.json").read_text())["doc"]
+            change = [(f"**{said}.**", f"**{label}.**")]
+            failed, report = _rewritten(C, td / name / f"view{k}", **({"doc": change} if in_doc else {"part": change}))
+            assert ("other captions or headings" in failed) == (label != right) and (label != right or not failed), (name, label, failed, report[:2500])
+
+
 def test_things_at_the_wrong_place(td):
     """Exchanged captions, tables, headings, notes, keys and halves of references, a doubled reference, exchanged paragraphs and sentences: each fails, on both routes."""
     main = r"""\documentclass{article}\title{Things at Their Places}\author{Ada Example}\date{}\begin{document}\maketitle

@@ -51,6 +51,7 @@ def pieces(lines, norm):
         t = LABEL.sub("", re.sub(r"\[\^[^\]]*\]:?|\[footnote:", " ", l))
         t = re.sub(r"^\s*(?:- \*\*\[[^\]]*\]\*\*|[-*>])\s+", "", t)
         t = re.sub(r"(?<=\])\((?:https?:|mailto:|#)[^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)", "", t)          # where a link leads
+        t = re.sub(r"^\*\*(?:Figure|Table) \(unnumbered\)\.\*\*\s*", "", t)          # our words for a caption without a number
         parts = r"(?<=[a-z\d)][.!?])\s+(?=[A-Z])"
         if m := CAPTION.match(t):          # "(a) The old harbour" stands under its part of the figure
             t, parts = m.group(4), parts + r"|\s+(?=\([a-z]\)\s)"
@@ -433,14 +434,47 @@ def unprinted_words(found, page):
     return [(n, u) for n, c, w in found if _FORMULA.search(c) for u in w if len(u) > 5 and u.isalpha() and u not in known and not page.count(u)]
 
 
+def _label_before(words, k, kind):
+    """The number that the PDF prints between the word figure or table and the word at k: "2" for "Table 2: Rates", also over the end of a line or a page, whose number can stand between them."""
+    number = words[k - 1] if k else ""
+    if glued := re.fullmatch(rf"(?:{kind}|{kind[:3]})(\d{{1,3}}[a-z]?)", number):          # "Table1."
+        return glued.group(1)
+    if not re.fullmatch(r"[a-z]?\d{1,3}[a-z]?|[ivxl]+", number):
+        return None
+    before = [w for w in words[max(0, k - 4):k - 1]]
+    while before and before[-1].isdigit():          # the number of the page
+        before.pop()
+    return number if before and before[-1] in (kind, kind[:3], kind + "s") else None
+
+
+def caption_numbers(lines, page, norm):
+    """Numbers of captions, told by the words of each caption: [(line, what the PDF prints)] where paper.md calls a figure or a table unnumbered and the page has a number right in front of
+    these words, and where paper.md has a number and the page has the words without any. A number in a sentence, "Table 2 shows", or beside an axis stands in front of other words."""
+    out = []
+    for n, l in lines:
+        m = re.match(r"\*\*(Figure|Table) (\(unnumbered\)|[^*\n]+?)\.\*\*\s*(.*)", l.strip())
+        w = norm(re.split(r"\[\^", m.group(3))[0])[:25] if m else []
+        if not w or ", part" in m.group(2) or re.match(r"\([a-z]\)", m.group(3)):
+            continue
+        kind, text = m.group(1).lower(), "".join(w)
+        at = [bisect.bisect_left(page.order, a) for a in page.places(text) if a in page.starts]
+        printed = {x for k in at if (x := _label_before(page.words, k, kind))}
+        if m.group(2) == "(unnumbered)":
+            if printed:
+                out.append((n, f"{m.group(1)} {min(printed)}: {m.group(3)[:80]}"))
+        elif at and not printed and not any(norm(m.group(2))[-1:] == [x] for k in at for x in page.words[max(0, k - 2):k]):
+            out.append((n, f"{m.group(3)[:80]}, without a number"))
+    return out
+
+
 def bare_labels(lines, pages, norm):
-    """Figures and tables that paper.md calls unnumbered while the PDF prints a caption with a number that paper.md has nowhere: (line, the printed label). lines: without the title block; pages: the PDF's
-    text. A caption starts its line; "given in table." above the label 2.5 of an axis is none."""
+    """Figures and tables without any words of a caption that paper.md calls unnumbered, while the PDF prints a label with a number that paper.md has nowhere: (line, the printed label).
+    lines: without the title block; pages: the PDF's text. A label starts its line; "given in table." above the 2.5 of an axis does not, and "Table 2 shows" goes on as a sentence."""
     said = " ".join(" ".join(norm(l)) for _, l in lines)
     out = []
     for kind in ("Figure", "Table"):
-        bare = [n for n, l in lines if l.startswith(f"**{kind} (unnumbered).**")]
-        printed = {m for t in pages for m in re.findall(rf"(?im)^[ \t]*{kind[:3]}(?:{kind[3:]}|\.)?[ \t\xa0]*(\d{{1,2}})\b(?!\.\d)", t)}
+        bare = [n for n, l in lines if re.fullmatch(rf"\*\*{kind} \(unnumbered\)\.\*\*\s*", l.strip())]
+        printed = {m for t in pages for m in re.findall(rf"(?im)^[ \t]*{kind[:3]}(?:{kind[3:]}|\.)?\s*(\d{{1,2}})\b(?!\.\d)(?![ \t]+(?-i:[a-z]))", t)}
         lost = sorted((x for x in printed if not re.search(rf"\b(?:{kind.lower()}|{kind[:3].lower()})s? {x}\b", said)), key=int)
         out += [(n, f"{kind} {number}") for n, number in zip(bare, lost)]
     return out

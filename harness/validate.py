@@ -1826,6 +1826,7 @@ if not man.get("scan"):
     _lone = [(n, "## " + l) for n, l in _authored if not re.match(r"[#>*]|- |\[\^|    ", l) and len(l.split()) <= 8 and not re.search(r"[.,:;]\s*$", l) and tuple(_words_of(l)[-3:]) not in _heads]
     odd_captions += passages.headings(_lone, [p.get_text("words") for p in _doc], _words_of) + passages.in_the_title_block(_authored, range(_front_end))
     odd_captions += passages.merged_headings(_authored, [p.get_text("words") for p in _doc], _words_of)
+    odd_captions += passages.caption_numbers(list(enumerate(_full)), _page, _words_of)
     odd_captions += passages.bare_labels([(n, l) for n, l in enumerate(_full) if n >= _front_end], pages, _words_of)
     _bare_signs += passages.other_letters(_found, pages)
     _not_there += passages.unprinted_words(_found, _page)
