@@ -330,7 +330,8 @@ def labels_of(runs):
         h = w[3] - w[1]
         return any(o is not w and not o[6] and -0.2 * h <= max(o[0] - w[2], w[0] - o[2]) < 0.25 * h and min(o[3], w[3]) - max(o[1], w[1]) > 0.2 * min(h, o[3] - o[1])
                    and abs(o[3] - w[3]) > 0.12 * h
-                   and not (abs(o[3] - o[1] - h) < 0.03 * h and abs(o[1] - w[1]) > 0.5 * h and re.fullmatch(r"[-−–+]?[\d.,]+", o[7])) for o in runs)          # the last numbers of two axes that meet
+                   and not (abs(o[3] - o[1] - h) < 0.03 * h and (w[1] - o[1]) * (1 if w[0] > o[0] else -1) > 0.25 * h and re.fullmatch(r"[-−–+]?[\d.,]+", o[7]))
+                   for o in runs)                    # the first numbers of two axes that meet: the right one stands lower, where an exponent stands higher
     # 0,250 cannot be thousands: then the commas of this page are decimal points
     comma = any(re.fullmatch(r"[-−–+]?(?:0,\d+|\d+,(?:\d{1,2}|\d{4,}))", w[7]) for w in runs)
     for w in runs:
@@ -763,7 +764,7 @@ def factor(runs, b, along, labels, others=()):
     if len(got) == 1:
         return got[0][1], [got[0][0]], None
     odd = got or [w for w in near if re.fullmatch(r"10(\^\{[^}]*\}|[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+)", w[7]) and along == "y" and w[3] < b[1] + 1] or [w for w in near if re.search(r"[\d}]\s?[+−–-]\s?\d[\d.]*\s?(?:[×x·⋅*]\s?10|e)", w[7]) and not re.search(r"[A-Za-df-wyz]", w[7])] or [w for w in near if OFFSET.fullmatch(w[7]) and re.search(r"[-−–+]\s?\d", w[7]) and ("e" in w[7] or "10^" in w[7] or w[7][0] == "+")] \
-        or [w for w in near if along == "y" and re.search(r"[×x·∙⋅*]\s?10\^\{|\de[-−–+]?\d", w[7]) and not re.search(r"[A-Za-df-wyz]", w[7])]          # such as ×10^1+10^6
+        or [w for w in near if along == "y" and re.search(r"[×x·∙⋅*]\s?10(?:\^\{|[⁻⁰¹²³⁴⁵⁶⁷⁸⁹])|\de[-−–+]?\d", w[7]) and not re.search(r"[A-Za-df-wyz]", w[7])]          # such as ×10^1+10^6
     if odd:
         text = " and ".join(w[4] for w in ([w for w, _ in got] or odd))
         return 1.0, [], f"its {along} axis carries a printed factor or offset that could not be read for certain ({text})"
@@ -888,11 +889,11 @@ def _crossing(subs):
 
 
 class Mark:
-    __slots__ = ("shape", "x", "y", "size", "sure", "s", "look", "note", "series", "bar", "turn")
+    __slots__ = ("shape", "x", "y", "size", "sure", "s", "look", "note", "series", "bar", "turn", "ground")
 
     def __init__(self, shape, x, y, size, sure, s, look):
         self.shape, self.x, self.y, self.size, self.sure, self.s, self.look = shape, x, y, size, sure, s, look
-        self.note, self.series, self.bar, self.turn = [], None, None, None
+        self.note, self.series, self.bar, self.turn, self.ground = [], None, None, None, None
 
 
 def marks_of(ss):
@@ -1876,7 +1877,7 @@ class Contents:
                 used = {q["rect"] for q in got}
                 for q in got:                        # a filling as wide as it is high was taken for a mark: the outline around it is not the bar's colour
                     if q["s"].fill is None:
-                        q["s"] = next((m.ground for m in squares if m.s is q["s"] and getattr(m, "ground", None)), q["s"])
+                        q["s"] = next((m.ground for m in squares if m.s is q["s"] and m.ground), q["s"])
                 self.bars = got
                 self._whole_bars()
                 got = self.bars
@@ -2779,7 +2780,6 @@ def _panel(a, c, areas, runs, skip):
         if l["curved"]:
             d["kind"] = "smooth curve: the points are the nodes it is drawn through"
         lines.append(put(d, l["note"]))
-    for q in sorted(c.bars, key=lambda q: q["at"]):
     # the bars of a histogram touch each other: the edges of each are the bounds of its bin
     looks, bins = collections.defaultdict(list), set()
     for q in c.bars:
@@ -2797,6 +2797,7 @@ def _panel(a, c, areas, runs, skip):
             last = hi
         if len(few) >= 3 and sum(touch) >= 0.6 * len(few) and not (len(runs_of) >= 2 and runs_of[0] <= 8 and sum(n == max(runs_of) for n in runs_of) >= 0.7 * len(runs_of)):
             bins |= {id(q) for q in few}
+    for q in sorted(c.bars, key=lambda q: q["at"]):
         level = q["level"]
         val, axis = (X, fx) if level else (Y, fy)
         ns = [*q["note"]]
@@ -2817,9 +2818,9 @@ def _panel(a, c, areas, runs, skip):
             ns.append("bars of several series stand side by side: this is the place of the bar, not of its group")
         if other and not named:
             d["at"] = (Y if level else X)(at)
-        elif not named:
             if id(q) in bins:
                 d["edges"] = sorted(X(v) for v in side[0])
+        elif not named:
             ns.append("which category this bar belongs to could not be read; the bars are listed " + ("from top to bottom" if level else "from left to right"))
         if q["err"]:
             d["lo"], d["hi"] = sorted((val(q["err"][0]), val(q["err"][1])))
