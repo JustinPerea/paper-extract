@@ -705,8 +705,29 @@ def test_a_second_axis_in_other_words(td):
             p.line(UP), p.line([(x, 80 - y) for x, y in UP], BLUE)
         return go
     for case in (("1 ms", "2 ms", "3 ms"), None), ((), "Memory use"):
-        rows, _ = read(td, draw(*case))
-        assert len(rows) == 10 and not sure(rows), (case, rows)
+        rows, said = read(td, draw(*case))
+        why = said["panels_without_values"][0]["reason"]          # on which scale a line was drawn is not known: no number
+        assert not rows and "second y axis" in why and "nothing in the drawing shows" in why, (case, rows, why)
+
+    def twin(page, text="%d ms", caps=False):
+        """matplotlib's twinx: tick marks across the frame, data, frame; then the same for the axis at the right."""
+        p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+        across = lambda x, vs, n=3.5: [page.draw_line((x - n / 2, p.Y(v)), (x + n / 2, p.Y(v)), color=BLACK if n < 5 else RED, width=0.8) for v in vs]
+        across(BOX[0], (0, 20, 40, 60, 80))
+        p.line(UP)
+        page.draw_rect(BOX, color=BLACK, width=0.8)
+        if caps:
+            across(BOX[2], (30, 55), 6)
+            return
+        across(BOX[2], (10, 30, 50, 70))
+        for k, v in enumerate((10, 30, 50, 70)):
+            p.text(text % k, 407, p.Y(v) + 3)
+        p.line([(x, 80 - y) for x, y in UP], BLUE)
+        page.draw_rect(BOX, color=BLACK, width=0.8)
+    rows, said = read(td, twin)
+    assert {r["colour"] for r in rows} == {"#ff0000"} and len(rows) == 5, ("the order of the drawing says that blue belongs to the axis in ms", rows)
+    rows, _ = read(td, lambda page: twin(page, caps=True))
+    assert len(rows) == 5 and not any("second y axis" in (r["note"] or "") for r in rows), ("two caps at the right edge are no axis", rows)
 
 
 def test_strokes_that_are_no_error_bars(td):
@@ -848,8 +869,8 @@ def test_more_signs_of_other_things(td):
         for v in (5, 28, 51, 74):
             page.draw_line((400, p.Y(v)), (404, p.Y(v)), color=BLACK, width=0.8)
         p.line(UP), p.line([(x, 80 - y) for x, y in UP], BLUE)
-    rows, _ = read(td, right)
-    assert len(rows) == 10 and not sure(rows), rows
+    rows, fig = read(td, right)
+    assert not rows and "second y axis" in fig["panels_without_values"][0]["reason"], (rows, fig)
 
     def stems(page):
         p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])

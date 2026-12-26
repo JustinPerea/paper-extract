@@ -1490,8 +1490,10 @@ def _other_marks_at_the_right(b, H, V):
     """Whether the tick marks at the right edge are even and stand at other heights than those at the left: they are of another scale."""
     L, R = _edge_ticks(b, H, V, "left")[0], _edge_ticks(b, H, V, "right")[0]
     left, right = L.major()[0], R.major()[0]
-    if right and all(any(abs(t - u) < 0.4 and abs(L.long[u] - R.long[t]) < 0.3 for u in L) for t in right):
+    if right and all(any(abs(t - u) < 0.4 and L.long[u] > R.long[t] - 0.3 for u in L) for t in right):
         return False                                 # each has its like at the left, where the strokes of a mark on the edge can be longer than all tick marks
+    if not any(abs(n - R.long[t]) < 0.3 for n in L.long.values() for t in right):
+        return False                                 # a program draws the tick marks of both axes at one length: these are the caps of error bars, or an arrow
     steps = np.diff(right)
     if len(right) < 2 or len(left) < 2 or np.ptp(steps) > 0.3 or steps.min() < (4 if len(right) > 2 else 15):
         return False
@@ -1631,6 +1633,7 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                 a.second = (None, [], "no numbers are printed at it")
                 a.doubts.append("the tick marks at the right edge are those of a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
             elif len(found) == 1 and along == "y" and side == "left" and _written_at_the_right(a.b, runs, [w for _, w in labels], boxes, H, V, ss):
+                a.second = (None, [], "what is written along it could not be read as numbers")
                 a.doubts.append("something is written along the right edge as on a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
             if len(found) == 2 and along == "y" and side == "left":
                 x0 = min(w[0] for _, w in found[1][2])      # the numbers of a colour bar, which has a frame of its own beside the plot, are no axis of the plot
@@ -3132,7 +3135,9 @@ def panels(page, words):
             if a.second[1]:                              # two printed scales, and nothing shows which of them a line follows: a number from one of them would be a guess
                 span = lambda ls: " to ".join(f(ls, key=lambda q: float(q[0]))[1][7] for f in (min, max))
                 a.why["y"] = f"the plot has two y axes (left {span(a.labels['y'])}, right {span(a.second[1])}), and nothing in the drawing shows which of them its lines and marks belong to"
-                a.fit["y"], a.doubts = None, [d for d in a.doubts if not twin(d)]
+            else:
+                a.why["y"] = f"it seems to have a second y axis on the right ({a.second[2]}), and nothing in the drawing shows which of the two its lines and marks belong to"
+            a.fit["y"], a.doubts = None, [d for d in a.doubts if not twin(d)]
         c = Contents(a, marks, rest, groups, images, far_legends, everything)
         if not a.silent:
             out.append(_panel(a, c, areas, runs, skip))
@@ -3149,7 +3154,7 @@ def _two_axes(a, ss, marks, rest, groups):
     inside = lambda s: b[0] - 1 <= s.x <= b[2] + 1 and b[1] - 1 <= s.y <= b[3] + 1
     own = [s for s in ss if b[0] - 18 <= s.x <= b[2] + 18 and b[1] - 18 <= s.y <= b[3] + 18 or _same(s.box, b, 1.5)]
     level = [s for s in own if s.kind == "s" and s.h < 0.05 and 0.5 < s.w <= 16]
-    at = lambda s, x: min(abs(s.box[0] - x), abs(s.box[2] - x)) < 1.3
+    at = lambda s, x: min(abs(s.box[0] - x), abs(s.box[2] - x)) < 1.3 or s.w <= 16 and s.box[0] < x < s.box[2]          # inside, outside or across the frame
     left = [t["pos"] for t in a.fit["y"]["ticks"]]
     right = [t["pos"] for t in a.second[0]["ticks"]] if a.second[0] else [s.y for s in level if at(s, b[2]) and not any(abs(s.y - t) < 0.6 for t in left)]
     near = lambda s, ts: any(abs(s.y - t) < 0.6 for t in ts)
