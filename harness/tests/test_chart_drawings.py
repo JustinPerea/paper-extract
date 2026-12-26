@@ -1631,6 +1631,22 @@ def test_contour_lines_and_their_short_pieces(td):
     assert [(round(r["x"], 2), round(r["y"], 1)) for r in rows if r["mark"] == "line"] == up + piece, rows
 
 
+def test_labels_that_start_at_the_edge_of_the_page(td):
+    """2611.34867 Figure F.1: a page trimmed close to its tick labels. −14 is whole when its minus is on the page; 14 that starts there can have lost a sign."""
+    def edge(first, at):
+        def go(page):
+            p = Plot(page, (24, 30, 364, 240), [0, 2, 4, 6, 8], [-14, -12, -10, -8], ynums=[""] * 4)
+            for v in (-14, -12, -10, -8):
+                page.insert_text((at if v < -9 else at + 5, p.Y(v) + 3), f"{first}{-v}", fontsize=9)
+            p.line([(1, -13), (3, -9), (5, -11)], RED)
+        return go
+    rows, _ = read(td, edge("-", 0.4), (400, 280))
+    assert [round(r["y"], 1) for r in rows] == [-13, -9, -11], rows
+    for first, at in (("", 0.4), ("-", -1.5)):
+        rows, fig = read(td, edge(first, at), (400, 280))
+        assert not rows and "a part of its tick labels is cut off" in json.dumps(fig["panels_without_values"]), (first, at, rows)
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
