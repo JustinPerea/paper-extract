@@ -2521,16 +2521,28 @@ class Contents:
         for s in own:
             if s.kind == "s" and s.ink is not None:
                 flat += [(s, q) for q in s.subs if len(q) == 2]
-        form = lambda s: s.rects[0] if len(s.rects) == 1 and len(s.subs) == 1 else s.box if len(s.subs) == 1 and s.fill is not None and not s.curved[0] and 6 <= len(s.subs[0]) <= 13 else None
-        rects = [(r, s) for s in [*own, *(m.s for m in points), *(m.ground for m in points if m.ground)] if (r := form(s)) and 2 < r[2] - r[0] < 0.6 * (b[2] - b[0]) + 60 and r[3] - r[1] > 0.4]
+        def form(s):
+            if len(s.rects) == len(s.subs) == 1:
+                return s.rects[0]
+            if len(s.subs) != 1 or s.curved[0] or not 6 <= len(s.subs[0]) <= 13:
+                return None
+            for k in (0, 1):                             # a box with notches: two edges and the bottom of a notch in each; the polygon of a band has many places
+                at = sorted({round(p[k], 1) for p in s.subs[0]})
+                if 3 <= len(at) <= 4 and abs(at[0] + at[-1] - at[1] - at[-2]) < 0.4 and sum(min(abs(p[k] - at[0]), abs(p[k] - at[-1])) < 0.1 for p in s.subs[0]) >= 6:
+                    return s.box
+            return None
+        rects = [(r, s) for s in [*own, *(m.s for m in points), *(m.ground for m in points if m.ground)] if (r := form(s)) and 2 < r[2] - r[0] and r[3] - r[1] > 0.4]
         self.box_places, gone = [], set()
         for level in (0, 1):                             # upright boxes, then lying ones
             u, v = (0, 1) if not level else (1, 0)       # u runs across the box, v along it
             along = [(q, s) for s, q in flat if abs(q[0][u] - q[1][u]) < 0.05 and abs(q[0][v] - q[1][v]) > 0.3]
             cross = [(q, s) for s, q in flat if abs(q[0][v] - q[1][v]) < 0.05 and abs(q[0][u] - q[1][u]) > 1]
             found = []
+            along = [x for x in along if b[v] - 0.5 <= min(x[0][0][v], x[0][1][v]) and max(x[0][0][v], x[0][1][v]) <= b[v + 2] + 0.5]          # tick marks point away from the plot
             for r, s in rects:
                 lo, hi, near, far = r[u], r[u + 2], r[v], r[v + 2]
+                if hi - lo > 0.6 * (b[u + 2] - b[u]) or far - near > 0.97 * (b[v + 2] - b[v]):
+                    continue                             # the ground of the plot, or a stripe across it
                 mid = (lo + hi) / 2
                 median = [x for x in cross if abs(min(x[0][0][u], x[0][1][u]) - lo) < 1 and abs(max(x[0][0][u], x[0][1][u]) - hi) < 1 and near - 0.3 <= x[0][0][v] <= far + 0.3]
                 up = [x for x in along if abs(x[0][0][u] - mid) < 0.6 and abs(max(x[0][0][v], x[0][1][v]) - near) < 0.6]
