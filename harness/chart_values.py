@@ -434,11 +434,20 @@ def as_json(fig):
 
 
 # ---------- the folder, the index and the report ----------
+def tidy(o):
+    """Every number with ten digits and no -0.0: what lies behind them is noise of the arithmetic, and it differs from one computer to another."""
+    if isinstance(o, float):
+        return float(f"{o:.10g}") + 0.0
+    if isinstance(o, dict):
+        return {k: tidy(v) for k, v in o.items()}
+    return [tidy(v) for v in o] if isinstance(o, list) else o
+
+
 def build(P, man=None):
     """{figure id: values} for every figure with a chart that a stage looked at, in the order of the paper."""
     man = man or json.loads((P / "work/manifest.json").read_text())
     got = {f["id"]: figure_values(P, man, f) for f in man.get("figures") or [] if f.get("id")}
-    return {fid: v for fid, v in got.items() if v}
+    return {fid: tidy(v) for fid, v in got.items() if v}
 
 
 def files(figs):
