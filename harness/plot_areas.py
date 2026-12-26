@@ -2266,6 +2266,11 @@ class Contents:
                 return False
             return all(q[0][0] > p[-1][0] + 0.3 for p, q in zip(subs, subs[1:]))
         gaps = {id(s) for s in {id(s): s for s, *_ in pieces}.values() if gapped(s)}
+        capping = collections.defaultdict(list)               # short upright strokes by the place of their middle
+        for s, p, curved, closed in pieces:
+            if len(p) == 2 and upright(p) and abs(p[0][1] - p[1][1]) <= 14:
+                capping[round(p[0][0])].append((p[0][0], (p[0][1] + p[1][1]) / 2, abs(p[0][1] - p[1][1]), s.ink))
+        ends_in_caps = lambda s, p: all(any(ink == s.ink and abs(x - e[0]) < 0.4 and abs(y - e[1]) < 0.4 for k in (-1, 0, 1) for x, y, _, ink in capping.get(round(e[0]) + k, ())) for e in (p[0], p[-1]))
         for s, p, curved, closed in pieces:
             aside = self.cut and s.home is None
             if id(s) in gaps and not aside and not (look(s) in grid):
@@ -2285,6 +2290,10 @@ class Contents:
                 if flat and x1 - x0 <= max(16, 0.35 * W) and any(abs((x0 + x1) / 2 - x) < 0.3 and abs(p[0][1] - y) < 0.3 for x, y in tips.get(round((x0 + x1) / 2), ())):
                     caps.append((p[0][1], x0, x1, s))
                     flats.append((p[0][1], x0, x1, s, None))
+                    continue
+                if n == 2 and flat and not closed and not aside and x1 - x0 < 0.9 * W and ends_in_caps(s, p):
+                    flats.append((p[0][1], x0, x1, s, "level error bar"))                      # a cap at each end: the interval of a point, however long, also in the look of a line that the legend names
+                    level_bars.append((x0, x1, p[0][1]))
                     continue
                 if n >= 3 and flat and s.parts > 1 and min(abs(p[0][1] - b[1]), abs(p[0][1] - b[3])) < 1.2:
                     self.left["straight stroke"] += 1                                           # empty bars side by side look like this
@@ -2690,7 +2699,7 @@ class Contents:
                 hits = [h for h in hits if h[0]]
             for own, pts, obj, kind, hit in hits:
                 size = [flats[k][2] - flats[k][1] for ks_ in hit.values() for k in ks_]
-                closed = lambda f: any(min(abs(st[0] - f[1]), abs(st[0] - f[2])) < 0.3 and abs((st[1] + st[2]) / 2 - f[0]) < 0.4 for st in self.stems)
+                closed = lambda f: f[4] == "level error bar" or any(min(abs(st[0] - f[1]), abs(st[0] - f[2])) < 0.3 and abs((st[1] + st[2]) / 2 - f[0]) < 0.4 for st in self.stems)
                 if len(size) > 1 and max(size) <= 16 and max(size) - min(size) < 0.05 and not any(closed(flats[k]) for ks_ in hit.values() for k in ks_):
                     if kind == "marks":
                         for i in hit:                    # a short stroke of one length is a part of the mark as well as it is an error bar
@@ -2700,14 +2709,20 @@ class Contents:
                     others = [q for _, p2, o2, _, h2 in hits if o2 is not obj for j, k2 in h2.items() for q in [p2[j]] if set(k2) & set(ks_) and math.dist(q, pts[i]) > 0.3]
                     twice = [j for j, k2 in hit.items() if j != i and set(k2) & set(ks_) and math.dist(pts[j], pts[i]) > 0.3]
                     if len(ks_) != 1 or others or twice:
+                        open_ = "which of the level strokes through this point is its error bar could not be told, so it has none here"
                         if kind == "marks":
-                            obj[i].note.append("which of the level strokes through this point is its error bar could not be told, so it has none here")
+                            obj[i].note.append(open_)
+                        else:
+                            obj.setdefault("said", {}).setdefault(i, open_)
                         continue
                     away = abs(pts[i][1] - flats[ks_[0]][0])
                     close = [abs(p2[j][1] - flats[ks_[0]][0]) for _, p2, o2, k2_, h2 in hits if o2 is obj or k2_ == kind for j, k2 in h2.items() if ks_[0] in k2 and (o2 is not obj or j != i) and math.dist(p2[j], pts[i]) <= 0.3]
                     if close and not (away < 0.02 and min(close) > 2 * away + 0.02):          # as with the upright ones
+                        open_ = "which of the level strokes through this point is its error bar could not be told, so it has none here"
                         if kind == "marks":
-                            obj[i].note.append("which of the level strokes through this point is its error bar could not be told, so it has none here")
+                            obj[i].note.append(open_)
+                        else:
+                            obj.setdefault("said", {}).setdefault(i, open_)
                         continue
                     y, x0, x1 = flats[ks_[0]][:3]
                     used.add(ks_[0])

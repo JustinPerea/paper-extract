@@ -2221,6 +2221,32 @@ def test_two_or_one_numbers_on_one_of_two_axes(td):
     assert [round(r["y"], 2) for r in rows] == [20, 35, 25, 40] and "only one number (500) is printed at it" in fig["panels_without_values"][0]["reason"], (rows, fig["panels_without_values"])
 
 
+def test_level_intervals_in_the_colour_of_a_line(td):
+    """An independent review: level intervals of 22 pt in the look of a line that the legend names became ten points of that line. With caps at both ends a stroke is an interval, also when it is
+    long. Where two lines cross at one interval, both points say that its owner is open. Controls: the crossing moved apart by 0.18 and by 9 pt, and intervals of 15 pt."""
+    def draw(l, r, shift):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 20, 40, 60, 80])
+            trout, pike = p.at([(1, 18), (4, 40), (7, 52)]), [(x, y + shift) for x, y in p.at([(1, 55), (4, 40), (7, 27)])]
+            page.draw_polyline(trout, color=BLUE, width=1), page.draw_polyline(pike, color=BLUE, width=1, dashes="[5 3] 0")
+            for x, y in (trout[0], trout[2], *pike):          # five intervals: the one in the middle belongs to Pike
+                page.draw_line((x - l, y), (x + r, y), color=BLUE, width=1)
+                for e in (x - l, x + r):
+                    page.draw_line((e, y - 1.5), (e, y + 1.5), color=BLUE, width=1)
+            for k, (name, dash) in enumerate((("Trout", None), ("Pike", "[5 3] 0"))):
+                page.draw_line((80, 50 + 14 * k), (104, 50 + 14 * k), color=BLUE, width=1, dashes=dash), page.insert_text((110, 53 + 14 * k), name, fontsize=9)
+            page.draw_rect((74, 42, 150, 72), color=GREY, width=0.5)
+        return go
+    for l, r in ((10, 12), (9, 6)):
+        for shift in (0, 0.18, 9):
+            rows, _ = read(td, draw(l, r, shift))
+            assert [(q["series"], round(q["x"], 3)) for q in rows] == [(s, x) for s in ("Trout", "Pike") for x in (1, 4, 7)], (l, shift, rows)
+            low = [None if q["x_low"] is None else round((q["x"] - q["x_low"]) * 42.5, 1) for q in rows]
+            assert low == [l, None, l, l, l if shift else None, l], (l, shift, low)
+            open_ = ["which of the level strokes" in (q["note"] or "") for q in rows]
+            assert open_ == [False, shift != 9, False, False, shift == 0, False], (l, shift, open_)
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
