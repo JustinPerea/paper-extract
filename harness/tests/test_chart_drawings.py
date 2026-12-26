@@ -2220,6 +2220,17 @@ def test_two_or_one_numbers_on_one_of_two_axes(td):
     rows, fig = read(td, _two_scales("LaRb", right=(500,), extra=ticks), (540, 360))
     assert [round(r["y"], 2) for r in rows] == [20, 35, 25, 40] and "only one number (500) is printed at it" in fig["panels_without_values"][0]["reason"], (rows, fig["panels_without_values"])
 
+    def with_unit(numbers):                              # m332070: "1000 ms" is printed there, and the reason said that no numbers are
+        def go(page, X, L, R):
+            ticks(page, X, L, R)
+            for v in (125, 375, 625, 875) if numbers else ():
+                page.insert_text((467, R(v) + 3.5), f"{v} ms", fontsize=10, color=BLUE)
+        return go
+    for numbers, why in ((True, 'what is printed at it (such as "'), (False, "no numbers are printed at it")):
+        rows, fig = read(td, _two_scales("LaRb", right=(), extra=with_unit(numbers)), (540, 360))
+        reason = fig["panels_without_values"][0]["reason"]
+        assert [round(r["y"], 2) for r in rows] == [20, 35, 25, 40] and why in reason and ("no numbers" in reason) != numbers, (numbers, rows, reason)
+
 
 def test_level_intervals_in_the_colour_of_a_line(td):
     """An independent review: level intervals of 22 pt in the look of a line that the legend names became ten points of that line. With caps at both ends a stroke is an interval, also when it is

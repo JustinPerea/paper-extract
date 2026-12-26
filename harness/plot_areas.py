@@ -1703,7 +1703,11 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                     beside = []
             if len(found) == 1 and along == "y" and side == "left" and (beside or _other_marks_at_the_right(a.b, H, V)):
                 beside = beside or [w for w in runs if not w[6] and 0 <= w[0] - b[2] <= 30 and b[1] - 4 <= (w[1] + w[3]) / 2 <= b[3] + 4 and NUMBER.fullmatch(w[4].strip()) and not any(w is q for o in boxes if o is not b for side_ in got[id(o)] for _, q in side_)]
-                a.second = (None, [], f"only one number ({beside[0][7]}) is printed at it, and a scale needs two" if len(beside) == 1 else "no numbers are printed at it")
+                # "1000 ms": printed, but no number for us
+                other = [w[4].strip() for w in runs if not w[6] and 0 <= w[0] - b[2] <= 30 and re.search(r"\d", w[4]) and any(abs((w[1] + w[3]) / 2 - t) < 0.6 + 0.22 * (w[3] - w[1]) for t in _edge_ticks(a.b, H, V, "right")[0])
+                         and not any(w is q for o in boxes if o is not b for side_ in got[id(o)] for _, q in side_)]
+                a.second = (None, [], f"only one number ({beside[0][7]}) is printed at it, and a scale needs two" if len(beside) == 1 else
+                            f'what is printed at it (such as "{other[0]}") could not be read as a scale' if other else "no numbers are printed at it")
                 a.doubts.append("the tick marks at the right edge are those of a second y axis, and the drawing does not say which marks belong to it: this is the left scale")
             elif len(found) == 1 and along == "y" and side == "left" and _written_at_the_right(a.b, runs, [w for _, w in labels], boxes, H, V, ss):
                 a.second = (None, [], "what is written along it could not be read as numbers")
@@ -2601,7 +2605,7 @@ class Contents:
                 if len(ms) >= 4 and 0 < len(bare) <= 0.4 * len(ms):
                     for m in bare:
                         if not any("error bar" in n and ("level" in n) == bool(word) for n in m.note):
-                            m.note.append(f"most points of this look have a {word}error bar, and none was found here")
+                            m.note.append(f"most points of this look have {word or "an "}error bar{"s" if word else ""}, and none was found here")
 
     def _error_bars(self):
         """An error bar is a stroke of its own through a point of a series, and most points of the series have one."""
