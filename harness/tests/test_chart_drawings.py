@@ -1653,6 +1653,19 @@ def test_labels_that_start_at_the_edge_of_the_page(td):
         assert not rows and "a part of its tick labels is cut off" in json.dumps(fig["panels_without_values"]), (first, at, rows)
 
 
+def test_bars_without_height_are_zeros(td):
+    """2612.07908 Figure 2f: where the count is 0 the bar is drawn without any height. It has the colour and the width of its series and lies on the axis: its value is 0."""
+    def draw(page):
+        p = Plot(page, BOX, [], [0, 20, 40, 60], xlim=(0, 8))
+        for k, (red, blue) in enumerate(((39, 50), (0, 0), (56, 50))):
+            for j, (v, ink) in enumerate(((red, RED), (blue, BLUE))):
+                x0, x1 = p.X(0.6 + 2.5 * k + j), p.X(1.5 + 2.5 * k + j)
+                append(page, f"{ink[0]} {ink[1]} {ink[2]} rg {x0} {300 - p.Y(0)} {x1 - x0} {p.Y(0) - p.Y(v)} re f\n")
+        append(page, f"0 0.6 0 rg {p.X(7.6)} {300 - p.Y(0)} 3 0 re f\n")          # in no colour of the bars: not known
+    rows, _ = read(td, draw)
+    assert sorted((r["colour"], round(r["y"])) for r in rows if r["mark"] == "bar") == [("#0000ff", 0), ("#0000ff", 50), ("#0000ff", 50), ("#ff0000", 0), ("#ff0000", 39), ("#ff0000", 56)], rows
+
+
 def test_random_chart_drawings(td):
     """Charts of known random data drawn by the plotting programs of this computer: no row without a note is wrong. pgfplots comes with the TeX that the
     other tests need; gnuplot and R are used when they are there."""
