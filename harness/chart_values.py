@@ -46,7 +46,10 @@ _UNIT = re.compile(rf"(?:10\^?\{{?[−-]?\d+\}}?\s*)?{_UNIT_WORD}(?:\^?\{{?[−-
 
 
 def unit_of(label):
-    """The unit an axis label prints in its last brackets, "Time (ms)" or "Flux [erg/s]"; None when what stands there is no unit."""
+    """The unit an axis label prints in its last brackets, "Time (ms)" or "Flux [erg/s]", or that it is as a whole, "ms" or "Million JPY"; None when what stands there is no unit."""
+    whole = (label or "").strip()
+    if len(whole) > 1 and (re.fullmatch(r"(?:(?:thousand|million|billion|trillion)s?\s+(?:of\s+)?)?(?:JPY|USD|EUR|GBP|CNY|CHF|KRW|INR|yen|euros?|(?:US )?dollars?)", whole, re.I) or _UNIT.fullmatch(whole)):
+        return whole
     m = re.search(r"[(\[]([^()\[\]]+)[)\]]\s*$", label or "")
     return m.group(1).strip() if m and _UNIT.fullmatch(m.group(1).strip()) else None
 
@@ -380,7 +383,7 @@ def _from_pixels(P, rel, source, labels):
         yield {"name": None, "letter": p.get("letter"), "source": source, "file": rel, "index": k, "how": PIXELS, "axes": axes, "series": series, "left_out": left if series else 0,
                "exactness": "in images of charts whose data is known (random_charts.py), three of five such values lay within 2.5 pixels of the data (one_pixel is in units of the axis); "
                             "two of five did not: they belonged to no data, to another line, or to a scale that was read wrongly. So every value has a note. A plot of the image whose axes were not found is not listed",
-               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()), "gaps": [*(lone if p is ch["panels"][0] else []), IMAGE],
+               "not_measured": [{"what": w, "count": n} for w, n in sorted(gone.items())], "remarks": list(trouble.values()), "gaps": [IMAGE], "of_image": lone if p is ch["panels"][0] else [],
                "box": p.get("plot_box_px"),
                "raw_bars": [(s.get("color"), b["px"], b["top"]) for s in p.get("series") or [] for b in s.get("bars") or [] if b.get("px")],
                "raw_y": _axis(labels.get((k, "y")), "linear", [t[0] for t in p["y_axis"]["ticks"]], one_pixel=p["y_axis"]["units_per_pixel"], largest_tick_label_error=p["y_axis"]["max_tick_residual"],
@@ -484,10 +487,10 @@ def _right_axis_of(m, others):
     return near[0] if len(near) == 1 else None
 
 
-def _readings_by_axis(m, mate, names, others):
-    """The model reading of a plot whose series stand on two scales, as two measurements: the left one keeps what lies on the numbers of the left axis. The other series go to the right axis when
+def _readings_by_axis(m, mate, away, others):
+    """The model reading of a plot whose series stand on two scales, as two measurements: the left one keeps what lies on the numbers of the left axis. The other series (away: these very ones, as two
+    series can have one name, or none) go to the right axis when
     its numbers were read and hold their values; else they have no axis, and each value says so (2611.32084 Figure 4: salaries of 5 to 7 stood under "Annual births (thousands)", 650 to 1050)."""
-    away = [s for s in mate["series"] if (s["name"] or "unnamed") in names]
     values = [p["y"] for s in away for p in s["points"] if isinstance(p.get("y"), (int, float))]
     axis = _right_axis_of(m, others)
     if axis:
@@ -521,14 +524,15 @@ def _two_scales(pixels, read, others=()):
             continue
         lo, hi = min(ticks), max(ticks)
         heights = {id(s): [p["y"] for p in s["points"] if isinstance(p.get("y"), (int, float))] for s in mate["series"]}
-        other = [s["name"] or "unnamed" for s in mate["series"] if len(heights[id(s)]) >= 3 and (max(heights[id(s)]) < lo - 0.5 * (hi - lo) or min(heights[id(s)]) > hi + 0.5 * (hi - lo))]
+        other = [s for s in mate["series"] if len(heights[id(s)]) >= 3 and (max(heights[id(s)]) < lo - 0.5 * (hi - lo) or min(heights[id(s)]) > hi + 0.5 * (hi - lo))]
         if not other or len(other) == len(mate["series"]):
             continue
         good = {str(s.get("follows_in_pixels") or "").split(" ")[0] for s in mate["series"] if sum(p.get("agreement") == "confirmed" for p in s["points"]) >= 3} - {""}
         gone = [s for s in m["series"] if s["colour"] not in good]
         m["series"] = [s for s in m["series"] if s["colour"] in good]
         n = sum(len(s["points"]) for s in gone)
-        said = f"the plot has a second y axis: {', '.join(other)} {'is' if len(other) == 1 else 'are'} read on another scale than the one measured in pixels"
+        called = lambda s: (s["name"] or "a series without a name") + (f" ({s['colour']})" if s.get("colour") and sum(o["name"] == s["name"] for o in mate["series"]) > 1 else "")
+        said = f"the plot has a second y axis: {', '.join(map(called, other))} {'is' if len(other) == 1 else 'are'} read on another scale than the one measured in pixels"
         m["remarks"] = [*(m.get("remarks") or []), said]
         m["gaps"] = [*(m.get("gaps") or []), said + (f"; {n} pixel values that no reading confirms on this scale are left out" if n else "")]
         if gone and not m["series"]:
@@ -536,8 +540,18 @@ def _two_scales(pixels, read, others=()):
         right = _readings_by_axis(m, mate, other, others)
         if right.get("side"):
             m["side"] = "left"
-            m["gaps"] = [f"{g}: it is the right y axis, whose values are read by a model only" if g.startswith("the image has 1 more set of axis numbers") else g for g in m["gaps"]]
+            for q in pixels:                         # said of the image as a whole
+                q["of_image"] = [f"{g}: it is the right y axis, whose values are read by a model only" if g.startswith("the image has 1 more set of axis numbers") else g for g in q.get("of_image") or []]
         read.insert(next(k for k, r in enumerate(read) if r is mate) + 1, right)
+
+
+def _say_of_the_image(pixels, read):
+    """What is missing from an image as a whole stands at the first of its plots that has values, whichever that is; at the first plot, as a part of the reason, when none has."""
+    said = [g for m in pixels for g in m.pop("of_image", None) or []]
+    if said and (m := next((m for m in [*pixels, *read] if m["series"]), None)):
+        m["gaps"] = [*said, *(m.get("gaps") or [])]
+    elif said:
+        pixels[0]["why"] = "; ".join([pixels[0]["why"], *said] if pixels[0].get("why") else said)
 
 
 def _say_what_confirmed(pixels, read):
@@ -596,13 +610,15 @@ def figure_values(P, man, f):
             got = list(_from_pixels(P, f"work/charts/{rasters[name].name}", source, labels))
             axes_of = {m["index"]: m["axes"] for m in got}
             found += got
+        mine = [m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else []
+        read = []
         if name in readings:
             read = list(_from_model(P, f"work/charts/{readings[name].name}", source, axes_of))
-            _bars_that_agree([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
-            _two_scales([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read,
-                        json.loads(rasters[name].read_text()).get("other_axes") or [] if name in rasters else [])
-            _say_what_confirmed([m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else [], read)
+            _bars_that_agree(mine, read)
+            _two_scales(mine, read, json.loads(rasters[name].read_text()).get("other_axes") or [] if name in rasters else [])
+            _say_what_confirmed(mine, read)
             found += read
+        _say_of_the_image(mine, read)
     if not found and not missing:
         return None
     # a figure of several files: the ones that no stage found a scale in (one with a single file is named in the report as a whole)

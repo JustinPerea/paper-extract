@@ -2500,6 +2500,43 @@ def test_images_with_two_scales_or_two_plots(td):
     assert all("belongs to another axis" in r["note"] and not r["y_axis"] for r in by(_chart_rows(td, "fig1"), "Salary"))
 
 
+def test_readings_on_two_scales_with_one_name(td):
+    """An independent review: when both series of a reading have one name, or none, both went to the other axis, and the births lost theirs: ten readings without an axis, five of them with a false warning.
+    The series are told apart by what they are and not by their names. What is missing from the image as a whole is still said when its first plot loses its values."""
+    axis = lambda ticks: {"units_per_pixel": 1.0, "max_tick_residual": 0.0, "ticks": [[t, 10 * k] for k, t in enumerate(ticks)]}
+    births, salary = [[x, 1000 - 10 * (x - 2012)] for x in range(2012, 2025)], [[x, 750 + 5 * (x - 2012)] for x in range(2012, 2025)]
+    line = lambda color, pts: {"color": color, "markers": [], "curves": [pts]}
+    pt = lambda x, runs, status: {"x": x, "y": sum(runs) / len(runs), "runs": runs, "status": status, **({"why": ["runs differ"]} if runs[0] != runs[-1] else {})}
+    (td / "work/charts").mkdir(parents=True)
+    (td / "work/manifest.json").write_text(json.dumps({"figures": [{"id": "fig1", "number": "1", "caption": "", "sources": ["a.png"]}]}))
+    for width in (13, 100):
+        for ticks in ((7.0, 6.0, 5.0), None, (70.0, 60.0, 50.0)):
+            for names in (("Births", "Salary"), ("Births", None), (None, "Salary"), ("Births", "Births"), (None, None)):
+                raster = {"figure": "fig1", "unread_regions": [{"letter": "b", "box_px": [0, 0, 9, 9]}], "panels": [
+                    {"panel": 1, "x_axis": axis([2012, 2016, 2020, 2024]), "y_axis": axis([1050, 950, 850, 750]), "plot_box_px": [0, 0, width, 100], "series": [line("#000000", births), line("#868686", salary)]}]}
+                if ticks:
+                    raster["other_axes"] = [{"along": "y", "at_px": width + 5 if width < 50 else 110, "ticks": [[t, 10 + 30 * k] for k, t in enumerate(ticks)], "units_per_pixel": 0.03, "max_tick_residual": 0.0}]
+                    if width < 50:
+                        raster["other_axes"][0]["at_px"] = 14
+                reading = {"figure": "fig1", "name": "fig1", "panels": [{"panel": 1, "runs": 2, "notes": ["The right y-axis is labeled Million JPY and has ticks at 5, 6 and 7."], "series": [
+                    {"name": names[0], "colour": "black", "style": "solid", "pixel_track": "#000000 curve 0", "points": [pt(x, [y, y], "confirmed") for x, y in births[:5]]},
+                    {"name": names[1], "colour": "grey", "style": "solid", "points": [pt(x, [5 + 0.1 * k] * 2 if k != 2 else [5.1, 5.3], "runs agree") for k, (x, _) in enumerate(salary[:5])]}]}]}
+                (td / "work/charts/fig1_raster.json").write_text(json.dumps(raster)), (td / "work/charts/fig1_reading.json").write_text(json.dumps(reading))
+                chart_values.main(td)
+                rows = _chart_rows(td, "fig1")
+                case = (width, ticks, names, [(r["series"], r["colour"], r["y"], r["y_axis"], r["y_label"], r["note"][:60]) for r in rows])
+                black, grey = ([r for r in rows if r["how_obtained"] == "read by a model" and r["colour"] == c] for c in ("black", "grey"))
+                assert [float(r["y"]) for r in black] == [1000, 990, 980, 970, 960] and not any("another axis" in r["note"] or r["y_unit"] for r in black), case
+                assert [r["y"] and round(float(r["y"]), 2) for r in grey] == [5, 5.1, "", 5.3, 5.4] and grey[2]["readings"] == "5.1; 5.3", case
+                if ticks == (7.0, 6.0, 5.0):
+                    assert {(r["y_axis"], r["y_label"], r["y_unit"]) for r in grey} == {("right", "Million JPY", "Million JPY")} and {r["y_axis"] for r in black} == {"left"}, case
+                    assert not any("another axis" in r["note"] for r in grey), case
+                else:
+                    assert all("it belongs to another axis" in r["note"] and not r["y_axis"] and not r["y_label"] for r in grey), case
+                views = (td / "out/charts/fig1.csv").read_text(), (td / "out/charts/fig1.json").read_text(), chart_values.text(json.loads((td / "out/charts/fig1.json").read_text()), "a.csv", "a.json")
+                assert all("nothing was measured in part b of the image" in v for v in views), (case, views[0][:600])
+
+
 def test_bars_of_an_image_with_their_printed_values(td):
     """2611.32326 Figure 7: bars measured in an image are only counted, unless the number printed over each of them says the same. The pairs go by colour and order, not by a label that OCR
     misread. The pale edge of a band and the two ends of one interval are no data."""
