@@ -161,7 +161,7 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
                     note(state, colour=w["colour"], X=w["X"], Y=w["Y"], row=g["row"])
             if not state:
                 kind = "point" if w["kind"] == "both" else w["kind"]
-                words = [s for s in said[id(t)] if re.search(KIND[kind], s)]
+                words = [s for s in said[id(t)] if re.search(KIND[kind], s) or w["colour"] and re.search(rf"what is drawn in [#\w, ]*{w['colour']}\b.* it has no values", s)]
                 state = "missing: " + ("this plot has no values, with a reason" if id(t) in none else "this kind of object is named for this plot" if words else "a count of shapes that nothing explains"
                                        if any(re.match(r"(?:drawn but not measured: )?\d+ ", s) for s in said[id(t)]) else
                                        "the figure has no file, and the report " + ("says only that no plot was found" if "no plot with axes was found" in report else "gives the reason") if fig is None and report else "not named")
@@ -172,7 +172,7 @@ def score(panels, fig, boxes, overlap, tol=0.35, report=None, examples=None):
                 if not w[way]:
                     continue
                 got = _ends(ends_of(f, way), w[way], tol) if f else "missing with its row"
-                told = "" if got == "right" else ", named at the point" if f and _of_bars(way, f["row"]["note"]) else ", named for the plot" if any(_of_bars(way, s) for s in said[id(t)]) or id(t) in none else ", not named"
+                told = "" if got == "right" else ", named at the point" if f and (_of_bars(way, f["row"]["note"]) or got == "wrong" and re.search(AXIS("y" if way == "upright" else "x"), f["row"]["note"] or "")) else ", named for the plot" if any(_of_bars(way, s) for s in said[id(t)]) or id(t) in none else ", not named"
                 c[f"{way} error bar: {got}{told}"] += 1
                 if got not in ("right", "missing with its row"):
                     note(f"{way} error bar: {got}{told}", colour=w["colour"], X=w["X"], Y=w["Y"], want=w[way], row=f["row"])

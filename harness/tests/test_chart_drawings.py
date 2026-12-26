@@ -2382,6 +2382,16 @@ def test_the_third_count_of_random_charts(td):
     assert n(c, "nothing is drawn there") + n(c, "level line of unknown colour") == 2, c
     red = {"mark": "level", "y": [1], "x": None, "colour": "#ff0000"}
     assert run(truth(red), fig(across, ("#0000ff", "line", [{"x": 0.7, "y": 1}, {"x": 0.9, "y": 1}])))["row: nothing is drawn there, without a note"] == 2
+    # what the CSV of an image says in general is no word about a lost mark
+    lost = fig(dots((0.5, 0.5)), gaps=[chart_values.IMAGE])
+    lost["panels"][0]["measurements"][0]["how_obtained"] = "from pixels"
+    c = run(truth({"x": [0.5, 1.5], "y": [0.5, 1.5]}), lost)
+    assert c["observation inside: missing: not named"] == 1 and "without being counted" in chart_values.IMAGE, c
+    # what is withheld by its colour is named for that colour only
+    held = ["the plot has two y axes, and neither the print nor the drawing shows which of them what is drawn in #000000, #00ff00 belongs to: it has no values"]
+    for colour, word in (("#000000", "this kind of object is named for this plot"), ("#0000ff", "not named")):
+        c = run(truth({"mark": "line", "x": [0.5, 1.5], "y": [0.5, 1.5], "colour": colour}, {"x": [1], "y": [1]}), fig(dots((1, 1)), gaps=held))
+        assert c[f"observation inside: missing: {word}"] == 2, (colour, c)
     # every observation and every row is in one class
     for t, f in ((truth(flat, rising), fig(across, dots((1, 1)))), (T, fig(dots((1, 1), (0.5, 0.5))))):
         c = run(t, f)

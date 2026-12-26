@@ -286,7 +286,8 @@ def _from_drawing(P, rel, source):
 
 OLD_FILE = "this measurement was made by an older version, which did not look for a second y axis: if the plot has one, some of its values can stand on the wrong scale (run chart_points.py again)"
 MODEL_GAP = "a model read one value for each mark: error bars, intervals and bands around them are not given"
-IMAGE = "this plot is an image: only its marks and lines are measured, no error bars, bands or bars without a printed value"
+IMAGE = ("this plot is an image: only its marks and lines are measured, no error bars, bands or bars without a printed value, and marks that touch, lie under something or are pale, "
+         "and parts of lines, can be missing without being counted")
 BEYOND = "value beyond the numbers of the x axis (of the plot beside it)"
 
 
