@@ -864,7 +864,9 @@ def labels_not_there(ours, theirs, labels):
             if (start, end) == line and not lab["float"] and (lab["mode"] in ("m", "hi") or not fonts):
                 a, b = start if line == own[0] else max(start, ours.formula(end - 1, 0)), end - len(number) * (len(number) < end - start and what[0].endswith(number))
                 if a < b and what[0] != number:
-                    look.append((a, b, lab["mode"] not in ("m", "hi")))
+                    # of several lines each one by itself: the space between two paragraphs can be a little wider
+                    cuts = [a, *(k for k in range(a + 1, b) if "to" in lab and ours.at[k][5] and abs(ours.step(k)[1]) > BASELINE), b]
+                    look += [(first, last, lab["mode"] not in ("m", "hi")) for first, last in zip(cuts, cuts[1:])]
                 if ours.text[slice(*own[0])] == number:           # what is left of a number that is alone on its line, also when it has no letters
                     look.append((end - len(number), end, None))
             if lab["mode"] in ("m", "hi") and not lab["float"] and (a := max(start, ours.formula(end - 1, 0))) < (b := end - len(number) * what[0].endswith(number)):

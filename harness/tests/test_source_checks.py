@@ -1697,6 +1697,21 @@ def test_objects_that_look_alike(td):
             assert out == [["a", "b"], []], (name, out)
 
 
+def test_long_object_with_its_label_at_the_end(td):
+    """An item of two paragraphs whose label is at its end: each of its lines has to look the same, wherever TeX puts it by a fraction of a point more. A word in another colour in its
+    last line is another item."""
+    import label_objects
+    import labelpages
+    import random_labels
+    w = label_objects.Writer(3)
+    first, second, end = w.text(4, 4), w.text(3, 3), w.sentence()
+    item = lambda gap="", last=end: ("\\documentclass{article}\\usepackage{color}\\begin{document}\nSand.\n\n\\begin{enumerate}\\item Silt.\\item " + first + "\n\n" + gap + second + " " + last
+                                     + "\\label{it:x}\\end{enumerate}\n\nThe end.\\newpage Last%s.\\end{document}\n" % gap)
+    (ours, labels), (wider, _), (other, _) = (random_labels.build(td / str(k), source, passes=1) for k, source in enumerate((
+        item(), item("\\vskip.7pt "), item("\\vskip.7pt ", "\\textcolor[rgb]{0,0,.6}{" + end.split()[0] + "} " + " ".join(end.split()[1:])))))
+    assert labels["it:x"]["object"] and labelpages.labels_not_there(ours, wider, labels) == [] and labelpages.labels_not_there(ours, other, labels) == ["it:x"]
+
+
 def test_what_a_label_belongs_to(td):
     """What the build records about the object of a label, and what follows from it: does a label need a float, a heading or the start of its object on its page, or has it none."""
     import random_labels
