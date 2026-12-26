@@ -9,16 +9,17 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 
-SIGNS = "%‰=≠<>≤≥+±∓×≈≡∼°√∞/·" + "".join(map(chr, range(0x391, 0x3ca)))
+SIGNS = "%‰=≠<>≤≥+±∓×≈≡∼°√∞/·≃≅≲≳≪≫∝" + "".join(map(chr, range(0x391, 0x3ca)))
 # paper.md writes a stacked fraction with / and separates entries with ·, and a root can stand on the other side of a word: these count only when the PDF has one and paper.md has none near
 _ONE_WAY = "/√·∞"
-_HARMLESS = re.compile(r"[\s.,;:!?()\[\]{}'\"“”‘’|*_`^$∗\ue011\\&§†‡•·…@#-]|[‐-―−]")
+_HARMLESS = re.compile(r"[⊙\s.,;:!?()\[\]{}'\"“”‘’|*_`^$∗\ue011\\&§†‡•·…@#-]|[‐-―−]")
 _LIKE = {"⩽": "≤", "⩾": "≥", "≦": "≤", "≧": "≥", "~": "∼", "＝": "=", "﹣": "−", "％": "%", "˚": "°"}
 
 
 def _plain(text):
     text = unicodedata.normalize("NFKC", text.replace("≠", "\ue000")).replace("\ue000", "≠")
-    return "".join(_LIKE.get(c, c) for c in re.sub(r"=\u0338|\u0338\s?=", "≠", text))
+    text = "".join(_LIKE.get(c, c) for c in re.sub(r"=\u0338|\u0338\s?=", "≠", text))
+    return re.sub(r"<\s?∼", "≲", re.sub(r">\s?∼", "≳", text))          # one sign, drawn in two pieces
 
 
 def _places(text, where):
@@ -61,7 +62,7 @@ def compare(pages, md_lines):
     printed, ours = defaultdict(list), defaultdict(list)
     ends, text = [], ""
     for p, t in enumerate(pages, 1):
-        text += _plain(t) + "\n"
+        text += re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", _plain(t)) + "\n"
         ends.append((len(text), p))
     for key, got in _places(text, lambda at: ends[bisect.bisect_right([e for e, _ in ends], at)][1]).items():
         printed[key] += got
@@ -106,7 +107,7 @@ def compare(pages, md_lines):
     return differ, compared
 
 
-_NUMBER = re.compile(r"(?P<n>\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.]*\d)|(?P<w>[^\W\d_]+)|(?P<x>[\^_\\]|\[\^)")
+_NUMBER = re.compile(r"(?P<n>\d+(?:\.\d+)?[eE][-−+]?\d+(?!\w)|\d+(?:,\d{3})*(?:\.\d+)?)(?![\d.]*\d)|(?P<w>[^\W\d_]+)|(?P<x>[\^_\\]|\[\^)")
 _LABELS = {"fig": "figure", "figs": "figures", "tab": "table", "sec": "section", "eq": "equation", "eqs": "equations", "ref": "reference"}
 
 
@@ -141,7 +142,7 @@ def _numbers(text, where):
             if len(around) == lo + hi and all(a[0] == "w" for a in around) and any(len(a[1]) > 3 for a in around):
                 a, b = (around[0][2] if lo else s), (around[-1][3] if hi else e)
                 if b - a < 150 and _one_sentence(text[a:s], text[e:b] if hi else text[e:e + 3]) and not (lo > 1 and re.search(r"\n\W*(?:figs?|figure|tab|table)\W*$", text[a:s], re.I)):
-                    out[(lo, *(x[1] for x in around))].append((t.replace(",", ""), where(s), " ".join(text[a:b].split())))
+                    out[(lo, *(x[1] for x in around))].append((t.replace(",", "").replace("−", "-").lower(), where(s), " ".join(text[a:b].split())))
     return out
 
 
@@ -170,3 +171,146 @@ def compare_numbers(pages, md_lines):
             y = next(y for y in b if right[y[0]] > left[y[0]])
             differ.setdefault((x[0], x[1], y[0], y[1]), (x[1], y[1], x[2], y[2]))
     return list(differ.values()), compared
+
+
+_UP, _DOWN = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ", "0123456789+-=()ni"), str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎", "0123456789+-=()")
+
+
+def with_scripts(doc, text_dict):
+    """The text of each page with its raised and lowered characters marked as ^{...} and _{...}, as paper.md writes them: 10^{-22}, Gpc^{-3}, DestVI^{11}. A character is raised when it is
+    smaller than the largest type of its line and stands higher."""
+    pages = []
+    for page in doc:
+        lines = []
+        for b in text_dict(page)["blocks"]:
+            for l in b.get("lines", []):
+                spans = [s for s in l["spans"] if s["text"].strip()]
+                if not spans or abs(l.get("dir", (1, 0))[1]) > 0.1:
+                    continue
+                size = max(s["size"] for s in spans)
+                base = max((s for s in spans if s["size"] > 0.95 * size), key=lambda s: len(s["text"]))["origin"][1]
+                parts, last = [], ""
+                for s in l["spans"]:
+                    up = base - s["origin"][1]
+                    kind = "" if s["size"] > 0.88 * size or not s["text"].strip() else "^" if up > 0.12 * size else "_" if up < -0.05 * size else ""
+                    if kind and kind == last:
+                        parts[-1] = parts[-1][:-1] + s["text"] + "}"
+                    else:
+                        parts.append(f"{kind}{{{s['text']}}}" if kind else s["text"])
+                    last = kind
+                lines.append("".join(parts))
+        pages.append("\n".join(lines))
+    return pages
+
+
+def _scripts(text, where):
+    """(word, kind, a neighbouring word) -> [(the script, place, text)] for each raised or lowered piece."""
+    text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+", lambda m: "^{" + m.group().translate(_UP) + "}", text)
+    text = _plain(re.sub(r"[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎]+", lambda m: "_{" + m.group().translate(_DOWN) + "}", text))
+    text = re.sub(r"([\^_])([-−+]?\d+)", r"\1{\2}", text)          # H_2O; without braces letters can go on into the next word (B_iX), so they are not compared
+    text = re.sub(r"([\^_])([A-Za-z])(?![\w^{])", r"\1{\2}", text)          # c^s, and not B_iX
+    text = re.sub(r"\}(\s?[,–-]\s?)\^\{", r"\1", text)          # ^{6},^{7} is ^{6,7}
+    out = defaultdict(list)
+    toks = [(m.lastgroup, m.group(), m.start(), m.end()) for m in re.finditer(r"(?P<s>[\^_]\{[^{}]*\})|(?P<w>[^\W_]+)", text)]
+    for k, (kind, t, s, e) in enumerate(toks):
+        if kind != "s":
+            continue
+        value = re.sub(r"[^0-9a-z+/-]", "", t[2:-1].lower().replace("−", "-").replace("–", "-"))
+        j = k - 1
+        while j >= 0 and toks[j][0] == "s" and toks[j][3] == toks[j + 1][2]:          # 200^{+30}_{-20}: both belong to 200
+            j -= 1
+        after = toks[k + 1] if k + 1 < len(toks) and toks[k + 1][0] == "w" and not text[e:toks[k + 1][2]].strip(" ") and toks[k + 1][2] <= e + 1 else None
+        if not value:
+            continue
+        if j < 0 or toks[j][0] != "w" or text[toks[j][3]:toks[j + 1][2]].strip(",.;:)]\"”’"):          # ^{31}P, ^{49}Department: it belongs to the word behind it
+            if after is None:
+                continue
+            word, j, k = "›" + after[1].lower(), k, k + 1
+        else:
+            word = toks[j][1].lower()
+        before = [x[1].lower() for x in toks[max(0, j - 6):j] if x[0] == "w"][-2:]
+        behind = [x[1].lower() for x in toks[k + 1:k + 7] if x[0] == "w"][:2]
+        for near in (("<", *before), (">", *behind)):
+            if len(near) == 3 and (len(word) > 4 and word.isalpha() or not any(len(w) == 1 and w.isalpha() for w in near[1:])):
+                out[(word, t[0], near)].append((value, where(s), " ".join(text[max(0, s - 25):e + 15].split())))
+    return out
+
+
+def compare_scripts(marked, md_lines, body=0):
+    """(differences, places compared): a raised or lowered number, sign or letter that is another one in paper.md (or gone, behind the line body) than in the PDF, at the same word with the same words beside it, and a
+    power that paper.md writes as a plain number (10^{13} km as 1013 km)."""
+    text, ends, md, starts = "", [], "", []
+    for p, t in enumerate(marked, 1):
+        text += t + "\n"
+        ends.append((len(text), p))
+    for n, t in md_lines:
+        starts.append((len(md), n))
+        md += re.sub(r"\*\*|(?<!\w)\*|\*(?!\w)", "", markdown(t)) + " \n"
+    printed, ours = _scripts(text, lambda at: _at(ends, at)), _scripts(md, lambda at: _from(starts, at))
+    differ, compared = {}, 0
+    words = lambda t: [m.group().lower() for m in re.finditer(r"[^\W_]+", _plain(t))]
+    w, v = words(md), words(text)
+    bare, bare_printed = ({" ".join(x[i:i + 3]) for i in range(len(x) - 2)} for x in (w, v))
+    for key, a in printed.items():
+        b = ours.get(key, ())
+        # a raised number that is gone from paper.md: the same three words stand there with nothing between them
+        if not b and len(a) == 1 and len(key[0]) > 3 and key[0].isalpha() and key[1] == "^" and a[0][0].isdigit() and key[2][0] == ">":
+            three = f"{key[0]} {key[2][1]} {key[2][2]}"
+            if three in bare and three not in bare_printed and not any(k[0] == key[0] and k[2][0] == ">" and k[2][1] == key[2][1] for k in ours) \
+                    and not re.search(rf"(?i)\b{key[0]}\W{{0,2}}\[\^", md):          # [^3] is the mark of a note
+                n = next((n for n, t in md_lines if n > body and f" {three} " in f" {' '.join(words(t))} "), None)
+                if n:
+                    differ[key] = (a[0][1], n, a[0][2], three)
+        if len(a) != len(b):
+            continue
+        compared += len(a)
+        left, right = Counter(x[0] for x in a), Counter(x[0] for x in b)
+        plain = lambda v: re.fullmatch(r"[0-9/+-]+", v) and 1 or re.fullmatch("[a-z]", v) and 2
+        if left != right:
+            x, y = next(x for x in a if left[x[0]] > right[x[0]]), next(y for y in b if right[y[0]] > left[y[0]])
+            if not plain(x[0]) or plain(x[0]) != plain(y[0]):          # formulas in scripts are written in many ways
+                continue
+            differ.setdefault((key[0], x[0], y[0], y[1]), (x[1], y[1], x[2], y[2]))
+    powers = {}
+    for m in re.finditer(r"(?<![\w.])10\^\{\s*(\d{1,2})\s*\}\W{0,3}([^\W\d_]*)", text):
+        powers[("10" + m.group(1), m.group(2).lower())] = (_at(ends, m.start()), " ".join(text[max(0, m.start() - 25):m.end() + 5].split()))
+    for m in re.finditer(r"(?<![\w.^,])(10\d{1,2})\W{0,3}([^\W\d_]+)", md):
+        if (hit := powers.get((m.group(1), m.group(2).lower()))) and not re.search(rf"(?<![\w.^{{]){m.group(1)}\W{{0,3}}{m.group(2)}", text, re.I):
+            differ[m.start()] = (hit[0], _from(starts, m.start()), hit[1], " ".join(md[max(0, m.start() - 25):m.end() + 5].split()))
+    return list(differ.values()), compared
+
+
+def _at(ends, at):
+    return ends[min(bisect.bisect_right(ends, at, key=lambda e: e[0]), len(ends) - 1)][1]
+
+
+def _from(starts, at):
+    return starts[bisect.bisect_right(starts, at, key=lambda s: s[0]) - 1][1]
+
+
+def compare_written(pages, md_lines):
+    """(differences, places compared): a number between the same two words with the same digits, but cut or written in another way: 46/7% for 46.7%, 3 6M for 36M."""
+    def found(text, where):
+        out = defaultdict(list)
+        for m in re.finditer(r"(?<![^\W\d_])([^\W\d_]{2,})(?=([^\w^\\{}\[\]|$_`]{1,4}\d[\d.,/%; ()]{0,16}(?:[A-Za-z]{0,2}\b)?[^\w^\\{}\[\]|$_`]{0,4})([^\W\d_]{3,}))", text):
+            number = re.search(r"\d(?:.*\d)?", re.sub(r"(?<=\d),(?=\d{3})", "", " ".join(m.group(2).split()))).group()
+            out[m.group(1).lower(), m.group(3).lower()].append((re.sub(r"(?<!\d) | (?!\d)", "", number), where(m.start()), " ".join(text[max(0, m.start() - 10):m.end() + len(m.group(2)) + 12].split())))
+        return out
+    text, ends, md, starts = "", [], "", []
+    for p, t in enumerate(pages, 1):
+        text += re.sub(r"(?<=[a-z])-\n(?=[a-z])", "", _plain(t)) + "\n"
+        ends.append((len(text), p))
+    for n, t in md_lines:
+        starts.append((len(md), n))
+        md += re.sub(r"\*\*|(?<!\w)\*|\*(?!\w)", "", _plain(markdown(t))) + " | \n"
+    a, b = found(text, lambda at: _at(ends, at)), found(md, lambda at: _from(starts, at))
+    differ, compared = [], 0
+    for key, x in a.items():
+        y = b.get(key, ())
+        compared += min(len(x), len(y))
+        left, right = {v[0] for v in x}, {v[0] for v in y}
+        for u in x:
+            v = next((v for v in y if u[0] not in right and v[0] not in left and re.sub(r"\D", "", u[0]) == re.sub(r"\D", "", v[0])), None)
+            if v:
+                differ.append((u[1], v[1], u[2], v[2]))
+    return differ, compared

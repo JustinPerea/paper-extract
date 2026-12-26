@@ -1680,6 +1680,7 @@ sign_places, _signs_seen, number_places = [], 0, []
 if not man.get("scan"):
     _own_text = [(n, re.sub(r"\[\^[^\]]*\]", "", l)) for n, l in enumerate(md_lines, 1) if n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES and not l.startswith("|")]
     number_places, _numbers_seen = signs.compare_numbers(pages, _own_text)
+    number_places += signs.compare_written(pages, _own_text)[0]
     report += ["", f"- Numbers by their place: {_numbers_seen} times a number of a sentence stands between the same words in the PDF and in paper.md; {len(number_places)} times it is another one"]
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in number_places[:20]]
     if number_places:
@@ -1690,6 +1691,13 @@ if not man.get("scan"):
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in sign_places[:20]]
     if sign_places:
         failures.append("signs")
+    script_places, _scripts_seen = signs.compare_scripts(_marked := signs.with_scripts(_doc, text_dict), [(n, l) for n, l in enumerate(md.split("\n") if md.count("\n") + 1 == len(md_lines) else md_lines, 1) if n > 1 and n - 1 not in OWN_LINES | FIGURE_LISTS | LATEX_LINES
+                                                                                                          and l.strip() not in _agent_md_lines and not l.startswith("|")], _after_title)
+    report += ["", f"- Raised and lowered characters: {_scripts_seen} compared at the same word; {len(script_places)} are other ones"]
+    report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in script_places[:20]]
+    if script_places:
+        failures.append("raised characters")
+    sign_places += script_places
 
 # every three words in a row of the text, place by place: words that changed places, a word gone beside its twin, a passage copied to another paragraph
 if not man.get("scan"):

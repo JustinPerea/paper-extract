@@ -953,6 +953,24 @@ def test_changes_that_must_be_found(td):
         assert not bad, bad
 
 
+def test_raised_characters(td):
+    """Another exponent, isotope, unit or mark beside the same words is found, whichever way the script is written; two ways to write the same one are no difference."""
+    import signs
+    printed = ["a mass of 10^{13} km from here and a rate of 5 Gpc^{−3} each year\nthe nucleus ^{31}P was seen in Jones^{2,3} and others today\nwe multiply by 2^{n} here first"]
+    find = lambda *lines: signs.compare_scripts(printed, list(enumerate(lines, 1)))[0]
+    good = ("a mass of 10^{13} km from here and a rate of 5 Gpc^{-3} each year", "the nucleus ³¹P was seen in Jones^{2},^{3} and others today", "we multiply by 2^n here first")
+    assert not find(*good), find(*good)
+    for k, right, wrong in ((0, "10^{13}", "10^{31}"), (0, "10^{13}", "1013"), (0, "^{-3}", "^{3}"), (0, "^{-3}", "^{-2}"), (1, "³¹P", "³²P"), (1, "^{2},^{3}", "^{2},^{4}")):
+        lines = list(good)
+        assert right in lines[k]
+        lines[k] = lines[k].replace(right, wrong)
+        assert find(*lines), (right, wrong)
+    number = lambda ours: signs.compare_numbers(["we train with a rate of 2e-5 for all boats"], [(1, f"we train with a rate of {ours} for all boats")])[0]
+    written = lambda ours: signs.compare_written(["about 46.7% of the 36M sentences and (1, 3) boats"], [(1, ours)])[0]
+    assert not written("about 46.7 % of the 36M sentences and (1,3) boats") and written("about 46/7% of the 36M sentences") and written("of the 3 6M sentences and")
+    assert not number("2e-5") and number("3e-5") and number("2e-4")
+
+
 def test_tilde_in_code_and_addresses(td):
     """In LaTeX ~ is a space, but in a listing, in \\verb and in \\url it is a character that the page prints: "EC & ~B" is not "EC & B"."""
     main = r"""\documentclass{article}\usepackage{url}\title{Signs of Code}\author{Ada Example}\date{}\begin{document}\maketitle
