@@ -349,13 +349,16 @@
    "year": 2018,
    "latex_source": true,
    "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 4095,
    "seconds": 110,
    "route": "tex",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "copied text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2003.05221v3",

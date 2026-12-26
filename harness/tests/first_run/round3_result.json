@@ -197,14 +197,19 @@
    "year": 2024,
    "latex_source": true,
    "licence": "http://creativecommons.org/licenses/by-nc-sa/4.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 10151,
    "seconds": 79,
    "route": "pdf",
    "latex_not_used": "compile failed (engine=pdflatex, exit codes [1, 1, 1]); see ./2407.05115v1/build/l1.log",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "order of paragraphs",
+    "order of sentences",
+    "wrong place"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "1505.04807v2",
@@ -322,13 +327,16 @@
    "year": 2018,
    "latex_source": true,
    "licence": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 1980,
    "seconds": 24,
    "route": "tex",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "copied text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2410.19212v5",
@@ -449,13 +457,16 @@
    "year": 2001,
    "latex_source": true,
    "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 1380,
    "seconds": 6,
    "route": "tex",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "copied text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2211.04096v1",
@@ -490,7 +501,10 @@
    "seconds": 20,
    "route": "pdf",
    "reasons": [
+    "inserted/ungrounded text",
+    "other captions or headings",
     "other words in place",
+    "order of paragraphs",
     "copied text"
    ],
    "unknown_symbols": 0,

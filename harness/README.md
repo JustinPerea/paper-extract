@@ -69,14 +69,15 @@ numbers only, no text of a paper. A round counts once; after its causes are fixe
 |---|---:|---:|---:|---:|
 | 1 | 2 of 29 | 0 of 20 | 2 of 9 | 99.87% |
 | 2 | 2 of 30 | 1 of 20 | 1 of 10 | 99.95% |
-| 3 | 12 of 28 | 6 of 20 | 6 of 8 | 100.00% |
-| 4 | 3 of 28 | 1 of 20 | 2 of 8 | 99.91% |
-| 5 | 4 of 29 | 2 of 20 | 2 of 9 | 99.97% |
+| 3 | 9 of 28 | 3 of 20 | 6 of 8 | 100.00% |
+| 4 | 2 of 28 | 0 of 20 | 2 of 8 | 99.91% |
+| 5 | 3 of 29 | 1 of 20 | 2 of 9 | 99.97% |
 | 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.84% |
 
-The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 December.** When they were measured 33 papers passed, but some rules of the checks
+The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 and 26 December.** When they were measured 33 papers passed, but some rules of the checks
 excused real errors. The 33 conversions of then were checked again with the repaired checks: 26 pass, and 7 had lost something, which the page shows (`verdict_when_measured` in the result files): an equation
-number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place.
+number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place. On 26 December five more of the 26 fell: four have lines twice that the page prints
+once (authors, addresses, a reference, "Preprint submitted to"), and one has paragraphs in another order.
 
 **After every change of `validate.py`, run `compare_checks.py <old harness> harness --wide --papers ...`.** It plants errors of 37 kinds, many in one copy, and names each one that only the old checks catch.
 The 700 errors that were used before were planted in one way for each kind and hid three holes. On 25 December, 4,655 errors in the 20 papers and in six that nobody had worked on: the checks of `5f6fe17` catch 3,547 and those of now 4,308. Four were caught by the old ones only, and
@@ -754,8 +755,14 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   covers captions and tables that belong to each other, the file under a caption, the order of figures, tables, sections, notes and references, the word that carries the mark of a note, a reference that is there
   twice or made of two, and a key such as [Pier, 2003] that does not fit its entry. The title has to be the printed one (`another title`).
 - **Text where no other check reads** (section 1b, `structure.py`). A sentence in a block of code, in a quotation or before the first heading has to be in the PDF, in the metadata, in a file of `agent/`, or among the
-  sentences that the program itself writes, which are read from its code. A paper without headings is checked from its first long line on.
-- **What these do not see:** a wrong letter or sign inside a formula, a wrong bracket, quotation mark or other punctuation mark, text or a table that was moved past a figure, and a wrong description of a figure.
+  sentences that the program itself writes, which are read from its code.
+- **Every sentence and short line as one piece** (section 1b, `passages.py`), from the title block on, also in a paper of one line. In 53 real papers nearly every sentence stands in the PDF's text without a break,
+  so what does not fails: `text not in the PDF`; `copied text` for a line that `paper.md` has more often than the PDF, for example the first paragraph among the authors; `words joined or cut`; `other captions or
+  headings` (a word or a number is gone, a caption stands among the authors); `signs` and `symbols not in the PDF` in lines that are too short for `signs.py`; `code not in the PDF`; and `internal characters`, the
+  marks this program uses while it works. The report says how many words of the paper were compared like this, and none is a failure (`nothing compared`). A figure or a table in the middle of a sentence is no
+  failure: the paper's source has it there, and the report says so.
+- **What these do not see:** most wrong letters and signs inside a formula, a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a note that has another number than on the page,
+  text or a table that was moved past a figure, and a wrong description of a figure.
   The sentence for `PASS` at the top of the report says so.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.

@@ -94,6 +94,7 @@
    "reasons": [
     "unaccounted text",
     "order of paragraphs",
+    "order of sentences",
     "missing numbers"
    ],
    "unknown_symbols": 0,
@@ -266,7 +267,8 @@
    "latex_not_used": "the LaTeX gave only 90.89% of the words that the PDF prints",
    "reasons": [
     "unaccounted text",
-    "signs"
+    "signs",
+    "raised characters"
    ],
    "unknown_symbols": 0,
    "verdict_when_measured": "PASS"

@@ -263,13 +263,16 @@
    "year": 2005,
    "latex_source": true,
    "licence": "http://arxiv.org/licenses/assumed-1991-2003/",
-   "verdict": "PASS",
+   "verdict": "FAIL",
    "words_found": 100.0,
    "pdf_words": 4541,
    "seconds": 118,
    "route": "tex",
-   "reasons": [],
-   "unknown_symbols": 0
+   "reasons": [
+    "copied text"
+   ],
+   "unknown_symbols": 0,
+   "verdict_when_measured": "PASS"
   },
   {
    "id": "2202.11144v1",
@@ -434,7 +437,9 @@
    "seconds": 49,
    "route": "pdf",
    "reasons": [
-    "unaccounted text"
+    "unaccounted text",
+    "order of paragraphs",
+    "order of sentences"
    ],
    "unknown_symbols": 0,
    "verdict_when_measured": "PASS"
