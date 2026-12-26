@@ -27,7 +27,7 @@ from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
 COLUMNS = ["panel", "panel_name", "series", "colour", "dash", "line_width", "mark", "layer", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
-           "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "y_label"]
+           "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "x_unit", "y_label", "y_unit"]
 SAID = ("elsewhere", "sides_open", "layers_open", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
 METHODS = {
     DRAWING: "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. "
@@ -108,7 +108,7 @@ def _drawn_axis(fit, label):
         return _axis(label, None, [])
     scale = fit.get("scale") or "linear"
     err = "in units of the axis" if scale == "linear" else "in powers of ten"
-    return _axis(label, scale, [t["value"] for t in fit.get("ticks") or []],
+    return _axis(label, scale, [t["value"] for t in fit.get("ticks") or []], **({"unit": fit["printed_unit"]} if fit.get("printed_unit") else {}),
                  largest_tick_label_error=fit.get("max_residual"), error_given=err, **({"one_point": abs(fit["slope"])} if fit.get("slope") else {}))
 
 
@@ -675,7 +675,7 @@ def rows(fig):
                            "layer": s.get("layer"), **{k: p.get(k) for k in ("segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline")},
                            "y_axis": None if s["mark"] == "reference line" and p.get("y") is None else m.get("y_axis"), "how_obtained": m["how_obtained"], "agreement": p.get("agreement"), "readings": p.get("readings"), "note": "; ".join(t for t in note if t),
                            "panel_left_out": (lack if k == 0 else "yes") if lack and (missing(m) or s is m["series"][0] and k == 0) else None,
-                           "x_label": m["axes"]["x"]["label"], "y_label": m["axes"]["y"]["label"]}
+                           "x_label": m["axes"]["x"]["label"], "x_unit": m["axes"]["x"].get("unit"), "y_label": m["axes"]["y"]["label"], "y_unit": m["axes"]["y"].get("unit")}
 
 
 def no_formula(t):
@@ -813,7 +813,7 @@ def text(fig, csv_path, json_path):
         if not A["calibrated"]:
             return f"{a}: {A['label'] or 'no label'}, no scale read"
         t = A["printed_ticks"]
-        return (f"{a}: {A['label'] or 'no label'}, {A['scale']}, printed labels {min(t):g} to {max(t):g}"
+        return (f"{a}: {A['label'] or 'no label'}{' in ' + A['unit'] if A.get('unit') and A['unit'] not in (A['label'] or '') else ''}, {A['scale']}, printed labels {min(t):g} to {max(t):g}"
                 + (f", one pixel is {A['one_pixel']:.3g}" if "one_pixel" in A else ""))
     shown = 0
     for q in fig["panels"]:

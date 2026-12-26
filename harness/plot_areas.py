@@ -1676,7 +1676,10 @@ def find_areas(page, runs, swords, nums, ss, H, V):
                     fit, doubts = None, [trouble]
                 if said:
                     a.claims[along] = (said[0], abs(said[0][0] - b[0]) < 4 if along == "y" else abs(said[0][2] - b[2]) < 4)
-                found.append((times(fit, f), doubts, labels, side, said))
+                fit = times(fit, f)
+                if fit and len(labels) >= 2 and all(str(w[4]).strip().endswith("%") for _, w in labels):
+                    fit = {**fit, "printed_unit": "%"}                 # 10% is given as 10, in percent
+                found.append((fit, doubts, labels, side, said))
             if not found:
                 continue
             fit, doubts, labels, side, said = found[0]
@@ -1937,6 +1940,17 @@ class Contents:
     def _keys_in_shapes(self, points, own):
         """(points, shapes) without the samples of a legend whose text is drawn as shapes: in a frame, a short level stroke, often with a mark on its middle, and right of it letters."""
         b = self.a.b
+        # the dot of an i or a full stop among letters that are drawn as shapes: letters of its colour stand close at both sides, on one line
+        glyphs = [s for s in own if s.kind == "f" and s.fill is not None and not white(s.fill) and 1.5 < s.h < 14 and 0.3 < s.w < 14]
+        dots = []
+        for m in points if len(glyphs) >= 3 else ():
+            if m.size < 2.5 and m.s.fill is not None:
+                line = [s for s in glyphs if s is not m.s and _close(s.fill, m.s.fill) and s.box[1] - 4 < m.y < s.box[3] + 1.5]
+                if any(0 <= m.x - s.box[2] < 4 for s in line) and any(0 <= s.box[0] - m.x < 4 for s in line):
+                    dots.append(m)
+        if dots:
+            self.left["dot of a letter that is drawn as a shape"] += len(dots)
+            points = [m for m in points if not any(m is d for d in dots)]
         frames = [s for s in own if (s.rects or len(s.subs) == 1 and len(s.subs[0]) >= 5) and (s.fill is None or white(s.fill)) and _inside(s.box, b, 1) and s.h > 8 and s.w > 25 and s.w * s.h < 0.6 * (b[2] - b[0]) * (b[3] - b[1])]
         for f in frames:
             letters = [s for s in own if s.kind == "f" and s.fill is not None and not white(s.fill) and 1 < s.h < 14 and 0.4 < s.w < 14 and _inside(s.box, f.box)]

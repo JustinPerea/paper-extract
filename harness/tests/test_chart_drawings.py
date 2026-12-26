@@ -2290,6 +2290,26 @@ def test_layers_of_one_colour(td):
     assert len(rows) == 8 and not any(r["layer"] or r["note"] for r in rows), rows
 
 
+def test_percent_and_the_dot_of_a_letter(td):
+    """2001.08361 Figure 5: the axis prints 0% to 10%, and the unit was gone; the dot of an i in a sentence drawn as shapes was a data point. A value stays as it is printed, 7.8 for 7.8%. Controls:
+    numbers without the sign, and the same small dot away from any letter."""
+    def draw(sign, letters):
+        def go(page):
+            p = Plot(page, BOX, [0, 2, 4, 6, 8], [0, 2, 4, 6, 8, 10], ynums=[f"{v}{sign}" for v in (0, 2, 4, 6, 8, 10)])
+            p.dots([(1, 1), (3, 2.5), (5, 5), (7, 7.8)])
+            x, y = p.at([(2, 8)])[0]
+            page.draw_circle((x, y - 6), 0.6, color=None, fill=BLACK)
+            for dx in (-10, -5, 2, 7) if letters else ():          # letters: an h without its bar
+                page.draw_polyline([(x + dx + a, y - b) for a, b in ((0, 0), (0, 5), (1, 5), (1, 3), (3, 3), (3, 0), (2, 0), (2, 2), (1, 2), (1, 0), (0, 0))], color=None, fill=BLACK)
+        return go
+    rows, fig = read(td, draw("%", True))
+    red = [r for r in rows if r["colour"] == "#ff0000"]
+    assert [round(r["y"], 2) for r in red] == [1, 2.5, 5, 7.8] and {(r["y_unit"], r["x_unit"]) for r in red} == {("%", None)}, red
+    assert not [r for r in rows if r["colour"] == "#000000" and r["mark"].startswith("marker")] and "dot of a letter" in rows[0]["panel_left_out"], rows
+    rows, fig = read(td, draw("", False))
+    assert {r["y_unit"] for r in rows} == {None} and [r for r in rows if r["colour"] == "#000000"], rows
+
+
 def test_numbers_that_are_no_text(td):
     """The reason must be true: "no scale is printed" was also said of numbers that are drawn as shapes (m332050). Control: a plot without any numbers."""
     def draw(page, shapes=True):
