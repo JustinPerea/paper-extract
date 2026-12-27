@@ -695,12 +695,11 @@ def figure_values(P, man, f, stopped=()):
                                   "exactness": m["exactness"], "series": m["series"], **({"why": m["why"]} if m.get("why") else {}),
                                   **{k: m[k] for k in ("remarks", "gaps", "not_measured", "left_out") if m.get(k)}})
     without = [{"panel": q["panel"], "name": q["name"], **({"y_axis": m["y_axis"]} if m.get("y_axis") else {}), "reason": f"{m['how_obtained']}: {m['why']}"} for q in panels.values() for m in q["measurements"] if m.get("why")]
-    with_values = [{**q, "measurements": [m for m in q["measurements"] if m["series"]]} for q in panels.values()]
+    with_values = [{**q, "measurements": [_warned_measurement(m, stopped) for m in q["measurements"] if m["series"]]} for q in panels.values()]
     with_values = [q for q in with_values if q["measurements"]]
     counts, held = {}, {}
     for q in with_values:
         for m in q["measurements"]:
-            m["series"] = _warned_series(m, stopped)
             n = sum(withheld(p) for s in m["series"] for p in s["points"])
             counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"]) - n
             if n:
@@ -746,6 +745,7 @@ def stopped_methods(P):
 OLD_DIFFERENCE = re.compile(r"pixel measurement [^;]+? differs by [^;]+? of the y span")
 MIDPOINT = "Unverified comparison. The saved pixel difference used a hidden midpoint."
 INTERRUPTED = "Unverified measurements. A chart stage stopped. These values may be from an earlier run. Remeasure the figure."
+LEGEND_HINT = "Unverified legend assignment. Text matched to unnamed markers by color may be a plot annotation. Check the printed key."
 
 
 def _risks(m, s, p, legacy):
@@ -784,21 +784,27 @@ def _without_midpoint(p, note):
     return OLD_DIFFERENCE.sub(f"pixel measurement {pixel:.4g} lies {distances}", note)
 
 
-def _warned_series(m, stopped, saved=False):
+def _warned_measurement(m, stopped, saved=False):
     """Use the same warnings in JSON, CSV and the reader. Add missing ones in memory for a saved export without work files."""
     out = []
     for s in m["series"]:
         # Even an empty list distinguishes a current export from one without this information.
         previous = s.get("warnings")
-        interrupt = m["how_obtained"] in stopped and INTERRUPTED not in (previous or [])
-        if previous is not None and not interrupt:
+        # Saved exports can predate the caution about the marker's color match.
+        warnings = dict.fromkeys(previous or [])
+        extra = []
+        marker_hint = m["how_obtained"] == DRAWING and s["mark"].startswith("marker") and not s["name"] and s.get("legend_text")
+        if marker_hint and LEGEND_HINT not in warnings:
+            extra.append(LEGEND_HINT)
+        if m["how_obtained"] in stopped and INTERRUPTED not in warnings:
+            extra.append(INTERRUPTED)
+        if previous is not None and not extra:
             out.append(s)
             continue
-        points, warnings = [], dict.fromkeys(previous or [])
+        points = []
         for p in s["points"]:
             added = list(_risks(m, s, p, legacy=saved)) if previous is None else []
-            if interrupt:
-                added.append(INTERRUPTED)
+            added.extend(extra)
             if added:
                 note = p.get("note") or ""
                 if MIDPOINT in added:
@@ -807,7 +813,14 @@ def _warned_series(m, stopped, saved=False):
                 warnings.update(dict.fromkeys(added))
             points.append(p)
         out.append({**s, "warnings": list(warnings), "points": points})
-    return out
+    result = {**m, "series": out}
+    if any(LEGEND_HINT in s["warnings"] for s in out):
+        # The panel's list of possible names also appears in the CSV and the preview.
+        for key in ("gaps", "remarks"):
+            if m.get(key):
+                result[key] = [t.replace(" (the legend has: ", " (possible legend entries include ", 1)
+                               if t.startswith(("no series has a name", "some series have no name")) else t for t in m[key]]
+    return result
 
 
 def missing(m):
@@ -994,7 +1007,8 @@ def text(fig, csv_path, json_path, stopped=()):
     shown = 0
     for q in fig["panels"]:
         for m in q["measurements"]:
-            series = _warned_series(m, stopped, saved=True)
+            m = _warned_measurement(m, stopped, saved=True)
+            series = m["series"]
             warnings = dict.fromkeys(w for s in series for w in s["warnings"])
             out += ["", f"Panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + (f", {m['y_axis']} y axis" if m.get("y_axis") else "") + f", {m['how_obtained']}. "
                     + "".join(w + " " for w in warnings)
@@ -1010,7 +1024,10 @@ def text(fig, csv_path, json_path, stopped=()):
                 detail = ": " + noted[0] if len(set(noted)) == 1 else ", see the rows. " + " ".join(s["warnings"])
                 doubt = f" ({'each' if len(noted) == len(pts) else len(noted)} with a note{detail.rstrip()})" if noted else ""
                 parts = len({p["segment"] for p in pts if "segment" in p})
-                out += ["", f"{s['name'] or 'unnamed'}{' (the legend has ' + s['legend_text'] + ' in this colour)' if s.get('legend_text') else ''}, {s['colour'] or 'colour not known'}, {s['mark']}{', layer ' + s['layer'] + ' of this colour' if s.get('layer') else ''}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
+                hint = ""
+                if s.get("legend_text"):
+                    hint = f" (possible legend text: {s['legend_text']})" if LEGEND_HINT in s["warnings"] else f" (the legend has {s['legend_text']} in this colour)"
+                out += ["", f"{s['name'] or 'unnamed'}{hint}, {s['colour'] or 'colour not known'}, {s['mark']}{', layer ' + s['layer'] + ' of this colour' if s.get('layer') else ''}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
                         + (f", in {parts} pieces that are not joined (segment)" if parts > 1 else "") + (f", {', '.join(span)}" if span else "")]
                 keep = range(len(pts)) if len(pts) <= most else sorted({round(k * (len(pts) - 1) / (most - 1)) for k in range(most)}) if most else []
                 if keep:

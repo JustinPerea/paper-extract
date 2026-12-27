@@ -782,9 +782,24 @@ def test_looks_that_differ_in_little(td):
             for j, line in enumerate(text.split("\n")):
                 p.text(line, 440, 53 + 23 * k + 10 * j)
         p.text("(a)", 230, 272, "middle")
-    rows, _ = read(td, draw, (520, 300))
+    rows, fig = read(td, draw, (520, 300))
     got = {n: sorted(round(r["x"], 1) for r in rows if r["series"] == n) for n in {r["series"] for r in rows}}
     assert got == {"mean (this paper)": [2, 4, 6], "raw": [0.5, 2.5, 7], None: [1, 1.5, 3, 3.5, 5, 5.5]} and {r["x_label"] for r in rows} <= {None, ""}, (got, rows[0]["x_label"])
+    # Color alone does not tell whether nearby text is a legend entry for these markers.
+    hints = [s for s in fig["panels"][0]["measurements"][0]["series"] if s.get("legend_text")]
+    assert sorted((s["legend_text"], len(s["points"])) for s in hints) == [("mean", 3), ("raw", 3)]
+    assert all(("Unverified legend" in (r["note"] or "")) == bool(r["legend_text"]) for r in rows)
+    assert all(not s["name"] and any("Unverified legend" in w for w in s["warnings"]) for s in hints)
+    shown = chart_values.text(fig, "a.csv", "a.json")
+    assert "(the legend has" not in shown and all(f"possible legend text: {s['legend_text']}" in shown for s in hints)
+    assert "Unverified legend" in chart_values.as_csv(fig)
+    # The same series in a saved export that already had warnings, before this one was added.
+    for s in hints:
+        s["warnings"].remove(chart_values.LEGEND_HINT)
+        for p in s["points"]:
+            p["note"] = p["note"].removeprefix(chart_values.LEGEND_HINT).lstrip()
+    before = json.dumps(fig)
+    assert chart_values.text(fig, "a.csv", "a.json") == shown and json.dumps(fig) == before
 
 
 def test_more_things_that_are_no_data(td):
