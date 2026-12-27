@@ -3640,11 +3640,46 @@ def test_images_with_two_scales_or_two_plots(td):
     assert {(r["y_axis"], r["y_label"]) for r in by(rows, "Salary")} == {("right", "Million JPY")} and {r["y_axis"] for r in by(rows, "Births")} == {"left"} and len(by(rows, "Salary")) == 5, by(rows, "Salary")
     data = json.loads((td / "out/charts/fig1.json").read_text())
     assert [m["axes"]["y"]["printed_ticks"] for m in data["panels"][0]["measurements"] if m.get("y_axis") == "right"] == [[7.0, 6.0, 5.0]], data["panels"][0]["measurements"]
+    assert not any("wrong y axis" in r["note"] for r in rows)
+    # The same plot with no saved reading. Both traces span the 100 pixels, and neither has been assigned to an axis.
+    alone = td / "pixels"
+    (alone / "work/charts").mkdir(parents=True)
+    man = json.loads((td / "work/manifest.json").read_text())
+    (alone / "work/manifest.json").write_text(json.dumps(man))
+    image = json.loads((td / "work/charts/fig1_raster.json").read_text())
+    image["panels"][0]["x_axis"]["units_per_pixel"] = 12 / 100
+    (alone / "work/charts/fig1_raster.json").write_text(json.dumps(image))
+    chart_values.main(alone)
+    raw = _chart_rows(alone, "fig1")
+    both = [r for r in raw if r["panel"] == "1"]
+    assert [(float(r["x"]), float(r["y"])) for r in both] == [tuple(pt) for pt in births + salary]
+    assert all(not r["y_axis"] and "wrong y axis" in r["note"] and "Unverified line joins" in r["note"] for r in both)
+    assert [r for r in raw if r["panel"] == "2"] == [r for r in pixels if r["panel"] == "2"]
+    export = json.loads((alone / "out/charts/fig1.json").read_text())
+    for s in export["panels"][0]["measurements"][0]["series"]:
+        assert any("wrong y axis" in w for w in s["warnings"]) and all("wrong y axis" in p["note"] for p in s["points"])
+    report, failures = chart_values.report(alone, alone / "out", man)
+    assert not failures and any("26 rows from pixels" in line and "wrong y axis" in line for line in report)
+    preview = chart_values.text(export, "a.csv", "a.json")
+    assert sum("wrong y axis" in line and "13 values" in line for line in preview.splitlines()) == 2
+    # The old single-panel export retained the caption and extra ticks notice, but no tick positions. Keep its other warnings.
+    legacy = {**export, "caption": "Births on the left axis, salary on the right.", "panels": export["panels"][:1]}
+    m = legacy["panels"][0]["measurements"][0]
+    warning = m["axes"]["y"].pop("warning")
+    for s in m["series"]:
+        s["warnings"].remove(warning)
+        for p in s["points"]:
+            p["note"] = p["note"].replace(warning, "").strip()
+    before = json.dumps(legacy)
+    old = chart_values.text(legacy, "a.csv", "a.json")
+    assert json.dumps(legacy) == before
+    assert sum("wrong y axis" in line and "Unverified line joins" in line and "13 values" in line for line in old.splitlines()) == 2
     # an axis whose numbers do not hold the values is not theirs
     raster["other_axes"][0]["ticks"] = [[70.0, 10], [60.0, 40], [50.0, 70]]
     (td / "work/charts/fig1_raster.json").write_text(json.dumps(raster))
     chart_values.main(td)
     assert all("belongs to another axis" in r["note"] and not r["y_axis"] for r in by(_chart_rows(td, "fig1"), "Salary"))
+    assert all("wrong y axis" in r["note"] for r in by(_chart_rows(td, "fig1"), "Births"))
 
 
 def test_readings_on_two_scales_with_one_name(td):

@@ -518,12 +518,22 @@ def _bars_that_agree(pixels, read):
             m["not_measured"] = [w for w in m.get("not_measured") or [] if w["count"] > 0]
 
 
-def _right_axis_of(m, others):
-    """The one unused y axis that stands right of the plot of m, at the same height; None when there is none, or more than one."""
-    box = m.get("box")
-    near = [a for a in others if a["along"] == "y" and len(a["ticks"]) >= 3 and box and box[0] + 0.75 * (box[2] - box[0]) <= a["at_px"] <= box[2] + 0.35 * (box[2] - box[0])
+def _right_axes(box, others):
+    """Unused y axes beside this plot at the same height. Only a unique candidate can supply a reading's scale."""
+    return [a for a in others if a["along"] == "y" and len(a["ticks"]) >= 3 and box and box[0] + 0.75 * (box[2] - box[0]) <= a["at_px"] <= box[2] + 0.35 * (box[2] - box[0])
             and all(box[1] - 12 <= p <= box[3] + 12 for _, p in a["ticks"])]
-    return near[0] if len(near) == 1 else None
+
+
+def _different_y_scale(panel, others):
+    """Line-end labels can look like another scale. Compare their heights on the measured scale with the same 1% tolerance as raster_chart.fit_axis."""
+    ticks = (panel.get("y_axis") or {}).get("ticks") or []
+    if not others or len(ticks) < 2:
+        return False
+    (lo, bottom), (hi, top) = min(ticks), max(ticks)
+    if hi == lo or top == bottom:
+        return False
+    return any(abs((value - lo) / (hi - lo) - (row - bottom) / (top - bottom)) > 0.01
+               for axis in _right_axes(panel.get("plot_box_px"), others) for value, row in axis["ticks"])
 
 
 def _readings_by_axis(m, mate, away, others):
@@ -531,7 +541,8 @@ def _readings_by_axis(m, mate, away, others):
     series can have one name, or none) go to the right axis when
     its numbers were read and hold their values; else they have no axis, and each value says so (2611.32084 Figure 4: salaries of 5 to 7 stood under "Annual births (thousands)", 650 to 1050)."""
     values = [p["y"] for s in away for p in s["points"] if isinstance(p.get("y"), (int, float))]
-    axis = _right_axis_of(m, others)
+    near = _right_axes(m.get("box"), others)
+    axis = near[0] if len(near) == 1 else None
     if axis:
         ticks = sorted(t for t, _ in axis["ticks"])
         step = max(q - p for p, q in zip(ticks, ticks[1:]))
@@ -581,6 +592,10 @@ def _two_scales(pixels, read, others=()):
             m["side"] = "left"
             for q in pixels:                         # said of the image as a whole
                 q["of_image"] = [f"{g}: it is the right y axis, whose values are read by a model only" if g.startswith("the image has 1 more set of axis numbers") else g for g in q.get("of_image") or []]
+        else:
+            # The reading identified two scales but could not place the second on an axis.
+            for measurement in (m, mate):
+                measurement["axes"]["y"]["warning"] = RASTER_AXIS
         read.insert(next(k for k, r in enumerate(read) if r is mate) + 1, right)
 
 
@@ -664,12 +679,14 @@ def figure_values(P, man, f, stopped=()):
         if name in readings:
             for p in json.loads(readings[name].read_text()).get("panels") or []:
                 labels.update({(p["panel"], a): v for a, v in _reading_labels(P, name, p["panel"]).items()})
+        ch = json.loads(rasters[name].read_text()) if name in rasters else {}
+        others = ch.get("other_axes") or []
         if name in rasters:
-            im = json.loads(rasters[name].read_text()).get("image") or {}
+            im = ch.get("image") or {}
             source = im.get("source") or im.get("vector_render")
             got = list(_from_pixels(P, f"work/charts/{rasters[name].name}", source, labels))
             axes_of = {m["index"]: m["axes"] for m in got}
-            if (ch := json.loads(rasters[name].read_text())).get("stale"):          # the readings of a model keep the axes they were made with
+            if ch.get("stale"):          # the readings of a model keep the axes they were made with
                 got = [{**got[0], "series": [], "left_out": 0, "not_measured": [], "remarks": [], "gaps": [], "of_image": [], "raw_bars": [], "why": _stale(ch, f"work/charts/{rasters[name].name}", True)}] if got else []
             found += got
         mine = [m for m in found if m["how"] == PIXELS and m["file"].endswith("/" + rasters[name].name)] if name in rasters else []
@@ -677,9 +694,14 @@ def figure_values(P, man, f, stopped=()):
         if name in readings:
             read = list(_from_model(P, f"work/charts/{readings[name].name}", source, axes_of))
             _bars_that_agree(mine, read)
-            _two_scales(mine, read, json.loads(rasters[name].read_text()).get("other_axes") or [] if name in rasters else [])
+            _two_scales(mine, read, others)
             _say_what_confirmed(mine, read)
             found += read
+        # A reading can inherit the pixel scale even when no pixel trace survives. Only the split above resolves the sides.
+        extra_y = {p["panel"] for p in ch.get("panels") or [] if _different_y_scale(p, others)}
+        for m in mine + read:
+            if m["index"] in extra_y and not m.get("side") and m["axes"]["y"]["calibrated"]:
+                m["axes"]["y"]["warning"] = RASTER_AXIS
         _say_of_the_image(mine, read)
     if not found and not missing:
         return None
@@ -757,6 +779,7 @@ OLD_DIFFERENCE = re.compile(r"pixel measurement [^;]+? differs by [^;]+? of the 
 MIDPOINT = "Unverified comparison. The saved pixel difference used a hidden midpoint."
 INTERRUPTED = "Unverified measurements. A chart stage stopped. These values may be from an earlier run. Remeasure the figure."
 LEGEND_HINT = "Unverified legend assignment. Text matched to unnamed markers by color may be a plot annotation. Check the printed key."
+RASTER_AXIS = "Unverified axis assignment. These values may use the wrong y axis. Check each series against both scales in the figure."
 
 
 def _risks(m, s, p, legacy):
@@ -795,16 +818,32 @@ def _without_midpoint(p, note):
     return OLD_DIFFERENCE.sub(f"pixel measurement {pixel:.4g} lies {distances}", note)
 
 
-def _warned_measurement(m, stopped, saved=False):
+def _saved_second_y(fig, panel):
+    """Older exports omit the tick positions. An image-wide count alone can refer to another plot's x axis."""
+    gaps = [g for m in panel["measurements"] if m["how_obtained"] in (PIXELS, MODEL) for g in m.get("gaps") or []]
+    if any(g.startswith("the plot has a second y axis:") for g in gaps):
+        return True
+    if len(fig["panels"]) != 1 or not any(re.match(r"the image has \d+ more sets? of axis numbers", g) for g in gaps):
+        return False
+    caption = fig.get("caption") or ""
+    return bool(re.search(r"\b(?:right(?:[- ]hand)? (?:y[- ]?)?axis|(?:two|dual) y[- ]?axes|second y[- ]?axis)\b", caption, re.I)
+                or (re.search(r"\bleft(?:[- ]hand)? (?:y[- ]?)?axis\b", caption, re.I) and re.search(r"\bon the right\b", caption, re.I)))
+
+
+def _warned_measurement(m, stopped, saved=False, second_y=False):
     """Use the same warnings in JSON, CSV and the reader. Add missing ones in memory for a saved export without work files."""
     out = []
     rotated = m["how_obtained"] == DRAWING and m["axes"].get("x", {}).get("orientation") == "unverified"
+    y = m["axes"].get("y") or {}
+    unassigned = m["how_obtained"] in (PIXELS, MODEL) and not m.get("y_axis") and y.get("calibrated") and (second_y or y.get("warning") == RASTER_AXIS)
     for s in m["series"]:
         # Even an empty list distinguishes a current export from one without this information.
         previous = s.get("warnings")
-        # Saved exports can predate the caution about the marker's color match.
+        # New cautions can apply even to a saved series with existing warnings.
         warnings = dict.fromkeys(previous or [])
         extra = []
+        if unassigned and RASTER_AXIS not in warnings:
+            extra.append(RASTER_AXIS)
         if rotated and ROTATED_AXES not in warnings and not (saved and OLD_ROTATED_AXES in warnings):
             extra.append(ROTATED_AXES)
         marker_hint = m["how_obtained"] == DRAWING and s["mark"].startswith("marker") and not s["name"] and s.get("legend_text")
@@ -1026,8 +1065,9 @@ def text(fig, csv_path, json_path, stopped=()):
                 + (f", one pixel is {A['one_pixel']:.3g}" if "one_pixel" in A else ""))
     shown = 0
     for q in fig["panels"]:
+        second_y = _saved_second_y(fig, q)
         for m in q["measurements"]:
-            m = _warned_measurement(m, stopped, saved=True)
+            m = _warned_measurement(m, stopped, saved=True, second_y=second_y)
             series = m["series"]
             warnings = dict.fromkeys(w for s in series for w in s["warnings"])
             out += ["", f"Panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + (f", {m['y_axis']} y axis" if m.get("y_axis") else "") + f", {m['how_obtained']}. "
