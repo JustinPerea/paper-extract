@@ -4518,6 +4518,91 @@ def test_tick_labels_that_nearly_touch(td):
         assert [b["text"] for b in one] == ["".join(ticks[2:])] and one[0]["digits_in_a_row"] and not any(b.get("digits_in_a_row") for b in page_with(ticks, turn)), one
         assert "10 7 99 4123 5" not in " ".join(b["text"] for b in page_with(["10", "7", "99", "4123", "5"], turn)), "no even steps"
 
+    # The EPS conversion stores the ticks on their sides, with no PDF rotation flag. Only the TeX turns the picture upright.
+    from test_chart_drawings import BOX, UP, Plot
+    src, build, out = td / "raw/src", td / "build", td / "out"
+    src.mkdir(parents=True)
+    build.mkdir()
+    times = list(map(int, ticks))
+    fig = r"\begin{figure}\includegraphics[%s]{%s}\caption{Fish.}\end{figure}" + "\n"
+    angle = "angle=-90,scale=0.4"
+    body = fig % (angle, "key.pdf")
+    expected = {}
+    for k, (xs, ys) in enumerate([(times, list(range(10, 83, 12))), (times, [10, 30, 90]), (times[1:-1], [10, 30, 50, 70, 90])], 2):
+        # Two linear scales and one logarithmic scale whose numbers have no tick marks.
+        upright, turned = pymupdf.open(), pymupdf.open()
+        page = upright.new_page(width=460, height=300)
+        page.draw_rect(BOX)
+        if k == 3:
+            plot = Plot(page, BOX, xs, [], ylim=(ys[0], ys[-1]), ylog=True, frame=False)
+            for y in ys:
+                plot.text(str(y), BOX[0] - 7, plot.Y(y) + 3, "end")
+        else:
+            plot = Plot(page, BOX, xs, ys, frame=False)
+        points = [(xs[i * (len(xs) - 1) // UP[-1][0]], count) for i, count in UP]
+        plot.line(points)
+        expected[k] = xs, ys, points
+        other = turned.new_page(width=300, height=460)
+        other.show_pdf_page(other.rect, upright, 0, rotate=90)
+        (src / f"plot{k}.eps").write_text("%!PS-Adobe-3.0 EPSF-3.0\n")
+        turned.save(build / f"plot{k}-eps-converted-to.pdf")
+        body += fig % (angle, f"plot{k}.eps")
+        if k == 2:
+            upright.save(src / "upright.pdf")
+            upright.save(td / "raw/paper.pdf")
+    (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
+    body += fig % ("scale=0.4", "upright.pdf")
+    man, _ = _prepared(td, "\\begin{document}\n" + body + "\\end{document}\n", ["key.pdf"])
+    chart_points.paper_mode(td)
+    subprocess.run([PY, "-B", str(HARNESS / "assemble.py"), str(td)], check=True, capture_output=True)
+    original = (out / "paper.md").read_text()
+    chart_values.main(td)
+    report, failures = chart_values.report(td, out, man)
+    assert not failures, report
+    preview = lambda k: subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(td), "--figure", str(k)], text=True)
+    warning = "Unverified axes and values. The image may be rotated. The displayed x and y axes may be reversed. Check the printed page."
+    for k, (xs, ys, points) in expected.items():
+        rows = _chart_rows(td, f"fig{k}")
+        assert [(round(float(r["y"])), round(float(r["x"]))) for r in rows] == points, rows
+        assert all(warning in r["note"] for r in rows), rows[0]
+        assert chart_values.CUT in rows[0]["note"] and "no label was found" in rows[0]["panel_left_out"]
+        data = json.loads((out / f"charts/fig{k}.json").read_text())
+        measured, = data["panels"][0]["measurements"]
+        assert data["orientation_warning"] == warning
+        assert all(a["calibrated"] and a["orientation"] == "unverified" and a["warning"] == warning for a in measured["axes"].values())
+        assert measured["axes"]["x"]["printed_ticks"] == ys[::-1] and measured["axes"]["y"]["printed_ticks"] == xs[::-1]
+        assert measured["axes"]["x"]["scale"] == ("log10" if k == 3 else "linear")
+        if k == 3:
+            assert all("no tick marks" in r["note"] for r in rows)
+        series, = measured["series"]
+        assert warning in series["warnings"] and [p["note"] for p in series["points"]] == [r["note"] for r in rows]
+        assert any(f"charts/fig{k}.csv" in header and warning in panel for header, panel in zip(report, report[1:]))
+        rotated = preview(k)
+        part = (out / f"parts/fig{k}.md").read_text()
+        assert part in rotated and part.index(warning) < part.index("Text printed inside") and f"figures/fig{k}.png" in part
+        for what in ("printed labels", ", line: "):
+            line = next(l for l in rotated.splitlines() if what in l)
+            assert line.index(warning) < line.index("x: " if what == "printed labels" else ", x "), line
+    image = preview(1)
+    assert "Unverified image orientation" in image and warning not in image and not (out / "charts/fig1.csv").exists()
+    assert any(chart_values.ROTATED_IMAGE in line and "Figure 1" in line for line in report)
+    normal = _chart_rows(td, "fig5")
+    assert warning not in preview(5) and not any(warning in r["note"] for r in normal)
+    assert [(round(float(r["x"])), round(float(r["y"]))) for r in normal] == expected[2][2]
+    # The turn belongs to the use. Even without that option, both rows of sideways ticks warn of the swap.
+    figures = man["figures"]
+    assert [f.get("quarter_turns") for f in figures] == [[0], [0], [0], [0], None]
+    for f in (dict(figures[1], quarter_turns=[]), dict(figures[-1], quarter_turns=[0])):
+        rows = list(chart_values.rows(chart_values.figure_values(td, man, f)))
+        assert len(rows) == len(normal) and all(warning in r["note"] for r in rows)
+    objects = json.loads((out / "index.json").read_text())["objects"]
+    assert [o.get("orientation_warning") for o in objects if o["kind"] == "figure"] == [chart_values.ROTATED_IMAGE, warning, warning, warning, None]
+    for name in ("paper.md", "paper.slim.md"):
+        shown = (out / name).read_text()
+        assert shown.count(warning) == 3 and shown.count(chart_values.ROTATED_IMAGE) == 1, shown
+    evidence = lambda s: VALUES_LINK.sub("", without_explanations(s)).split()
+    assert evidence((out / "paper.md").read_text()) == evidence(original)
+
 
 def test_numbers_that_differ_in_the_last_digit(td):
     """A number of a quote supports a value that is written the same or rounded, however small or long it is, and no other one."""

@@ -759,6 +759,11 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `note`:** it says why a value is doubtful. A value without a note is one where no problem was detected. That is no proof: before you rely on a value, compare it with the printed axis, the
   panel and the series in the figure. Every value from pixels has a note. For a bar ending at its printed number, the note gives that number.
   Each JSON series collects its rows' warnings in `warnings`. An empty list says only that none of these risks was flagged. The CSV carries the warnings in `note`.
+  A vector drawing can lie sideways in its file. When `\includegraphics` specifies a quarter turn or both axes have sideways tick labels,
+  check the printed page for a swap of x and y. The preview and the measured coordinates keep the drawing's original orientation.
+  In the chart JSON a scale can be `calibrated` and still have `orientation` set to `unverified`. Read its `warning` before using it.
+  The figure's `orientation_warning` also appears in `index.json`. For a turned image without measurements, the warning covers only the preview.
+  Rerun older conversions to pick up the source angle and tick directions.
   `read --figure` prints them beside the ranges even when it samples only a few rows. It also flags older exports without changing the files. Where an old percentage compared
   a pixel value with the midpoint of two conflicting readings, the preview gives the distance to each reading if the original numbers are present. Rerun the conversion
   to replace old exports. If a chart stage stopped, a surviving measurement may come from an earlier run.

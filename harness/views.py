@@ -198,26 +198,30 @@ WORKING = " The files in work/charts/ that the text below names are working file
 VALUES_LINK = re.compile(r" Measured values: `charts/\w+\.csv`\.(?:" + re.escape(WORKING) + r")?|; measured values: `charts/\w+\.csv`|[ ;] ?[Mm]easured values: none: [^\n]*? \(section 5b of `validation_report\.md`\)[.]?")
 
 
-def link_line(line, fid, csv=None, why=None, working=False):
-    """The line under a figure's caption that names its image, with the path of its measured values, or why a chart gives none."""
+def link_line(line, fid, csv=None, why=None, working=False, warning=None):
+    """The image under a caption, with its measured values or why it has none, and any warning about its orientation."""
+    if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line):
+        return line
+    if warning and warning not in line and (" The transcription below was written during extraction" in line or "; no caption found)" in line):
+        line += f"\n\n> **Extraction note:** {warning}"
     if why:
         why = " ".join(re.sub(r"[`*_\[\]<>|\\]", "", why).split())            # it can quote the figure
         said, csv = f"none: {why} (section 5b of `validation_report.md`)", "measured values: none"
-        if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line.lower():
+        if csv in line.lower():
             return line
         if " The transcription below was written during extraction" in line:
             return line.replace(" The transcription below was written during extraction", f" Measured values: {said}. The transcription below was written during extraction", 1)
         return line.replace("; no caption found)", f"; measured values: {said}; no caption found)", 1)
-    if not line.startswith("*") or not re.search(rf"`figures/{re.escape(fid)}(?:_page\d+)?\.\w+`", line) or csv in line:
+    if not csv or csv in line:
         return line
     if " The transcription below was written during extraction" in line:
         return line.replace(" The transcription below was written during extraction", f" Measured values: `{csv}`.{WORKING if working else ''} The transcription below was written during extraction", 1)
     return line.replace("; no caption found)", f"; measured values: `{csv}`; no caption found)", 1)
 
 
-def link_values(P, csvs, none=None):
-    """Name the measured values of each figure, {figure id: path of its CSV}, or why a chart has none, {figure id: reason}, in the line under its caption, in paper.md, paper.slim.md and parts/. The charts
-    are measured after the PDF route has written these files, so they are written again from work/views.json."""
+def link_values(P, csvs, none=None, warnings=None):
+    """Link the CSV or say why it is missing. A figure can have an orientation warning even without a chart.
+    Rebuild paper.md, paper.slim.md and parts/ from work/views.json after the charts have been measured."""
     W, O = P / "work", P / "out"
     if not (W / "views.json").exists():
         return
@@ -227,23 +231,33 @@ def link_values(P, csvs, none=None):
     lines, ocr = doc.split("\n"), W / "paper_ocr.md"
     # a figure in which no plot was found (a diagram) can have a note that names a working file too
     cited = {k: "no plot with axes was found in it" for k, v in V.parts.items() if k.startswith("fig") and "work/charts/" in v[0] and k not in csvs and k not in (none or {})}
-    none = {**(none or {}), **cited}
-    for fid, csv, why in [*((f, c, None) for f, c in csvs.items()), *((f, None, w) for f, w in (none or {}).items())]:
+    warnings = warnings or {}
+    none = {**{f: None for f in warnings if f not in csvs}, **(none or {}), **cited}
+    for fid, csv, why in [*((f, c, None) for f, c in csvs.items()), *((f, None, w) for f, w in none.items())]:
         if why and "work/charts/" in V.parts.get(fid, ("",))[0]:          # the note was written from a measurement that is no longer published
             why += ". Chart numbers in the transcription below that cite work/charts/ are estimates which no published measurement confirms"
         working = bool(csv) and "work/charts/" in V.parts.get(fid, ("",))[0]
-        link = lambda l: link_line(l, fid, csv, why, working)
+        warning = warnings.get(fid)
+        link = lambda l: link_line(l, fid, csv, why, working, warning)
         k = next((k for k, l in enumerate(lines) if link(l) != l), None)
         if k is None:
             continue
         before, lines[k] = lines[k], link(lines[k])
-        # with the figure's note right below it, the line goes into the note's part, so that parts/<id>.md names the values too
-        if lines[k + 1:k + 2] == [""] and MARKS.sub("", lines[k + 2]) == f"ZZPART{fid}ZZ":
+        # Keep the image and values in the adjacent part that read --figure opens. A warning must travel with them
+        # even when the generated placeholder separates the image from its vector text. Preserve that paragraph too.
+        placeholder = "no transcription written for this figure yet."
+        gap = 4 if warning and lines[k + 1:k + 4] == ["", f"> **Extraction note:** {placeholder}", ""] else 2
+        if k + gap < len(lines) and not lines[k + 1] and MARKS.sub("", lines[k + gap]) == f"ZZPART{fid}ZZ":
             text, pointer = V.parts[fid]
-            text = f"{lines[k]}\n\n{text}"
+            text = "\n".join([*lines[k:k + gap], text])
             image = re.search(r"`figures/[^`]+`", before).group()
-            V.parts[fid] = (text, re.sub(r"omitted \(\d+ tokens\)", f"omitted ({count_tokens(text)} tokens)", pointer, count=1) + f" · image: {image} · measured values: " + (f"`{csv}`" if csv else "none, see there why"))
-            del lines[k:k + 2]
+            pointer = re.sub(r"omitted \(\d+ tokens\)", f"omitted ({count_tokens(text)} tokens)", pointer, count=1) + f" · image: {image}"
+            if csv or why:
+                pointer += " · measured values: " + (f"`{csv}`" if csv else "none, see there why")
+            if warning:
+                pointer += " · " + warning + (" · " + placeholder if gap == 4 else "")
+            V.parts[fid] = (text, pointer)
+            del lines[k:k + gap]
         if ocr.exists():                         # on a scan the text before the repairs changes in the same place
             old, repairs = ocr.read_text(), json.loads((O / "ocr_repairs.json").read_text())
             at = old.find(before)

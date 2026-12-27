@@ -105,6 +105,8 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
 - **A scan is only as good as its OCR** until somebody corrects it from the page images.
 - **Charts:** line, bar (also stacked and horizontal) and scatter charts, bands and histograms are measured. Pie charts, the boxes of box plots, violins, heat maps and surfaces are not.
   Check the `note` beside each value and the warnings beside each range in `read --figure`. Two points can lie on different curves, and a line can follow the other y axis.
+  A sideways drawing can give accurate tick readings with x and y reversed. When you see **Unverified axes and values**,
+  compare the image and both axes with the printed page. The export keeps the coordinates of the stored drawing.
   A text `PASS` does not verify any chart value. Check the printed axis and series before relying on a number, even one without a warning.
   A pgfplots table marked **unverified** can combine several axes or show only the first y at a repeated x.
   Check the panel labels and use the generated `figures/figN.json` for the typed pairs in source order.
