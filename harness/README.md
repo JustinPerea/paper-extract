@@ -9,9 +9,9 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 - `pandoc`, TeX Live (`pdflatex`, `xelatex`/`lualatex`, `bibtex`/`biber`), poppler (`pdftotext`, `pdftoppm`, `pdfinfo`)
 - Python 3.12+ via `pyproject.toml`: `.venv/bin/pip install -e . -c constraints.txt` (or
   `uv pip install -e . -c constraints.txt --python .venv/bin/python`), which installs the `paper-extract` console script and
-  runtime dependencies (`pymupdf`, `numpy`, `bibtexparser`, `pylatexenc`, `tiktoken`, `fonttools`, `pyyaml`, `requests`,
-  `tabulate`). `constraints.txt` pins the versions the test results were made with. A newer PyMuPDF can split or order PDF text
-  differently, which changes `paper.md`.
+  runtime dependencies (`pymupdf`, `pymupdf4llm`, `numpy`, `bibtexparser`, `pylatexenc`, `tiktoken`, `fonttools`,
+  `pyyaml`, `requests`, `tabulate`). `constraints.txt` pins the versions the test results were made with.
+  A newer PyMuPDF can split or order PDF text differently, which changes `paper.md`.
 - PDF route only, optional: [Docling](https://github.com/docling-project/docling) (proposes LaTeX for display
   equations; found on `PATH`, at `~/miniconda3/bin/docling`, or via `PAPER_EXTRACT_DOCLING=<path>`;
   `PAPER_EXTRACT_DOCLING=off` disables it). Without it, equations are printed as the PDF's glyphs plus a crop.

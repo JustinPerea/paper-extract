@@ -1795,6 +1795,7 @@ def cmd_read(args):
 
 # what `doctor` says about a program that is not there: what does not work without it, and how to install it
 MISSING = {
+    "pymupdf4llm": "The PDF route needs this layout reader, including when a LaTeX build fails",
     "pandoc": "papers with LaTeX source cannot be converted without it; install it with `brew install pandoc` or from https://pandoc.org/installing.html",
     "poppler": "nothing can be converted without it; install poppler (`brew install poppler`, `apt install poppler-utils`)",
     "pdflatex": "papers with LaTeX source are read from their PDF instead. Of 12 test papers, 4 then pass all checks instead of 12, and 29% of the "
@@ -1812,6 +1813,7 @@ MISSING = {
 
 def run_doctor():
     """Probe local Python deps, system binaries, TeX engines, OS sandbox, agent CLIs, and API key presence."""
+    import contextlib
     import importlib
     import importlib.metadata
     import sandbox as sb_mod  # local import
@@ -1843,6 +1845,7 @@ def run_doctor():
     add("python", "python>=3.12", "ok" if py_ok else "fail", True, f"{sys.version.split()[0]} ({sys.executable})")
     for pkg, mod in (
         ("pymupdf", "pymupdf"),
+        ("pymupdf4llm", "pymupdf4llm.helpers.document_layout"),
         ("numpy", "numpy"),
         ("bibtexparser", "bibtexparser"),
         ("pylatexenc", "pylatexenc"),
@@ -1853,14 +1856,19 @@ def run_doctor():
         ("tabulate", "tabulate"),
     ):
         try:
-            m = importlib.import_module(mod)
+            # A package may print a notice on import. Keep stdout usable by doctor --json.
+            with contextlib.redirect_stdout(sys.stderr):
+                m = importlib.import_module(mod)
+            if pkg == "pymupdf4llm" and not callable(getattr(m, "parse_document", None)):
+                raise ImportError(f"{mod}.parse_document is missing or not callable")
             try:
                 ver = importlib.metadata.version(pkg)
             except Exception:
                 ver = getattr(m, "__version__", "")
             add("python", pkg, "ok", True, str(ver)[:60] if ver else "installed")
         except Exception as ex:
-            add("python", pkg, "fail", True, f"not installed ({ex}); nothing works without it; run `pip install -e . -c constraints.txt` again")
+            reason = MISSING.get(pkg, "A required package is unavailable")
+            add("python", pkg, "fail", True, f"does not load ({ex}). {reason}. Run `pip install -e . -c constraints.txt` again.")
 
     # 2. Core system binaries
     pandoc = shutil.which("pandoc")

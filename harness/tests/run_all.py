@@ -1909,6 +1909,8 @@ def test_round37_security_sandboxing():
     assert doc_data["ok"] is True and not doc_data["failed_required"], doc_data
     by_name = {c["name"]: c for c in doc_data["checks"]}
     assert by_name["pandoc --sandbox"]["status"] == "ok", by_name["pandoc --sandbox"]
+    layout = by_name["pymupdf4llm"]
+    assert layout["required"] and layout["status"] == "ok", layout
     assert by_name["OPENROUTER_API_KEY"]["detail"] == "set", by_name["OPENROUTER_API_KEY"]
     print("  ok  paper-extract doctor --json verified (all required checks pass, zero secret leakage)")
 

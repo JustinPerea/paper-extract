@@ -2,24 +2,30 @@
 
 paper-extract turns a research paper into files an AI agent can read without looking at the PDF: one Markdown file with the
 whole text, tables as CSV and JSON, equations as plain Unicode, and charts as data. It then checks its own output against the
-PDF. Every word the PDF prints must be found in the output, every number must appear, and every table row must match the page.
-If something is missing, or was added, the run fails and the report says where.
+PDF. The checks look for the paper's words and distinct numbers, excluding the arXiv stamp and recognized running headers and
+footers. They also compare the order of sentences and check table rows with numbers in at least two cells. An isolated missing
+row can fail the run when the rest of the table lines up with the page. A missing CSV or a layout the checker cannot match
+gets a warning. See the report for details.
 
-It takes an arXiv id or link, a DOI, a PDF link or a PDF on disk. When arXiv has the paper's LaTeX source it converts that.
-Otherwise it reads the PDF's own text. Scanned papers are read with OCR.
+It takes an arXiv ID or link, a DOI (as `doi:10...` or `https://doi.org/10...`), a PDF link or a PDF on disk. By default, it tries
+the paper's LaTeX source when available. If there is no source or the build fails, it reads the PDF. It uses OCR for scans.
 
-The conversion uses no language model. (For a PDF without LaTeX source, a small layout model that runs on your computer finds
-the reading order.) An agent can then add what a program cannot write: what a diagram shows, what each symbol means, and a
-one-page overview. Those notes are labelled as notes, never as the paper's text.
+By default, `run` uses no language model. If you have configured a chart reader with `PAPER_EXTRACT_READER`, it can call
+that reader during conversion. On the PDF route, `pymupdf4llm` uses a local layout model to find the reading order.
+If Docling is installed, its formula model can propose LaTeX for equations. Set `PAPER_EXTRACT_DOCLING=off` to skip it.
+
+An agent can add notes about diagrams and symbols and write a one-page overview. The output labels these notes separately
+from the paper's own text.
 
 ## Install
 
-Tested on macOS with Python 3.12. You need four tools on your `PATH`:
+Tested on macOS with Python 3.12. You need pandoc, poppler, pdflatex and bibtex on your `PATH`.
+Tesseract and Ghostscript are optional:
 
 ```bash
 brew install pandoc poppler tesseract      # tesseract is only needed for scans and image charts
 brew install --cask mactex-no-gui          # or any TeX Live with pdflatex and bibtex
-brew install ghostscript                   # only needed for papers with EPS figures; 10.08.0 or newer, older ones have security flaws
+brew install ghostscript                   # only needed for papers with EPS figures; 10.08.0 or newer, or a patched Debian or Ubuntu package; older ones have security flaws
 ```
 
 Then:
@@ -32,10 +38,17 @@ python3.12 -m venv .venv
 .venv/bin/paper-extract doctor
 ```
 
-`constraints.txt` holds the versions the results were made with. Leave it out and pip takes newer ones, which may read some
-PDFs differently. `doctor` lists every tool it looks for and ends with `Doctor: PASS` when the required ones are there. A
-missing optional tool is only a warning. On Linux, use the `Dockerfile`: its versions give the saved text for all 20 test papers.
-There is no sandbox on Linux yet, so convert only papers you trust. Papers that need LuaLaTeX (XeLaTeX is tried instead) or biber are not fully built there.
+`constraints.txt` pins the versions used for the test results. Without it, pip can install newer versions or keep older ones
+already in the environment. Those versions may read some PDFs differently. `doctor` checks the required tools, including the
+PDF layout reader, and ends with `Doctor: PASS` if they are available. Missing optional tools produce warnings.
+
+On Linux, the versions in the `Dockerfile` reproduced the saved text for all 20 test papers. In the container, give `run` a
+mounted, writable `--out` folder. The default is inside the installed package.
+
+On Linux there is no sandbox by default, so convert only papers you trust. Without one, papers that need LuaLaTeX (XeLaTeX is
+tried instead) or biber are not fully built. With Docker on the computer, `PAPER_EXTRACT_SANDBOX=docker` and
+`PAPER_EXTRACT_DOCKER_IMAGE=<image>` (built from the `Dockerfile`) run the LaTeX tools and Ghostscript in a container.
+`harness/README.md` has the details.
 
 ## Example: "Attention Is All You Need"
 
@@ -58,7 +71,8 @@ the destination to check.
 `missing_agent_files` counts optional notes. On the LaTeX route, five figures and five displays without notes,
 plus a missing header and overview, give a count of 12.
 
-**2. Read it.** Open `papers/1706.03762/out/paper.md`, or let an agent load only what it needs:
+**2. Read it.** Open `papers/1706.03762/out/paper.md`, or let an agent load only what it needs. `papers/` is in the cloned
+repository, whatever folder you start from; `PAPER_EXTRACT_CORPUS` names another place.
 
 ```bash
 .venv/bin/paper-extract read papers/1706.03762 --index               # sections and objects, with token counts
@@ -69,12 +83,25 @@ plus a missing header and overview, give a count of 12.
 ```
 
 **3. Let an agent write the notes (optional).** This starts an agent command-line tool you already have (`droid`, `claude` or
-`codex`), gives it the list of missing files, and checks the paper again after each round. It uses your own subscription or
-key.
+`codex`), gives it the list of missing files, and checks the paper again after each round, for at most 3 rounds (`--max-rounds`).
+`--agent` picks the tool. Before it writes notes, `decompose` can use installed `claude` and `codex` tools to read chart images.
+`--no-auto-readers` skips automatic selection. Readers you have set with `PAPER_EXTRACT_READER`, `PAPER_EXTRACT_READER_2`
+or `PAPER_EXTRACT_READER_3` can still run. Agents and model readers use your own subscription or key. Without a sandbox,
+the agent can read the files on your computer.
 
 ```bash
 .venv/bin/paper-extract decompose 1706.03762
 ```
+
+**Other commands and options**
+
+- `worklist <paper folder>` lists the missing notes and the problems the checks found.
+- `extract <paper folder> ... --cols "Label:Description"` makes a table of facts across converted papers, with quotes. It calls a
+  paid model and needs an OpenRouter key in `OPENROUTER_API_KEY`.
+- `run --out <folder>` sets the folder that holds the papers, and `--dir <folder>` the folder of this one paper.
+- `run --route pdf` reads the PDF directly. `run --route tex` tries LaTeX if the source is present and uses the PDF if it is absent.
+- `run --ocr force` forces the initial OCR pass on the PDF route. `run --ocr off` skips that pass. The converter can still use
+  OCR if the PDF has too little text.
 
 ## What you get
 
@@ -93,7 +120,8 @@ Everything is in `papers/<id>/out/`:
 | `validation_report.md` | The checks: what passed, what did not, and which numbers in the notes could not be traced to the paper |
 
 The report starts with one of three verdicts. `PASS`: the text matches the PDF. `SCAN`: the checks passed, but the paper is a
-scan, so they compared the output with OCR, not with the page. `FAIL`: the reasons follow.
+scan, so they compared the output with OCR, not with the page. `FAIL`: the reasons follow. The commands print `MISSING` when
+there is no report, and `UNKNOWN` when they find no verdict in it.
 
 ## Known limits
 
@@ -103,7 +131,8 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
 - **Some errors in the paper's text pass too.** A Greek letter in place of a Latin one, or a digit moved from a subscript to a
   superscript, is not noticed. `harness/README.md` ("What accounting cannot see") has the measured rates.
 - **A scan is only as good as its OCR** until somebody corrects it from the page images.
-- **Charts:** line, bar (also stacked and horizontal) and scatter charts, bands and histograms are measured. Pie charts, the boxes of box plots, violins, heat maps and surfaces are not.
+- **Charts:** in vector drawings, line, bar (also stacked and horizontal) and scatter charts, bands and histograms are measured. Pie charts, the boxes of box plots, violins, heat maps and surfaces are not.
+  In charts stored as images, only lines and markers are measured, and upright bars whose printed value agrees; bands, horizontal bars and logarithmic axes are not.
   Check the `note` beside each value and the warnings beside each range in `read --figure`. Two points can lie on different curves, and a line can follow the other y axis.
   A sideways drawing can give accurate tick readings with x and y reversed. When you see **Unverified axes and values**,
   compare the image and both axes with the printed page. The export keeps the coordinates of the stored drawing.
@@ -119,5 +148,5 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
 
 - `harness/README.md`: how each stage works, the agent files, and how to read the validation report.
 - `AGENTS.md`: rules and commands for an agent working on this code.
-- The separate manuscript source contains the measurements. The compiled manuscript is withheld.
-- The full test suite needs a separate set of 20 converted papers.
+- The manuscript and its measurements are separate from this checkout.
+- The full test suite needs a separate collection of 20 converted papers.

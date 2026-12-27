@@ -2561,6 +2561,30 @@ def test_doctor_names_an_old_ghostscript(td):
         assert found["status"] == status and number in found["detail"] and ("CVE" in found["detail"]) == (status == "warn"), found
 
 
+def test_doctor_checks_the_pdf_layout_reader(td):
+    """The PDF route needs a working parse_document even when PyMuPDF itself is installed."""
+    import tomllib
+
+    dependencies = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert any(re.match(r"(?i)^pymupdf4llm\b", dep) for dep in dependencies), dependencies
+    helpers = td / "pymupdf4llm" / "helpers"
+    helpers.mkdir(parents=True)
+    for package in (helpers.parent, helpers):
+        (package / "__init__.py").touch()
+    env = {**os.environ, "PYTHONPATH": str(td) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    for layout in (None, "print('layout notice')\nparse_document = None\n"):
+        if layout:
+            (helpers / "document_layout.py").write_text(layout)
+        cp = subprocess.run([PY, "-B", str(HARNESS / "cli.py"), "doctor", "--json"],
+                            capture_output=True, text=True, env=env, timeout=30)
+        result = json.loads(cp.stdout)
+        checks = {c["name"]: c for c in result["checks"]}
+        assert checks["pymupdf"]["status"] == "ok", checks
+        row = checks["pymupdf4llm"]
+        assert cp.returncode == 1 and not result["ok"] and "pymupdf4llm" in result["failed_required"], result
+        assert row["required"] and row["status"] == "fail" and "PDF" in row["detail"] and "pip install" in row["detail"], row
+
+
 def test_doctor_speaks_to_a_user(td):
     """On a computer with nothing installed, doctor says for each missing program what does not work without it and how to get it. It names
     no internal test and no private paper collection."""

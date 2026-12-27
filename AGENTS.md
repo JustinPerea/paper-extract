@@ -1,7 +1,8 @@
 # paper-extract: notes for agents
 
 paper-extract converts research papers into Markdown, CSV and JSON and checks the result against the PDF. Read `README.md` for what
-it does, and `harness/README.md` before changing a stage or an agent file.
+it does and `harness/README.md` before changing a
+stage or an agent file.
 
 ## Setup
 
@@ -13,7 +14,8 @@ python3.12 -m venv .venv
 
 The 20 test papers live in a second repository, outside this checkout (set
 `PAPER_EXTRACT_CORPUS`). A fresh clone of it lacks the papers' own PDFs and LaTeX; its README has the one command that downloads
-them again.
+them again. A `papers/` folder in this repository that is not empty is used instead of the one beside it, and `run` makes one, so
+set `PAPER_EXTRACT_CORPUS` before a full test run if you have converted papers here.
 
 Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 
@@ -26,7 +28,8 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 ```
 
 - `--fast` runs the unit, command-line, local-PDF and planted-error tests. The full run adds two parts over all 20 papers: validate
-  each one, and convert each one again from `raw/` and `agent/` and require the same `paper.md`.
+  each one, and convert each one again from `raw/` and `agent/` and require the same `paper.md`. Without any converted papers the
+  full run fails; `--fast` leaves these two parts out.
 - A test that cannot run is skipped and named with its reason, and the run ends with `EVERY TEST THAT RAN PASSED, N SKIPPED`: a paper's
   sources are missing, or the computer lacks something. After a failure the other sections still run; the end then says `N FAILED`, lists
   each one, and the exit code is 1.
@@ -79,3 +82,4 @@ Run Python as `.venv/bin/python`. The system `python3` has no numpy.
 8. **Every fix gets a regression test** that fails without the fix.
 9. **Ask before anything that costs money.** These call paid models: `paper-extract extract`, `harness/qa/run_track_d.py`,
    `harness/qa/run_single_query.py`. `decompose`, its `--audit` and the chart readers use the subscription of an installed agent.
+   `harness/qa/run_track_b.py` and `harness/qa/run_crop_baseline.py` run the installed `claude`.
