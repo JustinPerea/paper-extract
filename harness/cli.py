@@ -254,7 +254,7 @@ def _pdf_is_better(P, stages, env, before, quiet, kept=()):
     return better
 
 
-def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False):
+def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", quiet=False, *, prints_summary=False):
     """Run all deterministic stages for <spec> (arXiv ID, URL, local PDF, or existing paper dir)."""
     spec_path = pathlib.Path(spec).expanduser()
     if paper_dir:
@@ -324,7 +324,8 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         label, cmd = todo.pop(0)
         if not quiet:
             print(f"== {label}")
-        rc, out_v = _run_stage(cmd, HARNESS, env, quiet=quiet)
+        stage_env = {**env, plain_words.RUN_SUMMARY: "1"} if prints_summary and label == "6 validate" else env
+        rc, out_v = _run_stage(cmd, HARNESS, stage_env, quiet=quiet)
         if rc == 0 or label == "6 validate" and (P / "out/validation_report.md").exists():
             val_rc, stopped = rc, label if rc == guard.STOPPED else None
             continue
@@ -1140,7 +1141,8 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
 
 
 def cmd_run(args):
-    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=getattr(args, "ocr", "auto"), quiet=args.json)
+    res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=getattr(args, "ocr", "auto"),
+                       quiet=args.json, prints_summary=not args.json)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
@@ -1535,11 +1537,16 @@ def cmd_read(args):
                 "parts": len(idx.get("parts", {})),
             },
         }
+        axes = plain_words.chart_warning(O, idx.get("objects", []))
         if args.json:
+            if axes:
+                payload["warnings"] = [axes]
             print(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
             print(f"{payload['paper']} ({payload['id']})")
             print(f"Verdict: {payload['verdict']} | accounted={payload['accounted']}% | exact={payload['exact']}% | words={payload['pdf_words']}")
+            if axes:
+                print(axes, plain_words.CHECK_AXES)
             finfo = payload["files"] or {}
             print(
                 f"Tokens: full={finfo.get('paper.md', {}).get('tokens')} | "
@@ -1757,10 +1764,15 @@ def cmd_read(args):
         return 0
 
     # Default / --index: compact map of sections & objects
+    axes = plain_words.chart_warning(O, idx.get("objects", []))
     if args.json:
+        if axes and axes not in idx.get("warnings", []):
+            idx.setdefault("warnings", []).append(axes)
         print(json.dumps(idx, indent=2, ensure_ascii=False))
     else:
         print(f"# {idx.get('paper')} ({idx.get('arxiv_id')}) | Verdict: {rep['verdict']} ({rep['accounted']}%)")
+        if axes:
+            print(axes, plain_words.CHECK_AXES)
         print("## Sections")
         for s in idx.get("sections", []):
             indent = "  " * max(0, s["level"] - 1)

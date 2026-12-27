@@ -26,7 +26,7 @@ if __name__ == "__main__" and guard.INSIDE not in sys.argv:
 if guard.INSIDE in sys.argv:
     guard.limit()
 
-import ast, bisect, csv, functools, itertools, json, math, operator, pathlib, re, unicodedata
+import ast, bisect, csv, functools, itertools, json, math, operator, os, pathlib, re, unicodedata
 import pymupdf
 import agentnums
 import chart_values
@@ -2534,6 +2534,7 @@ report.append(f"- bibliography entries cited in text: {len(used)}/{len(labels)}"
 # ---------- 3b. slim view and index ----------
 report += ["", "## 3b. Slim view and index", ""]
 slim_f, idx_f = O / "paper.slim.md", O / "index.json"
+idx = {}
 if slim_f.exists() and idx_f.exists():
     slim = slim_f.read_text()
     expanded = re.sub(r"(?m)^> \*\*Slim view:\*\* .*?→ `(parts/[\w.]+\.md)`.*$",
@@ -2888,17 +2889,17 @@ def _lost(p, run, left, before):
 
 _fb = json.loads((P / "work/tex_fallback.json").read_text()) if man.get("route") == "pdf" and (P / "work/tex_fallback.json").exists() else {}
 _fb_error = str(_fb.get("error") or "")
+_axes_warning = plain_words.chart_warning(O, idx.get("objects", []))
 head += plain_words.explain(
     VERDICT, failures, tot, [_lost(p, run, left, before) for p, run, left, before, _, _ in unaccounted],
     [(k, w if isinstance(next(iter(w.values()), None), int) else ["a", "paragraph"]) for k, w, _ in inserted_runs],
     [(k, name) for k, name, _ in (_leaks if (P / "raw/src").is_dir() else [])] + [(md[:m.start()].count("\n") + 1, m.group()) for m in _latex_cmd_matches],
     [(n, _page_of(n)) for n in miss + miss_neg], [l.strip()[2:] for l in _tbl_lines if l.startswith("  - ")] + _tbl_mult_bad, str(P),
+    chart_warning=_axes_warning, warnings=warnings,
     no_figure_notes=sum(1 for f in (json.loads(mf.read_text()) if mf.exists() else []) if f.startswith("figures/")),
     install=man.get("missing_from_tex") or (_fb_error if "tlmgr" in _fb_error or "install" in _fb_error.lower() else None),
     fell_back=_fb_error or (f"stage {_fb['stage']} failed" if _fb else None), route=man.get("route") or "tex", unknown=published.count("⍰"),
     signs=sign_places + piece_signs, halves=len(_halves), other=number_places, order=[(p, n, x, y) for p, x, n, y in swapped] + in_place + piece_order, misplaced=piece_places + [(n, f"behind \"{a}\" the PDF prints \"{b} …\"") for n, a, b, c in moved_sentences] + [(n + 1, t) for n, t in misplaced])
-if warnings:
-    head += ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""]
 report[2:2] = head
 _one_line = lambda ls: "\n".join(" ".join(clean(l).split("\n")) for l in ls)          # a line break in a piece of the paper begins no line of ours
 _final = harmless(_one_line(report) + "\n")
@@ -2907,6 +2908,9 @@ if _live := judge.works(_final, addresses=False):          # the report is the f
     _final = (f"# Validation report\n\n**Verdict: FAIL** (failures: {', '.join(failures)})\n\nSomething in this report would work as HTML or as a link ({len(_live)}, the first is "
               f"{_live[0][0]}). That is a fault in paper-extract, so please report it. The report as text:\n\n{fence(_final)}\n")
 (O / "validation_report.md").write_text(_final)
+if _axes_warning and os.environ.get(plain_words.RUN_SUMMARY) == "1":
+    # The final summary will print the chart warning and next step. Keep the verdict and all other warnings here.
+    head = head[:2] + plain_words.warning_lines(warnings)
 print(harmless(_one_line(head)))
 print("\n".join(l for l in report if re.match(r"- (PDF words|Exact 8-gram|Accounted for|Unaccounted)", l)))
 print("failures:", failures)

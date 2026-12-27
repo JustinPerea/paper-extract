@@ -909,6 +909,9 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **Warnings** (under the verdict) do not fail the run: agent files not written yet, OCR words read at
   confidence 60–80 that a transcription lacks, OCR runs that failed, glyph labels that disagree with the
   shape suggestion, with checked equation proposals, or with an OCR + shape reading.
+  When a chart export flags a possible swap of x and y, the report names the affected figures here.
+  The run summary, `read --status` and `read --index` also give the warning, including in JSON.
+  A text `PASS` leaves those measurements unverified. Check both axes on the printed page before using the values.
 - **Text accounting must be 100%.** Every PDF word is either:
   - in an exact 8-word run shared with `paper.md`;
   - reordered between two such runs (the inline math there may be tokenized as the PDF prints it: scripts

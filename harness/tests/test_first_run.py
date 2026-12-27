@@ -2052,6 +2052,10 @@ def test_report_in_plain_words(td):
     pages = [[(72, 80, "Boats in the Harbour", 18), *_paragraph(120, FILLER.split())]]
     P, res, md, report = pdf_paper(td, pages)
     assert res["verdict"] == "PASS" and "You can use it" in res["in_plain_words"], res["in_plain_words"]
+    assert "x and y" not in res["in_plain_words"] and not any("x and y" in w for w in res["warnings"])
+    for option in ("--status", "--index"):
+        payload = json.loads(subprocess.check_output([PY, str(HARNESS / "cli.py"), "read", str(P), option, "--json"]))
+        assert "warnings" not in payload
     (P / "out/paper.md").write_text(md.replace("evening", "", 1))
     subprocess.run([PY, str(HARNESS / "validate.py"), str(P)], capture_output=True)
     report = (P / "out/validation_report.md").read_text()

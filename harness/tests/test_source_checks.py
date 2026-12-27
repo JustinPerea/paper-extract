@@ -4603,6 +4603,23 @@ def test_tick_labels_that_nearly_touch(td):
     evidence = lambda s: VALUES_LINK.sub("", without_explanations(s)).split()
     assert evidence((out / "paper.md").read_text()) == evidence(original)
 
+    # Only the measured, flagged drawings need an axis check, even when there is no saved report.
+    notice = "The x and y axes may be reversed in the measured values for Figures 2, 3 and 4."
+    read = lambda *args: subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(td), *args], text=True)
+    for option in ("--status", "--index"):
+        shown = read(option)
+        assert shown.count(notice) == 1 and "printed page" in shown, shown
+        payload = json.loads(read(option, "--json"))
+        assert payload["warnings"] == [notice], payload
+        if option == "--index":
+            assert payload["objects"] == objects
+    import plain_words
+    axes = plain_words.chart_warning(out, objects)
+    head = plain_words.explain("PASS", [], 100, [], [], [], [], [], "papers/x", chart_warning=axes, warnings=["existing warning"])
+    assert head.count("- " + notice) == 1 and "- existing warning" in head
+    said = plain_words.from_report("\n".join(head))
+    assert "You can use the text." in said and "You can use it." not in said and "printed page" in said and said.count(notice) == 1, said
+
 
 def test_numbers_that_differ_in_the_last_digit(td):
     """A number of a quote supports a value that is written the same or rounded, however small or long it is, and no other one."""

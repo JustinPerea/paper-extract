@@ -2,11 +2,16 @@
 
 validate.py puts these lines at the top of out/validation_report.md, and `paper-extract run` prints them at its end. They change no verdict."""
 import html
+import json
 import re
+from collections import Counter
 
-from safetext import code, unescaped
+from safetext import code, esc, unescaped
 
 HEADING = "## In plain words"
+RUN_SUMMARY = "_PAPER_EXTRACT_RUN_SUMMARY"  # The command prints the explanation after the validation stage.
+_AXES = "The x and y axes may be reversed in the measured values for "
+CHECK_AXES = "Check both axes against the printed page before using the flagged chart values."
 _ADDRESS = re.compile(r"https?|www|doi|(?:[a-z0-9]+ )+(?:com|org|net|io|edu|gov|ai|co)\b")
 # failures that make the text or the numbers wrong, not only incomplete
 _WRONG = {"table rows differ from the page": "Some table rows do not match the page. Take the numbers of these rows from the PDF:",
@@ -65,7 +70,38 @@ def _kind(words):
     return "a word" if len(words) == 1 else f"{len(words)} words"
 
 
-def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=(), misplaced=(), halves=0):
+def chart_warning(out, objects):
+    """Only the measured chart's own orientation warning concerns its values. An image can have a separate warning."""
+    figures = [o for o in objects if o.get("kind") == "figure"]
+    numbers = Counter(o.get("number") for o in figures)
+    flagged = {}
+    for o in figures:
+        fid = o.get("id")
+        if not o.get("orientation_warning") or not fid or f"charts/{fid}.json" not in (o.get("sidecars") or []):
+            continue
+        chart = out / "charts" / f"{fid}.json"
+        try:
+            if chart.parent != out / "charts" or chart.parent.is_symlink() or chart.is_symlink() or not chart.is_file():
+                continue
+            data = json.loads(chart.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("figure") == fid and data.get("orientation_warning") and data.get("values"):
+            number = o.get("number")
+            flagged[fid] = esc(number if number and numbers[number] == 1 else fid)
+    names = list(flagged.values())
+    if not names:
+        return ""
+    which = "Figure " + names[0] if len(names) == 1 else "Figures " + ", ".join(names[:-1]) + " and " + names[-1]
+    return _AXES + which + "."
+
+
+def warning_lines(warnings):
+    return ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""] if warnings else []
+
+
+def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=(), misplaced=(), halves=0,
+            chart_warning="", warnings=()):
     """Lines of Markdown. missing: [(page, missing words in order, the text as printed, the words before it)]; added: [(line, words)] of paper.md that the PDF
     does not print; signs, order and other (numbers): [(page, line, the text as printed, paper.md's text)]; left: [(line, LaTeX command)]; numbers: [(number, page)] that are nowhere in paper.md; tables: messages about table rows."""
     out, decompose = [HEADING, ""], f"`paper-extract decompose {folder}`"
@@ -75,7 +111,8 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         out += ["The paper is a scan, so its text was read from pictures of the pages. Nothing was lost between that reading and paper.md, but letters and digits that were read "
                 "wrongly are not noticed. Compare every number you need with the page.", ""]
     elif verdict == "PASS":
-        out += ["Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. You can use it. The checks do not see a wrong letter or sign "
+        use = "You can use the text." if chart_warning else "You can use it."
+        out += [f"Every word and number that the PDF prints was found in paper.md, and paper.md has no other ones in its running text. {use} The checks do not see a wrong letter or sign "
                 "inside a formula, a wrong bracket or punctuation mark, text or a table that was moved past a figure, or a wrong description of a figure. "
                 "Compare a formula with the PDF before you calculate with it.", ""]
     n = sum(len(m[1]) for m in missing)
@@ -145,11 +182,21 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         step.insert(0, f"{unknown} symbol{'s' * (unknown != 1)} could not be read and {'are' if unknown != 1 else 'is'} shown as ⍰; look {'them' if unknown != 1 else 'it'} up in the PDF.")
     if halves:
         out += [f"{'A figure or a table stands' if halves == 1 else f'Figures or tables stand in {halves} places'} in the middle of a sentence in paper.md, as in the paper's source. The sentence goes on behind it.", ""]
+    if chart_warning:
+        step.insert(0, CHECK_AXES)
+        warnings = [chart_warning, *(w for w in warnings if w != chart_warning)]
     out += ["**Next step:** " + (" ".join(step) if step else "none; nothing is left to do."), ""]
-    return out
+    return out + warning_lines(warnings)
 
 
 def from_report(text):
     """The lines of this section in a report, without Markdown's signs, for the terminal."""
     m = re.search(re.escape(HEADING) + r"\n+(.*?)(?=\n## |\n\*\*Warnings|\Z)", text, re.S)
-    return html.unescape(unescaped(re.sub(r"\*\*|(?<!\\)`", "", m.group(1)))).strip() if m else ""
+    if not m:
+        return ""
+    said = m.group(1)
+    # The command normally leaves the warning list in the report. Keep the reason for checking the axes with the next step.
+    warning = re.compile(r"\n\*\*Warnings\*\*[^\n]*\n\n- (" + re.escape(_AXES) + r"[^\n]+)").match(text, m.end())
+    if warning:
+        said = said.replace("**Next step:**", warning[1] + "\n\n**Next step:**", 1)
+    return html.unescape(unescaped(re.sub(r"\*\*|(?<!\\)`", "", said))).strip()
