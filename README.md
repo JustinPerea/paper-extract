@@ -106,6 +106,8 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
 - **Charts:** line, bar (also stacked and horizontal) and scatter charts, bands and histograms are measured. Pie charts, the boxes of box plots, violins, heat maps and surfaces are not.
   Check the `note` beside each value and the warnings beside each range in `read --figure`. Two points can lie on different curves, and a line can follow the other y axis.
   A text `PASS` does not verify any chart value. Check the printed axis and series before relying on a number, even one without a warning.
+  A pgfplots table marked **unverified** can combine several axes or show only the first y at a repeated x.
+  Check the panel labels and use the generated `figures/figN.json` for the typed pairs in source order.
 - **PDFs without LaTeX source** lose the layout of formulas inside sentences. Some fonts hide their characters; those are
   printed as `⍰` until an agent labels them.
 - **Results depend on versions.** Another version of PyMuPDF or Tesseract may split words or lines differently.

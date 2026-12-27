@@ -19,7 +19,7 @@ from collections import Counter
 from pathlib import Path
 
 import pymupdf
-from figsource import chart_stem
+from figsource import chart_stem, pgfplots_warning
 from texmath import tex_to_text
 
 FUNCS = {"log", "exp", "max", "min", "Eval", "softmax", "argmax", "argmin", "sin", "cos", "lim", "ln", "tan", "det",
@@ -513,6 +513,8 @@ def check_charts(P, O, man, out_dir):
                 rep.append(line)
                 if not ok:
                     fails.append(f"figure {n} raster bars")
+        if f.get("pgfplots") and (warning := pgfplots_warning(f["pgfplots"])):
+            WARNINGS.append(f"Figure {n}. {warning}")
         # the coordinates typed in a pgfplots source must be the lines the PDF draws
         if f.get("pgfplots") and _drawn_src(P, f):
             pgf = f["pgfplots"]

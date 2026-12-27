@@ -42,7 +42,7 @@ import fetch as fetch_mod  # noqa: E402
 import guard  # noqa: E402
 import plain_words  # noqa: E402
 import safetext  # noqa: E402
-from figsource import chart_stem  # noqa: E402
+from figsource import PGFPLOTS_INTRO, PGFPLOTS_SOURCE, chart_stem, pgfplots_note, pgfplots_warning  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -1550,10 +1550,6 @@ def cmd_read(args):
                 print(f"Missing agent files ({len(payload['missing_agent_files'])}): {payload['missing_agent_files'][:8]}")
         return 0
 
-    if args.slim:
-        print((O / "paper.slim.md").read_text())
-        return 0
-
     def _confined(base, name):
         if "/" in name or "\\" in name or ".." in name:
             raise SystemExit(f"read: invalid identifier {name!r}")
@@ -1562,13 +1558,45 @@ def cmd_read(args):
             raise SystemExit(f"read: identifier escapes {base}: {name!r}")
         return p
 
+    def _typed_warning(fid, text=None):
+        """Older exports have the original coordinates but no table warning. Never infer one from measured or curated data."""
+        if text is None:
+            path = _confined(O / "figures", f"{fid}.json")
+            if not path.is_file():
+                return ""
+            text = path.read_text()
+        if PGFPLOTS_SOURCE in text:
+            try:
+                pg = json.loads(text)
+                if isinstance(pg, dict) and pg.get("source") == PGFPLOTS_SOURCE:
+                    return pgfplots_warning(pg)
+            except (ValueError, KeyError, TypeError):
+                pass  # leave a nonstandard sidecar readable as before
+        return ""
+
+    def _part_text(key, path):
+        text = path.read_text()
+        fid = key.removesuffix("_pgfplots")
+        if fid.startswith("fig") and PGFPLOTS_INTRO in text.splitlines() and (warning := _typed_warning(fid)):
+            text = text.replace(PGFPLOTS_INTRO, pgfplots_note(warning, fid), 1)
+        return text
+
+    if args.slim:
+        def pointer(m):
+            warning = _typed_warning(m[1])
+            return m[0] + (" · " + warning if warning and warning not in m[0] else "")
+
+        print(re.sub(r"(?m)^> \*\*Slim view:\*\* figure data omitted .*? · data: `figures/(\w+)\.json`.*$",
+                     pointer, (O / "paper.slim.md").read_text()))
+        return 0
+
     if args.part:
         key = args.part.removesuffix(".md")
         pf = _confined(O / "parts", f"{key}.md")
         if not pf.exists():
             avail = sorted(p.stem for p in (O / "parts").glob("*.md"))
             raise SystemExit(f"part {args.part!r} not found. Available: {avail}")
-        print(pf.read_text())
+        print(_part_text(key, pf))
         return 0
 
     def _uncertain(kind, number_or_id):
@@ -1602,12 +1630,15 @@ def cmd_read(args):
             key = found[0]["id"]
         pf = _confined(O / "parts", f"{key}.md")
         if pf.exists():
-            print(pf.read_text())
+            print(_part_text(key, pf))
         elif found and found[0].get("id"):            # nothing was written about it: its caption and the line under it
             print("\n".join((O / "paper.md").read_text().split("\n")[found[0]["line_start"] - 1:found[0]["line_end"]]))
         jf = _confined(O / "figures", f"{key}.json")
         if jf.exists():
-            print(f"\n--- sidecar: {jf} ---\n" + jf.read_text())
+            raw = jf.read_text()
+            if (warning := _typed_warning(key, raw)) and warning not in raw:
+                print(pgfplots_note(warning, key))
+            print(f"\n--- sidecar: {jf} ---\n" + raw)
         cf = _confined(O / "charts", f"{key}.json")
         if cf.exists():
             import chart_values as chart_values_mod  # local import
@@ -1666,13 +1697,35 @@ def cmd_read(args):
         print(json.dumps({**hit, **({"page_not_certain": doubt} if doubt else {})}, indent=2, ensure_ascii=False))
         return 0
 
+    if args.section or args.search:
+        lines = (O / "paper.md").read_text().splitlines()
+        # A search can expose one row without its heading. Limit the notice to the generated
+        # table inside the indexed figure, leaving its transcription and any following text alone.
+        table_notes = {}
+        for obj in idx.get("objects", []):
+            if obj["kind"] != "figure" or not (fid := obj.get("id")):
+                continue
+            notice = ""
+            for i in range(obj["line_start"] - 1, min(len(lines), obj["line_end"])):
+                if not notice:
+                    if lines[i] != PGFPLOTS_INTRO and not lines[i].startswith("> **Extraction note:** Unverified pgfplots table."):
+                        continue
+                    if not (warning := _typed_warning(fid)):
+                        break
+                    notice = pgfplots_note(warning, fid)
+                elif lines[i - 1].startswith("|") and not lines[i].startswith("|"):
+                    break
+                table_notes[i + 1] = notice
+
     if args.section:
         q = args.section.lower()
         secs = [s for s in idx.get("sections", []) if q in s["title"].lower()]
         if not secs:
             raise SystemExit(f"no section matching {args.section!r}")
         s = secs[0]
-        lines = (O / "paper.md").read_text().splitlines()
+        for i, notice in table_notes.items():
+            if lines[i - 1] == PGFPLOTS_INTRO:
+                lines[i - 1] = notice
         print("\n".join(lines[s["line_start"] - 1 : s["line_end"]]))
         return 0
 
@@ -1681,17 +1734,23 @@ def cmd_read(args):
             rx = re.compile(args.search, re.I)
         except re.error as ex:
             raise SystemExit(f"read: invalid --search regex {args.search!r}: {ex}")
-        lines = (O / "paper.md").read_text().splitlines()
         secs = idx.get("sections", [])
         hits = []
         for i, line in enumerate(lines, 1):
             if rx.search(line):
                 sec = next((s["title"] for s in reversed(secs) if s["line_start"] <= i <= s["line_end"]), None)
-                hits.append({"line": i, "section": sec, "text": line})
+                hit = {"line": i, "section": sec, "text": line}
+                if i in table_notes and line != table_notes[i]:
+                    hit["table_warning"] = table_notes[i]
+                hits.append(hit)
         if args.json:
             print(json.dumps(hits[:50], indent=2, ensure_ascii=False))
         else:
+            last_warning = None
             for h in hits[:40]:
+                if h.get("table_warning") and h["table_warning"] != last_warning:
+                    print(h["table_warning"])
+                last_warning = h.get("table_warning")
                 print(f"L{h['line']} [{h['section'] or '-'}]: {h['text']}")
             if len(hits) > 40:
                 print(f"... ({len(hits) - 40} more matches)")

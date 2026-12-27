@@ -325,17 +325,21 @@ command that it does not know. Nothing that the page does not print is added thi
   `\etal`) becomes a period unless one follows. Title-block `\thanks` and `\footnotemark[N]` print the
   symbols LaTeX uses (∗ † ‡ § ¶ ‖), `\textsuperscript{1}` prints ¹, and `\href` prints its text.
 - **Floats:** numbered and unnumbered figures and tables, several images or tabulars per float, multirow
-  and multicolumn cells, nested tabulars, footnotes in cells, pgfplots data typed in the TeX (copied
-  exactly), and figures drawn in TeX (cropped from the PDF page, see above). Subfigure environments give one
+  and multicolumn cells, nested tabulars, footnotes in cells, pgfplots coordinates typed in the TeX,
+  and figures drawn in TeX (cropped from the PDF page, see above). Subfigure environments give one
   figure per subfigure with its own caption and number (2a); `\caption[short]{long}` prints the long form;
   notes and source lines printed in a float besides its caption are kept, as is a caption's `\footnotemark`
   whose `\footnotetext` follows the float. `\includegraphics[page=N, trim=…, clip]` uses that page of the PDF,
   trimmed (cut out to `work/pages/`), and a tabular typed inside a figure float counts as the figure's printed
-  text. The pgfplots table and
-  `out/figures/figN.json` stay when the figure has a transcription: the table is printed under it, so the
-  transcription need not copy the values (an agent `data/figN.json` replaces only the JSON). When a table in
-  the transcription already has the row `x | y1 | y2 …` with exactly the typed strings for every x, the
-  automatic table is replaced by a one-line note saying so (the JSON is still written).
+  text.
+- **Typed pgfplots coordinates.** The generated `out/figures/figN.json` keeps the pairs in source order in
+  `series[].points`. An agent's `data/figN.json` replaces only that file. In that case check the LaTeX for the full lists.
+  A table follows the transcription unless it already contains each visible row with the same strings.
+  The table uses one set of axis labels and shows only the first y for each x in each series. Multiple axes or
+  repeated x values within a series trigger a warning in the table, its slim pointer and the validation report.
+  Check the printed panel for each series. The generated JSON puts `table_status` (`unverified`) and `table_warning`
+  before the axes. The reader also flags older tables when their typed JSON is available. Reading leaves the
+  files unchanged. Measurements in `out/charts/` have their own warnings.
 - **Tables:** `\multicolumn` in a header is repeated across its columns; in a data row the value stays in
   its first column, and a "Merged cells" note under the table (and `spans` in the table JSON) says which
   columns it covers. `\specialrule` is a rule; `\boldmath` makes the rest of the cell bold. The first rule
@@ -996,8 +1000,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     unit of its last printed decimal (at least 0.5 pt), after that panel's fits, and its name must occur in the
     transcription. Drawn polylines of 3 or more vertices that no series claims are counted, not failed (a
     diagonal or reference curve may be left out on purpose);
-  - a figure drawn with pgfplots: every coordinate typed in the source must lie on a polyline of its crop
-    (same rule as line data), so the parsed values and the drawing agree;
+  - for a pgfplots figure with a crop, the line check compares the typed coordinates with its polylines.
+    It skips stacked plots and figures with multiple axes. The table warning is separate from this check.
   - every printed line of figure text (from the chart JSON of every source file of the figure, or of its crop
     when it is drawn in LaTeX) must appear in the transcription: verbatim with spaces ignored, or as the same
     words in the same order (case, punctuation and markup ignored; a script in TeX notation such as
