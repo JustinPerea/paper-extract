@@ -1730,11 +1730,16 @@ _engine = str(man.get("equation_engine") or "")
 for _ws in (_meta_words, _agent_words, norm(f"Equations: {_engine}"), norm(f"Not engine LaTeX: the LaTeX proposed by {_engine} did not match the PDF glyphs")):
     _known3 |= set(zip(_ws, _ws[1:], _ws[2:]))
 _elsewhere = [(n, l) for n, l in enumerate(md_lines) if l.strip() and not _paper_line[n] and l.strip() not in _agent_md_lines and not l.strip().startswith(("|", "![", "```", "#")) and not re.match(r'(?:- )?This figure "[^"]+" is available in|format from: https?://arxiv', l.strip())]
+# an equation that is the rendering of its LaTeX, or has the very glyphs of the PDF's display (section 3): not its order, which the page cuts in its own way, but each of its words has to be printed.
+_eq_lines = meaning.lines_of_right_equations(P, man, md)
+_all_letters = _raw_text.replace(" ", "") + "".join(pw)
+_eq_foreign = [(n, l) for n, l in _elsewhere if n in _eq_lines and any("".join(norm(w)) not in _all_letters for w in meaning.equation_words(l))]
+_elsewhere = [(n, l) for n, l in _elsewhere if n not in _eq_lines]
 _foreign = structure.foreign(_elsewhere, _known3, _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
 if _foreign:          # our own sentences are read from the code only when there is something to excuse
     _foreign = structure.foreign([x for x in _elsewhere if x[0] in {n for n, _ in _foreign}], _known3 | structure.own_words(pathlib.Path(__file__).parent, lambda t: norm(strip_md(t))),
                                  _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
-for _li, _t in _foreign:
+for _li, _t in _foreign + _eq_foreign:
     inserted_runs.append((_li + 1, dict(Counter(norm(strip_md(_t)))), _t[:120]))
 
 report += ["", f"- Body-prose exact 8-gram precision (output -> PDF): {_prose_prec}; runs with words the PDF does not print there (body, captions, notes, references): {len(inserted_runs)}"]
@@ -1975,6 +1980,7 @@ if not man.get("scan"):
 
     in_place += [(pg[x], ml[a] + 1, " ".join(pw[x:y]), " ".join(mw[a:b])) for x, y, a, b in inplace.at_home(pw, mw, _bodies, _has_scripts, _raw_text, _others, _own_line)
                  if not _other_caption(x, a) and not any(ml[a] == ml[c] and abs(a - c) < 12 for _, _, c, _ in _moved)]
+    in_place = [x for x in in_place if not (x[1] - 1 in _eq_lines and [w for w in x[3].split() if w != "cancel"] == x[2].split())]          # cancel(...) is our word for a term that is struck out
     report += ["", f"- Words in a row: at {_n_compared} places paper.md and the PDF have other words between the same neighbours, or cut them in another way; {len(in_place)} of them are differences. "
                f"{_n_alone} more places were not compared (formulas, page breaks, floats)"]
     report += [f"  - p{p}, L{n}: the PDF prints {code(a)}, paper.md has {code(b)}" for p, n, a, b in in_place[:20]]
