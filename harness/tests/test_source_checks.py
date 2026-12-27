@@ -1977,6 +1977,26 @@ def test_figures_and_floats(td):
     assert labelpages.same_float([("S1", "Saffron one")], twins) == [["1", "2"]]
     assert same(("S1", "Saffron lighthouse"), ("S1", "Cobalt shoreline")) == ["4", "2"] and same(("7", "Net")) == [[]]
 
+    # For an unlabeled, turned drawing only the published caption can give the page.
+    from figsource import turned_figure_pages
+    f = {"id": "fig2", "number": "2", "caption": "Cobalt shoreline at the coast.",
+         "sources": ["plot.pdf"], "quarter_turns": [0], "preview_angles": [-90]}
+    caption = "Fig. 2: Cobalt shoreline\nat the coast."
+    locate = lambda *pages, **fields: turned_figure_pages([{**f, **fields}], pages)
+    assert locate("See Figure 2.", caption) == {"fig2": "2"}
+    assert locate(caption, "See Figure 2.") == {"fig2": "1"}
+    assert locate(caption.replace("Fig. ", "FIGURE\n")) == {"fig2": "1"}
+    assert not locate(caption, f["caption"]) and not locate(caption, "Figure 2: Saffron lighthouse.")
+    for bad in ("", "Figure 2 shows the coast.", "See " + caption, caption.replace("2:", "1:"),
+                caption.replace("coast.", "lighthouse."), caption + " More words.", caption + "\n" + caption):
+        assert not locate(bad), bad
+    assert not locate(caption, caption) and not locate(*caption.splitlines())
+    assert not turned_figure_pages([f, dict(f, id="fig1", number="1")], [caption])
+    assert not turned_figure_pages([f, dict(f, id="fig3", caption="Saffron lighthouse")], [caption])
+    for fields in ({"label": "fig:x"}, {"label_beside": "fig:x"}, {"labels_nearby": ["fig:x"]}, {"page": "2"},
+                   {"preview_angles": []}, {"quarter_turns": []}, {"parent": "fig1"}, {"caption": ""}):
+        assert not locate(caption, **fields), fields
+
 
 def test_range_of_each_object(td):
     """Each figure, table and display of index.json has the range that the assembler wrote, with notes and without: a figure without a part ends before the next object or at the end of the
@@ -4524,9 +4544,17 @@ def test_tick_labels_that_nearly_touch(td):
     src.mkdir(parents=True)
     build.mkdir()
     times = list(map(int, ticks))
-    fig = r"\begin{figure}\includegraphics[%s]{%s}\caption{Fish.}\end{figure}" + "\n"
+    fig = r"\begin{figure}\includegraphics[%s]{%s}\caption{%s}\end{figure}" + "\n"
     angle = "angle=-90,scale=0.4"
-    body = fig % (angle, "key.pdf")
+    captions = ["Key to the fish.", "Fish at the first gauge.", "Fish at the second gauge.", "Fish at the last gauge.", "Fish."]
+    body = fig % (angle, "key.pdf", captions[0])
+    key, published = pymupdf.open(), pymupdf.open()
+    key.new_page(width=300, height=460).insert_text((150, 300), "key.pdf", rotate=90)
+    key.save(src / "key.pdf")
+    published.new_page().insert_text((60, 80), "See Figure 2 and Figure 4.")
+    sheet = published.new_page()
+    sheet.show_pdf_page(pymupdf.Rect(50, 50, 510, 350), key, 0, rotate=-90)
+    sheet.insert_text((60, 375), "Figure 1: " + captions[0])
     expected = {}
     for k, (xs, ys) in enumerate([(times, list(range(10, 83, 12))), (times, [10, 30, 90]), (times[1:-1], [10, 30, 50, 70, 90])], 2):
         # Two linear scales and one logarithmic scale whose numbers have no tick marks.
@@ -4546,13 +4574,20 @@ def test_tick_labels_that_nearly_touch(td):
         other.show_pdf_page(other.rect, upright, 0, rotate=90)
         (src / f"plot{k}.eps").write_text("%!PS-Adobe-3.0 EPSF-3.0\n")
         turned.save(build / f"plot{k}-eps-converted-to.pdf")
-        body += fig % (angle, f"plot{k}.eps")
+        body += fig % (angle, f"plot{k}.eps", captions[k - 1])
+        if k != 4:
+            sheet = published.new_page()
+        y = 430 if k == 4 else 50
+        sheet.show_pdf_page(pymupdf.Rect(50, y, 510, y + 300), upright, 0)
+        sheet.insert_text((60, y + 325), f"Figure {k}: " + captions[k - 1])
         if k == 2:
             upright.save(src / "upright.pdf")
-            upright.save(td / "raw/paper.pdf")
+    published.save(td / "raw/paper.pdf")
     (td / "raw/metadata.json").write_text(json.dumps({"id": "x", "title": "Fish"}))
-    body += fig % ("scale=0.4", "upright.pdf")
-    man, _ = _prepared(td, "\\begin{document}\n" + body + "\\end{document}\n", ["key.pdf"])
+    body += fig % ("scale=0.4", "upright.pdf", captions[-1])
+    man, _ = _prepared(td, "\\begin{document}\n" + body + "\\end{document}\n", [])
+    vectors = [src / f["source_file"] for f in man["figures"]]
+    saved = [v.read_bytes() for v in vectors]
     chart_points.paper_mode(td)
     subprocess.run([PY, "-B", str(HARNESS / "assemble.py"), str(td)], check=True, capture_output=True)
     original = (out / "paper.md").read_text()
@@ -4560,7 +4595,18 @@ def test_tick_labels_that_nearly_touch(td):
     report, failures = chart_values.report(td, out, man)
     assert not failures, report
     preview = lambda k: subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(td), "--figure", str(k)], text=True)
-    warning = "Unverified axes and values. The image may be rotated. The displayed x and y axes may be reversed. Check the printed page."
+    # Compare every pixel with the independent raster of the stored drawing. A negative TeX turn goes clockwise.
+    def pixels(image):
+        pix = pymupdf.Pixmap(image)
+        return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    stored = [pixels(subprocess.check_output(["pdftoppm", "-png", "-r", "150", "-singlefile", str(v)])) for v in vectors]
+    for k, raw in enumerate(stored, 1):
+        image = pixels(str(out / f"figures/fig{k}.png"))
+        assert np.array_equal(image, raw if k == 5 else raw[::-1].transpose(1, 0, 2)), (k, image.shape, raw.shape)
+    assert saved == [v.read_bytes() for v in vectors]
+    pages = ["2", "3", "4", "4", None]
+    assert [f["page"] for f in man["figures"]] == pages
+    warning = "Unverified axes and values. Measurements follow the stored drawing. The exported x and y axes may be reversed. Check the printed page."
     for k, (xs, ys, points) in expected.items():
         rows = _chart_rows(td, f"fig{k}")
         assert [(round(float(r["y"])), round(float(r["x"]))) for r in rows] == points, rows
@@ -4569,6 +4615,7 @@ def test_tick_labels_that_nearly_touch(td):
         data = json.loads((out / f"charts/fig{k}.json").read_text())
         measured, = data["panels"][0]["measurements"]
         assert data["orientation_warning"] == warning
+        assert data["page"] == pages[k - 1]
         assert all(a["calibrated"] and a["orientation"] == "unverified" and a["warning"] == warning for a in measured["axes"].values())
         assert measured["axes"]["x"]["printed_ticks"] == ys[::-1] and measured["axes"]["y"]["printed_ticks"] == xs[::-1]
         assert measured["axes"]["x"]["scale"] == ("log10" if k == 3 else "linear")
@@ -4576,6 +4623,9 @@ def test_tick_labels_that_nearly_touch(td):
             assert all("no tick marks" in r["note"] for r in rows)
         series, = measured["series"]
         assert warning in series["warnings"] and [p["note"] for p in series["points"]] == [r["note"] for r in rows]
+        legacy = json.loads(json.dumps(data).replace(warning, chart_values.OLD_ROTATED_AXES))
+        old = chart_values.text(legacy, "a.csv", "a.json")
+        assert chart_values.OLD_ROTATED_AXES in old and warning not in old
         assert any(f"charts/fig{k}.csv" in header and warning in panel for header, panel in zip(report, report[1:]))
         rotated = preview(k)
         part = (out / f"parts/fig{k}.md").read_text()
@@ -4585,6 +4635,7 @@ def test_tick_labels_that_nearly_touch(td):
             assert line.index(warning) < line.index("x: " if what == "printed labels" else ", x "), line
     image = preview(1)
     assert "Unverified image orientation" in image and warning not in image and not (out / "charts/fig1.csv").exists()
+    assert "omits" not in image and "page 2 of the PDF" in image
     assert any(chart_values.ROTATED_IMAGE in line and "Figure 1" in line for line in report)
     normal = _chart_rows(td, "fig5")
     assert warning not in preview(5) and not any(warning in r["note"] for r in normal)
@@ -4597,11 +4648,39 @@ def test_tick_labels_that_nearly_touch(td):
         assert len(rows) == len(normal) and all(warning in r["note"] for r in rows)
     objects = json.loads((out / "index.json").read_text())["objects"]
     assert [o.get("orientation_warning") for o in objects if o["kind"] == "figure"] == [chart_values.ROTATED_IMAGE, warning, warning, warning, None]
+    assert [o.get("page") for o in objects if o["kind"] == "figure"] == [2, 3, 4, 4, None]
+    listing = subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(td), "--index"], text=True)
+    assert re.findall(r"figure (\d+) \(page (\d+) of the PDF\)", listing) == [(str(k), p) for k, p in enumerate(pages, 1) if p]
     for name in ("paper.md", "paper.slim.md"):
         shown = (out / name).read_text()
         assert shown.count(warning) == 3 and shown.count(chart_values.ROTATED_IMAGE) == 1, shown
+        for k, page in enumerate(pages, 1):
+            target = f"`figures/fig{k}.png` (" + (f"page {page} of the PDF" if page else "page not labelled in the source") + ")"
+            assert shown.count(target) == 1, (target, shown)
+            if page:
+                assert target in (out / f"parts/fig{k}.md").read_text()
     evidence = lambda s: VALUES_LINK.sub("", without_explanations(s)).split()
     assert evidence((out / "paper.md").read_text()) == evidence(original)
+
+    # Reuse the same vector. Sideways ticks, a doubled angle or an old unsigned flag cannot choose a direction.
+    again = td / "reuse"
+    (again / "raw/src").mkdir(parents=True)
+    (again / "raw/src/plot.pdf").write_bytes(saved[1])
+    shutil.copy(td / "raw/metadata.json", again / "raw")
+    shutil.copy(td / "raw/paper.pdf", again / "raw")
+    options = ["scale=1", "angle=+90.0", "angle=-90,angle=90", "angle=45", angle]
+    uses = "".join(r"\includegraphics[%s]{plot.pdf}" % opt for opt in options)
+    reuse, _ = _prepared(again, r"\begin{document}\begin{figure}" + uses + r"\caption{Fish.}\end{figure}\end{document}", [])
+    assemble = [PY, "-B", str(HARNESS / "assemble.py"), str(again)]
+    subprocess.run(assemble, check=True, capture_output=True)
+    raw = stored[1]
+    for name, want in zip(("fig1", "fig1_2", "fig1_3", "fig1_4", "fig1_5"),
+                          (raw, raw[:, ::-1].transpose(1, 0, 2), raw, raw, raw[::-1].transpose(1, 0, 2))):
+        assert np.array_equal(pixels(str(again / f"out/figures/{name}.png")), want), name
+    del reuse["figures"][0]["preview_angles"]
+    (again / "work/manifest.json").write_text(json.dumps(reuse))
+    subprocess.run(assemble, check=True, capture_output=True)
+    assert np.array_equal(pixels(str(again / "out/figures/fig1_2.png")), raw)
 
 
 def test_numbers_that_differ_in_the_last_digit(td):

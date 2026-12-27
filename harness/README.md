@@ -766,7 +766,10 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   panel and the series in the figure. Every value from pixels has a note. For a bar ending at its printed number, the note gives that number.
   Each JSON series collects its rows' warnings in `warnings`. An empty list says only that none of these risks was flagged. The CSV carries the warnings in `note`.
   A vector drawing can lie sideways in its file. When `\includegraphics` specifies a quarter turn or both axes have sideways tick labels,
-  check the printed page for a swap of x and y. The preview and the measured coordinates keep the drawing's original orientation.
+  check the printed page for a swap of x and y. A single explicit quarter turn in degrees turns the vector preview.
+  The measurements keep the drawing's stored coordinates. Sideways labels alone never turn a preview.
+  For a turned vector without a LaTeX label, the page can come from its full numbered caption in the original PDF.
+  The number and caption must identify just one figure. If the match is uncertain, the page stays unknown.
   In the chart JSON a scale can be `calibrated` and still have `orientation` set to `unverified`. Read its `warning` before using it.
   The figure's `orientation_warning` also appears in `index.json`. For a turned image without measurements, the warning covers only the preview.
   Rerun older conversions to pick up the source angle and tick directions.

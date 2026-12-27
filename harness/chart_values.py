@@ -26,8 +26,9 @@ from safetext import code, esc, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
-ROTATED_AXES = "Unverified axes and values. The image may be rotated. The displayed x and y axes may be reversed. Check the printed page."
-ROTATED_IMAGE = "Unverified image orientation. This preview omits the quarter turn in the source. Check the printed page."
+ROTATED_AXES = "Unverified axes and values. Measurements follow the stored drawing. The exported x and y axes may be reversed. Check the printed page."
+ROTATED_IMAGE = "Unverified image orientation. The source specifies a quarter turn. Check the printed page."
+OLD_ROTATED_AXES = "Unverified axes and values. The image may be rotated. The displayed x and y axes may be reversed. Check the printed page."
 COLUMNS = ["panel", "panel_name", "series", "legend_text", "colour", "dash", "line_width", "mark", "layer", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "x_unit", "y_label", "y_unit"]
 SAID = ("elsewhere", "sides_open", "layers_open", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
@@ -804,7 +805,7 @@ def _warned_measurement(m, stopped, saved=False):
         # Saved exports can predate the caution about the marker's color match.
         warnings = dict.fromkeys(previous or [])
         extra = []
-        if rotated and ROTATED_AXES not in warnings:
+        if rotated and ROTATED_AXES not in warnings and not (saved and OLD_ROTATED_AXES in warnings):
             extra.append(ROTATED_AXES)
         marker_hint = m["how_obtained"] == DRAWING and s["mark"].startswith("marker") and not s["name"] and s.get("legend_text")
         if marker_hint and LEGEND_HINT not in warnings:
