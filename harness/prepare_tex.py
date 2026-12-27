@@ -11,6 +11,7 @@ import acronyms, units
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places
+import passages
 from texmath import infix_fractions, SYMBOLS as SYMBOL_NAMES, CLASS_THEOREMS, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -3370,6 +3371,22 @@ for m in re.finditer(r"\\altaffiliation\s*(?:\[[^\]]*\])?\s*(?=\{)", tex):
     _t = " ".join(cell_to_text(_group(tex, m.end())[0], bold_markdown=False).split())
     if len(_letters(_t)) >= 8 and _letters(_t) in printed_letters() and _letters(_t) not in _letters(" ".join(x for v in front.values() for x in ([v] if isinstance(v, str) else v))):
         front.setdefault("thanks", []).append(_t)
+
+
+
+def without_the_text(lines, body):
+    """The lines of the authors' block without the sentences that the text has as well, a permission above the title for example: running text that the PDF prints once is published once, as text."""
+    out, k = [], 0
+    while k < len(lines):
+        run = next((n for n in range(len(lines), k, -1) if passages.is_prose(" ".join(lines[k:n])) and _letters(" ".join(lines[k:n])) in body
+                    and printed_letters().count(_letters(" ".join(lines[k:n]))) == 1), None)
+        out += [] if run else [lines[k]]
+        k = run or k + 1
+    return out
+
+
+if front.get("source") == "pdf" and front.get("author"):
+    front["author"] = without_the_text(front["author"], _letters(re.sub(r"\\[A-Za-z@]+\*?", " ", doc)))
 (WORK / "body.tex").write_text(doc)
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]

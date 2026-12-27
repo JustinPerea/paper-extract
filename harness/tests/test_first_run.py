@@ -1553,6 +1553,36 @@ def _drawing(words):
     return doc.tobytes()
 
 
+def test_printed_once_published_once(td):
+    """The converter reads the top of page 1 in several ways: a permission above the title is text and no author, "Corresponding author(s)" stands there with its label and in no note as well, and the day in
+    the head of the page is in the authors' block or in the margin's line. What the page prints twice stays twice."""
+    from views import auto_header
+    import passages
+    permission = "Permission is granted to reproduce the lists and the figures of this paper only for use in the reports of the harbour town."
+    main = r"""\documentclass{article}\title{Lists of Boats}\author{Ada Pier\\ Harbour Office\\ \texttt{ada@example.org} \And Bo Moor\\ Harbour Office\\ \texttt{bo@example.org}}\date{}
+\newcommand{\And}{\\[2ex]}\begin{document}
+\begin{center}\large PERMISSION\end{center}
+\maketitle
+\section{Counting}FILLER
+\end{document}
+""".replace("FILLER", FILLER).replace("PERMISSION", permission)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "Ada Pier")
+    assert md.count(permission) == 1 and "> Permission" not in md and md.count("ada@example.org") == 1, md
+    P = td / "head"
+    (P / "raw").mkdir(parents=True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y, t in ((60, "Harbour Town Journal"), (100, "Lists of Boats"), (130, "Ada Pier"), (150, "Office of the Harbour"), (170, "Office of the Harbour"), (400, "We count."), (760, "Corresponding author(s): ada@example.org"), (775, "Office of the Harbour")):
+        page.insert_text((72, y), t)
+    doc.save(P / "raw/paper.pdf")
+    meta = {"id": "x", "title": "Lists of Boats", "authors": ["Ada Pier"], "links": {}}
+    block = {"title": "Lists of Boats", "author": ["Ada Pier", "Office of the Harbour", "Office of the Harbour"], "correspondingauthor": "ada@example.org", "source": "pdf",
+             "page_notes": ["Corresponding author(s): ada@example.org", "Office of the Harbour", "Kept by the town"]}
+    head = auto_header(P, meta, {"title_block": block}, "the PDF", venue=False)
+    assert head.count("ada@example.org") == 1 and head.count("Office of the Harbour") == 3 and "- Kept by the town" in head, head
+
+
 def test_labels_typed_around_a_drawing(td):
     """Labels that the LaTeX types around the files of a figure stand on the page one by one, and paper.md has them in one line: no sentence. One that the page does not print is named."""
     main = r"""\documentclass{article}\usepackage{graphicx}\title{Two Networks}\author{Ada Example}\date{}\begin{document}\maketitle
