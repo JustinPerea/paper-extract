@@ -12,6 +12,7 @@ from figsource import chart_stem
 from safetext import clean, code, esc, esc_with_addresses, fence, rich
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
+from meaning import render_equation
 from views import Views, auto_header, count_tokens
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -341,36 +342,13 @@ def table_block(m):
             f"\n\n*Data: `tables/{key}.csv`*")
 
 
-def eq_rows(latex):
-    """Top-level rows of an align-like body; nested math environments stay intact."""
-    keep = []
-    prot = re.sub(r"\\begin\{(\w+\*?)\}.*?\\end\{\1\}", lambda m: keep.append(m.group(0)) or f"ZZNEST{len(keep) - 1}ZZ",
-                  latex, flags=re.S)
-    rows = [r for r in re.split(r"\\\\(?:\[[^\]]*\])?", prot) if r.strip()]
-    return [re.sub(r"ZZNEST(\d+)ZZ", lambda m: keep[int(m.group(1))], r) for r in rows]
-
-
 def eq_block(m):
     e = man["equations"][int(m.group(1)) - 1]
     custom = agent_file(f"equations/{e['id']}.md")
     if custom:
         return custom
-    nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
-    head = ((f"**Eq. ({nums[0]}).**\n\n" if len(nums) == 1 else f"**Eq. ({nums[0]}) to ({nums[-1]}).**\n\n") if nums
-            else f"**Unnumbered equation ({e['id']}).**\n\n")
-    no_num = r"\\(?:nonumber|notag)\b|\\tag\*?\{[^{}]*\}"
-    if len(nums) > 1:
-        tagged, out, k = bool(re.search(r"\\tag\b", e["latex"])), [], 0
-        for r in eq_rows(e["latex"]):
-            # with \tag, only the tagged rows carry a number
-            numbered = bool(re.search(r"\\tag\b", r)) if tagged else not re.search(r"\\(nonumber|notag)\b", r)
-            line = tex_to_text(re.sub(no_num, "", r)).strip()
-            if numbered and k < len(nums):
-                line, k = f"{line} ({nums[k]})", k + 1
-            out.append(line)
-        return head + fence("\n".join(out))
-    tag = f" ({e['number']})" if e["number"] else ""
-    return head + fence(f"{tex_to_text(re.sub(no_num, '', e['latex'])).strip()}{tag}")
+    head, text = render_equation(e)
+    return head + "\n\n" + fence(text)
 
 
 def prompt_block(m):

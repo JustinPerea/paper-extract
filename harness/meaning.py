@@ -133,26 +133,81 @@ def glyph_check(rendering, glyphs, tags=(), unmapped=0):
             missing[f"word «{w}»"] = 1
     return not missing and sum(extra.values()) <= unmapped, dict(missing), dict(extra)
 
-def rendered(e, text):
-    """How the block that assemble.py renders for this equation stands in paper.md: "" when it is the rendering of the LaTeX, else what differs; None when it was not found. Every sign counts:
-    nobody but the program has written the block, so there is only one right one."""
+def eq_rows(latex):
+    """Top-level rows of an align-like body; nested math environments stay intact."""
+    keep = []
+    prot = re.sub(r"\\begin\{(\w+\*?)\}.*?\\end\{\1\}", lambda m: keep.append(m.group(0)) or f"ZZNEST{len(keep) - 1}ZZ",
+                  latex, flags=re.S)
+    rows = [r for r in re.split(r"\\\\(?:\[[^\]]*\])?", prot) if r.strip()]
+    return [re.sub(r"ZZNEST(\d+)ZZ", lambda m: keep[int(m.group(1))], r) for r in rows]
+
+
+def render_equation(e):
+    """(heading, text) of the block that assemble.py writes for an equation without an agent's file."""
     nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
-    head = (f"**Eq. ({nums[0]}).**" if len(nums) == 1 else f"**Eq. ({nums[0]}) to ({nums[-1]}).**") if nums else f"**Unnumbered equation ({e['id']}).**"
-    blocks = re.findall(re.escape(head) + r"\n\n```text\n(.*?)\n```", text, re.S)
-    if not blocks:
-        return None
-    clean = re.sub(r"\\(?:nonumber|notag)\b|\\tag\*?\{[^{}]*\}", "", e["latex"])
+    head = ((f"**Eq. ({nums[0]}).**" if len(nums) == 1 else f"**Eq. ({nums[0]}) to ({nums[-1]}).**") if nums
+            else f"**Unnumbered equation ({e['id']}).**")
+    no_num = r"\\(?:nonumber|notag)\b|\\tag\*?\{[^{}]*\}"
+    if len(nums) > 1:
+        tagged, out, k = bool(re.search(r"\\tag\b", e["latex"])), [], 0
+        for r in eq_rows(e["latex"]):
+            # with \tag, only the tagged rows carry a number
+            numbered = bool(re.search(r"\\tag\b", r)) if tagged else not re.search(r"\\(nonumber|notag)\b", r)
+            line = tex_to_text(re.sub(no_num, "", r)).strip()
+            if numbered and k < len(nums):
+                line, k = f"{line} ({nums[k]})", k + 1
+            out.append(line)
+        return head, "\n".join(out)
+    tag = f" ({e['number']})" if e["number"] else ""
+    return head, tex_to_text(re.sub(no_num, "", e["latex"])).strip() + tag
+
+
+def _lines_of(block, text):
+    first = text.count("\n", 0, block.start(1))
+    return list(range(first, first + block.group(1).count("\n") + 1))
+
+
+def lines_of_right_equations(P, man, text):
+    """Numbers of the lines of paper.md with an equation that nobody but the program has written and that is right: the rendering of its LaTeX, sign by sign, or, on the PDF route, made of exactly
+    the letters, digits and operators that the PDF prints for this display."""
+    out = set()
+    for e in man["equations"]:
+        if (P / "agent/equations" / f"{e['id']}.md").exists():
+            continue
+        if e.get("latex") and man.get("route") != "pdf":
+            out |= set(rendered(e, text, man["equations"])[1])
+        elif e.get("glyphs") is not None and not man.get("scan"):
+            nums = e.get("numbers") or ([e["number"]] if e["number"] else [])
+            head = render_equation({**e, "latex": ""})[0]
+            for b in re.finditer(re.escape(head) + r"\n\n```text\n(.*?)\n```", text, re.S):
+                if glyph_check(b.group(1), e.get("glyphs_checked", e["glyphs"]), nums, e.get("glyphs_unmapped", 0))[0]:
+                    out |= set(_lines_of(b, text))
+    return out
+
+
+def rendered(e, text, same=()):
+    """How the block that assemble.py renders for this equation stands in paper.md: ("" when it is the rendering of the LaTeX, else what differs; None when it was not found, the numbers of its
+    lines when it is right). Every sign counts: nobody but the program has written the block, so there is only one right one. same: the other equations of the paper; one with this number, Eq. (4)
+    once more in an appendix, can be written in its own way, and each block has to be one of them."""
+    head, want = render_equation(e)
     flat = lambda t: re.sub(r"\s+", "", t)
-    if len(nums) < 2:
-        want = flat(tex_to_text(clean).strip() + (f" ({e['number']})" if e["number"] else ""))
-        if any(flat(b) == want for b in blocks):
-            return ""
-        have = flat(blocks[0])
-        k = next((k for k, (x, y) in enumerate(zip(want, have)) if x != y), min(len(want), len(have)))
-        return f"behind {want[max(0, k - 12):k]!r} the LaTeX has {want[k:k + 12]!r}, paper.md has {have[k:k + 12]!r}"
-    want = atoms(tex_to_text(clean))
-    off = min((want - atoms(re.sub(r"(?m) \([^()\s]*\)$", "", b)) for b in blocks), key=lambda c: sum(c.values()))
-    return f"missing {[k[1] for k in off][:6]}" if off else ""
+    blocks = list(re.finditer(re.escape(head) + r"\n\n```text\n(.*?)\n```", text, re.S))
+    if not blocks:
+        return None, []
+    right = [n for b in blocks if flat(b.group(1)) == flat(want) for n in _lines_of(b, text)]
+    known = {flat(t) for h, t in (render_equation(x) for x in same if x.get("latex")) if h == head} | {flat(want)}
+    wrong = [b for b in blocks if flat(b.group(1)) not in known]
+    if right and not wrong:
+        return "", right
+    want, have = flat(want), flat((wrong or blocks)[0].group(1))
+    k = next((k for k, (x, y) in enumerate(zip(want, have)) if x != y), min(len(want), len(have)))
+    return f"behind {want[max(0, k - 12):k]!r} the LaTeX has {want[k:k + 12]!r}, paper.md has {have[k:k + 12]!r}", []
+
+
+def equation_words(line):
+    """The words of a rendered equation that the page has to print: three letters or more, without our own [braced below: ...] and cancel(...), a term that is struck out."""
+    line = re.sub(r"\bcancel(?=\()", " ", re.sub(r"\[braced (?:below|above): ", "[", unicodedata.normalize("NFKC", line)))
+    return [w.lower() for w in re.findall(r"[^\W\d_]{3,}", line)]
 
 
 def check_equations(P, O, man):
@@ -161,7 +216,7 @@ def check_equations(P, O, man):
     for e in man["equations"]:
         f = P / "agent/equations" / f"{e['id']}.md"
         if not f.exists():
-            wrong = rendered(e, text) if e.get("latex") and man.get("route") != "pdf" else None
+            wrong = rendered(e, text, man["equations"])[0] if e.get("latex") and man.get("route") != "pdf" else None
             rep.append(f"- {e['id']}: automatic rendering (no agent block)" + (" — skipped" if wrong is None else f"; FAIL: {wrong}" if wrong else ": OK, as rendered from the LaTeX"))
             if wrong:
                 fails.append(f"equation {e['number'] or e['id']} meaning")

@@ -142,7 +142,9 @@ def check(P, man, lines, written=lambda t: t):
 
     A word that stands in the caption, in another figure or in the text is no evidence: the list has to be what the program read from this drawing, and that has to be printed in it."""
     odd, gone, unread, used = [], [], [], Counter()
+    pdf = P / (man.get("text_pdf") or "raw/paper.pdf")          # with the letters that glyphs.py has read from their shape
     plain = lambda t: re.sub(r"\\(?=[<>*_|])", "", t)
+    letters = flat("".join(page.get_text() for page in pymupdf.open(P / "raw/paper.pdf"))) if any(f.get("source_text") for f in man["figures"]) else ""
     for label, at, items in lists(lines):
         name = lambda f: f"Figure {f['number']}" if f.get("number") else "Figure (unnumbered)"
         mine = [f for f in man["figures"] if name(f) == label]
@@ -178,12 +180,15 @@ def check(P, man, lines, written=lambda t: t):
             area = pymupdf.Rect(box) + (-3, -3, 3, 3)
             # letters that glyphs.py has read from their shape are not in the text layer: only a to z and digits are compared
             simple = lambda words: Counter(y for x, k in words.items() for _ in range(k) if (y := re.sub(r"[^a-z0-9]", "", x)))
-            printed = simple(_words(" ".join(w[4] for w in pymupdf.open(P / "raw/paper.pdf")[int(page) - 1].get_text("words") if pymupdf.Rect(w[:4]).intersects(area))))
+            printed = simple(_words(" ".join(w[4] for w in pymupdf.open(pdf)[int(page) - 1].get_text("words") if pymupdf.Rect(w[:4]).intersects(area))))
             for n, t in items:
                 if strange := simple(_words(t)) - printed:
                     odd.append((n, label, t, f"is not printed there: {' '.join(strange)}"))
                 printed -= simple(_words(t))
             continue
+        if f.get("source_text"):          # labels typed around the panels stand on the page one by one, in any order
+            if strange := [w for w in re.findall(r"[^\W\d_]{3,}", f["source_text"]) if flat(w) not in letters]:
+                odd.append((next((n for n, t in items if t.startswith("around the panels")), at), label, f["source_text"], f"is typed in the LaTeX, but the PDF does not print {' '.join(strange)}"))
         for s, d in readings(P, f):
             blocks = kept(P, man, f, d)
             printed = printed_words(P, man, s, d)

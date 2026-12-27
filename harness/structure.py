@@ -112,6 +112,7 @@ def foreign(lines, grams, joined, norm):
         if re.search(r"\\[A-Za-z]", l) and not re.search(r"(?:\b[a-z]{2,}\s+){4}", l):          # a formula in LaTeX
             continue
         l = re.sub(r"^\W*\*\*[^*]{3,60}:\*\*|\brow (?:\d+|\"[^\"]*\"): \"[^\"]*\" spans [^;]*? through [^;]*", " ", l)          # our labels, and our list of merged cells
+        l = re.sub(r"(?:^|(?<=· ))(?:title|[xy]-axis): ", "", l)
         quoted = re.findall(r"\"([^\"]*)\"", l)
         l = re.sub(r"\"[^\"]*\"", " ", l) + "".join(f" ; {q}" for q in quoted)
         l = re.sub(r"<(?:https?|mailto)[^>]*>|\(page \d+ of the PDF[^)]*\)|`[\w./-]+\.(?:png|csv|json|pdf|jsonl|md)`|https?://\S+", " ", l)

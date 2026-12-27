@@ -338,14 +338,18 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     for key, label in (("institute", "Affiliations"), ("correspondingauthor", "Corresponding author(s)"), ("date", "Date line"), ("pacs", "Classification"), ("keywords", tb.get("keywords_label") or "Keywords")):
         if tb.get(key):
             lines += ["", f"**{esc(label)} (as printed):** {esc(tb[key])}"]
-    v = venue_lines(P / "raw/paper.pdf") if venue else []
+    flat = lambda t: re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", t)).lower()
+    page = flat(subprocess.run(["pdftotext", "-l", "1", "--", str(P / "raw/paper.pdf"), "-"], capture_output=True, text=True, errors="replace").stdout)
+    # the PDF's own lines are read in several ways, as the authors' block, the margin's text and a note: a line that page 1 prints once is published once
+    once = lambda t: page.count(flat(t)) < 2
+    block = {flat(l) for l in tb.get("author") or []}
+    v = [t for t in (venue_lines(P / "raw/paper.pdf") if venue else []) if not (flat(t) and flat(t) in block and once(t))]
     if v:
         lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + esc(" ".join(v))]
     if tb.get("thanks"):
         lines += ["", "**Title-block footnotes:**", ""] + [f"- {esc(t)}" for t in tb["thanks"]]
-    # the line that a class prints at the foot of page 1 is read twice, as the margin's text and as a note: one printed line, published once
-    flat = lambda t: re.sub(r"[\W_]+", "", t).lower()
-    notes = [t for t in tb.get("page_notes") or [] if not flat(t) or flat(t) not in flat(" ".join(v))]
+    shown = [flat(" ".join(v)), *block, *([flat(f"Corresponding author(s) {tb['correspondingauthor']}")] if tb.get("correspondingauthor") else [])]
+    notes = [t for t in tb.get("page_notes") or [] if not (once(t) and any((f := flat(t)) == x or len(f) >= 12 and f in x for x in shown))]
     if notes:
         lines += ["", "**Also printed on page 1 (taken from the PDF):**", ""] + [f"- {esc(t)}" for t in notes]
     return "\n".join(lines)

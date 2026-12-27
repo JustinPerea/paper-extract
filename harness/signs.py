@@ -226,7 +226,7 @@ def _scripts(text, where):
     text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+", lambda m: "^{" + m.group().translate(_UP) + "}", text)
     text = _plain(re.sub(r"[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎]+", lambda m: "_{" + m.group().translate(_DOWN) + "}", text))
     text = re.sub(r"([\^_])([-−+]?\d+)", r"\1{\2}", text)          # H_2O; without braces letters can go on into the next word (B_iX), so they are not compared
-    text = re.sub(r"([\^_])([A-Za-z])(?![\w^{])", r"\1{\2}", text)          # c^s, and not B_iX
+    text = re.sub(r"([\^_])([A-Za-z])(?![\w{])", r"\1{\2}", text)          # c^s and B_s^2, and not B_iX
     text = re.sub(r"\}(\s?[,–-]\s?)\^\{", r"\1", text)          # ^{6},^{7} is ^{6,7}
     out = defaultdict(list)
     toks = [(m.lastgroup, m.group(), m.start(), m.end()) for m in re.finditer(r"(?P<s>[\^_]\{[^{}]*\})|(?P<w>[^\W_]+)", text)]

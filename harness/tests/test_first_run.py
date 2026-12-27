@@ -1485,6 +1485,142 @@ def test_captions_told_by_their_words(td):
             assert ("other captions or headings" in failed) == (label != right) and (label != right or not failed), (name, label, failed, report[:2500])
 
 
+def test_equations_that_the_program_writes(td):
+    """A paper without an agent's notes. Its equations are written from the LaTeX, with [braced below: ...] and cancel(...) in our words, one of them printed twice, and B_s^2 beside a formula that
+    is like it. They pass as they are, and each word, sign or index that is changed fails, also in the second copy. On the PDF route the glyphs of the display decide."""
+    import meaning
+    equation = r"D = \underbrace{(1-s)\,K}_{\text{price of public boats}} + \underbrace{r\,L}_{\text{rent of the old mole}} - \cancel{\frac{a}{b}}"
+    main = r"""\documentclass{article}\usepackage{amsmath,cancel}\title{Rent of Boats}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Rent}FILLER
+\begin{equation}EQUATION\end{equation}
+FILLER
+\begin{equation}p_j = \frac{((R/A_K)^{1-v}-W^{1-v})}{B_j}\,dI_j + (1-v)q\end{equation}
+The keeper of the lamp reads the lists aloud on every market day.
+\begin{equation}D = s\,\frac{(R/A_K)^{1-v}W^{1-v}}{B_s^2}\,dI_s - (1-v)q\end{equation}
+\appendix\section{Rent Once More}The rent is the same in the winter, when nobody rows.
+\begin{equation*}EQUATION\tag{1}\end{equation*}
+\end{document}
+""".replace("FILLER", FILLER).replace("EQUATION", equation)
+    res, md, report = latex_paper(td, main)
+    text = "(r L) [braced below: rent of the old mole] - cancel(a/b) (1)"
+    passes(res, md, report, "[braced below: price of public boats]", "/(B_s^2) dI_s")
+    assert md.count(text) == 2, md
+    P = td / "paper"
+    first = md[:md.index(text)].count("[braced below: price") and "[braced below: price of public boats] + " + text
+    assert first and md.count(first) == 2
+    for k, (old, new) in enumerate((("price of public boats", "price of hidden lamps"), ("(r L)", "(r M)"), ("- cancel(a/b)", "- a/b"), ("] + (r", "] - (r"))):
+        for copy in (0, 1):
+            parts = first.replace(old, new) if copy == 0 else None
+            change = [(first, parts)] if copy == 0 else [(first, "THE FIRST"), (first, first.replace(old, new)), ("THE FIRST", first)]
+            failed, said = _rewritten(P, td / f"copy{k}{copy}", change)
+            assert "equation 1 meaning" in failed, (old, new, copy, failed)
+    failed, said = _rewritten(P, td / "index", [("/(B_s^2) dI_s", "/(B_j^2) dI_s")])
+    assert "equation 3 meaning" in failed, failed
+    man = {"route": "pdf", "equations": [{"id": "eq1", "number": None, "numbers": [], "latex": None, "glyphs": "NPV=−Investment cost0+Cash flowi", "glyphs_unmapped": 0}]}
+    block = "**Unnumbered equation (eq1).**\n\n```text\nNPV = −Investment cost_0 + Cash flow_i\n```\n"
+    assert meaning.lines_of_right_equations(td, man, "a\n" + block) == {4}
+    for wrong in (block.replace("−", ""), block.replace("Cash flow", "Cash lost flow"), block.replace("cost", "gain")):
+        assert not meaning.lines_of_right_equations(td, man, wrong), wrong
+
+
+def test_lowered_letter_in_front_of_a_power(td):
+    """signs.py: B_s^2 has a lowered s, as the PDF prints it, so it is not compared with the B_j of a formula that is like it. B_j^2 in its place is another letter."""
+    import signs
+    printed = ["the unit cost is (R/A_{K})^{1−v}W^{1−v} B^{2}_{s} dI_{s} and more of it"]
+    like = (1, "it falls by ((R/A_K)^{1-v}-W^{1-v})/B_j dI_j and more of it")
+    say = lambda t: signs.compare_scripts(printed, [like, (3, t)])[0]
+    right = "the unit cost is ((R/A_K)^{1-v}W^{1-v})/(B_s^2) dI_s and more of it"
+    assert not say(right), say(right)
+    assert signs.compare_scripts(printed, [(3, right.replace("B_s^2", "B_j^2"))])[0]
+
+
+def test_our_labels_are_no_printed_words(td):
+    """structure.py: "y-axis:" in front of a printed label is ours. The label itself has to be printed."""
+    import structure
+    norm = lambda t: re.findall(r"[a-z0-9]+", t.lower())
+    page = norm("Boats of the Old Harbour. Lamp Dev Accuracy. Rowing Steps (Thousands).")
+    say = lambda t: structure.foreign([(1, t)], set(zip(page, page[1:], page[2:])), "".join(page), norm)
+    assert not say("title: Boats of the Old Harbour · x-axis: Rowing Steps (Thousands) · y-axis: Lamp Dev Accuracy")
+    assert say("x-axis: Rowing Steps (Thousands) · y-axis: Lamp Test Failure of Nobody") == [(1, "Lamp Test Failure of Nobody")]
+
+
+def _drawing(words):
+    """A figure file of our own: a PDF with these words."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=120)
+    for k, w in enumerate(words.split()):
+        page.insert_text((20, 25 + 18 * k), w)
+    return doc.tobytes()
+
+
+def test_printed_once_published_once(td):
+    """The converter reads the top of page 1 in several ways: a permission above the title is text and no author, "Corresponding author(s)" stands there with its label and in no note as well, and the day in
+    the head of the page is in the authors' block or in the margin's line. What the page prints twice stays twice."""
+    from views import auto_header
+    import passages
+    permission = "Permission is granted to reproduce the lists and the figures of this paper only for use in the reports of the harbour town."
+    main = r"""\documentclass{article}\title{Lists of Boats}\author{Ada Pier\\ Harbour Office\\ \texttt{ada@example.org} \And Bo Moor\\ Harbour Office\\ \texttt{bo@example.org}}\date{}
+\newcommand{\And}{\\[2ex]}\begin{document}
+\begin{center}\large PERMISSION\end{center}
+\maketitle
+\section{Counting}FILLER
+\end{document}
+""".replace("FILLER", FILLER).replace("PERMISSION", permission)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "Ada Pier")
+    assert md.count(permission) == 1 and "> Permission" not in md and md.count("ada@example.org") == 1, md
+    P = td / "head"
+    (P / "raw").mkdir(parents=True)
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for y, t in ((60, "Harbour Town Journal"), (100, "Lists of Boats"), (130, "Ada Pier"), (150, "Office of the Harbour"), (170, "Office of the Harbour"), (400, "We count."), (760, "Corresponding author(s): ada@example.org"), (775, "Office of the Harbour")):
+        page.insert_text((72, y), t)
+    doc.save(P / "raw/paper.pdf")
+    meta = {"id": "x", "title": "Lists of Boats", "authors": ["Ada Pier"], "links": {}}
+    block = {"title": "Lists of Boats", "author": ["Ada Pier", "Office of the Harbour", "Office of the Harbour"], "correspondingauthor": "ada@example.org", "source": "pdf",
+             "page_notes": ["Corresponding author(s): ada@example.org", "Office of the Harbour", "Kept by the town"]}
+    head = auto_header(P, meta, {"title_block": block}, "the PDF", venue=False)
+    assert head.count("ada@example.org") == 1 and head.count("Office of the Harbour") == 3 and "- Kept by the town" in head, head
+
+
+def test_labels_typed_around_a_drawing(td):
+    """Labels that the LaTeX types around the files of a figure stand on the page one by one, and paper.md has them in one line: no sentence. One that the page does not print is named."""
+    main = r"""\documentclass{article}\usepackage{graphicx}\title{Two Networks}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Boats}FILLER
+\begin{figure}[h!]\centering\begin{tabular}{ccc}1 au & 10 au & 100 au med.\\ network full & \includegraphics[width=2cm]{one.pdf} & network ProDiMo\\ tiny & \includegraphics[width=2cm]{two.pdf} & harbour net\end{tabular}\caption{Networks.}\end{figure}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("one.pdf", _drawing("masts sails ropes")), ("two.pdf", _drawing("tiller anchor deck"))])
+    passes(res, md, report, "- around the panels (typed in the LaTeX): ")
+    line = next(l for l in md.split("\n") if "around the panels" in l)
+    P = td / "paper"
+    man = json.loads((P / "work/manifest.json").read_text())
+    f = next(f for f in man["figures"] if f.get("source_text"))
+    f["source_text"] = f["source_text"].replace("ProDiMo", "Unprinted")
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    failed, said = _rewritten(P, td / "copy", part=[(line, line.replace("ProDiMo", "Unprinted"))])
+    assert "drawing text" in failed and "is typed in the LaTeX, but the PDF does not print Unprinted" in said, (failed, said[:2500])
+
+
+def test_drawing_with_repaired_letters(td):
+    """A drawing whose font has no table of its characters: glyphs.py has read them from their shape into work/text.pdf, and the list of drawn words is compared with that file."""
+    import drawn
+    (td / "raw").mkdir(), (td / "work").mkdir()
+    for name, words in (("raw/paper.pdf", ()), ("work/text.pdf", ("observed", "LEP", "0.5"))):
+        doc = pymupdf.open()
+        page = doc.new_page()
+        for k, w in enumerate(words):
+            page.insert_text((100, 100 + 20 * k), w)
+        page.insert_text((72, 400), "Figure 1. Rates of the boats.")
+        doc.save(td / name)
+    man = {"route": "pdf", "text_pdf": "work/text.pdf", "figures": [{"id": "fig1", "number": "1", "page": 1, "bbox": [80, 80, 300, 200], "source_text": "observed\nLEP\n0.5"}]}
+    lines = ["**Figure 1.** Rates of the boats.", "", "Text printed inside the figure, machine-extracted from the PDF text layer:", "", "- observed", "- LEP", "- 0.5"]
+    assert drawn.check(td, man, lines) == ([], [], [])
+    assert {(x[1], x[2]) for x in drawn.check(td, man, [*lines, "- Lamp"])[0]} == {("Figure 1", "Lamp")}
+    man["figures"][0]["source_text"] += "\nLamp"          # the program's own reading is no witness
+    assert "is not printed there: lamp" in drawn.check(td, man, [*lines, "- Lamp"])[0][0][3]
+
+
 def test_one_number_of_an_axis_above_a_caption(td):
     """"The scale is given in table.", then 2.5 in a line of its own, then a caption that the class prints without a number: the 5 is no number of the table. The right reading passes, and every number
     that is put into it fails. A label in small letters without a full stop, "table 2", and one with a full stop, "Table. 2", stay labels."""
