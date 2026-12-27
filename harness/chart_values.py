@@ -26,6 +26,8 @@ from safetext import code, esc, harmless
 from views import link_values
 
 DRAWING, PIXELS, MODEL = "from the drawing", "from pixels", "read by a model"
+ROTATED_AXES = "Unverified axes and values. The image may be rotated. The displayed x and y axes may be reversed. Check the printed page."
+ROTATED_IMAGE = "Unverified image orientation. This preview omits the quarter turn in the source. Check the printed page."
 COLUMNS = ["panel", "panel_name", "series", "legend_text", "colour", "dash", "line_width", "mark", "layer", "segment", "same_point", "category", "x", "y", "y_low", "y_high", "x_low", "x_high", "baseline",
            "y_axis", "how_obtained", "agreement", "readings", "note", "panel_left_out", "x_label", "x_unit", "y_label", "y_unit"]
 SAID = ("elsewhere", "sides_open", "layers_open", "boxes_unread", "names_unread", "labels_unread", "labels_absent")          # what plot_areas.py says is missing from a plot
@@ -245,7 +247,7 @@ def _read_with_ocr(p):
             "markers": marks, "names_unread": "no series has a name and no axis has a label: the text of the plot is drawn as shapes", **{k: p[k] for k in (*SAID, "doubts", "scale_from") if p.get(k)}, "not_measured": [*(p.get("not_measured") or []), *more, *gone, *([{"what": "band or bar", "count": n}] if (n := len(p.get("bars") or []) + len(p.get("bands") or [])) else [])]}, None
 
 
-def _from_drawing(P, rel, source):
+def _from_drawing(P, rel, source, rotated=False):
     """The panels of one chart_points.py file."""
     ch = json.loads((P / rel).read_text())
     if ch.get("stale"):
@@ -264,6 +266,10 @@ def _from_drawing(P, rel, source):
         axes = {"x": _drawn_axis(p.get("x_axis"), p.get("x_label")), "y": _drawn_axis(p.get("y_axis"), p.get("y_label"))}
         if p.get("y2_axis"):
             axes["y_right"] = _drawn_axis(p["y2_axis"], None)
+        # Calibration describes the stored drawing. Even a perfect fit cannot tell which axis runs across the printed page.
+        if rotated or p.get("sideways_ticks"):
+            for axis in axes.values():
+                axis.update(orientation="unverified", warning=ROTATED_AXES)
         why = None
         level = any(b.get("level") for b in p.get("bars") or [])
         if outlined:
@@ -624,10 +630,10 @@ def _work_file(P, name):
 
 
 def _drawn_files(P, man, f):
-    """[(chart file, its source file as the paper names it)] of a figure's vector drawings, and what is wrong with the others."""
+    """[(chart file, source file, quarter turn at this use)] of a figure's vector drawings, and what is wrong with the others."""
     out, bad = [], []
-    pdfs = [s for s in f.get("sources") or [] if s.lower().endswith(".pdf")]
-    for s in pdfs:
+    pdfs = [(i, s) for i, s in enumerate(f.get("sources") or []) if s.lower().endswith(".pdf")]
+    for i, s in pdfs:
         rel = _work_file(P, f"{chart_stem(s)}.json")
         if not rel:
             continue
@@ -635,11 +641,11 @@ def _drawn_files(P, man, f):
         measured = pathlib.PurePosixPath(json.loads((P / rel).read_text()).get("file") or "")
         want = pathlib.PurePosixPath(re.sub(r"^(?:\.\./)+", "", posixpath.normpath(s)))      # a page cut out of a PDF is ../../work/pages/x.pdf
         if measured.parts[-len(want.parts):] == want.parts:
-            out.append((rel, s))
+            out.append((rel, s, i in (f.get("quarter_turns") or ())))
         else:
             bad.append({"source": s, "reason": f"another file with the same name was measured ({measured.name})"})
     if f.get("drawn_in_tex") and not pdfs and (rel := _work_file(P, f"{f['id']}.json")):
-        out.append((rel, None))
+        out.append((rel, None, False))
     return out, bad
 
 
@@ -648,7 +654,7 @@ def figure_values(P, man, f, stopped=()):
     fid, (drawn, missing) = f["id"], _drawn_files(P, man, f)
     natural = lambda q: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", q.name)]
     about = lambda suffix: [q for q in sorted((P / "work/charts").glob(f"*{suffix}"), key=natural) if json.loads(q.read_text()).get("figure") == fid]
-    found = [m for rel, s in drawn for m in _from_drawing(P, rel, s)]
+    found = [m for rel, s, rotated in drawn for m in _from_drawing(P, rel, s, rotated)]
     rasters = {q.name[:-len("_raster.json")]: q for q in about("_raster.json")}
     readings = {json.loads(q.read_text()).get("name") or q.name[:-len("_reading.json")]: q for q in about("_reading.json")}
     for name in sorted({*rasters, *readings}, key=lambda n: natural(pathlib.PurePath(n))):
@@ -698,14 +704,18 @@ def figure_values(P, man, f, stopped=()):
     with_values = [{**q, "measurements": [_warned_measurement(m, stopped) for m in q["measurements"] if m["series"]]} for q in panels.values()]
     with_values = [q for q in with_values if q["measurements"]]
     counts, held = {}, {}
+    rotated = False
     for q in with_values:
         for m in q["measurements"]:
+            if any(ROTATED_AXES in s["warnings"] for s in m["series"]):
+                rotated = True
             n = sum(withheld(p) for s in m["series"] for p in s["points"])
             counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"]) - n
             if n:
                 held[m["how_obtained"]] = held.get(m["how_obtained"], 0) + n
     twice = sum("same_point" in p for q in with_values for m in q["measurements"] for s in m["series"] if s["mark"] == "line" for p in s["points"])
     return {"figure": fid, "number": f.get("number"), "caption": f.get("caption"), "page": f.get("page"),
+            **({"orientation_warning": ROTATED_AXES} if rotated else {}),
             "about": "The extractor measured these values in the figure. Check them against the paper. A passing text check does not verify chart values, even those without warnings. See how_obtained, exactness and the notes.",
             "csv": f"charts/{fid}.csv", "values": {h: n for h, n in counts.items() if n}, **({"withheld": held} if held else {}), **({"points_given_twice": twice} if twice else {}), "methods": {h: METHODS[h] for h in counts},
             "panels": with_values, "panels_without_values": without + missing,
@@ -787,12 +797,15 @@ def _without_midpoint(p, note):
 def _warned_measurement(m, stopped, saved=False):
     """Use the same warnings in JSON, CSV and the reader. Add missing ones in memory for a saved export without work files."""
     out = []
+    rotated = m["how_obtained"] == DRAWING and m["axes"].get("x", {}).get("orientation") == "unverified"
     for s in m["series"]:
         # Even an empty list distinguishes a current export from one without this information.
         previous = s.get("warnings")
         # Saved exports can predate the caution about the marker's color match.
         warnings = dict.fromkeys(previous or [])
         extra = []
+        if rotated and ROTATED_AXES not in warnings:
+            extra.append(ROTATED_AXES)
         marker_hint = m["how_obtained"] == DRAWING and s["mark"].startswith("marker") and not s["name"] and s.get("legend_text")
         if marker_hint and LEGEND_HINT not in warnings:
             extra.append(LEGEND_HINT)
@@ -975,7 +988,13 @@ def report(P, O, man):
             lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({esc(q['name'])})" if q["name"] else "") + f": {q['values']} value{'s' * (q['values'] != 1)} of lines or dots left out, {q['reason']}")
         for q in v["drawn_but_not_measured"]:
             lines.append(f"- {name(v)}, panel {q['panel']}" + (f" ({esc(q['name'])})" if q["name"] else "") + f": drawn but not measured: {q['what']}")
-    rest = [name({"number": f.get("number"), "figure": f["id"]}) for f in man["figures"] if f["id"] not in figs]
+    rest = []
+    for f in man["figures"]:
+        label = name({"number": f.get("number"), "figure": f["id"]})
+        if f.get("quarter_turns") and not figs.get(f["id"], {}).get("orientation_warning"):
+            lines.append(f"- {label}: {ROTATED_IMAGE}")
+        if f["id"] not in figs:
+            rest.append(label)
     if rest:
         lines.append(f"- no plot with axes was found in {', '.join(rest)}: a diagram, a picture, or a chart that was not recognised as one")
     saved = {f.name: f.read_text() for f in C.glob("*") if f.is_file()} if C.is_dir() else {}
@@ -1049,13 +1068,16 @@ def main(paper):
     P = pathlib.Path(paper).resolve()
     O, C = P / "out", P / "out/charts"
     shutil.rmtree(C, ignore_errors=True)          # generated: a figure that is gone must not leave a file
-    figs = build(P)
+    man = json.loads((P / "work/manifest.json").read_text())
+    figs = build(P, man)
+    warnings = {f["id"]: ROTATED_IMAGE for f in man.get("figures") or [] if f.get("quarter_turns")}
+    warnings.update({fid: v["orientation_warning"] for fid, v in figs.items() if v.get("orientation_warning")})
     out = files(figs)
     if out:
         C.mkdir(parents=True)
     for name, text in out.items():
         (C / name).write_text(text)
-    link_values(P, {fid: f"charts/{fid}.csv" for fid, v in figs.items() if v["values"]}, {fid: w for fid, v in figs.items() if (w := why_none(v))})
+    link_values(P, {fid: f"charts/{fid}.csv" for fid, v in figs.items() if v["values"]}, {fid: w for fid, v in figs.items() if (w := why_none(v))}, warnings)
     # index.json is written before this stage: name the files with their figure, as it does with a table's CSV
     ix = O / "index.json"
     if ix.exists():
@@ -1063,6 +1085,10 @@ def main(paper):
         for o in index.get("objects") or []:
             if o["kind"] == "figure":
                 fid = o["id"]
+                if fid in warnings:
+                    o["orientation_warning"] = warnings[fid]
+                else:
+                    o.pop("orientation_warning", None)
                 o["sidecars"] = [s for s in o["sidecars"] if not s.startswith("charts/")] + [f"charts/{fid}.{e}" for e in ("csv", "json") if f"{fid}.{e}" in out]
         ix.write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n")
     some = sum(bool(v["values"]) for v in figs.values())

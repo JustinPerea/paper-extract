@@ -2108,6 +2108,18 @@ IMG_RX = r"\\includegraphics\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}"
 _UNIT_BP = {"bp": 1, "pt": 72 / 72.27, "mm": 72 / 25.4, "cm": 72 / 2.54, "in": 72, "": 1}
 
 
+def image_fields(images):
+    """Keep a quarter turn with this use of a vector file. The preview and the measurements use the file as stored."""
+    sources = [s for s, _ in images]
+    turns = []
+    for i, (source, options) in enumerate(images):
+        if source.lower().endswith(".pdf"):
+            angle = re.search(r"(?:^|,)\s*angle\s*=\s*([+-]?\d+(?:\.\d*)?)\s*(?=,|$)", options or "")
+            if angle and float(angle[1]) % 180 == 90:
+                turns.append(i)
+    return {"source_file": sources[0] if sources else None, "sources": sources, **({"quarter_turns": turns} if turns else {})}
+
+
 def image_source(im):
     """The figure file an \\includegraphics match shows, relative to raw/src. A page of a multi-page PDF
     (page=N) or a clipped part of one (trim=l b r t, clip) is copied into its own one-page PDF under work/pages, so
@@ -2222,7 +2234,7 @@ def _after_space(s, i):
 def subfigure_handler(body, subs):
     """A figure of subfigure environments: the figure (its caption and number) and one entry per subfigure with its
     own caption, number (2a from the .aux, or the figure's number and its letter) and images."""
-    imgs = [(im.start(), s) for im in re.finditer(IMG_RX, body) if (s := image_source(im))]
+    imgs = [(im.start(), (s, im.group(1))) for im in re.finditer(IMG_RX, body) if (s := image_source(im))]
     inside = lambda pos: any(a <= pos < b for a, b in subs)
     caps = caption_label(body)
     top = [c for c in caps if not inside(c[2])]
@@ -2234,7 +2246,7 @@ def subfigure_handler(body, subs):
     mine = [n for pos, n in imgs if not inside(pos)]
     page = labels.get(plab, {}).get("page") if plab else None
     manifest["figures"].append({"id": fid, "number": num, "label": plab, "caption": cell_to_text(pcap or ""),
-                                "source_file": mine[0] if mine else None, "sources": mine, "drawn_in_tex": None,
+                                **image_fields(mine), "drawn_in_tex": None,
                                 "pgfplots": None, "page": page})
     ph = [f"\n\nZZFIGURE{fid}ZZ\n\n"]
     for k, (a, b) in enumerate(subs):
@@ -2247,7 +2259,7 @@ def subfigure_handler(body, subs):
         smine = [n for pos, n in imgs if a <= pos < b]
         manifest["figures"].append({"id": sid, "number": snum, "label": slab, "parent": fid,
                                     "caption": f"({letter}) " + cell_to_text(scap[0] if scap else ""),
-                                    "source_file": smine[0] if smine else None, "sources": smine,
+                                    **image_fields(smine),
                                     "drawn_in_tex": "tikz" if "\\begin{tikzpicture}" in body[a:b] else None, "pgfplots": None,
                                     "page": (labels.get(slab, {}).get("page") if known else None) or page})
         ph.append(f"\n\nZZFIGURE{sid}ZZ\n\n")
@@ -2315,7 +2327,7 @@ def fig_handler(env, body):
 
 
 def plain_fig_handler(env, body):
-    imgs = [(im.start(), s) for im in re.finditer(IMG_RX, body) if (s := image_source(im))]
+    imgs = [(im.start(), (s, im.group(1))) for im in re.finditer(IMG_RX, body) if (s := image_source(im))]
     caps = caption_label(body) or [(None, None, len(body))]
     plot = pgfplots(body) if "\\begin{tikzpicture}" in body else None
     ph = []
@@ -2328,7 +2340,7 @@ def plain_fig_handler(env, body):
         # a bare \footnotemark in a caption takes its text from a \footnotetext after the float (float_caption_notes)
         cap = re.sub(r"\\footnotemark(?![\[A-Za-z])", r"\\footnote{}", cap) if cap else cap
         manifest["figures"].append({"id": fid, "number": num, "label": lab, "caption": cell_to_text(cap or ""),
-                                    "source_file": mine[0] if mine else None, "sources": mine,
+                                    **image_fields(mine),
                                     "drawn_in_tex": "tikz" if "\\begin{tikzpicture}" in body else None,
                                     "pgfplots": plot, "page": labels.get(lab, {}).get("page") if lab else None})
         ph.append(f"\n\nZZFIGURE{fid}ZZ\n\n")

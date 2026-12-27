@@ -3800,6 +3800,9 @@ def _panel(a, c, areas, runs, skip):
     if not (fx or fy) and not a.why:
         return None
     p = {"bbox_pt": [round(v, 1) for v in b], "x_axis": fx, "y_axis": fy, "x_categorical": fx is None, "title": title, "x_label": xl, "y_label": yl, "markers": markers, "bars": bars, "lines": lines}
+    # Use the labels selected for these scales, including those above or on the right. One sideways row alone is common.
+    if all(a.labels[k] and all(w[6] == 1 for _, w in a.labels[k]) for k in "xy"):
+        p["sideways_ticks"] = True
     nameless = {(str(d.get("stroke") or d.get("fill")), str(d.get("dashes")), d.get("shape")) for d in [*markers, *lines, *bars, *bands] if not d.get("series")}
     # a label that is printed and could not be read for certain
     under, words_ = max([w[3] for _, w in a.labels["x"]], default=b[3]), [w for w in a.all_runs if re.search(r"[^\W\d_]{2}", w[4])]
