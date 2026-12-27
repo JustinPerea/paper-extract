@@ -741,7 +741,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `legend_text`: the only legend entry in the colour of a series whose own name stays open (three lines of one colour with other dashes: the family is known, the single line is not). `layer`: "1 of 2" keeps
   the bars of a stack apart that have one colour; which name belongs to which layer is not known. `x_unit`, `y_unit`: from the axis title, or % where the numbers have the sign (10 is 10%).
   `segment`: only points of a line with the same number are joined, and between two numbers there is a gap (the line leaves the plot, or it is another line of the same look). In an image it is also a place where the
-  line was not measured: it bends between two samples, or something covers it; both points say which.
+  line was not measured: it bends between two samples, or something covers it; both points say which. Even within a segment, samples from an image can switch curves or miss a bend.
+  Check the image before interpolating.
   `same_point`: a point that is drawn as a vertex of a line and as a mark has two rows with the same number here; it is one observation. `y_axis`: `left` or `right` in a plot with two scales. The print decides
   it: the colour of the axis, its title or tick marks, the words or the unit in the legend, the label of a line across the plot, or a colour that the caption names. A colour that both axes have
   says nothing, and neither does it that an axis is left over: a line that no print speaks for goes by the order, or has no value. Where only the order in which the file draws
@@ -750,7 +751,11 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   counts call such a row withheld and not a value. A bar of a group has the number (or word) under its group as `x` or `category`, not
   the place of the bar itself: the colour and the series tell the bars of a group apart. **Read the
   `note`:** it says why a value is doubtful. A value without a note is one where no problem was detected. That is no proof: before you rely on a value, compare it with the printed axis, the
-  panel and the series in the figure. Every value from pixels has a note, except bars that end where the figure prints their number, whose note gives that number.
+  panel and the series in the figure. Every value from pixels has a note. For a bar ending at its printed number, the note gives that number.
+  Each JSON series collects its rows' warnings in `warnings`. An empty list says only that none of these risks was flagged. The CSV carries the warnings in `note`.
+  `read --figure` prints them beside the ranges even when it samples only a few rows. It also flags older exports without changing the files. Where an old percentage compared
+  a pixel value with the midpoint of two conflicting readings, the preview gives the distance to each reading if the original numbers are present. Rerun the conversion
+  to replace old exports. If a chart stage stopped, a surviving measurement may come from an earlier run.
   Other bars in an image are only counted. **Read `panel_left_out` too:** it says what is missing from the panel, in full at the first row of each series and
   as `yes` at the others: something that looks like a plot and was not found, series without a name (with the names the legend has and the colour beside each), an axis label that was not found or could not be read, other plots of the figure that have no values and why, the boxes of a box plot with their places, and what else was drawn and not measured. The
   JSON has it under `gaps` and `drawn_but_not_measured`, and `read --figure` prints it above the values. A panel whose value axis

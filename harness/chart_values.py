@@ -643,7 +643,7 @@ def _drawn_files(P, man, f):
     return out, bad
 
 
-def figure_values(P, man, f):
+def figure_values(P, man, f, stopped=()):
     """Everything measured for one figure, or None when no stage found a chart in it."""
     fid, (drawn, missing) = f["id"], _drawn_files(P, man, f)
     natural = lambda q: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", q.name)]
@@ -700,13 +700,14 @@ def figure_values(P, man, f):
     counts, held = {}, {}
     for q in with_values:
         for m in q["measurements"]:
+            m["series"] = _warned_series(m, stopped)
             n = sum(withheld(p) for s in m["series"] for p in s["points"])
             counts[m["how_obtained"]] = counts.get(m["how_obtained"], 0) + sum(len(s["points"]) for s in m["series"]) - n
             if n:
                 held[m["how_obtained"]] = held.get(m["how_obtained"], 0) + n
     twice = sum("same_point" in p for q in with_values for m in q["measurements"] for s in m["series"] if s["mark"] == "line" for p in s["points"])
     return {"figure": fid, "number": f.get("number"), "caption": f.get("caption"), "page": f.get("page"),
-            "about": "Values measured in the figure during extraction, not statements of the paper. how_obtained and exactness say how far to trust each one.",
+            "about": "The extractor measured these values in the figure. Check them against the paper. A passing text check does not verify chart values, even those without warnings. See how_obtained, exactness and the notes.",
             "csv": f"charts/{fid}.csv", "values": {h: n for h, n in counts.items() if n}, **({"withheld": held} if held else {}), **({"points_given_twice": twice} if twice else {}), "methods": {h: METHODS[h] for h in counts},
             "panels": with_values, "panels_without_values": without + missing,
             "values_left_out": [{"panel": q["panel"], "name": q["name"], "values": m["left_out"], "reason": f"{m['how_obtained']}: {NO_X}"}
@@ -731,6 +732,82 @@ def how_many(v):
 def _disputed(P, fid):
     f = P / "agent/measure_disputes.json"
     return set(json.loads(f.read_text()).get(fid) or []) if f.exists() else set()
+
+
+def stopped_methods(P):
+    """A whole stage can stop before it gets to mark the old work files stale."""
+    f = P / "work/stage_errors.json"
+    if not f.is_file():
+        return set()
+    affected = {"4 chart points": (DRAWING,), "4b raster charts": (PIXELS, MODEL), "4c chart readings": (MODEL,), "5b chart values": tuple(METHODS)}
+    return {how for e in json.loads(f.read_text()) for how in affected.get(e["stage"], ())}
+
+
+OLD_DIFFERENCE = re.compile(r"pixel measurement [^;]+? differs by [^;]+? of the y span")
+MIDPOINT = "Unverified comparison. The saved pixel difference used a hidden midpoint."
+INTERRUPTED = "Unverified measurements. A chart stage stopped. These values may be from an earlier run. Remeasure the figure."
+
+
+def _risks(m, s, p, legacy):
+    """The specific reasons to check this row against the figure."""
+    how, note = m["how_obtained"], p.get("note") or ""
+    if how == DRAWING:
+        # Older exports can have every line on the left, without even a record of the second axis.
+        if legacy or any(g in OLD_ROW for g in m.get("gaps", [])):
+            yield "Unverified axis assignment. Saved values may use the wrong scale if there are two y axes. Remeasure the drawing."
+        elif "y_right" in m["axes"] or "only the order in which the file draws" in note:
+            yield "Unverified axis assignment. A series may use the wrong scale. Check which y axis it follows."
+        if s["mark"] in ("bar", "horizontal bar") and (legacy or s.get("layer") or "which of them belong together is not known" in note):
+            yield "Unverified layer assignment. Bars of one color can belong to different series. Check the stack and legend."
+    if how == PIXELS and s["mark"] == "line":
+        yield "Unverified line joins. Adjacent samples can switch curves or miss a bend. Check the image before interpolating."
+    if how == PIXELS and s["mark"] == "marker":
+        if "several points that overlap" in note:
+            yield "Unverified image marks. A measured pale spot may contain several overlapping points."
+        else:
+            yield "Unverified image marks. Pale or overlapping points may be merged or missing."
+    if how == MODEL:
+        if withheld(p) and OLD_DIFFERENCE.search(note):
+            yield MIDPOINT
+        elif withheld(p) or p.get("agreement") == "check":
+            yield "Unverified reading. The readings or pixels disagree. Check the mark in the figure."
+    if "disputed:" in note:
+        yield "Unverified measurement. A comparison with the image found an error."
+
+
+def _without_midpoint(p, note):
+    """Old published files preserve both readings and the pixel value, but need not preserve the original axis span."""
+    pixel, runs = p.get("pixel_value"), p.get("runs") or []
+    if not isinstance(pixel, (int, float)) or len(runs) < 2 or not all(isinstance(v, (int, float)) for v in runs):
+        return note
+    distances = " and ".join(f"{abs(pixel - v):.4g} from the reading {v:.6g}" for v in dict.fromkeys(runs))
+    return OLD_DIFFERENCE.sub(f"pixel measurement {pixel:.4g} lies {distances}", note)
+
+
+def _warned_series(m, stopped, saved=False):
+    """Use the same warnings in JSON, CSV and the reader. Add missing ones in memory for a saved export without work files."""
+    out = []
+    for s in m["series"]:
+        # Even an empty list distinguishes a current export from one without this information.
+        previous = s.get("warnings")
+        interrupt = m["how_obtained"] in stopped and INTERRUPTED not in (previous or [])
+        if previous is not None and not interrupt:
+            out.append(s)
+            continue
+        points, warnings = [], dict.fromkeys(previous or [])
+        for p in s["points"]:
+            added = list(_risks(m, s, p, legacy=saved)) if previous is None else []
+            if interrupt:
+                added.append(INTERRUPTED)
+            if added:
+                note = p.get("note") or ""
+                if MIDPOINT in added:
+                    note = _without_midpoint(p, note)
+                p = {**p, "note": " ".join([*added, note]).rstrip()}
+                warnings.update(dict.fromkeys(added))
+            points.append(p)
+        out.append({**s, "warnings": list(warnings), "points": points})
+    return out
 
 
 def missing(m):
@@ -808,7 +885,8 @@ def tidy(o):
 def build(P, man=None):
     """{figure id: values} for every figure with a chart that a stage looked at, in the order of the paper."""
     man = man or json.loads((P / "work/manifest.json").read_text())
-    got = {f["id"]: figure_values(P, man, f) for f in man.get("figures") or [] if f.get("id")}
+    stopped = stopped_methods(P)
+    got = {f["id"]: figure_values(P, man, f, stopped) for f in man.get("figures") or [] if f.get("id")}
     return {fid: tidy(v) for fid, v in got.items() if v}
 
 
@@ -870,6 +948,12 @@ def report(P, O, man):
     for v in have:
         lines.append(f"- {name(v)}: `charts/{v['figure']}.csv` and `.json`; {len(v['panels'])} panel{'s' * (len(v['panels']) != 1)}; "
                      + (how_many(v) if v.get("withheld") or v.get("points_given_twice") else ", ".join(f"{n} {h}" for h, n in v["values"].items())))
+        for q in v["panels"]:
+            for m in q["measurements"]:
+                warnings = dict.fromkeys(w for s in m["series"] for w in s["warnings"])
+                if warnings:
+                    n = sum(len(s["points"]) for s in m["series"])
+                    lines.append(f"  - Panel {q['panel']}, {n} row{'s' * (n != 1)} {m['how_obtained']}. " + " ".join(warnings))
     for v in figs.values():
         for q in v["panels_without_values"]:
             where = f"panel {q['panel']}" + (f" ({esc(q['name'])})" if q.get("name") else "") + (f", {q['y_axis']} y axis" if q.get("y_axis") else "") if "panel" in q else code(q["source"])
@@ -889,14 +973,14 @@ def report(P, O, man):
     return [harmless(t) for t in lines], ["chart values"] if bad else []          # names of panels and of figures are text of the paper
 
 
-def text(fig, csv_path, json_path):
+def text(fig, csv_path, json_path, stopped=()):
     """The values of a figure's JSON for `read --figure`: every series with its count and range, and some of its rows."""
     lengths = [len(s["points"]) for q in fig["panels"] for m in q["measurements"] for s in m["series"]]
     # as many rows per series as keep the whole at about 150: short series such as bars come out complete first
     most = next((n for n in range(12, 1, -1) if sum(min(n, k) for k in lengths) <= 150), 0)
     total = sum(lengths)
     out = [f"--- chart values of {fig['figure']}: {len(fig['panels'])} panel{'s' * (len(fig['panels']) != 1)}, {how_many(fig)} ---",
-           "Measured in the figure during extraction; not statements of the paper.",
+           "The extractor measured these values in the figure. Check them against the paper. A passing text check does not verify any chart value, even one without a warning.",
            f"All values: {csv_path}", f"With axes and exactness: {json_path}"]
     out += [f"How, {h}: {t}." for h, t in fig["methods"].items()]
     out += [f"How exact, {h}: {t}." for h, t in {m["how_obtained"]: m["exactness"] for q in fig["panels"] for m in q["measurements"]}.items()]
@@ -910,17 +994,21 @@ def text(fig, csv_path, json_path):
     shown = 0
     for q in fig["panels"]:
         for m in q["measurements"]:
+            series = _warned_series(m, stopped, saved=True)
+            warnings = dict.fromkeys(w for s in series for w in s["warnings"])
             out += ["", f"Panel {q['panel']}" + (f" ({q['name']})" if q["name"] else "") + (f", {m['y_axis']} y axis" if m.get("y_axis") else "") + f", {m['how_obtained']}. "
+                    + "".join(w + " " for w in warnings)
                     + "; ".join(axis(a.replace("y_right", "right-hand y"), A) for a, A in m["axes"].items())]
             if missing(m):
                 out.append(f"NOT IN THESE VALUES: {missing(m)}.")
-            for s in m["series"]:
+            for s in series:
                 pts, cols = s["points"], [c for c in ("segment", "same_point", "category", "x", "x_end", "y", "y_low", "y_high", "x_low", "x_high", "baseline", "y_right_axis", "agreement", "readings", "note")
                                           if any(c in p for p in s["points"])]
                 good = [p for p in pts if not withheld(p)]
                 span = [f"{c} {min(v):g} to {max(v):g}" for c in ("x", "y") if (v := [p[c] for p in good if isinstance(p.get(c), (int, float))])]
                 noted = [p["note"] for p in pts if p.get("note")]          # before the range: a reader takes the numbers from it
-                doubt = f" ({'each' if len(noted) == len(pts) else len(noted)} with a note{': ' + noted[0] if len(set(noted)) == 1 else ', see the rows'})" if noted else ""
+                detail = ": " + noted[0] if len(set(noted)) == 1 else ", see the rows. " + " ".join(s["warnings"])
+                doubt = f" ({'each' if len(noted) == len(pts) else len(noted)} with a note{detail.rstrip()})" if noted else ""
                 parts = len({p["segment"] for p in pts if "segment" in p})
                 out += ["", f"{s['name'] or 'unnamed'}{' (the legend has ' + s['legend_text'] + ' in this colour)' if s.get('legend_text') else ''}, {s['colour'] or 'colour not known'}, {s['mark']}{', layer ' + s['layer'] + ' of this colour' if s.get('layer') else ''}: {len(good) or 'no'} value{'s' * (len(good) != 1)}" + (f", {len(pts) - len(good)} withheld (two readings differ, see \"readings\")" if len(good) < len(pts) else "") + doubt
                         + (f", in {parts} pieces that are not joined (segment)" if parts > 1 else "") + (f", {', '.join(span)}" if span else "")]

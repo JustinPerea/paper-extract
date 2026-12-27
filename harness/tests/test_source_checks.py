@@ -3374,6 +3374,8 @@ def test_chart_values_say_how_they_were_obtained(td):
     (td / "agent/measure_disputes.json").write_text(json.dumps({"fig2": ["Pike"]}))
     chart_values.main(td)
     assert [r["category"] for r in _chart_rows(td, "fig2") if "disputed" in r["note"]] == ["Pike"]
+    data = json.loads((td / "out/charts/fig2.json").read_text())
+    assert "Unverified" in next(line for line in chart_values.text(data, "a.csv", "a.json").splitlines() if "x 3.5 to 3.5" in line)
 
 
 def test_images_with_two_scales_or_two_plots(td):
@@ -3876,6 +3878,18 @@ def test_read_prints_chart_values(td):
     assert "How, read by a model: crop_read.py" in out and "How exact, from pixels" in out, out
     assert "Stock" not in out and "(12 of 500 rows, evenly spaced)" in out and "16 of 504 rows are printed here" in out, out
     assert len(out.splitlines()) < 100
+    assert "Unverified line joins" in next(line for line in out.splitlines() if "500 values" in line)
+    assert "Unverified" in next(line for line in out.splitlines() if "1 withheld (two readings" in line)
+    # A failed measurement can leave even a current export in place. Reading must leave both files intact.
+    files = list((td / "out/charts").glob("fig2.*"))
+    original = [f.read_bytes() for f in files]
+    error = td / "work/stage_errors.json"
+    error.write_text(json.dumps([{"stage": "4b raster charts", "error": "KeyboardInterrupt"}]))
+    interrupted = read("2").stdout
+    assert "earlier run" in next(line for line in interrupted.splitlines() if "500 values" in line)
+    assert [f.read_bytes() for f in files] == original
+    error.unlink()
+    assert read("2").stdout == out
     # a line that runs out of its axis (to 71 on numbers that end at 10 and 100): what lies beyond is counted and named, not published
     raster["panels"][0]["series"][0]["curves"] = [[[k / 10, k / 7] for k in range(500)]]
     keep = {n: (td / f"out/charts/fig2.{n}").read_text() for n in ("csv", "json")}
@@ -4011,6 +4025,17 @@ def test_numbers_of_an_earlier_run_are_not_published_as_new(td):
     _plot(td / "raw/src/two.pdf", dots)                  # the file is there again: measured, and given
     chart_points.paper_mode(td), chart_values.main(td)
     assert len(_chart_rows(td, "fig1")) == 6 and "stale" not in json.loads((td / "work/charts/two.json").read_text())
+    # A whole-stage interruption leaves no per-file stale flag. Preserve the six values with an explicit caution.
+    errors = td / "work/stage_errors.json"
+    errors.write_text(json.dumps([{"stage": "4 chart points", "error": "KeyboardInterrupt"}]))
+    chart_values.main(td)
+    rows = _chart_rows(td, "fig1")
+    assert len(rows) == 6 and all("Unverified" in r["note"] and "earlier run" in r["note"] for r in rows)
+    assert "earlier run" in (td / "out/charts/fig1.json").read_text()
+    assert all("earlier run" not in r["note"] for r in _chart_rows(td, "fig4"))
+    errors.unlink()
+    chart_values.main(td)
+    assert all("earlier run" not in r["note"] for r in _chart_rows(td, "fig1"))
 
 
 def test_pale_edges_of_a_line_are_no_marks(td):
@@ -4076,6 +4101,9 @@ def test_pale_edges_of_a_line_are_no_marks(td):
     chart_values.main(td)
     rows = _chart_rows(td, "fig1")
     assert len(rows) == 1 and "17 pale pieces without a solid spot" in rows[0]["panel_left_out"], rows
+    assert "Unverified" in rows[0]["note"] and "overlap" in rows[0]["note"]
+    report, failures = chart_values.report(td, td / "out", json.loads((td / "work/manifest.json").read_text()))
+    assert not failures and any("Panel 1, 1 row from pixels. Unverified image marks" in line for line in report), report
 
 
 def test_the_pdf_route_with_an_image(td):
@@ -4150,6 +4178,19 @@ def test_a_measurement_beside_two_readings(td):
             text = (td / "out/charts/fig1.json").read_text()
             shown_ = chart_values.text(json.loads(text), "a.csv", "a.json")          # what "read --figure" prints
             assert all(said in t and "37.5" not in t and "45.85" not in t for t in (text, shown_, (td / "out/charts/fig1.csv").read_text())), shown_[:900]
+            assert "Unverified" in first["note"] and "Unverified" in next(line for line in shown_.splitlines() if "1 withheld (two readings" in line)
+            # The same disagreement in an existing export, read directly without republishing the work file.
+            saved = json.loads(text)
+            series = saved["panels"][0]["measurements"][-1]["series"][0]
+            series.pop("warnings", None)
+            series["points"][0]["note"] = "; ".join(old[0]["why"])
+            before = json.dumps(saved)
+            direct = chart_values.text(saved, "a.csv", "a.json")
+            assert "midpoint" in next(line for line in direct.splitlines() if "1 withheld (two readings" in line), direct
+            sample = next(line for line in direct.splitlines() if "0; 91.7" in line)
+            assert "Unverified" in sample and "midpoint" in sample and "83.36" in sample and json.dumps(saved) == before
+            assert "8.34 from the reading 91.7" in sample and "37.5%" not in sample
+            assert "midpoint" not in next(line for line in direct.splitlines() if "pixel measurement 48 differs" in line)
 
 
 def test_a_measured_line_is_not_joined_across_a_bend(td):
@@ -4201,6 +4242,10 @@ def test_a_measured_line_is_not_joined_across_a_bend(td):
         assert said == ([5, 6] if why else []) and all(why in rows[k]["note"] for k in said), (more, rows[5], rows[6])
         text = chart_values.text(json.loads((td / "out/charts/fig1.json").read_text()), "a.csv", "a.json")
         assert ("not joined" in text) == bool(why), text[:900]
+        assert all("Unverified line joins" in r["note"] for r in rows)
+        assert "switch curves" in (td / "out/charts/fig1.json").read_text()
+        assert "miss a bend" in next(line for line in text.splitlines() if "16 values" in line and ", line: " in line)
+        assert "12 of 16 rows" in text
     # the comparison of a reading with the pixels does not read the straight connection either
     panel = raster(curve_gaps=[[[5, "bends"]]])["panels"][0]
     track_ = crop_read._pixel_tracks(panel)[0]
