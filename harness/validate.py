@@ -1730,11 +1730,12 @@ _engine = str(man.get("equation_engine") or "")
 for _ws in (_meta_words, _agent_words, norm(f"Equations: {_engine}"), norm(f"Not engine LaTeX: the LaTeX proposed by {_engine} did not match the PDF glyphs")):
     _known3 |= set(zip(_ws, _ws[1:], _ws[2:]))
 _elsewhere = [(n, l) for n, l in enumerate(md_lines) if l.strip() and not _paper_line[n] and l.strip() not in _agent_md_lines and not l.strip().startswith(("|", "![", "```", "#")) and not re.match(r'(?:- )?This figure "[^"]+" is available in|format from: https?://arxiv', l.strip())]
-# an equation that is the rendering of its LaTeX, or has the very glyphs of the PDF's display (section 3): not its order, which the page cuts in its own way, but each of its words has to be printed.
+# an equation that is the rendering of its LaTeX, or has the very glyphs of the PDF's display (section 3): not its order, which the page cuts in its own way, but each of its words has to be printed. And the labels that the LaTeX
+# types around the panels of a figure are no sentence: drawn.py looks for each of them
 _eq_lines = meaning.lines_of_right_equations(P, man, md)
 _all_letters = _raw_text.replace(" ", "") + "".join(pw)
 _eq_foreign = [(n, l) for n, l in _elsewhere if n in _eq_lines and any("".join(norm(w)) not in _all_letters for w in meaning.equation_words(l))]
-_elsewhere = [(n, l) for n, l in _elsewhere if n not in _eq_lines]
+_elsewhere = [(n, l) for n, l in _elsewhere if n not in _eq_lines and not l.startswith("- around the panels (typed in the LaTeX): ")]
 _foreign = structure.foreign(_elsewhere, _known3, _raw_text.replace(" ", "") + "".join(pw), lambda t: norm(strip_md(t)))
 if _foreign:          # our own sentences are read from the code only when there is something to excuse
     _foreign = structure.foreign([x for x in _elsewhere if x[0] in {n for n, _ in _foreign}], _known3 | structure.own_words(pathlib.Path(__file__).parent, lambda t: norm(strip_md(t))),

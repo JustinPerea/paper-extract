@@ -1544,6 +1544,53 @@ def test_our_labels_are_no_printed_words(td):
     assert say("x-axis: Rowing Steps (Thousands) · y-axis: Lamp Test Failure of Nobody") == [(1, "Lamp Test Failure of Nobody")]
 
 
+def _drawing(words):
+    """A figure file of our own: a PDF with these words."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=120)
+    for k, w in enumerate(words.split()):
+        page.insert_text((20, 25 + 18 * k), w)
+    return doc.tobytes()
+
+
+def test_labels_typed_around_a_drawing(td):
+    """Labels that the LaTeX types around the files of a figure stand on the page one by one, and paper.md has them in one line: no sentence. One that the page does not print is named."""
+    main = r"""\documentclass{article}\usepackage{graphicx}\title{Two Networks}\author{Ada Example}\date{}\begin{document}\maketitle
+\section{Boats}FILLER
+\begin{figure}[h!]\centering\begin{tabular}{ccc}1 au & 10 au & 100 au med.\\ network full & \includegraphics[width=2cm]{one.pdf} & network ProDiMo\\ tiny & \includegraphics[width=2cm]{two.pdf} & harbour net\end{tabular}\caption{Networks.}\end{figure}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main, [("one.pdf", _drawing("masts sails ropes")), ("two.pdf", _drawing("tiller anchor deck"))])
+    passes(res, md, report, "- around the panels (typed in the LaTeX): ")
+    line = next(l for l in md.split("\n") if "around the panels" in l)
+    P = td / "paper"
+    man = json.loads((P / "work/manifest.json").read_text())
+    f = next(f for f in man["figures"] if f.get("source_text"))
+    f["source_text"] = f["source_text"].replace("ProDiMo", "Unprinted")
+    (P / "work/manifest.json").write_text(json.dumps(man))
+    failed, said = _rewritten(P, td / "copy", part=[(line, line.replace("ProDiMo", "Unprinted"))])
+    assert "drawing text" in failed and "is typed in the LaTeX, but the PDF does not print Unprinted" in said, (failed, said[:2500])
+
+
+def test_drawing_with_repaired_letters(td):
+    """A drawing whose font has no table of its characters: glyphs.py has read them from their shape into work/text.pdf, and the list of drawn words is compared with that file."""
+    import drawn
+    (td / "raw").mkdir(), (td / "work").mkdir()
+    for name, words in (("raw/paper.pdf", ()), ("work/text.pdf", ("observed", "LEP", "0.5"))):
+        doc = pymupdf.open()
+        page = doc.new_page()
+        for k, w in enumerate(words):
+            page.insert_text((100, 100 + 20 * k), w)
+        page.insert_text((72, 400), "Figure 1. Rates of the boats.")
+        doc.save(td / name)
+    man = {"route": "pdf", "text_pdf": "work/text.pdf", "figures": [{"id": "fig1", "number": "1", "page": 1, "bbox": [80, 80, 300, 200], "source_text": "observed\nLEP\n0.5"}]}
+    lines = ["**Figure 1.** Rates of the boats.", "", "Text printed inside the figure, machine-extracted from the PDF text layer:", "", "- observed", "- LEP", "- 0.5"]
+    assert drawn.check(td, man, lines) == ([], [], [])
+    assert {(x[1], x[2]) for x in drawn.check(td, man, [*lines, "- Lamp"])[0]} == {("Figure 1", "Lamp")}
+    man["figures"][0]["source_text"] += "\nLamp"          # the program's own reading is no witness
+    assert "is not printed there: lamp" in drawn.check(td, man, [*lines, "- Lamp"])[0][0][3]
+
+
 def test_one_number_of_an_axis_above_a_caption(td):
     """"The scale is given in table.", then 2.5 in a line of its own, then a caption that the class prints without a number: the 5 is no number of the table. The right reading passes, and every number
     that is put into it fails. A label in small letters without a full stop, "table 2", and one with a full stop, "Table. 2", stay labels."""
