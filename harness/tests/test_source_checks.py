@@ -4001,6 +4001,47 @@ def test_link_to_values_on_a_scan(td):
         assert not problems and full.count("charts/fig1.csv") == 1 and "A first rjver." in full, (problems, said, full)
 
 
+def test_pgfplots_table_warning(td):
+    """The table in Figure 2 combines seven axes and keeps only the first y of a step. Keep all pairs in the typed JSON."""
+    P = clone("2612.07908", td)
+    O = P / "out"
+    man = json.loads((P / "work/manifest.json").read_text())
+    pg = next(f["pgfplots"] for f in man["figures"] if f["id"] == "fig2")
+    sizes = [len(s["points"]) for s in pg["series"]]
+    distinct = [len({x for x, y in s["points"]}) for s in pg["series"]]
+    assert (pg["n_axes"], len(sizes), sum(sizes), sum(sizes) - sum(distinct)) == (7, 14, 1560, 287)
+    subprocess.run([PY, "-B", str(HARNESS / "assemble.py"), str(P)], check=True, capture_output=True)
+    path = "figures/fig2.json"
+    data = json.loads((O / path).read_text())
+    assert all(data[k] == v for k, v in pg.items())
+    assert data.get("table_status") == "unverified", "the shared labels and missing step values went unmarked"
+    warning = data["table_warning"]
+    assert all(t in warning for t in ("Unverified pgfplots table", "multiple axes", "repeated x", "first y"))
+    part = (O / "parts/fig2_pgfplots.md").read_text()
+    assert part in (O / "paper.md").read_text() and warning in part.split("|", 1)[0] and path in part
+    assert warning not in without_explanations(part)
+    pointer = next(l for l in (O / "paper.slim.md").read_text().splitlines() if "parts/fig2_pgfplots.md" in l)
+    assert warning in pointer and path in pointer
+    assert warning not in (O / "parts/fig1.md").read_text()
+
+    def read(*args):
+        return subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(P), *args], text=True)
+
+    figure = read("--figure", "2")
+    assert warning in figure.split('"axis"', 1)[0] and (O / path).read_text() in figure
+    assert warning in read("--part", "fig2_pgfplots") and warning in read("--slim")
+    first = next(l for l in part.splitlines() if l.startswith("| "))
+    hits = json.loads(read("--search", "^" + re.escape(first) + "$", "--json"))
+    assert len(hits) == 1 and hits[0]["text"] == first and warning in hits[0]["table_warning"]
+    assert warning in read("--section", hits[0]["section"])
+
+    # The two series on the first axis share their x values. Only later panels repeat x within a series.
+    from figsource import pgfplots_warning
+    assert not pgfplots_warning({"series": pg["series"][:2]})
+    assert "multiple axes" in pgfplots_warning({"n_axes": 2, "series": pg["series"][:4]})
+    assert "repeated x" in pgfplots_warning({"series": pg["series"][6:10]})
+
+
 def test_read_prints_chart_values(td):
     """`read --figure` prints the measured values with their source, says how many rows it left out, and names both files."""
     _measured_paper(td)

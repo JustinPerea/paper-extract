@@ -1,5 +1,25 @@
-"""Where a figure file named in the manifest is, or None when the name leads out of the paper's own folders."""
+"""Figure source files and coordinates typed directly in the LaTeX."""
 import json, pathlib, re
+
+
+PGFPLOTS_SOURCE = "pgfplots coordinates in the LaTeX"
+PGFPLOTS_INTRO = "Data points copied exactly from the figure's pgfplots source (the values typed in the LaTeX, not read off the image):"
+
+
+def pgfplots_warning(pg):
+    """The table shares one pair of axis labels and shows only one y per series and literal x."""
+    risks = []
+    if pg.get("n_axes", 1) > 1:
+        risks.append("The figure has multiple axes. The shared axis labels may be wrong for a series. Check its panel.")
+    if any(len({x for x, y in s["points"]}) < len(s["points"]) for s in pg["series"]):
+        risks.append("For repeated x values within a series, the Markdown table shows only the first y.")
+    return "Unverified pgfplots table. " + " ".join(risks) if risks else ""
+
+
+def pgfplots_note(warning, fid, curated=False):
+    """Only the generated sidecar necessarily has the full point lists."""
+    source = "the LaTeX source" if curated else f"`figures/{fid}.json`"
+    return f"> **Extraction note:** {warning} See {source} for all typed pairs in source order."
 
 
 def figure_source(P, name, src_root="raw/src"):

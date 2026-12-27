@@ -8,7 +8,7 @@ usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys, unicodedata
 import drawn
-from figsource import chart_stem
+from figsource import PGFPLOTS_INTRO, PGFPLOTS_SOURCE, chart_stem, pgfplots_note, pgfplots_warning
 from safetext import clean, code, esc, esc_with_addresses, fence, rich
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
@@ -230,13 +230,12 @@ def render_images(f):
     return images
 
 
-def pgfplots_block(f):
-    """Exact data typed into a pgfplots figure, as a table (x down the rows, one column per series)."""
+def pgfplots_block(f, warning):
+    """Keep every typed pair in the JSON. The Markdown table has one row per distinct x."""
     pg = f["pgfplots"]
     xs = list(dict.fromkeys(x for s in pg["series"] for x, _ in s["points"]))
     names = [s["legend"] or f"series {k + 1}" for k, s in enumerate(pg["series"])]
-    lines = ["Data points copied exactly from the figure's pgfplots source (the values typed in the LaTeX, "
-             "not read off the image):", ""]
+    lines = [] if warning else [PGFPLOTS_INTRO, ""]
     ax = pg["axis"]
     if ax:
         lines += [" · ".join(f"{k.replace('label', '-axis')}: {esc(str(v))}" for k, v in ax.items()), ""]
@@ -246,8 +245,9 @@ def pgfplots_block(f):
         vals = [next((y for xx, y in s["points"] if xx == x), "") for s in pg["series"]]
         lines.append(row([x] + vals))
     if not (A / "data" / f"{f['id']}.json").exists():
-        (O / "figures" / f"{f['id']}.json").write_text(json.dumps({"source": "pgfplots coordinates in the LaTeX", **pg},
-                                                                  indent=1, ensure_ascii=False))
+        status = {"table_status": "unverified", "table_warning": warning} if warning else {}
+        data = {"source": PGFPLOTS_SOURCE, **status, **pg}
+        (O / "figures" / f"{f['id']}.json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
     return "\n".join(lines)
 
 
@@ -291,23 +291,32 @@ def fig_block(m):
     n = f["number"]
     images = render_images(f)
     body = agent_file(f"figures/{fid}.md")
-    files = ([A / "data" / f"{fid}.json"] if (A / "data" / f"{fid}.json").exists() else []) + sorted(
-        (A / "data").glob(f"{fid}_*.json"))
+    curated = (A / "data" / f"{fid}.json").exists()
+    files = ([A / "data" / f"{fid}.json"] if curated else []) + sorted((A / "data").glob(f"{fid}_*.json"))
     data = "".join(f" · data: `figures/{p.name}`" for p in files)
+    pg = f.get("pgfplots")
+    if pg:
+        warning = pgfplots_warning(pg)
+        table = pgfplots_block(f, warning)
+        pointer = "" if curated and body else f" · data: `figures/{fid}.json`"
+        notice = ""
+        if warning:
+            notice = pgfplots_note(esc(warning), fid, curated) + "\n\n"
+            pointer += " · " + esc(warning)
     if body:
+        same = pg and pgfplots_in_transcription(f, body)
+        if same and warning:
+            # Matching the visible rows does not establish that every coordinate appears.
+            body, data = notice + body, data + pointer
         body = part(fid, body, "figure transcription", data)
-        if f.get("pgfplots") and pgfplots_in_transcription(f, agent_file(f"figures/{fid}.md")):
-            pgfplots_block(f)                     # writes figures/<id>.json unless the agent wrote one
+        if same and not warning:
             body += ("\n\n> **Extraction note:** every coordinate typed in the figure's pgfplots source appears, as typed, "
                      "in a row of the table above (checked when this file was assembled)"
-                     + ("." if (A / "data" / f"{fid}.json").exists() else f"; machine-readable copy: `figures/{fid}.json`."))
-        elif f.get("pgfplots"):
-            # the values typed in the LaTeX stay with the figure; a transcription cannot replace them
-            body += "\n\n" + part(f"{fid}_pgfplots", pgfplots_block(f), "figure data",
-                                  "" if (A / "data" / f"{fid}.json").exists()
-                                  else f" · data: `figures/{fid}.json`")
-    elif f.get("pgfplots"):
-        body = part(fid, pgfplots_block(f), "figure data", f" · data: `figures/{fid}.json`")
+                     + ("." if curated else f"; machine-readable copy: `figures/{fid}.json`."))
+        elif pg and not same:
+            body += "\n\n" + part(f"{fid}_pgfplots", notice + table, "figure data", pointer)
+    elif pg:
+        body = part(fid, notice + table, "figure data", pointer)
         auto = vector_text_block(f)
         if auto:
             body += "\n\n" + part(f"{fid}_text", auto, "figure text")
