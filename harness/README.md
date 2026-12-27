@@ -312,8 +312,11 @@ command that it does not know. Nothing that the page does not print is added thi
   `\bibitem`s. Numeric or author-year citations follow the natbib options; `\citep/t/author/year/alp` with notes.
   Also `\harvarditem` lists (econ.bst), alpha labels with braces (`RWC{$^{+}$}19` → RWC+19), backref page
   lists, and journal-abbreviation macros (`\apj`). A paper that cites but yields no reference entries fails.
-- **Front matter:** the title as printed (arXiv's metadata title can differ; it is not used), `\date`, revtex
-  `\author`/`\affiliation` pairs, A&A `\institute`, `\abstract{…}{…}` with run-in labels and `\keywords`.
+- **Front matter** includes the printed title, `\date`, revtex `\author`/`\affiliation` pairs, A&A `\institute`,
+  `\abstract{…}{…}` with run-in labels and `\keywords`. For a title page typed directly before an abstract,
+  the automatic header can take the first centered group as the heading when it matches the title read
+  from the PDF. Report lines above it stay above it. A separate subtitle, names and affiliations stay in
+  source order before the abstract. A printing ligature such as `ﬁ` and its letters `fi` compare equal.
   `\tableofcontents`, `\listoffigures` and `\listoftables` print their entries from the `.toc`/`.lof`/`.lot`.
 - **Numbers as printed:** sections (revtex I, II, A from the `.aux`), equations (`\numberwithin`, per-appendix
   A1 or A.1, `\tag` names, otherwise the `.aux` number), list labels set by `\renewcommand{\labelenumi}` or
@@ -411,7 +414,10 @@ command that it does not know. Nothing that the page does not print is added thi
 
   `tests/results/random_charts_2026-12-25.md`, `random_charts_2026-12-26.md`, `...-26b.md`, `...-26c.md` and `...-26d.md` have the results. `tests/chart_panels/check.py` checks one saved figure without any of these programs.
 - **Header:** built from the metadata (including the licence), the author block as printed, title-block
-  footnotes and the venue lines at the foot of page 1 when `agent/header.md` is absent.
+  footnotes and the venue lines at the foot of page 1 when `agent/header.md` is absent. The page 1
+  notes come only from that page. After the references, the reader looks on the final two pages for
+  printed lines that match complete `\address`, `\curraddr`, `\email` or `\urladdr` fields. It gives
+  those later addresses with their PDF page numbers after the references in both views.
 
 - **Raster charts** (`raster_chart.py`): a chart stored as an image is measured in its own pixels. Tick labels
   are read with Tesseract (numbers sharing a right edge or a centre line, with a round common step, kept only if
@@ -829,7 +835,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   marks this program uses while it works. The report says how many words of the paper were compared like this, and none is a failure (`nothing compared`). A figure or a table in the middle of a sentence is no
   failure: the paper's source has it there, and the report says so.
 - **The title block, word for word** (section 1b, `passages.header`). When no agent wrote `agent/header.md`, the first lines of `paper.md` have to be exactly those that `views.auto_header()` writes for this paper, each once and in
-  order (`title block`). `**Authors:**` and the first title come from arXiv's data or the PDF file's, not from the page; the report says so, and how many of the family names are printed. All other lines of the block are
+  order (`title block`). `**Authors:**` comes from arXiv or PDF metadata. The report identifies a centered title matched to the page
+  and gives the count of family names found in print. The other lines of the block are
   the page's words and are looked up there, and so is what stands behind any label of ours (`Data:`, `**Extraction note:**`). The printed title among the authors fails as `another title`.
 - **The words drawn in a figure** (section 1b, `drawing text`, `drawn.py`). Every line of the machine-made list has to be, once and in order, a text that the program read from that one drawing, and that text has to stand in the
   drawing, which is opened again for this. Nothing else excuses a line: no other figure, no caption, no sentence of the page. A line that is missing from the list, stands there twice or was changed is named with its figure.

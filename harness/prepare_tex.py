@@ -11,7 +11,7 @@ import acronyms, units
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places, referenced, same_float
-from views import venue_lines
+from views import address_lines, title_text, venue_lines
 from texmath import infix_fractions, SYMBOLS as SYMBOL_NAMES, CLASS_THEOREMS, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -1706,10 +1706,15 @@ front = title_block(preamble + doc)
 doc = re.sub(r"\\fontsize\{[^}]*\}\{[^}]*\}\s*(\\selectfont\b)?\s*|\\selectfont\b\s*", "", doc)
 doc = PAGE_SETTING.sub("", doc)
 abstract = ""
+typed_opening = False
 m = re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", doc, re.S)
 if m:
     abstract = cell_to_text(m.group(1).strip())
-    doc = doc[:m.start()] + doc[m.end():]
+    # In a hand-set title page the authors and their notes are still in the body. Keep their
+    # boundary with the abstract through Pandoc, including when no section follows it.
+    typed_opening = (not front.get("title") and not front.get("author") and "\\maketitle" not in doc
+                     and "ZZABSTRACTZZ" not in doc and bool(re.search(r"\\(?:begin\{center\}|centerline\b)", doc[:m.start()])))
+    doc = doc[:m.start()] + ("\n\nZZABSTRACTZZ\n\n" if typed_opening else "") + doc[m.end():]
 elif (m := re.search(r"\\begin\{abstract\}(.*?)\\end\{abstract\}", preamble, re.S)):
     # Classes such as googledeepmind, revtex, elsarticle, and acmart place abstract in the preamble before \begin{document}
     abstract = cell_to_text(m.group(1).strip())
@@ -1882,7 +1887,6 @@ def first_page_notes(body):
     known = _letters(plain) + _letters(cell_to_text(abstract, False)) + _letters(" ".join(x for v in front.values() for x in ([v] if isinstance(v, str) else v)))
     known += _letters(" ".join(" ".join(b["printed"]) for b in bib)) + _letters(" ".join(f["caption"] for f in manifest["figures"] + manifest["tables"]))
     sizes = Counter()
-    _repeated = {l for l, n in Counter(_page_lines).items() if n > 2}
     lines = []
     for bi, b in enumerate(text_dict(page)["blocks"]):
         for li, l in enumerate(b.get("lines", [])):
@@ -1900,33 +1904,16 @@ def first_page_notes(body):
             joined[-1] = (bi, (old[1][0], old[1][1], box[2], box[3]), max(old[2], big), f"{old[3]} {t}", old[4] or math)
         else:
             joined.append((bi, box, big, t, math))
-    lines = joined
     size, out = sizes.most_common(1)[0][0], []
-    lines = [(0, *x) for x in lines]
-    # after the reference list, where the AMS classes print the authors' addresses
-    last, seen = [], False
-    in_bib = _letters(" ".join(" ".join(b["printed"]) for b in bib))
-    for pno in range(max(1, len(pdf) - 2), len(pdf)):
-        for bi, b in enumerate(text_dict(pdf[pno])["blocks"]):
-            for l in b.get("lines", []):
-                sp = l["spans"]
-                raised = len(sp) > 1 and re.fullmatch(r"\d{1,2}", sp[0]["text"].strip()) and sp[0]["size"] < 0.85 * sp[1]["size"]          # ¹Karlsruhe Institute
-                t = compose_accents(" ".join(((sp[0]["text"].strip().translate(SUPERSCRIPT) if raised else sp[0]["text"]) + "".join(s["text"] for s in sp[1:])).split())) if sp else ""
-                if len(_letters(t)) >= 8 and _letters(t) in in_bib:
-                    seen, last = True, []
-                elif seen and len(_letters(t)) >= 4:
-                    last.append((pno, bi, l["bbox"], 0, t, False))
-    lines += last if len(last) <= 40 else []
-    for pno, bi, box, big, t, math in lines:
+    for bi, box, big, t, math in joined:
         said = _letters(re.sub(r"^[⁰¹²³⁴⁵⁶⁷⁸⁹]+", "", t))          # the mark of a note
-        small_foot = big < 0.95 * size and box[1] > 0.5 * page.rect.height or pno
-        bi = (pno, bi)
+        small_foot = big < 0.95 * size and box[1] > 0.5 * page.rect.height
         labelled = re.match(r"(?i)\W*(?:(?:19|20)\d\d\s+)?(?:PACS|MSC|AMS|JEL|mathematics subject|key\s?words|electronic address|e-?mail|address|current address|url|\(?dated|doi|subject class|"
                             r"corresponding author|received)", t)
         new = len(said) >= 4 and said not in known and not (len(said) > 24 and any(said[k:k + 16] in known for k in range(0, len(said) - 15, 8)))
         # a line goes on with the note above it
         after = out and out[-1][0] == bi and abs(box[1] - out[-1][1]) < 2.2 * big
-        if new and not math and (small_foot or labelled or after) and not re.match(r"arXiv:|\s*\d{1,3}\s*$", t) and not (pno and t in _repeated):
+        if new and not math and (small_foot or labelled or after) and not re.match(r"arXiv:|\s*\d{1,3}\s*$", t):
             out.append((bi, box[3], t))
     notes, last = [], None
     for bi, y, t in out:
@@ -3422,6 +3409,70 @@ def without_the_text(lines):
     return [t for t in lines if not any(len(w := only(t)) >= 4 and max(b.count(w) for b in bodies) >= all_printed.count(w) > 0 for bodies, all_printed, only in known)]
 
 
+def addresses_after_references():
+    """AMS classes can print the authors' addresses after the bibliography. Require
+    the address in the source as well as the page. A figure can follow the list too."""
+    if not bib or "ZZREFERENCESZZ" not in doc or not (P / "raw/paper.pdf").is_file():
+        return []
+    addresses = []
+    for m in re.finditer(r"\\(?:address|curraddr|email|urladdr)\s*(?:\[([^\]]*)\]\s*)?(?=\{)", tex):
+        address, _ = _group(tex, m.end())
+        addresses.append(cell_to_text(_title_tex(address.replace("\\\\", " ")), bold_markdown=False))
+        if m[1]:
+            addresses.append(cell_to_text(m[1], bold_markdown=False) + " " + addresses[-1])
+    if not addresses:
+        return []
+    from pdftext import compose_accents, text_dict
+    import pymupdf
+    pdf = pymupdf.open(P / "raw/paper.pdf")
+    in_bib = _letters(" ".join(" ".join(b["printed"]) for b in bib))
+    last, seen = {}, False
+    for pno in range(max(0, len(pdf) - 2), len(pdf)):
+        for block in text_dict(pdf[pno])["blocks"]:
+            for line in block.get("lines", []):
+                sp = line["spans"]
+                if not sp or abs(line.get("dir", (1, 0))[1]) > 0.1:
+                    continue
+                raised = len(sp) > 1 and re.fullmatch(r"\d{1,2}", sp[0]["text"].strip()) and sp[0]["size"] < 0.85 * sp[1]["size"]
+                first = sp[0]["text"].strip().translate(SUPERSCRIPT) if raised else sp[0]["text"]
+                t = compose_accents(" ".join((first + "".join(s["text"] for s in sp[1:])).split()))
+                ref = _letters(re.sub(r"^\[\d+\]\s*", "", t))
+                if len(ref) >= 8 and ref in in_bib:
+                    seen, last = True, {}
+                elif seen and pno and t:
+                    last.setdefault(pno + 1, []).append(t)
+    return [{"page": page, "lines": kept} for page, lines in last.items()
+            if (matched := address_lines(lines, addresses)) and (kept := without_the_text(matched))]
+
+
+def typed_title(body):
+    """Promote just the opening group that matches the printed heading. Later lines,
+    including a second centered line absent from the metadata, belong to the source."""
+    opening, _, _ = body.partition("ZZABSTRACTZZ")
+    group = re.match(r"\s*(?:\\begin\{flushright\}(.*?)\\end\{flushright\}\s*)?\\(begin\{center\}|centerline)\s*(?=\{)", opening, re.S)
+    if not group or front.get("source") != "pdf" or not front.get("title"):
+        return body
+    try:
+        raw, end = find_group(opening, group.end())
+    except ValueError:
+        return body
+    if re.search(r"\\(?:footnote|thanks|footnotemark|label)\b", opening[:end]):
+        return body
+    plain = lambda t: title_text(cell_to_text(_title_tex(t), bold_markdown=False))
+    heading = plain(raw.replace("\\\\", " "))
+    before = [s for line in (group[1] or "").split("\\\\") if (s := plain(line))]
+    printed = title_text(front["source_text"])
+    start = " ".join([*before, heading])
+    if heading != title_text(front["title"]) or not (printed + " ").startswith(start + " "):
+        return body
+    front["title_from_body"] = True
+    if before:
+        front["before_title"] = before
+    if group[2] == "centerline":
+        return body[end:]
+    return "\\begin{center}\n" + re.sub(r"^\s*\\\\(?:\[[^\]]*\])?", "", body[end:])
+
+
 if front.get("source") == "pdf" and front.get("author"):
     front["author"] = without_the_text(front["author"])
 if front.get("page_notes"):
@@ -3429,6 +3480,12 @@ if front.get("page_notes"):
 # a note of the text that views.venue_lines() takes for a line of the class, because it says "published"
 if (_margin := venue_lines(P / "raw/paper.pdf") if (P / "raw/paper.pdf").is_file() else []) and (_ours := [t for t in _margin if t not in without_the_text([t])]):
     front["margin_in_the_text"] = _ours
+if _addresses := addresses_after_references():
+    manifest["addresses_after_references"] = _addresses
+if typed_opening:
+    manifest["abstract_in_body"] = True
+    if not (P / "agent/header.md").is_file():
+        doc = typed_title(doc)
 (WORK / "body.tex").write_text(doc)
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]
