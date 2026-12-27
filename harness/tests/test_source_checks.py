@@ -2601,6 +2601,33 @@ def test_doctor_speaks_to_a_user(td):
     assert "Of 12 test papers, 4 then pass" in missing["pdflatex"] and "29% of the numbers in tables" in missing["pdflatex"], missing["pdflatex"]
 
 
+def test_a_list_marker_does_not_replace_a_word_in_the_comparison(td):
+    """When two items share eleven words, the twelfth can show a swap behind unchanged markers."""
+    import inplace
+    intro = "the crews agreed on two simple rules".split()
+    words = "the last boat in the summer race always leaves the harbour".split()
+    left, right = [*words, "northbound"], [*words, "southbound"]
+    pdf = [*intro, "iv", *left, "v", *right]
+    marks = {len(intro), len(intro) + 1 + len(left)}
+    swapped = [intro, ["iv", *right], ["v", *left]]
+    links = inplace.after_each(pdf, swapped, marks=marks, items={1, 2})
+    assert links.get(0) == {2}, links
+
+
+def test_list_item_order(td):
+    """Exercise printed list markers and unrelated short labels through the full validator on synthetic papers."""
+    cp = subprocess.run([PY, "-B", str(HARNESS / "tests/test_list_order.py")], cwd=REPO, text=True, capture_output=True)
+    assert cp.returncode == 0 and "ALL TESTS PASSED" in cp.stdout.splitlines(), cp.stdout + cp.stderr
+    assert "ok  test_roman_and_arabic_marks" in cp.stdout and "ok  test_parenthesized_marks" in cp.stdout, cp.stdout
+
+
+def test_font_metrics_and_first_run_routes(td):
+    """Check the missing font messages and the first-run route counts, including PDF fallbacks."""
+    cp = subprocess.run([PY, "-B", str(HARNESS / "tests/test_font_metric.py"), "-v"], cwd=REPO, text=True, capture_output=True)
+    assert cp.returncode == 0 and "OK" in cp.stderr.splitlines(), cp.stdout + cp.stderr
+    assert "test_source_is_there " in cp.stderr and "test_old_rounds " in cp.stderr, cp.stderr
+
+
 def test_what_is_missing_from_tex_is_named(td):
     """The report names a package, class, TikZ library or BibTeX style that TeX does not have, also when the paper builds without it, and how to install it."""
     text = "\n\n".join(f"We measured the flow of the {n} in spring and again in autumn, and both times the gauge agreed with the weir." for n in ("Alder", "Birch", "Cedar"))

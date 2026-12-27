@@ -2170,19 +2170,26 @@ if not man.get("scan"):
     if moved_pars:
         failures.append("order of paragraphs")
     # the sentence that the PDF prints right behind each sentence
-    _sentences, _in_line = [], []
+    _sentences, _in_line, _items = [], [], set()
+    _marks_here = inplace.printed_items(pages, lambda t: norm(t, vocab), pw, pg, _pw_places)
+    _item_starts = {tuple(pw[k + 1:k + 6]) for k in _marks_here}
     for n, (s, e) in zip(_own, _spans):
         if n in FLOAT_LINES or _at_refs <= n < _after_refs or "[footnote:" in md_lines[n] or _caption_like.match(md_lines[n]) or e - s < 12 and not re.search(r"[.!?:][)\"”’\]]*(?:\[\^\w+\])*\s*$", md_lines[n]) \
                 or re.match(r"\[\^|#|\*\*(?:Figure|Table)|\*?(?:Table )?notes?\b", md_lines[n], re.I):
             continue
         cuts = [m.end() for m in re.finditer(r"[.!?][)\"”’\]]*(?:\[\^\w+\])*\s+(?=[A-Z(\"“\[])", md_lines[n])]
         b = [s, *(s + len(norm(strip_md(md_lines[n][:c]))) for c in cuts), e]
+        item = e - s >= 6 and tuple(mw[s + 1:s + 6]) in _item_starts and inplace.ITEM_START.match(md_lines[n])
         for x, y in zip(b, b[1:]):
             if y - x >= 5 and sum(len(w) > 2 and w.isalpha() for w in mw[x:y]) >= 3:
+                # Keep the mark on the sentence even if the period made a cut. A repeated heading can have the same words without the mark.
+                if item and x <= s + 1 and y - s >= 6 and sum(len(w) > 2 and w.isalpha() for w in mw[s + 1:y]) >= 3:
+                    _items.add(len(_sentences))
+                    x = s
                 _sentences.append(mw[x:y])
                 _in_line.append(n)
     _labels = {tuple(t) for n, (s, e) in zip(_own, _spans) if 0 < e - s <= 8 for t in (mw[s:e], [w for k, w in enumerate(mw[s:e]) if not all(x.isdigit() for x in mw[s:s + k + 1])]) if t}
-    _behind_each = inplace.after_each(pw, _sentences, _labels)
+    _behind_each = inplace.after_each(pw, _sentences, _labels, marks=_marks_here, items=_items)
     _said_as_heading = {tuple(w[k:]) for l in md_lines if l.startswith("#") for w in [norm(strip_md(l))] for k in (0, 1, 2)}
     moved_sentences, _linked = [], set()          # lines that the PDF joins to another line of the text
     for a, bs in _behind_each.items():

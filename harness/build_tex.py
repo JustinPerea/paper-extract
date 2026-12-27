@@ -25,6 +25,8 @@ A paper must not be able to start a program:
 - TeX's own scripts that make a missing font, format or input file (mktexpk, mktextfm, mktexmf, mktexfmt ...) are switched off. They
   read font sources from the paper's folder, and for some fonts they start Ghostscript without -dSAFER. A font that exists only as a
   bitmap borrows the shapes of cmr10 in our build (borrow_shapes). Its widths, and so the pages, stay as they are.
+- The name of a font without a metric is looked up with kpsewhich, which makes nothing here: only a plain name, inside the same sandbox as
+  LaTeX and in an empty folder (font_sources).
 Known limits:
 - Biber can start programs inside the OS sandbox. The sandbox limits what they can read and write, not that they start.
 - Ghostscript itself reads the EPS files, and versions before 10.08.0 have known holes that let a crafted file run commands (see GS_FIXED).
@@ -41,6 +43,7 @@ BUILD_VERSION = 16       # raise it when a build of the same source comes out di
 TEX_TIMEOUT = 120
 EPS_TIMEOUT = 60          # seconds for one EPS figure
 EPS_TOTAL_TIMEOUT = 300   # and for all of a paper
+LOOKUP_TIMEOUT = 30       # for kpsewhich, which only looks for files
 # The whole command: file names of the paper never reach it, because Ghostscript runs an output name such as "|cmd".
 EPS_COMMAND = ["gs", "-dSAFER", "-P-", "-dBATCH", "-dNOPAUSE", "-q", "-dEPSCrop", "-dAutoRotatePages=/None", "-sDEVICE=pdfwrite",
                "-sOutputFile=out.pdf", "in.eps"]
@@ -451,7 +454,7 @@ def missing_from_tex(build):
     found = [f"the {kind.get(n.rsplit('.', 1)[-1], 'package')} {n}" for n in
              re.findall(r"File `([\w.+/-]+\.(?:sty|cls|clo|def|cfg|fd|ldf|bbx|cbx|lbx|code\.tex))'\s+not\s+found", joined)]
     found += [f"the TikZ library {n}" for n in re.findall(r"I did not find the tikz\s+library\s+'([\w.+-]+)'", joined)]
-    found += [f"the font {n}" for n in re.findall(r"Font [^\n=]*=([\w-]+)[^\n]*?not\s+loadable:\s+Metric", joined)]
+    found += [f"the font {n}" for n in re.findall(r"Font [^\n=]*=([\w-]+)(?=\s)[^\n]*?not\s+loadable:\s+Metric", joined)]
     found += [f"the BibTeX style {n}" for n in re.findall(r"I couldn't open style file ([\w.+-]+\.bst)", text("b.log"))]
     return list(dict.fromkeys(found))
 
@@ -491,14 +494,61 @@ def stand_ins(build, asked):
     return made
 
 
-def missing_said(names):
-    """How to get what missing_from_tex names. The name of the package that brings a file is often, but not always, that of the file."""
-    if not names:
-        return ""
-    file = names[0].rsplit(" ", 1)[-1]
-    search = file if "." in file else f"tikzlibrary{file}.code.tex" if "TikZ" in names[0] else f"{file}.tfm"
-    guess = f", often it is `tlmgr install {file.split('.')[0]}`" if file.endswith((".sty", ".cls")) else ""
-    return f"missing from this computer's TeX: {', '.join(names[:5])}. Install the package that holds it: `tlmgr search --global --file /{search}` names it{guess}"
+def font_sources(fonts, backend):
+    """For each font without a compiled metric: the name of a source file in this TeX that fits its name, "" when there is none, None when that is not known.
+
+    A font's own source has its name (ecrm1095.mf). One source for all sizes has the name without the size (ecrm.mf), and that of the Cyrillic LH fonts, such as
+    larm1095, the first two letters (lacodes.mf): TeX's own mktexmf goes by these names too. It shows that the file is there, not that the font can be made from it.
+    The names come from the paper: only a plain one goes to kpsewhich, behind "--". It runs in the sandbox and environment of LaTeX, with the font makers off, and in an
+    empty folder, where it finds no file of the paper. It is also asked for cmr10.tfm, which every TeX has: without that answer the lookup did not work."""
+    fits = {}
+    for font in fonts:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", font):
+            lh = [f"{font[:2]}codes.mf"] if re.fullmatch(r"(?:l[abcd]|rx)[a-z]{2}\d{4}", font) else []
+            fits[font] = list(dict.fromkeys([f"{font}.mf", *lh, *(f"{stem}.mf" for stem in [font.rstrip("0123456789")] if stem)]))
+    if not fits:
+        return dict.fromkeys(fonts)
+    names = list(dict.fromkeys(["cmr10.tfm", *(name for own in fits.values() for name in own)]))
+    try:
+        with tempfile.TemporaryDirectory(prefix="pe_font_") as td:
+            tmp = pathlib.Path(td).resolve()
+            env = _tex_env(tmp_dir=tmp)
+            cmd, _ = sb_mod.wrap_command(["kpsewhich", "--no-mktex=tfm", "--no-mktex=mf", "--", *names], mode="tex", requested=backend,
+                                         build_dir=tmp, tmp_dir=tmp, allow_network=False, env=env)
+            r = sb_mod.run(cmd, cwd=tmp, env=env, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=LOOKUP_TIMEOUT)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return dict.fromkeys(fonts)
+    there = {pathlib.PurePath(line).name for line in r.stdout.splitlines()}
+    if "cmr10.tfm" not in there or not 0 <= r.returncode <= len(names):          # its exit code is the number of names it did not find
+        return dict.fromkeys(fonts)
+    return {font: next((name for name in fits[font] if name in there), "") if font in fits else None for font in fonts}
+
+
+def missing_said(names, backend):
+    """Name the missing files. A possible font source cannot establish whether it would make the required metric."""
+    names = names[:5]
+    fonts = [n.removeprefix("the font ") for n in names if n.startswith("the font ")]
+    sources = font_sources(fonts, backend) if fonts else {}
+    said = []
+    if lacks := [n for n in names if not n.startswith("the font ")]:
+        file = lacks[0].rsplit(" ", 1)[-1]
+        search = f"tikzlibrary{file}.code.tex" if "TikZ" in lacks[0] else file
+        guess = f", often it is `tlmgr install {file.split('.')[0]}`" if file.endswith((".sty", ".cls")) else ""
+        said.append(f"missing from this computer's TeX: {', '.join(lacks)}. Install the package that holds it: `tlmgr search --global --file /{search}` names it{guess}")
+
+    def metrics(group):
+        what = "metric" if len(group) == 1 else "metrics"
+        return f"missing from this computer's TeX: the compiled {what} {', '.join(f'{font}.tfm' for font in group)}. "
+
+    if absent := [f for f, s in sources.items() if s == ""]:
+        said.append(metrics(absent) + f"No matching source was found. A package may be missing. Check with `tlmgr search --global --file /{absent[0]}.tfm`")
+    if there := {f: s for f, s in sources.items() if s}:
+        files = list(dict.fromkeys(there.values()))
+        what = "a possible source" if len(files) == 1 else "possible sources"
+        said.append(metrics(there) + f"TeX found {what} ({', '.join(files)}). The build keeps font makers off")
+    if unknown := [f for f, s in sources.items() if s is None]:
+        said.append(metrics(unknown) + "The available font sources could not be checked")
+    return "; ".join(said)
 
 
 def detect_engine(main_src):
@@ -763,7 +813,7 @@ def main(paper_dir, force=False):
 
     pdf = BUILD / f"{stem}.pdf"
     if not pdf.exists():
-        lacks = missing_said(list(dict.fromkeys(missed + missing_from_tex(BUILD))))
+        lacks = missing_said(list(dict.fromkeys(missed + missing_from_tex(BUILD))), sb_backend)
         stop((f"{lacks}; " if lacks else "") + f"compile failed (engine={engine}, exit codes {codes}); see {BUILD}/l1.log{driver_said}"
              + "".join(f"; EPS figure {name!r} not converted: {why}" for name, why in list(eps_failed.items())[:2]))
 
@@ -784,10 +834,10 @@ def main(paper_dir, force=False):
     ours, theirs = pages(pdf), pages(P / "raw/paper.pdf")
     if go_on and theirs and (ours or 0) < 0.7 * theirs:
         pdf.unlink()
-        stop((f"{lacks_now}; " if (lacks_now := missing_said(missed)) else "") + f"LaTeX stopped at an error ({first_error}) and made only {ours or 0} of the {theirs} pages; see {BUILD}/l1.log")
+        stop((f"{lacks_now}; " if (lacks_now := missing_said(missed, sb_backend)) else "") + f"LaTeX stopped at an error ({first_error}) and made only {ours or 0} of the {theirs} pages; see {BUILD}/l1.log")
     if go_on:
         print(f"WARNING: the paper's LaTeX has an error; the build went on after it: {first_error}")
-    lacks = missing_said(list(dict.fromkeys(missed + missing_from_tex(BUILD))))
+    lacks = missing_said(list(dict.fromkeys(missed + missing_from_tex(BUILD))), sb_backend)
     if lacks:
         print(f"WARNING: {lacks}")
     write_new(record, json.dumps({"version": BUILD_VERSION, "missing_figures": missing, "pages_built": ours, "pages_arxiv": theirs,

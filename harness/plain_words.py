@@ -166,10 +166,16 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         else:
             out += ["**Can you use it?** Yes. Only words of the text are missing, no number and no \"not\", and everything not named here was found; look up the places above in the PDF.", ""]
     step = []
-    if install:
+    # Paths, font names and "installed" can all contain "install" without asking the reader to take action.
+    advice = (install or "").partition("; see /")[0]
+    if re.search(r"\b(?:install\s+(?:the|a)\b|tlmgr\s+install\b)", advice, re.I):
         step.append(f"{install} Then run the same command again.")
+    elif "tlmgr search " in advice:
+        step.append(advice.partition("; compile failed")[0] + ".")
     elif fell_back:
         step.append(f"The paper's LaTeX could not be used ({code(_short(fell_back, 160))}), so the text comes from the PDF. Tables and formulas are better when the LaTeX works.")
+    elif install:
+        step.append(f"{install}.")
     if "saved note references" in failures:
         step.append("Check the destinations listed in section 4c against the source, correct the saved notes and run the conversion again.")
     if verdict == "FAIL" and set(failures) != {"saved note references"}:

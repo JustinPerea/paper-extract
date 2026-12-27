@@ -35,7 +35,7 @@ def one(paper, folder, harness):
     text = (P / "out/paper.md").read_text() if (P / "out/paper.md").exists() else ""
     fell = json.loads((P / "work/tex_fallback.json").read_text()) if res["fallback_from_tex"] else {}
     return {**paper, "verdict": res["verdict"], "words_found": res["accounted"], "pdf_words": res["pdf_words"], "seconds": round(time.time() - t0), "route": res["route"],
-            **({"latex_not_used": (fell.get("error") or fell.get("stage", ""))[:160]} if fell else {}), "reasons": res["failures"], "unknown_symbols": text.count("⍰")}
+            "fallback_from_tex": res["fallback_from_tex"], **({"latex_not_used": (fell.get("error") or fell.get("stage", ""))[:160]} if fell else {}), "reasons": res["failures"], "unknown_symbols": text.count("⍰")}
 
 
 def shown(x):
@@ -49,14 +49,36 @@ def median(numbers):
     return format(((w[(len(w) - 1) // 2] + w[len(w) // 2]) / 2).normalize(), "f") if w else None
 
 
+def route_group(r):
+    """Which way a paper's text came. A PDF route that the person forced, or a paper without LaTeX, is no fallback: cli.py calls it one only when LaTeX was tried first. Records from
+    before December 27 lack that field; measure.py has always written latex_not_used for a fallback, and only then. Without a route, or with two that contradict each other: unknown."""
+    fell = r.get("fallback_from_tex", "latex_not_used" in r)
+    if not isinstance(fell, bool) or ("latex_not_used" in r and not fell):
+        return "route_unknown"
+    if r.get("route") == "pdf":
+        return "pdf_after_latex" if fell else "pdf_direct"
+    return "latex_direct" if r.get("route") == "tex" and not fell else "route_unknown"
+
+
+ROUTES = {"latex_direct": "Direct LaTeX", "pdf_direct": "Direct PDF", "pdf_after_latex": "PDF after LaTeX", "route_unknown": "Unknown"}
+
+
+def route_counts(results):
+    ways = collections.Counter(map(route_group, results))
+    passed = collections.Counter(route_group(r) for r in results if r["verdict"] == "PASS")
+    return {**{g: ways[g] for g in ROUTES}, **{f"PASS_{g}": passed[g] for g in ROUTES}}
+
+
 def counts(papers, results):
     """What a round consists of. A paper is drawn; it has a row when its files could be loaded and a run was started; a run can end without a verdict (more than 30 minutes, NONE) and with a
-    verdict but no share of words (a stage stopped). SCAN is no PASS. verdict_when_measured and words_found_when_measured keep what the first run gave, where later checks judge otherwise."""
+    verdict but no share of words (a stage stopped). SCAN is no PASS. verdict_when_measured and words_found_when_measured keep what the first run gave, where later checks judge otherwise.
+    The four groups of route_group add up to the attempts, and their passes to PASS."""
     words = [r.get("words_found") for r in results]
     first = collections.Counter(r.get("verdict_when_measured") or r["verdict"] for r in results)
     now = collections.Counter(r["verdict"] for r in results)
     return {"drawn": len(papers), "not_loaded": len({p["id"] for p in papers} - {r["id"] for r in results}), "attempts": len(results), "without_verdict": now["NONE"],
-            "words_measured": sum(x is not None for x in words), "words_median": median(words), "PASS": now["PASS"], "SCAN": now["SCAN"], "FAIL": now["FAIL"], "PASS_when_measured": first["PASS"]}
+            "words_measured": sum(x is not None for x in words), "words_median": median(words), "PASS": now["PASS"], "SCAN": now["SCAN"], "FAIL": now["FAIL"], "PASS_when_measured": first["PASS"],
+            **route_counts(results)}
 
 
 def table(results):
@@ -64,6 +86,9 @@ def table(results):
     for r in results:
         out.append(f"| {r['id']} | {r['field']} | {r['year']} | {'LaTeX' if r['latex_source'] else 'PDF'} | {r.get('route', '')} | {r['verdict']} | {shown(r.get('words_found'))} | "
                    f"{r['seconds']} | {'; '.join(dict.fromkeys(KINDS.get(x, x) for x in r['reasons']))} | {shown(r.get('unknown_symbols'))} |")
+    routes = route_counts(results)
+    out += ["", "| Route | PASS | Attempts |", "|---|---:|---:|"]
+    out.extend(f"| {label} | {routes['PASS_' + key]} | {routes[key]} |" for key, label in ROUTES.items())
     of = lambda verdict, rows: sum(r["verdict"] == verdict for r in rows)
     latex, other = [r for r in results if r["latex_source"]], [r for r in results if not r["latex_source"]]
     out += ["", f"{of('PASS', results)} of {len(results)} end with PASS; with LaTeX source {of('PASS', latex)} of {len(latex)}, without {of('PASS', other)} of {len(other)}. {of('SCAN', results)} more end with SCAN, "

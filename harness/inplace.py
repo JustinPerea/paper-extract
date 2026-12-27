@@ -376,27 +376,61 @@ def _at_one(pw, mw, s, e, lo, hi, formula, raw, ours_all, other, own_line):
     return share, out
 
 
-def after_each(pw, sentences, labels=frozenset()):
-    """Which sentences the PDF can have right behind each one: {number: {numbers}}. sentences: lists of words. One that the PDF prints more than once is left out. labels: short lines such
-    as headings, as tuples of words; the next sentence can stand behind one of them."""
-    at, starts = defaultdict(list), defaultdict(list)
+_ITEM_NUMBER = r"(?i:[a-z]|[ivxl]+|[0-9]+)"
+ITEM_START = re.compile(rf"^[ \t]*(?:[-*+] +)?(?:\({_ITEM_NUMBER}\)|{_ITEM_NUMBER}\\?[.)])\s+(?=[A-Z(\"“\[])", re.M)
+
+
+def printed_items(pages, norm, pw, pg, places):
+    """Word offsets of printed list marks. Match each mark and five words at just one position on that page.
+    The PDF can put the marker on its own line. An article or a pronoun does not have the punctuation of a mark."""
+    found = set()
+    for page, text in enumerate(pages, 1):
+        for mark in ITEM_START.finditer(text):
+            lead = norm(text[mark.start():mark.end() + 160])[:6]
+            if len(lead) == 6:
+                here = [z for z in places.get(tuple(lead[:5]), ()) if pw[z:z + 6] == lead and pg[z] == pg[z + 5] == page]
+                if len(here) == 1:
+                    found.add(here[0])
+    return found
+
+
+def after_each(pw, sentences, labels=frozenset(), *, marks=frozenset(), items=frozenset()):
+    """Which sentences the PDF can have right behind each one: {number: {numbers}}. A repeated ending must identify one sentence.
+    A short heading in labels may precede a sentence. A printed marker at one of the word offsets in marks may precede the first
+    sentence of a list item in items, including when two such sentences have been exchanged behind their markers."""
+    at, starts, bodies = defaultdict(list), defaultdict(list), defaultdict(list)
     for k in range(len(pw) - 4):
         at[tuple(pw[k:k + 5])].append(k)
     for n, w in enumerate(sentences):
         starts[tuple(w[:5])].append(n)
+        if n in items:
+            bodies[tuple(w[1:6])].append(n)
+
+    def begins(t, k, offset=0):
+        # Compare up to twelve words of the sentence, with the marker in addition when it is present.
+        part = sentences[t][offset:13 if t in items else 12]
+        return pw[k + offset:k + offset + len(part)] == part
+
     out = {}
     for n, w in enumerate(sentences):
         ends = {k for k in at.get(tuple(w[-5:]), ())}
         if len(ends) > 1:          # "and a batch size of 32" ends several sentences: this one has more words before it
             m = min(len(w), 14)
             ends = {k for k in ends if pw[k + 5 - m:k + 5] == w[-m:]}
+            if not ends and n in items and len(w) <= 14:
+                # A swap can leave the item number behind. Require the whole body at a single printed marker.
+                ends = {k for k in at[tuple(w[-5:])] if k + 5 - len(w) in marks and pw[k + 6 - len(w):k + 5] == w[1:]}
         if len(ends) != 1:
             continue
         z = ends.pop() + 5
         for skip in range(min(9, len(pw) - z)):
-            if skip and tuple(pw[z:z + skip]) not in labels and not (skip == 1 and pw[z].isdigit()):          # the number of a point in a list
+            if skip and tuple(pw[z:z + skip]) not in labels and not (skip == 1 and pw[z].isdigit()):
                 continue
-            m = [t for t in starts.get(tuple(pw[z + skip:z + skip + 5]), ()) if t != n and pw[z + skip:z + skip + min(len(sentences[t]), 12)] == sentences[t][:12]]
+            k = z + skip
+            m = [t for t in starts.get(tuple(pw[k:k + 5]), ()) if t != n and (t not in items or k in marks) and begins(t, k)]
+            # The mark belongs to the item, even after a heading. Two items can trade text while their marks stay put.
+            if not m and k in marks:
+                m = [t for t in bodies.get(tuple(pw[k + 1:k + 6]), ()) if t != n and begins(t, k, 1)]
             if m:
                 out[n] = set(m)
                 break

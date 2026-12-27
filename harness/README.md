@@ -65,6 +65,11 @@ named, and counted in the last line (`tests/needs.py`). Supply the local source 
 known. `measure.py roundN.json <folder with the papers> --out roundN_result.json` runs them and prints the table. The files hold ids and
 numbers only, no text of a paper. A round counts once; after its causes are fixed, the next number needs new papers.
 
+The source column records whether the draw listed LaTeX. A separate table counts attempts and passes by the route that ran.
+A forced PDF counts as a direct PDF. A run that tried LaTeX and fell back to the PDF counts only under PDF after LaTeX.
+A missing or contradictory route goes under Unknown. `measure.py --show` includes those four counts and their pass counts for each
+round and for the full set. It reads the older `latex_not_used` marker when a record predates `fallback_from_tex`.
+
 | Round (seed) | End with PASS now | With LaTeX source | Without | Words found, median |
 |---|---:|---:|---:|---:|
 | 1 | 1 of 29 | 0 of 20 | 1 of 9 | 99.875% |
@@ -215,8 +220,11 @@ The build can also fail the run or warn:
 - **A tool that reaches the time limit** (120 seconds for each pass) ends in a log with `[TIMEOUT after 120s]`. In the last pass that stops the build; an earlier
   pass that is stopped does not, when the later ones finish.
 - **A `build/` from another version of `build_tex.py` is made again** by `build_tex.py`; `prepare_tex.py` alone stops and says so.
-- **A package, class, font or BibTeX style that this computer's TeX does not have is named** in the report, with the command that finds its package.
+- **A missing package, class or BibTeX style** appears in the report with a command to look up its package.
   LaTeX stops at the first missing package, so another can follow after it is installed. The paper is built again on the next run.
+- **A missing font metric** can stop a build even when TeX has a possible source for the font. The build keeps font makers off.
+  For a plain font name it asks `kpsewhich` about likely source files under the same restrictions as the build. A matching
+  name gives a lead. Only a successful lookup with no match prompts a package search. If the lookup fails, the report says so.
 - **A biber that is installed but does not start** is reported as that, by the build and by `doctor`.
 
 **Paper folders.** A paper's folder is named after its arXiv id, DOI or file name. When that folder already holds a
