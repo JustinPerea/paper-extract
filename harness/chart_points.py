@@ -1211,6 +1211,10 @@ def paper_mode(paper):
     # a figure drawn in the LaTeX itself (TikZ, pgfplots) has no figure file: its printed area is cropped from the PDF
     drawn = 0
     for f in man["figures"]:
+        # assemble_pdf already lists its vector crops in sources. Recropping an image by its caption would create an empty drawing.
+        if man.get("route") == "pdf" and not f.get("sources"):
+            mark_stale(out_dir / f"{f['id']}.json", "no vector drawing was extracted for this figure in the PDF")
+            continue
         if f.get("sources") and (not f.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in f["sources"])) or not f.get("number") or f.get("parent"):
             continue            # the words of a part (a) are in the area of its figure
         crop = P / "work/figsrc" / f"{f['id']}.pdf"
