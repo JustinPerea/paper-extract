@@ -39,27 +39,24 @@ There is no sandbox on Linux yet, so convert only papers you trust. Papers that 
 
 ## Example: "Attention Is All You Need"
 
-**1. Convert it.** This downloads the paper from arXiv and takes about 30 seconds.
+**1. Convert it.** This downloads the paper from arXiv on the first run.
 
 ```bash
 .venv/bin/paper-extract run 1706.03762
 ```
 
-The end sums up the run, first for programs and then in plain words:
+The command ends with a summary in this format, followed by an explanation and the path to the report.
 
 ```text
-Summary: PASS | accounted=100.0% exact=97.71% | route=tex | missing_agent_files=12 | bundle=.../papers/1706.03762/out/paper.slim.md
-
-Every word and number that the PDF prints was found in paper.md. You can use it.
-
-Next step: 5 figures have no description yet, only the words printed in them. paper-extract decompose ... lets an AI agent write what they show.
-Leave it out if you only need the text and the tables.
+Summary: <verdict> | accounted=<percent>% exact=<percent>% | route=<route> | missing_agent_files=<count> | bundle=<path>
 ```
 
-When a check fails, these lines say what is missing, on which page, how much of the paper that is, and whether you can use the rest.
+Check the verdict first. `PASS` means every check that can fail the run passed. A run can account for every word and
+still fail another check. For example, a saved note might point to the wrong footnote. Section 4c lists the note and
+the destination to check.
 
-`PASS` means every check that can fail the run passed. `accounted=100.0%` means every word of the PDF was found in the output.
-`missing_agent_files=12` counts the notes nobody has written yet: five figures, five equations, the header and the overview.
+`missing_agent_files` counts optional notes. On the LaTeX route, five figures and five displays without notes,
+plus a missing header and overview, give a count of 12.
 
 **2. Read it.** Open `papers/1706.03762/out/paper.md`, or let an agent load only what it needs:
 
@@ -67,7 +64,7 @@ When a check fails, these lines say what is missing, on which page, how much of 
 .venv/bin/paper-extract read papers/1706.03762 --index               # sections and objects, with token counts
 .venv/bin/paper-extract read papers/1706.03762 --table 2             # one table, as Markdown and CSV
 .venv/bin/paper-extract read papers/1706.03762 --equation 1
-.venv/bin/paper-extract read papers/1810.04805 --figure 5            # its note and the values measured in the chart
+.venv/bin/paper-extract read papers/1706.03762 --figure 5            # figure text and any saved data
 .venv/bin/paper-extract read papers/1706.03762 --search warmup_steps
 ```
 
@@ -100,8 +97,9 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
 
 ## Known limits
 
-- **The checks cover the paper's text, not the notes.** Numbers in agent-written notes are traced to the paper, and the ones
-  that cannot be traced are listed as a warning. A wrong statement in words is not noticed.
+- **Read the notes critically.** A saved note can fail validation if its file, figure, footnote or page reference no longer
+  matches the conversion. Section 4c of the report tells you where to look. Other numbers without support get a warning.
+  The checks can miss a wrong description or a reference expressed in unfamiliar words.
 - **Some errors in the paper's text pass too.** A Greek letter in place of a Latin one, or a digit moved from a subscript to a
   superscript, is not noticed. `harness/README.md` ("What accounting cannot see") has the measured rates.
 - **A scan is only as good as its OCR** until somebody corrects it from the page images.

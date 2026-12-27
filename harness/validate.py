@@ -33,6 +33,7 @@ import chart_values
 import inplace
 import judge
 import meaning
+import noterefs
 import drawn as drawings
 import passages
 import plain_words
@@ -2752,6 +2753,11 @@ else:
 # ---------- 4b. numbers the agent wrote ----------
 _num_rep, _num_warn = agentnums.run(P, man, evidence, _claim_recomputed_vals, _doc)
 report += _num_rep
+
+# ---------- 4c. destinations named in saved notes ----------
+_ref_rep, _ref_fail = noterefs.run(P, man, published, raw_texts, LINKS)
+report += _ref_rep
+failures += _ref_fail
 
 report += mrep
 _cv_rep, _cv_fail = chart_values.report(P, O, man)

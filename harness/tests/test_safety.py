@@ -29,6 +29,7 @@ import extract_table  # noqa: E402
 import guard  # noqa: E402
 import inplace  # noqa: E402
 import judge  # noqa: E402
+import noterefs  # noqa: E402
 import pdftext  # noqa: E402
 import safetext  # noqa: E402
 import sandbox  # noqa: E402
@@ -209,6 +210,7 @@ REPEATED = {          # a check, and a text of so many characters that says the 
     "label": lambda size: lambda: pdftext.LABEL_LINE.fullmatch("Table 1" + " (continued)" * (size // 12) + "x"),
     "digits": lambda size: lambda: (pdftext._numbers("9" * size), pdftext._numbers_count_with_pages([(1, "a " + "9" * size), (2, "a 2")])),
     "head lines": _head_lines,
+    "saved note references": _of_text("footnote 6 `figures/fig5_page8.png` ", lambda t: list(noterefs.references(t))),
     "one long line": _in_place(BOATS, {"seen": "been"}, 10 ** 6),
     "short phrase": _in_place("a boat in the sea ", {"sea": "see"}, 10 ** 6),
     "long lines": _in_place(BOATS, {"seen": "been"}, 50),

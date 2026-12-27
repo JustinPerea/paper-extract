@@ -13,6 +13,7 @@ _WRONG = {"table rows differ from the page": "Some table rows do not match the p
           "table cells differ between CSV and Markdown": "Some table cells differ between the CSV file and paper.md. Take the numbers of these tables from the PDF:",
           "table number multiplicity": "Some tables lost a number on the way to paper.md. Take the numbers of these tables from the PDF:"}
 _OTHER = {"figures missing from the build": "A figure is missing, because LaTeX could not place it", "figure files": "A figure file could not be used",
+          "saved note references": "A saved note names a destination that is missing, inconsistent or could not be verified (section 4c)",
           "no reference entries parsed": "The reference list was not found", "references": "Entries of the reference list are missing",
           "unresolved refs": "A reference in the text points to nothing (??)", "figures": "A figure is missing in paper.md", "tables": "A table is missing in paper.md",
           "other numbers": "A number is not the one that the PDF prints", "order of sentences": "Sentences stand in another order than in the PDF", "wrong place": "A caption, a section, a note or a reference stands at the wrong place",
@@ -115,6 +116,7 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
                                  ("a sign", signs or "signs" in failures or "missing signed numbers" in failures), ("some words or their order", order), ("a word that was put in", added),
                                  ("what stands where", misplaced or any(f in failures for f in ("order of paragraphs", "order of sentences", "wrong place", "copied text", "text among the authors", "drawing text"))),
                                  ("a table", any("table" in f for f in failures)), ("a figure", any("figure" in f or "chart" in f for f in failures)), ("a formula", any("equation" in f for f in failures)),
+                                 ("a reference in a saved note", "saved note references" in failures),
                                  ("a symbol", unknown or any("glyph" in f or "font" in f for f in failures))) if on]
         wrong = wrong or (["something that is not text"] if any(f not in _ONLY_WORDS and f != "inserted/ungrounded text" for f in failures) else [])
         if share >= 0.02:
@@ -131,11 +133,13 @@ def explain(verdict, failures, total, missing, added, left, numbers, tables, fol
         step.append(f"{install} Then run the same command again.")
     elif fell_back:
         step.append(f"The paper's LaTeX could not be used ({code(_short(fell_back, 160))}), so the text comes from the PDF. Tables and formulas are better when the LaTeX works.")
-    if verdict == "FAIL":
+    if "saved note references" in failures:
+        step.append("Check the destinations listed in section 4c against the source, correct the saved notes and run the conversion again.")
+    if verdict == "FAIL" and set(failures) != {"saved note references"}:
         step.append(f"{decompose} lets an AI agent repair the title block, tables, formulas and figure texts. It cannot add a sentence that the conversion lost: that is a "
                     "gap in paper-extract, and nothing is wrong on your side."
                     + (" Reading the PDF instead of the LaTeX can help: add `--route pdf`." if route == "tex" and share >= 0.02 else ""))
-    elif notes:
+    elif verdict != "FAIL" and notes:
         step.append(notes)
     if unknown:
         step.insert(0, f"{unknown} symbol{'s' * (unknown != 1)} could not be read and {'are' if unknown != 1 else 'is'} shown as ⍰; look {'them' if unknown != 1 else 'it'} up in the PDF.")

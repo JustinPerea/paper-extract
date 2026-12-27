@@ -233,8 +233,8 @@ the `failures: [...]` list.
 1. Run `run.sh` once. It fetches, compiles, parses, and assembles a first `out/paper.md`. Any missing
    agent files are listed (`missing agent files: [...]`, and as a warning under the report's verdict).
    Missing figure transcriptions show a placeholder note in the paper, and missing equation files fall back
-   to the automatic Unicode rendering. **The first run usually passes**: the checks prove that nothing the
-   PDF prints was lost, not that the agent files exist. The extraction is finished when the warning is gone.
+   to the automatic Unicode rendering. Missing notes produce a warning. Check the verdict separately.
+   A saved note with a broken reference can fail the run even when all the PDF text is accounted for.
 2. An agent writes the files in `papers/<id>/agent/` (below; create the directories), using as evidence:
    - TeX route: `work/manifest.json`, `work/charts/<stem>.json` (one per vector figure file, named after the
      file in `raw/src`; the manifest's `source_file`/`sources` say which figure it belongs to),
@@ -274,7 +274,7 @@ the `failures: [...]` list.
 | 4c | `crop_read.py --paper <paper_dir>` (or `<paper_dir> <name>`; `--compare` from saved answers) | each `work/charts/<name>_raster.json` and its image | `work/reading/<name>/` (figure and panel crops, prompts, answers), `work/charts/<name>_reading.json` |
 | 5 | `assemble.py <paper_dir>` | `work/`, `agent/`, `out/tables` | `out/paper.md`, `paper.slim.md`, `parts/`, `index.json` + sidecars |
 | 5b | `chart_values.py <paper_dir>` (both routes, last step before the checks) | `work/charts/`, `work/reading/`, `work/manifest.json` | `out/charts/<figure id>.csv` and `.json` (rebuilt from scratch), their names in `index.json`, and the link under each figure in `paper.md`, `paper.slim.md` and `parts/` |
-| 6 | `validate.py <paper_dir>` (calls `meaning.py`, `tablecheck.py`, `agentnums.py` and, on scans, `scan.py`) | `raw/paper.pdf` (via PyMuPDF), `raw/src`, `work/`, `out/`, `agent/` | `out/validation_report.md`, `work/overlays/`, `work/agent_numbers.json` |
+| 6 | `validate.py <paper_dir>` (calls `meaning.py`, `tablecheck.py`, `agentnums.py`, `noterefs.py` and, on scans, `scan.py`) | `raw/paper.pdf` (via PyMuPDF), `raw/src`, `work/`, `out/`, `agent/` | `out/validation_report.md`, `work/overlays/`, `work/agent_numbers.json` |
 
 `assemble.py`, `assemble_pdf.py` and `validate.py` delete `out/validation_report.md` when they start, so a run that
 crashes leaves no report rather than the last run's verdict.
@@ -286,7 +286,8 @@ detection both routes share.
 
 `texmath.py` is a shared module (`tex_to_text`, `cell_to_text`, `find_group`, `find_main`) for converting
 LaTeX into Unicode. `meaning.py` holds the meaning checks (below), `tablecheck.py` the table row check,
-`agentnums.py` the trace of every number an agent wrote, `numtrace.py` the number reading they and `extract` share,
+`agentnums.py` the trace of every number an agent wrote, `noterefs.py` the destinations in saved notes,
+`numtrace.py` the number reading shared with `extract`,
 and `scan.py` what is special about scans. `qa/` holds the agent reading test.
 
 A fresh run from only `raw/` and `agent/` must reproduce every saved `paper.md` of the corpus. `harness/tests/run_all.py`
@@ -825,13 +826,17 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   drawing, which is opened again for this. Nothing else excuses a line: no other figure, no caption, no sentence of the page. A line that is missing from the list, stands there twice or was changed is named with its figure.
   "(a) North", printed inside a part and under it, stands in both places; printed once, it stands in the caption only. A label that is no longer in the drawing's file cannot be compared: the report then says so in a warning. This check covers
   words that the PDF holds as text. Words that are outlines or pixels, and the description that an agent wrote of a figure, are not compared here.
+  For labels set around panels in LaTeX, the check looks for words of three or more letters across the PDF. This does
+  not establish the location of each word. For PDF crops it checks the area using the repaired text layer when available.
 - **A word in a line of its own** (section 1b, `passages.lone_words`). A paragraph or a point of a list of up to three words has to be a printed line, or the beginning or end of one; that the word stands in a sentence somewhere is not enough.
 - **Text among the authors** (section 1b, `text among the authors`). Running text in the block "as printed" is named. The PDF route now ends that block at the first paragraph of text, also when the paper has no heading.
 - **Captions by their own words** (section 1b, `other captions or headings`). The number is the one that the page prints in front of the caption's words, also over two lines, in another type or across the end of a page. A caption without a printed number
   has none, whatever a sentence says about "Table 2".
 - **Notes** (section 1b, `note numbers`). A mark with another number than on the page fails. When every number is lower by the same amount because the first notes belong to the title, the report only says so.
-- **Equations that nobody but the program wrote** have to be the rendering of their LaTeX, sign by sign (section 3). In a block that an agent wrote, letters with their scripts and primes, numbers, operators and integral signs are
-  counted, not their order.
+- **Automatic equations.** Section 3 compares each LaTeX display with the shared rendering, including row tags.
+  Section 1b checks words in a matching display individually because a PDF can store a fraction in a different order.
+  On the PDF route that rule requires a glyph match. In an agent's block the checks count letters with their scripts and
+  primes, numbers, operators and integral signs. A change of order can pass.
 - **What these do not see:** wrong letters and signs in many formulas (inside sentences, on the PDF route, the order in an agent's block), a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a heading that is written as text,
   text or a table that was moved past a figure, and a wrong description of a figure.
   The sentence for `PASS` at the top of the report says so.
@@ -845,12 +850,31 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `work/charts/` is about a figure this conversion does not have, for example after a fallback to the PDF (`chart files without a
   figure`).
 - **Agent text.** Every agent-written file must appear in `paper.md` word for word, so an edit to `paper.md` alone fails.
-- **Agent-written numbers** (section 4b). Overviews, headers, figure notes and equation notes are written by an agent, and
-  no text check covers them. Each number in them is traced to the paper (a passage with the same words nearby, a label,
+- **Agent-written numbers** (section 4b). Each number in an overview, header, figure note or equation note is traced to
+  the paper (a passage with the same words nearby, a label,
   a reference), to the figure's chart data, or to a calculation; `agentnums.py` lists the levels. The ones with no
   support, or one digit away from a much better match, are listed in the report and as a warning. All of them are in
   `work/agent_numbers.json`. This never fails the run, and it misses a wrong number that also occurs in a passage about
   the same thing.
+- **References in saved notes** (section 4c). A missing, inconsistent or unverifiable local destination fails the run.
+  Start at the saved file and line in the report. Check the source, fix the note and convert again. The check reads
+  Markdown including inline code, JSON fields including claim locations and table notes, and text in saved code files.
+  It expands lists and ranges. A numbered figure needs its own label, image, caption evidence and slim view. A scan
+  can have a printed figure label beside an unnumbered crop. The report distinguishes a missing index entry from a
+  missing figure. Footnotes are checked against the definition, the call, the printed page and the data address or
+  distinguishing words. PDF page numbers and journal folios can differ.
+  Literal filenames must match case. A quoted TeX graphics argument can use its proven source mapping. A temporary
+  measurement path can explain a method. It cannot serve as a link to a file readers should open. The check never
+  fetches URLs or runs code in a paper. It cannot verify general prose or recognize every phrasing of a reference.
+
+  To review saved bundles with physical `raw/`, `agent/` and `out/` folders, run
+  `.venv/bin/python harness/noterefs.py path/to/papers/* > note-references.json` from the repository root.
+  Keep this file private. The command writes a ledger and exits normally when it completes. Look for `status` equal
+  to `FAIL`. Ordinary validation additionally has the current manifest and propagates failures to the verdict.
+  Each paper lists all saved files with reference counts, including zero. Each occurrence records a line, column
+  (within decoded text for JSON strings), field, reference, expanded target, disposition and evidence. Entries can
+  identify a source file, an agent input, a method, an input to OCR repair, an external citation or a quotation.
+  Generated vector paths are recorded separately. They never establish that a saved destination exists.
 - **Warnings** (under the verdict) do not fail the run: agent files not written yet, OCR words read at
   confidence 60–80 that a transcription lacks, OCR runs that failed, glyph labels that disagree with the
   shape suggestion, with checked equation proposals, or with an OCR + shape reading.
