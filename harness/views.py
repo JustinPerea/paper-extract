@@ -105,7 +105,10 @@ class Views:
         """The provenance note directly after the first H1 title line (or at the top), so both views carry it."""
         if self.PROVENANCE_NOTE in doc:
             return doc
-        m_h1 = re.match(r"(# [^\n]+\n+)", doc)
+        if (self.man.get("title_block") or {}).get("before_title"):
+            m_h1 = re.search(r"(?m)^# [^\n]+\n+", doc)
+        else:
+            m_h1 = re.match(r"# [^\n]+\n+", doc)
         k = m_h1.end() if m_h1 else 0
         return doc[:k] + self.PROVENANCE_NOTE + "\n\n" + doc[k:]
 
@@ -293,6 +296,35 @@ def venue_lines(pdf):
     return out
 
 
+def title_text(text):
+    """Compare line wraps, composed accents and Latin printing ligatures without folding scripts or losing signs."""
+    text = text.translate(str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"}))
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def address_lines(lines, fields):
+    """Keep complete LaTeX contact fields in the lines after the references on one PDF page.
+    A field can wrap. A tick or part of an address by itself is no evidence."""
+    key = lambda t: re.sub(r"[\W_]+", "", title_text(t).lower())
+    wanted = {k for field in fields if len(k := key(field)) >= 4 and any(c.isalpha() for c in k)}
+    longest = max(map(len, wanted), default=0)
+    label = re.compile(r"(?i)^[⁰¹²³⁴⁵⁶⁷⁸⁹]*\s*(?:(?:e-?mail(?: address)?|url|current address|address):\s*)?")
+    keys = [key(label.sub("", line)) for line in lines]
+    out, i = [], 0
+    while i < len(lines):
+        text, end = "", i
+        # Bound the search by the same forty lines as the old after-references reader.
+        for j in range(i, min(i + 40, len(lines))):
+            if not keys[j] or len(text) + len(keys[j]) > longest:
+                break
+            text += keys[j]
+            if text in wanted:
+                end = j + 1
+        out.extend(lines[i:end])
+        i = max(i + 1, end)
+    return out
+
+
 def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     """Header from arXiv or PDF metadata when no agent/header.md has been written."""
     pdf_pages = re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", "--", str(P / "raw/paper.pdf")],
@@ -316,17 +348,20 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
         facts.append(f"licence: <{meta['license']}>")
     tb = man.get("title_block") or {}
     # the title as the paper prints it; arXiv's metadata title is typed separately and can differ from it
-    printed = re.sub(r"[∗†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)", "", tb.get("title") or "").strip()
+    printed = tb.get("title") or ""
+    if not tb.get("title_from_body"):          # a promoted heading carries the only copy, including any signs
+        printed = re.sub(r"[∗†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)", "", printed).strip()
     key = lambda t: re.sub(r"[\W_]+", "", t.lower())
     # arXiv's titles are LaTeX: "$\\sim 3.4 M_{\\odot}$" is ~ 3.4 M_⊙
     arxiv_title = cell_to_text(meta["title"], bold_markdown=False) if re.search(r"[\\$]", meta["title"]) else meta["title"]
     title = printed if man.get("route") != "pdf" and printed else arxiv_title
     src_hdr = "**Source:**" if is_non_arxiv else "**arXiv:**"
-    lines = [f"# {esc(title)}", ""]
+    before = "  \n".join(esc(line, start=True) for line in tb.get("before_title", []))
+    lines = ([before, ""] if before else []) + [f"# {esc(title)}", ""]
     if meta.get("authors") or not is_non_arxiv:
         lines.append(f"**Authors:** {esc(', '.join(meta.get('authors', [])))}")
     lines.append(f"{src_hdr} {' · '.join(facts)}")
-    if title != arxiv_title and key(title) != key(arxiv_title):
+    if title_text(title) != title_text(arxiv_title) and (tb.get("title_from_body") or key(title) != key(arxiv_title)):
         lines += ["", f"**Title in the arXiv metadata (differs from the printed title):** {esc(arxiv_title)}"]
     said = " ".join(tb.get("title_lines") or [])
     words = lambda t: set(re.findall(r"[a-z]{3,}", unicodedata.normalize("NFKC", t).lower()))

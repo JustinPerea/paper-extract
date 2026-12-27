@@ -1884,8 +1884,13 @@ if not (P / "agent/header.md").exists() and (P / "raw/metadata.json").exists():
     _from_data = [n for n in sorted(_as_written) if _top[n].startswith(("# ", "**Authors:**", "**Title in the arXiv"))]
     _names = [a for a in _about.get("authors") or [] if norm(a)]
     _printed_names = [a for a in _names if norm(a)[-1] in _raw_text.split()]
+    _data_source = "the data of the PDF file" if _about.get("source_type") in ("local_pdf", "url_pdf") else "arXiv's data"
+    if (man.get("title_block") or {}).get("title_from_body"):
+        _title_source = f"The heading matches the centered LaTeX title and the printed page. Author metadata comes from {_data_source}"
+    else:
+        _title_source = f"The lines # and **Authors:** come from {_data_source}, not from the page"
     report += ["", f"- Title block: {len(_as_written)} of its {len(_wanted)} lines stand in paper.md as the program writes them" + ("" if not title_block_differs else ", and another one stands between or in place of them")
-               + f". The lines # and **Authors:** come from {'the data of the PDF file' if _about.get('source_type') in ('local_pdf', 'url_pdf') else chr(39).join(('arXiv', 's data'))}, not from the page"
+               + ". " + _title_source
                + (f"; the family names of {len(_printed_names)} of the {len(_names)} authors are printed" if _names else "; that data names no author")]
     for n, want, got in title_block_differs:
         report.append(f"  - L{n + 1}: the program writes {code(want[:160]) if want else 'nothing'}, paper.md has {code(got[:160]) if got else 'nothing'}")

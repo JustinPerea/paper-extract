@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from unittest import mock
 
 import pymupdf
@@ -195,7 +196,7 @@ def test_chart_crash_keeps_the_text(td):
     assert [e["stage"] for e in json.loads((P / "work/stage_errors.json").read_text())] == ["4b raster charts"]
 
 
-def latex_paper(td, main, files=(), name="paper", published=None):
+def latex_paper(td, main, files=(), name="paper", published=None, metadata_title=None):
     """A paper of our own with LaTeX source, converted by a plain run: (summary, paper.md, report). Its published PDF is what pdfLaTeX makes of it."""
     if not can_run(shutil.which("pdflatex") and shutil.which("pandoc"), "papers of our own with LaTeX source", "needs LaTeX and pandoc"):
         raise Skip("LaTeX or pandoc is not installed")
@@ -215,7 +216,7 @@ def latex_paper(td, main, files=(), name="paper", published=None):
     main = main if isinstance(main, str) else main.decode("latin-1")
     shutil.copy2(B / "main.pdf", P / "raw/paper.pdf")
     title = re.search(r"\\title\{([^{}]*)", main)
-    (P / "raw/metadata.json").write_text(json.dumps({"id": name, "title": title[1] if title else name, "authors": ["Ada Example"], "published": "", "updated": "", "abstract": "",
+    (P / "raw/metadata.json").write_text(json.dumps({"id": name, "title": metadata_title or (title[1] if title else name), "authors": ["Ada Example"], "published": "", "updated": "", "abstract": "",
                                                      "categories": [], "links": {}}))
     cp = subprocess.run([PY, str(HARNESS / "cli.py"), "run", str(P), "--dir", str(P), "--json"], capture_output=True, text=True)
     res = json.loads(cp.stdout[cp.stdout.index("{"):])
@@ -1203,6 +1204,8 @@ def test_title_block_word_for_word(td):
         cp = subprocess.run([PY, str(HARNESS / "assemble.py"), str(C)], capture_output=True, text=True)
         out = subprocess.run([PY, str(HARNESS / "validate.py"), str(C)], capture_output=True, text=True).stdout
         assert cp.returncode == 0 and "\nfailures: []" in out, (change, cp.stderr[-300:], out[-600:])
+        if "title" in change:
+            assert "differs from the printed title" in (C / "out/paper.md").read_text()
 
 
 def test_words_of_a_drawing(td):
@@ -1598,6 +1601,90 @@ $^1$Department of Boats\\ University of the Harbour\\ $^2$Department of Ropes\\ 
     passes(res, md, report, "Boats of the Old Harbour", "ada@example.org")
     for t, n in (("Report 47/05", 1), ("Department of Boats", 1), ("Department of Ropes", 1), ("University of the Harbour", 2), ("ada@example.org", 1), ("Most of these lists were published", 1), ("Ropes and Sails 67", 1)):
         assert md.count(t) == n, (t, md)
+
+    # Two report lines above a title written across two lines, with a ligature in the PDF.
+    first = r"""\documentclass{article}\pdfglyphtounicode{fi}{FB01}\begin{document}\vspace*{1ex}
+\begin{flushright}Report 47/05\\ Harbour Office 31/04\\ \end{flushright}
+\vspace{2ex}
+\begin{center}
+{\Large {\bf Boats of the fishing fleet \\ \vspace{1ex} at the Old Harbour}}\\
+\vspace{2ex} {\large \bf Ada Pier\,\footnote{\noindent E-mail: {\tt ada@example.org}},
+Bo Moor\,\footnote{\noindent E-mail: {\tt bo@example.org}} and Cy Quay\,${}^{1,}$\footnote{\noindent E-mail: {\tt cy@example.org}}}\\
+\vspace{2ex} {${}^1$}\em Department of Boats\\ University of the Harbour\\
+\vspace{2ex} {${}^3$} Department of Ropes\\ University of the Harbour\\ Cedar Town\\
+\vspace{2ex} {${}^2$\em \it Department of Sails\\ School of Wind\\ South Quay}
+\end{center}
+\begin{abstract}\noindent We count boats and compare two lists of them. FILLER\end{abstract}
+\newpage\section{Counting}FILLER
+\end{document}""".replace("FILLER", FILLER * 5, 1).replace("FILLER", FILLER)
+    # The metadata stops at the first centered line. No section separates the keywords from the text.
+    # The last page has only figures, after the bibliography.
+    second = r"""\documentclass{article}\usepackage{graphicx}\begin{document}
+\centerline{\bf Boats of the Old Harbour}
+\medskip
+\centerline{\bf The northern fleet}
+\bigskip
+\centerline{Ada Pier$^1$ and Bo M\"uller$^2$}
+\bigskip
+\centerline{University of the Harbour}
+\bigskip
+$^1$ Department of Boats
+
+$^2$ Department of Ropes\\
+\begin{abstract}We count boats and compare two lists of them. FILLER\end{abstract}
+Keywords: cedar, harbour\medskip
+
+The lists are old \cite{quay}. FILLER
+\newpage FILLER
+\newpage\begin{thebibliography}{1}\bibitem{quay} C. Quay. A list of vessels and crews in use at the harbour. Ropes and Sails 67, 12, 1999.\end{thebibliography}
+\clearpage
+\begin{figure}[h!]\includegraphics{north}\caption{Boats at the pier.}\end{figure}
+\begin{figure}[h!]\includegraphics{south}\caption{Ropes at the quay.}\end{figure}
+\end{document}""".replace("FILLER", FILLER)
+    title = "Boats of the fishing fleet at the Old Harbour"
+    reports = latex_paper(td / "reports", first, metadata_title=title)
+    drawings = latex_paper(td / "drawings", second, [("north.pdf", _drawing("Waves 5200 5400")), ("south.pdf", _drawing("Tides 7400 7600"))],
+                           metadata_title="Boats of the Old Harbour")
+    for folder, (res, md, report), order in (
+        ("reports", reports, ("Report 47/05", "Harbour Office 31/04", "# " + title, "Ada Pier", "Bo Moor", "Cy Quay", "Department of Boats",
+                              "Department of Ropes", "Department of Sails", "South Quay", "## Abstract", "We count boats", "## 1 Counting")),
+        ("drawings", drawings, ("# Boats of the Old Harbour", "The northern fleet", "Ada Pier", "Bo Müller", "University of the Harbour",
+                                "Department of Boats", "Department of Ropes", "## Abstract", "We count boats", "Keywords:", "The lists are old",
+                                "## References", "Boats at the pier.", "Ropes at the quay."))):
+        paper = td / folder / "paper"
+        with pymupdf.open(paper / "raw/paper.pdf") as pdf:
+            if folder == "reports":
+                assert pdf[0].get_text().count("ﬁshing") == 1
+            else:
+                assert len(pdf) == 4 and "References" in pdf[2].get_text()
+                assert all(t in pdf[3].get_text() and t not in pdf[0].get_text() for t in ("Waves", "5200", "Tides", "7400"))
+        for view in (md, (paper / "out/paper.slim.md").read_text()):
+            text = unicodedata.normalize("NFKC", view)
+            assert "differs from the printed title" not in text and "Also printed on page 1" not in text, text
+            assert all(text.count(t.lstrip("# ")) == 1 for t in order), text
+            at = [text.index(t) for t in order]
+            assert at == sorted(at) and "\n\n## Abstract\n\n" in view, text
+            if folder == "reports":
+                assert text.count("Boats of the fishing fleet") == text.count("at the Old Harbour") == 1, text
+                assert text.count("University of the Harbour") == 2 and text.count("@example.org") == 3, text
+                assert all(text.count(f"[^{i}]") == 2 for i in (1, 2, 3)) and "^{1,}[^3]" in text, text
+            else:
+                assert "Ada Pier^1 and Bo Müller^2" in text and "^1 Department of Boats" in text and "^2 Department of Ropes" in text, text
+                assert all(t not in text.split("## References")[0] for t in ("Waves", "5200", "Tides", "7400")), text
+        index = json.loads((paper / "out/index.json").read_text())
+        if folder == "drawings":
+            assert all(md.count(t) == 1 for t in ("Waves", "5200", "Tides", "7400")), md
+            assert [o["id"] for o in index["objects"]] == ["fig1", "fig2"]
+            for obj, label in zip(index["objects"], ("Waves", "Tides")):
+                assert label in md.encode()[obj["byte_start"]:obj["byte_end"]].decode()
+                assert label in (paper / "out" / obj["part"]).read_text()
+        heading, abstract = index["sections"][:2]
+        assert unicodedata.normalize("NFKC", heading["title"]) == index["paper"] and abstract["title"] == "Abstract"
+        assert md.splitlines()[heading["line_start"] - 1] == "# " + heading["title"]
+        assert md.encode()[heading["byte_start"]:].startswith(("# " + heading["title"] + "\n").encode())
+        assert md.splitlines()[abstract["line_start"] - 1] == "## Abstract" and md.encode()[abstract["byte_start"]:].startswith(b"## Abstract\n")
+        assert "The heading matches the centered LaTeX title and the printed page." in report
+        passes(res, md, report)
 
 
 def test_labels_typed_around_a_drawing(td):

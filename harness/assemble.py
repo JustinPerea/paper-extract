@@ -379,8 +379,12 @@ def refs_block(_):
         title = f" *{esc(pr[1])}*" if len(pr) > 1 else ""
         rest = (" " + esc_with_addresses(" ".join(pr[2:]))) if len(pr) > 2 else ""
         lines.append(f"- **[{esc(str(b['label']))}]** {esc_with_addresses(pr[0])}{title}{rest}")
-    return f"## {esc(man.get('references_heading') or 'References')}\n\n" + part("references", "\n".join(lines), f"reference list ({len(lines)} entries)",
+    result = f"## {esc(man.get('references_heading') or 'References')}\n\n" + part("references", "\n".join(lines), f"reference list ({len(lines)} entries)",
                                         " · data: `references.json`")
+    for note in man.get("addresses_after_references", []):
+        result += f"\n\n> **Extraction note:** The following address lines appear on PDF page {note['page']}.\n\n"
+        result += "  \n".join(esc(t, start=True) for t in note["lines"])
+    return result
 
 
 md = re.sub(r"(?m)(?<=\S)[ \t]*(ZZEQUATION\d+ZZ)", r"\n\n\1", re.sub(r"(ZZEQUATION\d+ZZ)[ \t]*(?=\S)", r"\1\n\n", md))          # a displayed formula is a paragraph
@@ -425,7 +429,10 @@ for c in prose:
 header = agent_file("header.md") or auto_header(P, meta, man, *(["the PDF"] if man["title_block"].get("source") == "pdf" else []))
 overview = agent_file("overview.md") or ""
 abstract = f"## Abstract\n\n{rich(man['abstract'], start=True)}" if man["abstract"].strip() else ""
-paper, slim = V.write("\n\n".join(x for x in [header, overview, abstract, md.strip()] if x) + "\n")
+opening = ""
+if man.get("abstract_in_body") and (boundary := re.search(r"(?m)^ZZABSTRACTZZ$", md)):
+    opening, md = md[:boundary.start()], md[boundary.end():]
+paper, slim = V.write("\n\n".join(x for x in [header, overview, opening.strip(), abstract, md.strip()] if x) + "\n")
 
 (W / "missing_agent_files.json").write_text(json.dumps(missing))
 print(f"wrote {O/'paper.md'} ({count_tokens(paper)} tokens) and paper.slim.md ({count_tokens(slim)} tokens); "

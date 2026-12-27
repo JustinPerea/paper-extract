@@ -197,6 +197,13 @@ def _of_text(unit, check):
     return lambda size: functools.partial(check, (unit * (size // len(unit) + 1))[:size])
 
 
+def _printed_opening(t):
+    from views import address_lines, title_text
+    assert title_text(t) == title_text(t.replace("ﬁ", "fi"))
+    address = ["Department of Boats", "University of the Harbour"]
+    assert address_lines(t.splitlines(), [" ".join(address)]) == address * t.count("Harbour")
+
+
 def _head_lines(size):
     doc = pymupdf.open()
     for k in range(15):
@@ -211,6 +218,7 @@ REPEATED = {          # a check, and a text of so many characters that says the 
     "label": lambda size: lambda: pdftext.LABEL_LINE.fullmatch("Table 1" + " (continued)" * (size // 12) + "x"),
     "digits": lambda size: lambda: (pdftext._numbers("9" * size), pdftext._numbers_count_with_pages([(1, "a " + "9" * size), (2, "a 2")])),
     "head lines": _head_lines,
+    "printed title and addresses": _of_text("Boats of the ﬁshing fleet\nDepartment of Boats\nUniversity of the Harbour\n", _printed_opening),
     "indexed equation": _of_text(BOATS + "\n", lambda t: pdf_equations.at_index(t.split("\n"), {"line_start": 1, "line_end": t.count("\n") + 1}, t)),
     "saved note references": _of_text("footnote 6 `figures/fig5_page8.png` ", lambda t: list(noterefs.references(t))),
     "saved figure list": _of_text("Figures 2 (right) and 4 (right) ", lambda t: list(noterefs.references(t))),
