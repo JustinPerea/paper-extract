@@ -666,13 +666,18 @@ def test_glyph_labels_kept(td):
     assert label == "μ" and glyphs._earlier_exact(path)[("9:38", "AAAAAL+Demo", json.dumps([[1, 10.0, 20.0]]))][1] == source
 
 
-def _saved_note_case(td, pid, name, line, stale, current, evidence):
-    """Use the real saved publication unchanged, with each historical spelling of the note."""
+def _saved_note_copy(td, pid):
     if not (PAPERS / pid / "raw/paper.pdf").exists():
         raise Skip(pid)
     p = td / pid
     for folder in ("raw", "agent", "out"):
         shutil.copytree(PAPERS / pid / folder, p / folder)
+    return p
+
+
+def _saved_note_case(td, pid, name, line, stale, current, evidence):
+    """Use the real saved publication unchanged, with each historical spelling of the note."""
+    p = _saved_note_copy(td, pid)
     path = p / name
     lines = path.read_text().splitlines(keepends=True)
     original = lines[line - 1]
@@ -703,6 +708,101 @@ def test_saved_note_footnote(td):
     """The old number still exists but now refers to different content on another page."""
     _saved_note_case(td, "2611.34722", "agent/header.md", 14, "footnote 6", "footnote 5",
                      ("data URL", "[^5]", "p.8", "[^6]", "p.15"))
+
+
+def test_saved_note_numbering(td):
+    """A valid extracted definition can have a different mark in print."""
+    for pid, equation, line, label, printed, page in (
+            ("1706.03762", "eq1", 12, 1, 4, 4), ("2001.08361", "eq34", 8, 8, 9, 21)):
+        p = _saved_note_copy(td, pid)
+        name = f"agent/equations/{equation}.md"
+        path = p / name
+        lines = path.read_text().splitlines(keepends=True)
+        old = lines[line - 1]
+        bare = f"footnote {label}"
+        pair = f"PDF footnote {printed} (extracted {bare})"
+        pattern = rf"(?i)\b(?:{re.escape(pair)}|{bare}\b)"
+        lines[line - 1], count = re.subn(pattern, bare, old)
+        assert count == 1
+        path.write_text("".join(lines))
+        report, failures = noterefs.run(p)
+        findings = [s for s in report if f"{name}:{line}:" in s]
+        assert failures == ["saved note references"] and len(findings) == 1, findings
+        assert pair in findings[0] and f"p.{page})" in findings[0], findings
+        if label == 8:
+            assert "PDF footnote 8 leads to [^7]" in findings[0] and "p.18)" in findings[0], findings
+        lines[line - 1] = re.sub(pattern, pair, old)
+        path.write_text("".join(lines))
+        rows = [r for r in noterefs.audit(p)["references"] if r["file"] == name and r["line"] == line and r["kind"].endswith("footnote")]
+        assert [(r["kind"], r["target"]) for r in rows] == [("pdf footnote", str(printed)), ("extracted footnote", str(label))], rows
+        assert all(r["status"] == "match" and f"[^{label}]" in r["evidence"] and f"p.{page})" in r["evidence"] for r in rows), rows
+
+
+def test_saved_note_data_file(td):
+    """Two different JSON files have this name. The second mention also promised a link."""
+    p = _saved_note_copy(td, "2611.34234")
+    name = "agent/figures/fig1.md"
+    lines = (p / name).read_text().splitlines(keepends=True)
+    target, bare = "figures/fig1.json", "fig1.json"
+    assert (p / "out" / target).read_bytes() == (p / "agent/data" / bare).read_bytes() != (p / "out/charts" / bare).read_bytes()
+    text = lines[8].replace(target, bare).replace(" (linked below)", "")
+    assert text.count(bare) == 2
+    end = text.rindex(bare) + len(bare)
+    if text[end:].startswith("`"):
+        end += 1
+    for stale in (True, False):
+        lines[8] = text[:end] + " (linked below)" + text[end:] if stale else text.replace(bare, target)
+        (p / name).write_text("".join(lines))
+        rows = [r for r in noterefs.audit(p)["references"] if r["file"] == name and r["line"] == 9 and r["target"].endswith(bare)]
+        assert len(rows) == 2, rows
+        if stale:
+            assert all(r["status"] == "FAIL" and "ambiguous" in r["evidence"] for r in rows), rows
+            assert "link" not in rows[0]["evidence"] and "link" in rows[1]["evidence"], rows
+        else:
+            assert all(r["status"] == "match" and r["evidence"] == "out/" + target for r in rows), rows
+
+
+def test_saved_note_caption_order(td):
+    """A continuation joined to the caption also appears in the transcription."""
+    p = _saved_note_copy(td, "2611.31536")
+    name = "agent/overview.md"
+    lines = (p / name).read_text().splitlines(keepends=True)
+    for order, expected in (("after", "FAIL"), ("before", "match")):
+        lines[2], count = re.subn(r"\b(before|after)\b(?=[^.;]*\btranscription\b)", order, lines[2])
+        assert count == 1
+        (p / name).write_text("".join(lines))
+        rows = [r for r in noterefs.audit(p)["references"]
+                if r["file"] == name and r["line"] == 3 and r["kind"] == "page" and r["target"] == "21"]
+        # The range on the same line also covers p.21, independently of the direction.
+        assert [r["status"] for r in rows] == ["match", expected], rows
+        assert all(place in rows[1]["evidence"] for place in ("paper.md:", "paper.slim.md:", "parts/fig4.md:")), rows
+
+
+def test_saved_note_chart_inputs(td):
+    """The wildcard applies to the current drawing set. The explicit comparison cites both sets."""
+    p = _saved_note_copy(td, "2611.31334")
+    rows = noterefs.audit(p)["references"]
+    for fid in ("fig6", "fig7"):
+        chart = json.loads((p / f"out/charts/{fid}.json").read_text())
+        expected = {f"work/charts/{pathlib.Path(panel['source_file']).stem}.json" for panel in chart["panels"]}
+        hits = [r for r in rows if r["file"] == f"agent/figures/{fid}.md" and r["target"] == "work/charts/spectrum_*.json"]
+        assert len(hits) == 1 and hits[0]["status"] == "method" and len(expected) == 4, hits
+        assert hits[0]["evidence"].startswith(f"out/charts/{fid}.json") and all(s in hits[0]["evidence"] for s in expected), hits
+    both = [r for r in rows if r["file"] == "agent/figures/fig10.md" and r["line"] == 15 and r["kind"] == "file"]
+    assert [r["evidence"].split()[0] for r in both] == ["out/charts/fig10.json", "out/charts/fig9.json"], both
+
+
+def test_saved_note_lists(td):
+    """Descriptions between labels, panel sides, and two definitions with the same URL."""
+    for pid, line, targets in (("2611.33634", 15, ["S1", "S2", "S3"]), ("2305.18290", 76, ["2", "4"])):
+        rows = noterefs.audit(_saved_note_copy(td, pid))["references"]
+        group = [r for r in rows if r["file"] == "agent/overview.md" and r["line"] == line and r["kind"] == "figure"]
+        assert [r["target"] for r in group] == targets and all(r["status"] == "match" for r in group), group
+        if pid == "2305.18290":
+            for r in group:
+                assert f"fig{r['target']}_2.png" in r["evidence"] and "right panel" in r["evidence"], r
+            pairs = [r for r in rows if r["file"] == "agent/header.md" and r["line"] == 15 and r["kind"].endswith("footnote")]
+            assert [r["target"] for r in pairs] == ["2", "4", "1", "3"] and all(r["status"] == "match" for r in pairs), pairs
 
 
 def test_agent_numbers(td):

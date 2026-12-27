@@ -211,6 +211,8 @@ REPEATED = {          # a check, and a text of so many characters that says the 
     "digits": lambda size: lambda: (pdftext._numbers("9" * size), pdftext._numbers_count_with_pages([(1, "a " + "9" * size), (2, "a 2")])),
     "head lines": _head_lines,
     "saved note references": _of_text("footnote 6 `figures/fig5_page8.png` ", lambda t: list(noterefs.references(t))),
+    "saved figure list": _of_text("Figures 2 (right) and 4 (right) ", lambda t: list(noterefs.references(t))),
+    "saved note location": _of_text("fig1.json\n", lambda t: noterefs.line_at(t.splitlines(), "fig1.json")),
     "one long line": _in_place(BOATS, {"seen": "been"}, 10 ** 6),
     "short phrase": _in_place("a boat in the sea ", {"sea": "see"}, 10 ** 6),
     "long lines": _in_place(BOATS, {"seen": "been"}, 50),
