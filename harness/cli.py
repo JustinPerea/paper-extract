@@ -1771,6 +1771,8 @@ def cmd_read(args):
             side = f" sidecars={o['sidecars']}" if o.get("sidecars") else ""
             name = o.get("number") or o.get("id")
             name = f"{name} [{o['id']}]" if o.get("id") and len(_printed(o["kind"], o.get("number"))) > 1 else name
+            if o["kind"] == "figure" and o.get("page"):
+                name += f" (page {o['page']} of the PDF)"
             print(f"- {o['kind']} {name} (L{o['line_start']}-L{o['line_end']}, {o['tokens']} tok){part}{side}")
         if idx.get("labels_without_page"):
             print("\n## Labels whose page of the PDF is not certain")

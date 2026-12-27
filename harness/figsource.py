@@ -1,5 +1,53 @@
 """Figure source files and coordinates typed directly in the LaTeX."""
 import json, pathlib, re
+from collections import Counter, defaultdict
+
+
+def preview_angle(f, i):
+    """Signed TeX degrees for this inclusion. Older quarter_turns say nothing about direction."""
+    angles = f.get("preview_angles") or []
+    if (isinstance(angles, list) and len(angles) == len(f["sources"]) and i in (f.get("quarter_turns") or [])
+            and angles[i] in (-90, 90)):
+        return angles[i]
+    return 0
+
+
+def turned_figure_pages(figures, pages):
+    """Find unlabeled, turned drawings by their whole numbered caption in the published PDF."""
+    from labelpages import letters
+    candidates = [f for f in figures if not any(f.get(k) for k in ("page", "label", "label_beside", "labels_nearby", "parent"))
+                  and len(f.get("sources") or []) == 1 and preview_angle(f, 0) and f.get("number") and f.get("caption")]
+    if not candidates:
+        return {}
+    numbers = Counter(f.get("number") for f in figures)
+    captions = Counter(letters(f.get("caption") or "") for f in figures)
+    # Require a caption heading at a line start. A mention in prose, a figure number
+    # by itself or a match that ends partway through a longer line cannot locate it.
+    head = re.compile(r"(?i)^\s*fig(?:ure)?\.?\s*(\d+)\b\s*(?:[:|–—-]|\.(?!\w)|$)")
+    starts, texts, ends = defaultdict(list), [], []
+    for p, page in enumerate(pages):
+        lines, boundaries, pos = [], set(), 0
+        # The caption label and its number can be set on separate lines of the same page.
+        page = re.sub(r"(?im)^([ \t]*fig(?:ure)?\.?)[ \t]*\n(?=[ \t]*\d)", r"\1 ", page)
+        for line in page.splitlines():
+            if m := head.match(line):
+                starts[m[1]].append((p, pos + len(letters(m[0]))))
+            lines.append(letters(line))
+            pos += len(lines[-1])
+            boundaries.add(pos)
+        texts.append("".join(lines))
+        ends.append(boundaries)
+    printed = "\n".join(texts)
+    found = {}
+    for f in candidates:
+        number, words = f["number"], letters(f["caption"])
+        if numbers[number] != 1 or captions[words] != 1 or len(starts[number]) != 1:
+            continue
+        p, start = starts[number][0]
+        if (len(words) >= 12 and any(c.isalpha() for c in words) and start + len(words) in ends[p]
+                and texts[p].startswith(words, start) and printed.count(words) == 1):
+            found[f["id"]] = str(p + 1)
+    return found
 
 
 PGFPLOTS_SOURCE = "pgfplots coordinates in the LaTeX"

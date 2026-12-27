@@ -10,6 +10,7 @@ import json, os, re, shutil, subprocess, sys, pathlib, unicodedata
 import acronyms, units
 from collections import Counter
 from build_tex import BUILD_VERSION
+from figsource import figure_source, turned_figure_pages
 from labelpages import labels_not_there, labels_said, places, referenced, same_float
 from views import address_lines, title_text, venue_lines
 from texmath import infix_fractions, SYMBOLS as SYMBOL_NAMES, CLASS_THEOREMS, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
@@ -2096,15 +2097,21 @@ _UNIT_BP = {"bp": 1, "pt": 72 / 72.27, "mm": 72 / 25.4, "cm": 72 / 2.54, "in": 7
 
 
 def image_fields(images):
-    """Keep a quarter turn with this use of a vector file. The preview and the measurements use the file as stored."""
+    """Keep the signed preview angle per inclusion. The measurements still use the file as stored."""
     sources = [s for s, _ in images]
-    turns = []
+    turns, angles = [], [0] * len(images)
     for i, (source, options) in enumerate(images):
         if source.lower().endswith(".pdf"):
             angle = re.search(r"(?:^|,)\s*angle\s*=\s*([+-]?\d+(?:\.\d*)?)\s*(?=,|$)", options or "")
             if angle and float(angle[1]) % 180 == 90:
                 turns.append(i)
-    return {"source_file": sources[0] if sources else None, "sources": sources, **({"quarter_turns": turns} if turns else {})}
+                # The existing warning also covers cases where the direction is uncertain.
+                # Only a single literal angle in degrees can turn a preview.
+                if (len(re.findall(r"(?:^|,)\s*angle\s*=", options)) == 1 and not re.search(r"[{}]|(?:^|,)\s*units\s*=", options)
+                        and re.fullmatch(r"[+-]?\d{1,5}(?:\.0*)?", angle[1]) and figure_source(P, source)):
+                    angles[i] = 90 if float(angle[1]) % 360 == 90 else -90
+    return {"source_file": sources[0] if sources else None, "sources": sources,
+            **({"quarter_turns": turns} if turns else {}), **({"preview_angles": angles} if any(angles) else {})}
 
 
 def image_source(im):
@@ -3505,6 +3512,14 @@ for _kind, _list in (("figure", manifest["figures"]), ("table", manifest["tables
             _obj["label_beside"], _obj["page"] = _names[0], _obj.get("page") or next((labels[k]["page"] for k in _names if labels[k]["page"]), None)
         else:                                                       # nobody can tell which of these floats it is
             _obj["labels_nearby"] = _names
+# Only after the label checks, and only from the published PDF. Leave refused labels alone.
+if any(f.get("preview_angles") for f in manifest["figures"]) and (P / "raw/paper.pdf").is_file():
+    import pymupdf
+    with pymupdf.open(P / "raw/paper.pdf") as _original:
+        _found = turned_figure_pages(manifest["figures"], (p.get_text() for p in _original))
+    for _fig in manifest["figures"]:
+        if _fig["id"] in _found:
+            _fig["page"] = _found[_fig["id"]]
 if _built.get("missing_from_tex"):
     manifest["missing_from_tex"] = _built["missing_from_tex"]
 if _built.get("latex_error"):

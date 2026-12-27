@@ -8,7 +8,7 @@ usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys, unicodedata
 import drawn
-from figsource import PGFPLOTS_INTRO, PGFPLOTS_SOURCE, chart_stem, pgfplots_note, pgfplots_warning
+from figsource import PGFPLOTS_INTRO, PGFPLOTS_SOURCE, chart_stem, pgfplots_note, pgfplots_warning, preview_angle
 from safetext import clean, code, esc, esc_with_addresses, fence, rich
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
@@ -214,6 +214,16 @@ def render_images(f):
         name = fid if k == 0 else f"{fid}_{k + 1}"
         if src.suffix.lower() == ".pdf":
             subprocess.run(["pdftoppm", "-png", "-r", "150", "-singlefile", str(src), str(O / f"figures/{name}")], check=True)
+            if angle := preview_angle(f, k):
+                # TeX angles are counterclockwise. Permute the fresh pixels once, leaving the measured PDF alone.
+                import numpy as np
+                import pymupdf
+                path = O / f"figures/{name}.png"
+                pix = pymupdf.Pixmap(str(path))
+                rgb = np.frombuffer(pix.samples_mv, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                turned = pymupdf.Pixmap(pix.colorspace, pix.height, pix.width, np.rot90(rgb, angle // 90).tobytes(), pix.alpha)
+                turned.set_dpi(pix.yres, pix.xres)
+                turned.save(str(path))
             images.append(f"figures/{name}.png")
         elif src.suffix.lower() in (".png", ".jpg", ".jpeg"):
             shutil.copy2(src, O / f"figures/{name}{src.suffix.lower()}")

@@ -179,6 +179,7 @@ class Views:
             side = {"equation": ["equations.json"], "figure": [f"figures/{key}.png", f"figures/{key}.json"], "table": [f"tables/{key}.csv"]}[kind]
             objects.append({"kind": kind, "number": numbers[0] if numbers else None, "id": key, **({"numbers": numbers} if len(numbers) > 1 else {}),
                             "section": sec[-1] if sec else None, **loc(start, end),
+                            **({"page": int(x["page"])} if kind == "figure" and x.get("preview_angles") and x.get("page") else {}),
                             "part": f"parts/{key}.md" if key in parts else None,
                             "sidecars": [s for s in side if (O / s).exists()]})
         index = {"paper": meta["title"], "arxiv_id": meta["id"], "tokenizer": TOKENIZER,
@@ -232,6 +233,7 @@ def link_values(P, csvs, none=None, warnings=None):
     doc, V = kept["doc"], Views(O, json.loads((P / "raw/metadata.json").read_text()), json.loads((W / "manifest.json").read_text()), links_of(P))
     V.parts = {k: tuple(v) for k, v in kept["parts"].items()}
     lines, ocr = doc.split("\n"), W / "paper_ocr.md"
+    turned = {f["id"]: f["page"] for f in V.man.get("figures", []) if f.get("preview_angles") and f.get("page")}
     # a figure in which no plot was found (a diagram) can have a note that names a working file too
     cited = {k: "no plot with axes was found in it" for k, v in V.parts.items() if k.startswith("fig") and "work/charts/" in v[0] and k not in csvs and k not in (none or {})}
     warnings = warnings or {}
@@ -254,6 +256,8 @@ def link_values(P, csvs, none=None, warnings=None):
             text, pointer = V.parts[fid]
             text = "\n".join([*lines[k:k + gap], text])
             image = re.search(r"`figures/[^`]+`", before).group()
+            if fid in turned:
+                image += f" (page {turned[fid]} of the PDF)"
             pointer = re.sub(r"omitted \(\d+ tokens\)", f"omitted ({count_tokens(text)} tokens)", pointer, count=1) + f" · image: {image}"
             if csv or why:
                 pointer += " · measured values: " + (f"`{csv}`" if csv else "none, see there why")
