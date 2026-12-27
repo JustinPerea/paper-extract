@@ -1724,10 +1724,21 @@ def test_printed_tags_from_a_pdf(td):
     csv_text = "".join(f.read_text() for f in (P / "out/tables").glob("*.csv"))
     assert not csv_text or "<EOS>" in csv_text and "\\<" not in csv_text, csv_text
     (P / "agent").mkdir()
-    (P / "agent/overview.md").write_text("## About this file\n\nThe mark <EOS> ends a list. See <b>below</b>.\n")
-    subprocess.run([PY, str(HARNESS / "assemble_pdf.py"), str(P)], capture_output=True)
-    md = (P / "out/paper.md").read_text()
-    assert "The mark <EOS> ends a list. See <b>below</b>." in md and "\\<EOS> mark and" in md
+    from html import escape
+    overview = "The mark <EOS> ends a list. See <b>below</b>."
+    note = f"## About this file\n\n{overview}\n"
+    source = P / "agent/overview.md"
+    source.write_text(note)
+    subprocess.run([PY, str(HARNESS / "assemble_pdf.py"), str(P)], capture_output=True, check=True)
+    # The original note stays byte for byte. Both Markdown views escape the tags so that a reader sees every bracket.
+    assert source.read_bytes() == note.encode()
+    for name in ("paper.md", "paper.slim.md"):
+        view = (P / "out" / name).read_text()
+        assert view.count(r"The mark \<EOS> ends a list. See \<b>below\</b>.") == 1 and overview not in view and r"\<EOS> mark and" in view, name
+        rendered = subprocess.run(["pandoc", "--sandbox", "-f", "gfm", "-t", "html", "--wrap=none"], input=view, capture_output=True, text=True, check=True).stdout
+        assert rendered.count(f"<p>{escape(overview)}</p>") == 1, name
+        assert escape("The <EOS> mark and <img src=x onerror=1>") in rendered, name
+        assert escape("<img src=x onerror=2> or <EOS> when a < b and 3 < 4.") in rendered, name
     from tablecheck import split_row
     assert split_row("| \\<EOS> | a \\| b | 3 < 4 |") == ["<EOS>", "a | b", "3 < 4"]
 
