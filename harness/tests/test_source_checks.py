@@ -4473,15 +4473,23 @@ def test_words_of_a_paper_are_no_formula_and_no_markup(td):
     man = _measured_paper(td)
     chart_values.main(td)
     figs, keep = chart_values.build(td, man), chart_values.build
+    title = "<img src=x onerror=alert(1)> [a](https://example.org)"
     for v in figs.values():
         for q in v["panels_without_values"]:
-            q["name"] = "<img src=x onerror=alert(1)> [a](https://example.org)"
+            q["name"] = title
     chart_values.build = lambda *a: figs
     try:
         said = "\n".join(chart_values.report(td, td / "out", man)[0])
     finally:
         chart_values.build = keep
-    assert "onerror" in said and "<img" not in said and "](https://" not in said, said
+    escaped = r"\<img src=x onerror=alert(1)> [a\](https&#58;//example.org)"
+    assert said.count("onerror") == said.count("<img") == said.count(escaped) == 2 and "](https://" not in said, said
+    for panel in (2, 3):
+        assert f"Figure 2, panel {panel} ({escaped}): no values" in said, said
+    if can_run(shutil.which("pandoc"), "plain text of chart panel titles", "pandoc is not installed"):
+        import judge
+        assert judge.works(said, addresses=False) == [], said
+        assert judge._said(judge.tree(said)).count(title) == 2, said
 
 
 def test_numbers_are_the_same_on_every_computer(td):

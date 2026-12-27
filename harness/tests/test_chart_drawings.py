@@ -2171,20 +2171,37 @@ def _two_scales(order, left=range(0, 101, 20), right=range(0, 1001, 250), print_
 def test_the_print_and_not_the_order_says_which_axis(td):
     """An independent review: charts with one and the same picture gave 200 for 20 when the file drew the lines in another order. The colour of the axes, the legend and the caption say whose a line is."""
     want = {("left", "#ff0000", "Load (W)"): [20, 35, 25, 40], ("right", "#0000ff", "Delay (ms)"): [800, 650, 850, 700]}
-    seen = None
+    names = {"left": "Load (left, W)", "right": "Delay (right, ms)"}
+    caution = "Unverified legend assignment. Text matched to unnamed markers by color may be a plot annotation. Check the printed key."
+    seen = marked = None
     for order in ("LaRb", "RbLa", "LbRa", "LRab", "bLRa", "LaARbB", "LaRbAB", "LRbaBA"):
         rows, fig = read(td, _two_scales(order), (540, 360))
         got = {}
         for r in rows:
             got.setdefault((r["y_axis"], r["colour"], r["y_label"]), []).append(round(r["y"], 2))
         times = 2 if "A" in order else 1
-        assert got == {k: v * times for k, v in want.items()} and not any(r["note"] for r in rows), (order, got, rows and rows[0], fig.get("panels_without_values"))
+        if times == 1:
+            assert got == {k: v * times for k, v in want.items()} and not any(r["note"] for r in rows), (order, got, rows and rows[0], fig.get("panels_without_values"))
+        else:
+            assert got == {k: v * times for k, v in want.items()}, (order, got, rows)
+        # With both a line and circles in one color, the legend text is a hint for both. Only the circles get the caution.
+        expected = []
+        for side, name in names.items():
+            expected.extend((side, "line", x, name, None, "") if times == 1 else (side, "line", x, None, name, "") for x in range(1, 5))
+            if times == 2:
+                expected.extend((side, "marker (circle)", x, None, name, caution) for x in range(1, 5))
+        assert [(r["y_axis"], r["mark"], r["x"], r["series"], r["legend_text"], r["note"]) for r in rows] == expected, (order, rows)
+        warnings = [s["warnings"] for p in fig["panels"] for m in p["measurements"] for s in m["series"]]
+        assert warnings == ([[], []] if times == 1 else [[], [caution], [], [caution]]), (order, warnings)
         assert {(r["series"], r["y_axis"]) for r in rows} <= {("Load (left, W)", "left"), ("Delay (right, ms)", "right"), (None, "left"), (None, "right")}, (order, rows)
         # the pictures are the same, pixel by pixel
         picture = pymupdf.open(sorted(td.glob("chart*.pdf"), key=lambda p: int(p.stem[5:]))[-1])[0].get_pixmap(dpi=144).samples
         if times == 1:
             assert seen in (None, picture), order
             seen = picture
+        else:
+            assert marked in (None, picture), order
+            marked = picture
 
 
 def test_a_legend_that_reaches_out_of_the_plot_is_no_title(td):
