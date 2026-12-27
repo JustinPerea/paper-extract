@@ -1643,17 +1643,23 @@ The lists are old \cite{quay}. FILLER
 \end{document}""".replace("FILLER", FILLER)
     title = "Boats of the fishing fleet at the Old Harbour"
     reports = latex_paper(td / "reports", first, metadata_title=title)
+    # A last \\ before \end{center} leaves the same eight printed address lines.
+    last_break = first.replace("South Quay}", r"South Quay}\\")
+    assert last_break != first
+    reports_break = latex_paper(td / "reports_break", last_break, metadata_title=title)
+    report_order = ("Report 47/05", "Harbour Office 31/04", "# " + title, "Ada Pier", "Bo Moor", "Cy Quay", "Department of Boats",
+                    "Department of Ropes", "Department of Sails", "South Quay", "## Abstract", "We count boats", "## 1 Counting")
     drawings = latex_paper(td / "drawings", second, [("north.pdf", _drawing("Waves 5200 5400")), ("south.pdf", _drawing("Tides 7400 7600"))],
                            metadata_title="Boats of the Old Harbour")
     for folder, (res, md, report), order in (
-        ("reports", reports, ("Report 47/05", "Harbour Office 31/04", "# " + title, "Ada Pier", "Bo Moor", "Cy Quay", "Department of Boats",
-                              "Department of Ropes", "Department of Sails", "South Quay", "## Abstract", "We count boats", "## 1 Counting")),
+        ("reports", reports, report_order),
+        ("reports_break", reports_break, report_order),
         ("drawings", drawings, ("# Boats of the Old Harbour", "The northern fleet", "Ada Pier", "Bo Müller", "University of the Harbour",
                                 "Department of Boats", "Department of Ropes", "## Abstract", "We count boats", "Keywords:", "The lists are old",
                                 "## References", "Boats at the pier.", "Ropes at the quay."))):
         paper = td / folder / "paper"
         with pymupdf.open(paper / "raw/paper.pdf") as pdf:
-            if folder == "reports":
+            if folder != "drawings":
                 assert pdf[0].get_text().count("ﬁshing") == 1
                 block = json.loads((paper / "work/manifest.json").read_text())["title_block"]
                 assert block["title_from_body"] and block["title"] == title.replace("fi", "ﬁ") and "ﬁshing" in block["source_text"]
@@ -1666,11 +1672,16 @@ The lists are old \cite{quay}. FILLER
             assert all(text.count(t.lstrip("# ")) == 1 for t in order), text
             at = [text.index(t) for t in order]
             assert at == sorted(at) and "\n\n## Abstract\n\n" in view, text
-            if folder == "reports":
+            if folder != "drawings":
                 assert "# " + title in view.splitlines(), view
                 assert text.count("Boats of the fishing fleet") == text.count("at the Old Harbour") == 1, text
                 assert text.count("University of the Harbour") == 2 and text.count("@example.org") == 3, text
                 assert all(text.count(f"[^{i}]") == 2 for i in (1, 2, 3)) and "^{1,}[^3]" in text, text
+                address = ("Department of Boats", "University of the Harbour", "^3 Department of Ropes", "University of the Harbour",
+                           "Cedar Town", "^2Department of Sails", "School of Wind", "South Quay")
+                html = subprocess.check_output(["pandoc", "--sandbox", "-f", "gfm", "-t", "html", "--wrap=none"], input=view, text=True)
+                assert "</strong><br />\n^1<em>" + "<br />\n".join(address) + "</em></p>" in html, html
+                assert "**  \n^1*" + "  \n".join(address) + "*\n\n## Abstract" in view, view
             else:
                 assert "Ada Pier^1 and Bo Müller^2" in text and "^1 Department of Boats" in text and "^2 Department of Ropes" in text, text
                 assert all(t not in text.split("## References")[0] for t in ("Waves", "5200", "Tides", "7400")), text
@@ -1689,7 +1700,7 @@ The lists are old \cite{quay}. FILLER
         for section in (heading, abstract):
             lines = md.splitlines(keepends=True)[section["line_start"] - 1:section["line_end"]]
             assert md.encode()[section["byte_start"]:section["byte_end"]].decode() == "".join(lines)
-        if folder == "reports":
+        if folder != "drawings":
             assert heading["title"] == index["paper"] == title
             hits = subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(paper), "--search", title, "--json"], text=True)
             assert json.loads(hits) == [{"line": heading["line_start"], "section": title, "text": "# " + title}]
