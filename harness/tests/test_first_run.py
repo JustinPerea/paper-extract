@@ -1655,6 +1655,8 @@ The lists are old \cite{quay}. FILLER
         with pymupdf.open(paper / "raw/paper.pdf") as pdf:
             if folder == "reports":
                 assert pdf[0].get_text().count("ﬁshing") == 1
+                block = json.loads((paper / "work/manifest.json").read_text())["title_block"]
+                assert block["title_from_body"] and block["title"] == title.replace("fi", "ﬁ") and "ﬁshing" in block["source_text"]
             else:
                 assert len(pdf) == 4 and "References" in pdf[2].get_text()
                 assert all(t in pdf[3].get_text() and t not in pdf[0].get_text() for t in ("Waves", "5200", "Tides", "7400"))
@@ -1665,6 +1667,7 @@ The lists are old \cite{quay}. FILLER
             at = [text.index(t) for t in order]
             assert at == sorted(at) and "\n\n## Abstract\n\n" in view, text
             if folder == "reports":
+                assert "# " + title in view.splitlines(), view
                 assert text.count("Boats of the fishing fleet") == text.count("at the Old Harbour") == 1, text
                 assert text.count("University of the Harbour") == 2 and text.count("@example.org") == 3, text
                 assert all(text.count(f"[^{i}]") == 2 for i in (1, 2, 3)) and "^{1,}[^3]" in text, text
@@ -1683,6 +1686,13 @@ The lists are old \cite{quay}. FILLER
         assert md.splitlines()[heading["line_start"] - 1] == "# " + heading["title"]
         assert md.encode()[heading["byte_start"]:].startswith(("# " + heading["title"] + "\n").encode())
         assert md.splitlines()[abstract["line_start"] - 1] == "## Abstract" and md.encode()[abstract["byte_start"]:].startswith(b"## Abstract\n")
+        for section in (heading, abstract):
+            lines = md.splitlines(keepends=True)[section["line_start"] - 1:section["line_end"]]
+            assert md.encode()[section["byte_start"]:section["byte_end"]].decode() == "".join(lines)
+        if folder == "reports":
+            assert heading["title"] == index["paper"] == title
+            hits = subprocess.check_output([PY, "-B", str(HARNESS / "cli.py"), "read", str(paper), "--search", title, "--json"], text=True)
+            assert json.loads(hits) == [{"line": heading["line_start"], "section": title, "text": "# " + title}]
         assert "The heading matches the centered LaTeX title and the printed page." in report
         passes(res, md, report)
 

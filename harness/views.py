@@ -310,9 +310,12 @@ def venue_lines(pdf):
     return out
 
 
+_TITLE_LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"})
+
+
 def title_text(text):
     """Compare line wraps, composed accents and Latin printing ligatures without folding scripts or losing signs."""
-    text = text.translate(str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"}))
+    text = text.translate(_TITLE_LIGATURES)
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
@@ -363,7 +366,10 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     tb = man.get("title_block") or {}
     # the title as the paper prints it; arXiv's metadata title is typed separately and can differ from it
     printed = tb.get("title") or ""
-    if not tb.get("title_from_body"):          # a promoted heading carries the only copy, including any signs
+    if tb.get("title_from_body"):
+        # This heading replaces the centered text. Make its letters searchable and keep every sign.
+        printed = printed.translate(_TITLE_LIGATURES)
+    else:
         printed = re.sub(r"[∗†‡§¶‖⁰¹²³⁴⁵⁶⁷⁸⁹]+(?=\s|$)", "", printed).strip()
     key = lambda t: re.sub(r"[\W_]+", "", t.lower())
     # arXiv's titles are LaTeX: "$\\sim 3.4 M_{\\odot}$" is ~ 3.4 M_⊙
