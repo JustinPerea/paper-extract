@@ -797,7 +797,7 @@ def test_saved_note_caption_order(td):
     name = "agent/overview.md"
     lines = (p / name).read_text().splitlines(keepends=True)
     for order, expected in (("after", "FAIL"), ("before", "match")):
-        lines[2], count = re.subn(r"\b(before|after)\b(?=[^.;]*\btranscription\b)", order, lines[2])
+        lines[2], count = re.subn(r"\b(before|after)\b(?= the Figure 4 transcription\b)", order, lines[2])
         assert count == 1
         (p / name).write_text("".join(lines))
         rows = [r for r in noterefs.audit(p)["references"]
