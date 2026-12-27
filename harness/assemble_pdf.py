@@ -26,7 +26,7 @@ from meaning import glyph_check
 import pdf_equations
 from pdf_equations import clean_text
 from glyphs import repair, UNKNOWN, engine_readings, glyph_at, same_letter, _fold as glyph_fold
-from eqlayout import layout as eq_layout, layout_marked as eq_layout_marked
+from eqlayout import layout_marked as eq_layout_marked
 
 P = pathlib.Path(sys.argv[1]).resolve()
 W, A, O, R = P / "work", P / "agent", P / "out", P / "raw"
@@ -1148,7 +1148,7 @@ def equation_block(it):
                 tags.append(m.group(1))
     e = pdf_equations.record(doc[pno], r, eid, tags, proposals, engine)
     man["equations"].append(e)
-    tags, glyphs, checked, unmapped = e["numbers"], e["glyphs"], e["glyphs_checked"], e["glyphs_unmapped"]
+    tags, unmapped = e["numbers"], e["glyphs_unmapped"]
     prop, check = e["latex_proposal"], e["proposal_check"]
     box = r + (-1, -1, 1, 1)
     doc[pno].get_pixmap(dpi=200, clip=r + (-2, -2, 2, 2)).save(O / "equations" / f"{eid}.png")
@@ -1172,42 +1172,11 @@ def equation_block(it):
         custom = custom if crop in custom else custom + f"\n\n*Crop of the printed display: `{crop}`.*"
         if not SCAN:
             return custom
-    if check and check["ok"]:
-        e["rendering"] = "proposal"
-        block = pdf_equations.proposal_block(e)
-    else:
-        rendering, placed = display_text(pno, box, glyphs, checked, tags, unmapped)
-        e["rendering"] = "layout" if rendering != glyphs else "glyph order"
-        if check and check["status"] == "unverifiable":
-            note = (f"*Automatic rendering: {placed}. {unmapped} of this display's glyphs map to no character in the PDF "
-                    f"text layer (shown as {UNKNOWN}), so the LaTeX proposed by {engine} could not be fully checked against "
-                    f"it. Read the crop: `{e['crop']}`.*\n\n"
-                    "Unverified LaTeX proposal (not checked; compare with the crop before use):\n\n" + fence(prop, "latex"))
-        else:
-            why = (f"the LaTeX proposed by {engine} did not match the PDF glyphs (missing "
-                   + esc(json.dumps(check["missing"], ensure_ascii=False)) + ", extra " + esc(json.dumps(check["extra"], ensure_ascii=False))
-                   + ")") if check else "there is no LaTeX proposal for this display"
-            note = f"*Automatic rendering: {placed}. Not engine LaTeX: {why}. Crop: `{e['crop']}`.*"
-        block = pdf_equations.block(eid, tags, rendering, note)
+    e["rendering"], block = pdf_equations.automatic_block(doc[pno], r, e, engine)
     if custom:
         ocr_of[custom] = ("equation", eid, pno + 1, block)
         return custom
     return block
-
-
-def display_text(pno, box, glyphs, checked, tags, unmapped):
-    """The display rebuilt from glyph positions (eqlayout.py) if it still holds exactly the printed glyphs, else the
-    glyphs in text-layer order. Returns (text, how it was made)."""
-    lay = eq_layout(doc[pno], box)
-    for t in tags:
-        lay = re.sub(rf"[ \t]*\(\s*{re.escape(t)}\s*\)[ \t]*$", "", lay, flags=re.M)
-    lay = lay.strip()
-    if lay and glyph_check(lay, checked, tags, unmapped)[0]:
-        return lay, ("the glyphs the PDF prints, placed by where it draws them: scripts (_ ^), limits, fractions "
-                     "((a)/(b)), radicals (√) and stacked cases ({ row ; row }) are inferred from glyph positions and "
-                     "sizes, not read from a source; its letters, digits and operators match the printed glyphs (check "
-                     "the structure against the crop)")
-    return glyphs, "the glyphs the PDF prints, in text-layer order; fractions, scripts and stacking are lost"
 
 
 out, refs, in_refs, para, notes = [], [], False, None, []

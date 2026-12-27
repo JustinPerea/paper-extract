@@ -218,7 +218,8 @@ def check_equations(P, O, man, proposal_checks=None):
         if not f.exists():
             if proposal_checks and e["id"] in proposal_checks:
                 wrong = proposal_checks[e["id"]]
-                detail = "published proposal and attribution reproduced from the cache and PDF glyphs"
+                detail = ("PDF layout and rejection note reproduced from the glyphs and cached proposal" if e["rendering"] == "layout"
+                          else "published proposal and attribution reproduced from the cache and PDF glyphs")
                 if not wrong and e["glyphs_unmapped"]:
                     detail += f" (partly checked, {e['glyphs_unmapped']} unmapped glyphs)"
             else:

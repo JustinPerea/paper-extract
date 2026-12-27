@@ -382,9 +382,7 @@ def test_labelled_text_is_not_evidence(td):
     assert without_explanations("The extraction note is paper text.\n") == "The extraction note is paper text.\n"
 
 
-def test_automatic_equation_attribution(td):
-    """The PDF route publishes three checked proposals, two with repairs. Their attribution must survive validation."""
-    pid = "2611.32084"
+def _automatic_equations(td, pid):
     raw, archive = PAPERS / pid / "raw", PAPERS.parent / "docling_formulas.json"
     if not (raw / "paper.pdf").is_file():
         raise Skip(pid)
@@ -400,15 +398,50 @@ def test_automatic_equation_attribution(td):
     env = dict(os.environ, PAPER_EXTRACT_DOCLING=str(td / "no-executable"))
     subprocess.run([PY, "-B", str(HARNESS / "assemble_pdf.py"), str(P)], env=env, check=True)
     equations = json.loads((P / "out/equations.json").read_text())
-    assert [len(e["proposal_check"]["repairs"]) for e in equations] == [1, 0, 2]
     lines = (P / "out/paper.md").read_text().splitlines()
     objects = {o["id"]: o for o in json.loads((P / "out/index.json").read_text())["objects"] if o["kind"] == "equation"}
+    return P, record, equations, lines, objects
+
+
+def test_automatic_equation_attribution(td):
+    """The PDF route publishes three checked proposals, two with repairs. Their attribution must survive validation."""
+    if not (case := _automatic_equations(td, "2611.32084")):
+        return
+    P, record, equations, lines, objects = case
+    assert [len(e["proposal_check"]["repairs"]) for e in equations] == [1, 0, 2]
     for e in equations:
         note = lines[objects[e["id"]]["line_end"] - 1]
         assert e["rendering"] == "proposal" and e["proposal_check"]["status"] == "match"
         assert record["engine"] in note and e["crop"] in note and all(r in note for r in e["proposal_check"]["repairs"])
     rc, verdict, _ = validate(P)
     assert rc == 0 and "**Verdict: PASS**" in verdict, verdict
+
+
+def test_rejected_equation_attribution(td):
+    """A rejected proposal supplies the diagnostic. The printed display supplies the formula in both views."""
+    import eqlayout
+    from safetext import esc
+
+    if not (case := _automatic_equations(td, "2611.34798")):
+        return
+    P, record, equations, lines, objects = case
+    assert len(record["formulas"]) == 36
+    e, obj = equations[31], objects["eq32"]
+    check = e["proposal_check"]
+    assert e["id"] == "eq32" and e["page"] == "34" and e["rendering"] == "layout"
+    assert check["status"] == "mismatch" and not check["ok"] and not e["glyphs_unmapped"]
+    assert any(k.startswith("word «") for k in check["missing"]) and check["extra"]
+    display = lines[obj["line_start"] - 1:obj["line_end"]]
+    with pymupdf.open(P / "raw/paper.pdf") as doc:
+        formula = eqlayout.layout(doc[33], pymupdf.Rect(e["bbox"]) + (-1, -1, 1, 1)).strip()
+    assert display[2:5] == ["```text", formula, "```"] and meaning.glyph_check(formula, e["glyphs_checked"])[0]
+    assert "\n".join(display) in (P / "out/paper.slim.md").read_text()
+    note = display[-1]
+    assert record["engine"] in note and "did not match the PDF glyphs" in note and e["crop"] in note
+    assert all(esc(json.dumps(check[key], ensure_ascii=False)) in note for key in ("missing", "extra"))
+    rc, verdict, report = validate(P)
+    assert rc == 0 and "**Verdict: PASS**" in verdict, verdict
+    assert "- eq32: automatic rendering (no agent block): OK" in report
 
 
 def test_added_words(td):

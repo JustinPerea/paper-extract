@@ -184,12 +184,15 @@ def as_published(text):
 
 
 def check_pdf_proposals(text):
-    """Replay accepted PDF proposals. Only the final attribution line of an exact display is converter text.
+    """Replay accepted PDF proposals and rejections with a glyph-checked layout. Only the exact attribution is converter text.
     The returned text keeps the formula and every line number. Section 5 reports each replay separately."""
     if man.get("route") != "pdf" or man.get("scan"):
         return text, {}
     automatic = [(i, e) for i, e in enumerate(man["equations"])
-                 if e.get("rendering") == "proposal" and not (P / "agent/equations" / f"{e['id']}.md").exists()]
+                 if (e.get("rendering") == "proposal" or
+                     (e.get("rendering") == "layout" and e.get("latex_proposal") and
+                      (e.get("proposal_check") or {}).get("status") == "mismatch"))
+                 and not (P / "agent/equations" / f"{e['id']}.md").exists()]
     if not automatic:
         return text, {}
     try:
@@ -221,12 +224,13 @@ def check_pdf_proposals(text):
                 checks[eid] = "the index, equation record or crop does not match this display"
                 continue
             page = _doc[int(e["page"]) - 1]
-            replay = pdf_equations.record(page, pymupdf.Rect(e["bbox"]), eid, e["numbers"], cache["formulas"], engine)
-            if not (replay["proposal_check"] or {}).get("ok") or dict(replay, rendering="proposal") != e:
+            rect = pymupdf.Rect(e["bbox"])
+            replay = pdf_equations.record(page, rect, eid, e["numbers"], cache["formulas"], engine)
+            replay["rendering"], block = pdf_equations.automatic_block(page, rect, replay, engine)
+            if replay != e:
                 checks[eid] = "the cached proposal, its glyph check or its repairs differ"
                 continue
-            expected = as_published(pdf_equations.proposal_block(replay))
-            note_line = pdf_equations.at_index(lines, obj, expected)
+            note_line = pdf_equations.at_index(lines, obj, as_published(block))
             if (note_line is None or
                     obj["byte_start"] != byte_at[obj["line_start"] - 1] or obj["byte_end"] != byte_at[obj["line_end"]] - 1):
                 checks[eid] = "the published formula or its attribution differs from the checked proposal"

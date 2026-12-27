@@ -1,9 +1,10 @@
 # Shared by PDF assembly and validation. No engine is run here.
+import json
 import re
 from collections import Counter
 
 import pymupdf
-from eqlayout import CMEX_CODES
+from eqlayout import CMEX_CODES, layout as eq_layout
 from glyphs import UNKNOWN
 from meaning import glyph_check, _letters as meaning_letters
 from safetext import esc, fence
@@ -219,6 +220,42 @@ def proposal_block(e):
             f"the PDF prints for this display{partial}{'' if unmapped else ', and its words are printed in the same letter order'}. "
             f"Crop: `{e['crop']}`.*")
     return block(e["id"], e["numbers"], rendering, note)
+
+
+def display_text(page, box, glyphs, checked, tags, unmapped):
+    """The display rebuilt from glyph positions (eqlayout.py) if it still holds exactly the printed glyphs, else the
+    glyphs in text-layer order. Returns (text, how it was made)."""
+    lay = eq_layout(page, box)
+    for t in tags:
+        lay = re.sub(rf"[ \t]*\(\s*{re.escape(t)}\s*\)[ \t]*$", "", lay, flags=re.M)
+    lay = lay.strip()
+    if lay and glyph_check(lay, checked, tags, unmapped)[0]:
+        return lay, ("the glyphs the PDF prints, placed by where it draws them: scripts (_ ^), limits, fractions "
+                     "((a)/(b)), radicals (√) and stacked cases ({ row ; row }) are inferred from glyph positions and "
+                     "sizes, not read from a source; its letters, digits and operators match the printed glyphs (check "
+                     "the structure against the crop)")
+    return glyphs, "the glyphs the PDF prints, in text-layer order; fractions, scripts and stacking are lost"
+
+
+def automatic_block(page, r, e, engine):
+    # Derive the rendering method from the page and proposal so validation can compare it with the saved choice.
+    check = e["proposal_check"]
+    if check and check["ok"]:
+        return "proposal", proposal_block(e)
+    tags, glyphs, unmapped = e["numbers"], e["glyphs"], e["glyphs_unmapped"]
+    rendering, placed = display_text(page, r + (-1, -1, 1, 1), glyphs, e["glyphs_checked"], tags, unmapped)
+    kind = "layout" if rendering != glyphs else "glyph order"
+    if check and check["status"] == "unverifiable":
+        note = (f"*Automatic rendering: {placed}. {unmapped} of this display's glyphs map to no character in the PDF "
+                f"text layer (shown as {UNKNOWN}), so the LaTeX proposed by {engine} could not be fully checked against "
+                f"it. Read the crop: `{e['crop']}`.*\n\n"
+                "Unverified LaTeX proposal (not checked; compare with the crop before use):\n\n" + fence(e["latex_proposal"], "latex"))
+    else:
+        why = (f"the LaTeX proposed by {engine} did not match the PDF glyphs (missing "
+               + esc(json.dumps(check["missing"], ensure_ascii=False)) + ", extra " + esc(json.dumps(check["extra"], ensure_ascii=False))
+               + ")") if check else "there is no LaTeX proposal for this display"
+        note = f"*Automatic rendering: {placed}. Not engine LaTeX: {why}. Crop: `{e['crop']}`.*"
+    return kind, block(e["id"], tags, rendering, note)
 
 
 def at_index(lines, obj, expected):
