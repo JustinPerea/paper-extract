@@ -30,6 +30,7 @@ import guard  # noqa: E402
 import inplace  # noqa: E402
 import judge  # noqa: E402
 import noterefs  # noqa: E402
+import pdf_equations  # noqa: E402
 import pdftext  # noqa: E402
 import safetext  # noqa: E402
 import sandbox  # noqa: E402
@@ -210,6 +211,7 @@ REPEATED = {          # a check, and a text of so many characters that says the 
     "label": lambda size: lambda: pdftext.LABEL_LINE.fullmatch("Table 1" + " (continued)" * (size // 12) + "x"),
     "digits": lambda size: lambda: (pdftext._numbers("9" * size), pdftext._numbers_count_with_pages([(1, "a " + "9" * size), (2, "a 2")])),
     "head lines": _head_lines,
+    "indexed equation": _of_text(BOATS + "\n", lambda t: pdf_equations.at_index(t.split("\n"), {"line_start": 1, "line_end": t.count("\n") + 1}, t)),
     "saved note references": _of_text("footnote 6 `figures/fig5_page8.png` ", lambda t: list(noterefs.references(t))),
     "saved figure list": _of_text("Figures 2 (right) and 4 (right) ", lambda t: list(noterefs.references(t))),
     "saved note location": _of_text("fig1.json\n", lambda t: noterefs.line_at(t.splitlines(), "fig1.json")),

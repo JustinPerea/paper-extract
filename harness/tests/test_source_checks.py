@@ -382,6 +382,35 @@ def test_labelled_text_is_not_evidence(td):
     assert without_explanations("The extraction note is paper text.\n") == "The extraction note is paper text.\n"
 
 
+def test_automatic_equation_attribution(td):
+    """The PDF route publishes three checked proposals, two with repairs. Their attribution must survive validation."""
+    pid = "2611.32084"
+    raw, archive = PAPERS / pid / "raw", PAPERS.parent / "docling_formulas.json"
+    if not (raw / "paper.pdf").is_file():
+        raise Skip(pid)
+    if not can_run(archive.is_file(), "automatic equation attribution", "needs docling_formulas.json from the corpus"):
+        return
+    P = td / pid
+    shutil.copytree(raw, P / "raw")
+    cache = P / "work/docling/formulas.json"
+    cache.parent.mkdir(parents=True)
+    record = json.loads(archive.read_text())[pid]
+    cache.write_text(json.dumps(record, indent=1, ensure_ascii=False))
+    # Only the PDF assembly and the normal validator are needed. The cache supplies every proposal.
+    env = dict(os.environ, PAPER_EXTRACT_DOCLING=str(td / "no-executable"))
+    subprocess.run([PY, "-B", str(HARNESS / "assemble_pdf.py"), str(P)], env=env, check=True)
+    equations = json.loads((P / "out/equations.json").read_text())
+    assert [len(e["proposal_check"]["repairs"]) for e in equations] == [1, 0, 2]
+    lines = (P / "out/paper.md").read_text().splitlines()
+    objects = {o["id"]: o for o in json.loads((P / "out/index.json").read_text())["objects"] if o["kind"] == "equation"}
+    for e in equations:
+        note = lines[objects[e["id"]]["line_end"] - 1]
+        assert e["rendering"] == "proposal" and e["proposal_check"]["status"] == "match"
+        assert record["engine"] in note and e["crop"] in note and all(r in note for r in e["proposal_check"]["repairs"])
+    rc, verdict, _ = validate(P)
+    assert rc == 0 and "**Verdict: PASS**" in verdict, verdict
+
+
 def test_added_words(td):
     """Words added to a paragraph's end, a caption, a footnote or a reference are named; the harness's own labels are not."""
     P = clone("1512.03385", td)
