@@ -317,6 +317,8 @@ command that it does not know. Nothing that the page does not print is added thi
   the automatic header can take the first centered group as the heading when it matches the title read
   from the PDF. Report lines above it stay above it. A separate subtitle, names and affiliations stay in
   source order before the abstract. A printing ligature such as `ﬁ` and its letters `fi` compare equal.
+  For a matched centered title, both views and the section index use the separate letters for search.
+  The title block in `work/manifest.json` keeps the spelling read from the PDF.
   `\tableofcontents`, `\listoffigures` and `\listoftables` print their entries from the `.toc`/`.lof`/`.lot`.
 - **Numbers as printed:** sections (revtex I, II, A from the `.aux`), equations (`\numberwithin`, per-appendix
   A1 or A.1, `\tag` names, otherwise the `.aux` number), list labels set by `\renewcommand{\labelenumi}` or

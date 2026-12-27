@@ -46,6 +46,26 @@ def put_back(text):
     return text
 
 
+def close_address_emphasis(blocks):
+    """A final break inside the italic addresses puts two spaces before the closing
+    star in Markdown. The end of the centered paragraph already ends that line."""
+    if len(blocks) < 2 or blocks[1] != {"t": "Para", "c": [{"t": "Str", "c": "ZZABSTRACTZZ"}]}:
+        return
+    center = blocks[0]
+    if center["t"] != "Div" or center["c"][0][1] != ["center"]:
+        return
+    paragraphs = center["c"][1]
+    if len(paragraphs) != 1 or paragraphs[0]["t"] != "Para":
+        return
+    inlines = paragraphs[0]["c"]
+    # The names end with a break, then come the first mark and the italic addresses.
+    if [x["t"] for x in inlines[-3:]] != ["LineBreak", "Span", "Emph"]:
+        return
+    address = inlines[-1]["c"]
+    if [x["t"] for x in address[-2:]] == ["Span", "LineBreak"]:
+        address.pop()
+
+
 def pandoc(tex):
     """(Markdown, or None when pandoc cannot read it; its message). --sandbox: the text is untrusted; pandoc may read only what it is given. It goes through pandoc's syntax tree,
     where a link and a listing are what they are: the address of each link of the LaTeX goes on the list (links), and a listing gets a fence, because four spaces before a line are a
@@ -55,6 +75,8 @@ def pandoc(tex):
     if cp.returncode:
         return None, cp.stderr.strip()
     tree = json.loads(cp.stdout)
+    if man.get("abstract_in_body") and man["title_block"].get("title_from_body"):
+        close_address_emphasis(tree["blocks"])
     todo = [tree["blocks"]]
     while todo:
         x = todo.pop()
