@@ -79,7 +79,7 @@ def save_png(arr, path):
     pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, np.ascontiguousarray(arr).tobytes(), 0)
     scale = max(1.0, LONG_SIDE / max(w, h))
     if scale > 1:
-        pix = pymupdf.Pixmap(pix, round(w * scale), round(h * scale), None)
+        pix = raster_chart.scaled(pix, round(w * scale), round(h * scale))
     pix.save(str(path))
 
 
@@ -319,6 +319,11 @@ def _points(series):
     return out
 
 
+class Track(list):
+    """The points of a measured line in order; broken: the pairs of x between which the image does not show the line on the straight connection."""
+    broken = ()
+
+
 def _pixel_tracks(panel):
     """[(label, kind, data, cut, ink)] measured in one raster panel: curve tracks, marker sets and bars, per colour;
     cut is True for a curve piece that ends at a crossing of two lines of its ink."""
@@ -327,7 +332,9 @@ def _pixel_tracks(panel):
         c = s["color"]
         cut = set(s.get("curves_cut_at_crossings") or [])
         for j, tr in enumerate(s.get("curves") or []):
-            out.append((f"{c} curve {j}", "curve", sorted(tuple(v) for v in tr if v[0] is not None), j in cut, c))
+            line = Track(sorted(tuple(v) for v in tr if v[0] is not None))
+            line.broken = {tuple(sorted((tr[k][0], tr[k + 1][0]))) for k, _ in (s.get("curve_gaps") or [[]] * (j + 1))[j] if None not in (tr[k][0], tr[k + 1][0])}
+            out.append((f"{c} curve {j}", "curve", line, j in cut, c))
         for kind in ("markers", "dotted_line_dots"):
             pts = [(m["x"], m["y"]) for m in s.get(kind) or [] if m.get("x") is not None]
             if pts:
@@ -359,6 +366,8 @@ def _pixel_value(kind, data, x, xspan):
     lo = [q for q in data if q[0] <= x]
     hi = [q for q in data if q[0] >= x]
     if not lo or not hi or hi[0][0] - lo[-1][0] > 0.06 * xspan:     # dotted and dashed tracks have gaps
+        return None
+    if lo[-1][0] < x < hi[0][0] and (lo[-1][0], hi[0][0]) in getattr(data, "broken", ()):          # the line is elsewhere here
         return None
     a, b = lo[-1], hi[0]
     return a[1] if b[0] == a[0] else a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
@@ -424,6 +433,12 @@ def _interp_run(series, x):
         return None
     a, b = lo[-1], hi[0]
     return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
+
+
+def against_readings(pix, readings, span):
+    """How far a measurement in the pixels lies from each of the different readings of a point. It chooses none of them."""
+    far = [f"{abs(pix - v):.4g} ({abs(pix - v) / span:.1%} of the axis span of {span:.6g}) from the reading {v:.6g}" for v in dict.fromkeys(readings)]
+    return f"pixel measurement {pix:.4g} lies {' and '.join(far)}"
 
 
 def compare_panel(answers, panel):
@@ -536,7 +551,9 @@ def compare_panel(answers, panel):
                 why.append(f"only {len(d)} of {nruns} runs gave this point")
             if spread * yspan > tol:
                 why.append(f"runs differ by {spread:.1%} of the y span")
-            if pix is not None and abs(pix - value) > tol:
+            if pix is not None and spread * yspan > tol:          # the readings differ, so no value will be given: the measurement is compared with each of them, and not with their middle
+                why.append(against_readings(pix, ys, yspan))
+            elif pix is not None and abs(pix - value) > tol:
                 why.append(f"pixel measurement {pix:.4g} differs by {abs(pix - value) / yspan:.1%} of the y span")
             if why:
                 status = "check"

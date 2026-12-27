@@ -38,11 +38,12 @@ Writes work/charts/<fig>_raster.json and an overlay <fig>_raster.png (plot boxes
 usage: raster_chart.py <paper_dir> <figure id> [--color '#rrggbb' ...]
        raster_chart.py --paper <paper_dir>   (every raster figure; writes only those whose axes it could read)
 """
+import colorsys
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 import numpy as np
 import pymupdf
 
-from figsource import figure_source
+from figsource import chart_stem, figure_source, mark_stale
 
 TESS = os.environ.get("PAPER_EXTRACT_TESSERACT") or shutil.which("tesseract") or "/opt/homebrew/bin/tesseract"
 NUM = re.compile(r"^[−–+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?$")
@@ -84,6 +85,16 @@ def figure_image(doc, page, bbox):
     return arr.astype(np.uint8), xref, place
 
 
+def scaled(pix, w, h):
+    """A pixmap at another size. PyMuPDF's own Pixmap(pix, w, h, None) never gives its memory back (seen in 2.2): a paper with a hundred pictures
+    took gigabytes. The function it wraps does the same work and frees it."""
+    try:
+        ll = pymupdf.mupdf.ll_fz_scale_pixmap(pix.this.m_internal, 0, 0, w, h, None)
+        return pymupdf.Pixmap("raw", pymupdf.mupdf.FzPixmap(ll))
+    except (AttributeError, TypeError, ValueError):          # another version of PyMuPDF
+        return pymupdf.Pixmap(pix, w, h, None)
+
+
 OCR_SECONDS = 90       # a chart takes a few seconds; the texture of a large heat map can take Tesseract many minutes
 OCR_SLOW_IN_ALL = 240  # and a paper can have dozens of them: this much time for all the slow ones together
 _slow = 0.0            # seconds spent in calls of more than 20 seconds
@@ -97,7 +108,7 @@ def ocr_words(arr, scale=2):
     # 8000 px on a side and 40 Mpx in all; word boxes are divided by the scale actually used
     scale = min(scale, 8000 / max(w, h), (40e6 / (w * h)) ** 0.5)
     pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, np.ascontiguousarray(arr).tobytes(), 0)
-    pix = pymupdf.Pixmap(pix, max(1, round(w * scale)), max(1, round(h * scale)), None)
+    pix = scaled(pix, max(1, round(w * scale)), max(1, round(h * scale)))
     with tempfile.TemporaryDirectory() as d:
         f = os.path.realpath(f"{d}/chart.png")     # Leptonica cannot open some symlinked paths (/tmp on macOS)
         pix.save(f)
@@ -230,7 +241,7 @@ def read_tick(arr, box, want=None):
     with tempfile.TemporaryDirectory() as d:
         for psm, scale in ((7, 3), (6, 3), (7, 2), (7, 4)):
             f = os.path.realpath(f"{d}/tick{psm}{scale}.png")
-            pymupdf.Pixmap(base, cw * scale, ch * scale, None).save(f)
+            scaled(base, cw * scale, ch * scale).save(f)
             out = subprocess.run([TESS, f, "stdout", "--psm", str(psm), "-c", "tessedit_char_whitelist=0123456789.+-−%"],
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
             out = re.sub(r"(?<=[\d.])\s+(?=[\d.])", "", out)   # one label read as "201 5"
@@ -1151,11 +1162,14 @@ def measure(arr, words, panel, rgb, tol=26, band=None, ignore=None):
             u["line_y"] = rnd(fy(min(group(hlines), key=lambda v: abs(v - u["line_y"])) + t), uy)
     kept, meet, cut = split_at_crossings(kept, step, near, gap, w)
     curves = [[[xval(c + l) if fx else c + l, rnd(fy(y + t), uy)] for c, y in tr] for tr in kept]
+    near_ink = cm if band else cm | (np.abs(arr[t:b, l:r].astype(int) - np.array(rgb)).max(2) <= 45)          # the pale and dark pixels of the same stroke too
+    other = (arr[t:b, l:r].min(2) < 200) & ~near_ink
+    curve_gaps = [unjoined(tr, near_ink, other, step) for tr in kept]
     return {"color": "#%02x%02x%02x" % tuple(rgb), "pixels": int(mask.sum()), "bars": bars, "markers": [] if dotted else pts,
             "dotted_line_dots": pts if dotted else [], "dotted_dots_apart": dropped_dots,
             "legend_swatches": legend, "legend_lines": legend_lines, "vertical_lines_x": [xval(v + l) if fx else round(v + l, 1) for v in group(vlines)],
             "horizontal_lines_y": [rnd(fy(v + t), uy) for v in group(hlines)],
-            "curves": curves, "curve_columns_with_several_runs": multi,
+            "curves": curves, "curve_gaps": curve_gaps, "curve_columns_with_several_runs": multi,
             **({"axis_frames": frames} if frames else {}), **({"unsure": unsure} if unsure else {}),
             "crossings_x": [xval(c + l) if fx else c + l for c in meet], "curves_cut_at_crossings": cut,
             "curve_fragments_dropped": sum(len(tr) for tr in tracks) - sum(len(tr) for tr in kept)}
@@ -1290,7 +1304,7 @@ def panel_letters(arr, words, plot_boxes):
         with tempfile.TemporaryDirectory() as d:
             for psm, scale in ((10, 3), (10, 2), (8, 3), (10, 4)):
                 f = os.path.realpath(f"{d}/letter{psm}{scale}.png")
-                pymupdf.Pixmap(pix, crop.shape[1] * scale, crop.shape[0] * scale, None).save(f)
+                scaled(pix, crop.shape[1] * scale, crop.shape[0] * scale).save(f)
                 out = subprocess.run([TESS, f, "stdout", "--psm", str(psm), "-c",
                                       "tessedit_char_whitelist=abcdefghABCDEFGH()"],
                                      capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
@@ -1348,6 +1362,151 @@ def letter_regions(arr, letters, plot_boxes):
     return out
 
 
+_FACTOR = re.compile(r"[^\w]*(?:[1lI|][eE][-−–+]?\d+|[x×*·]?\s?1[0oO]\^?[-−–]?\d{1,2}|[x×*·]\s?1[0oO].{0,3})[^\w]*")
+
+
+def scale_trouble(arr, words, p):
+    """{"x" or "y": why the scale of a panel must not be used}: a factor (1e6, ×10^3) printed at the end of the axis is small and easily missed by the OCR, and
+    powers of ten lose their raised digits (10^2 is read as 102)."""
+    l, t, r, b = p["box"]
+    out = {}
+    for a in ("x", "y"):
+        A = p[a]
+        if not A:
+            continue
+        v, lh = [n["v"] for n in A["labels"]], float(np.median([n["y1"] - n["y0"] for n in A["labels"]]))
+        if all(100 <= q <= 109 and q == int(q) for q in v) or all(q in (10, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109) for q in v):
+            out[a] = "its labels may be powers of ten whose raised digits were not read as such"
+            continue
+        if a == "y":
+            x0, x1, y0, y1 = min(n["x0"] for n in A["labels"]) - 2, l + 5 * lh, t - 2.4 * lh, min(t - 2, min(n["y0"] for n in A["labels"]) - 1)
+        else:
+            y0 = max(n["y1"] for n in A["labels"]) + 1
+            x0, x1, y1 = r - 4.5 * lh, r + 3 * lh, y0 + 1.7 * lh
+        x0, x1, y0, y1 = (int(max(0, q)) for q in (x0, x1, y0, y1))
+        zone = arr[y0:y1, x0:x1]
+        if zone.shape[0] < 3 or zone.shape[1] < 3:
+            continue
+        ink = zone.min(2) < 140
+        # a word of three letters makes its line a text: "peak +18.5 at 60 min" over the plot is a subtitle, and its numbers are no factor
+        text = [w for w in words if w["conf"] >= 50 and re.search(r"[A-Za-z]{3}", w["t"])]
+        line = lambda w: any(o is not w and abs(o["cy"] - w["cy"]) < 0.5 * lh and max(o["x0"] - w["x1"], w["x0"] - o["x1"]) < 12 * lh for o in text)
+        for w in words:
+            if w["x0"] < x1 and w["x1"] > x0 and w["y0"] < y1 and w["y1"] > y0:
+                if _FACTOR.fullmatch(w["t"]):
+                    out[a] = f"a factor ({w['t']}) is printed at the end of its {a} axis"
+                elif w["conf"] >= 50 and (re.search(r"[A-Za-z]{3}|^\W*[A-Za-z]\W*$", w["t"]) or line(w)):
+                    ink[max(0, int(w["y0"]) - y0 - 2):max(0, int(w["y1"]) - y0 + 3), max(0, int(w["x0"]) - x0 - 2):max(0, int(w["x1"]) - x0 + 3)] = False
+        if a not in out:
+            rows, cols = np.nonzero(ink.any(1))[0], np.nonzero(ink.any(0))[0]
+            # the shortest factor, 1e6, has three signs; one letter that the OCR missed is the letter of the panel
+            if len(rows) and ink.sum() > 12 and np.ptp(rows) >= 0.4 * lh and np.ptp(cols) >= 1.3 * lh:
+                out[a] = f"something printed at the end of its {a} axis, perhaps a factor such as 1e6, could not be read"
+    return out
+
+
+def looks_like_heat_map(area):
+    """Whether most of a plot area is filled with colours that change from place to place."""
+    sub = area[::max(1, area.shape[0] // 160), ::max(1, area.shape[1] // 160)].astype(int)
+    light = sub.min(2) > 235
+    if light.mean() > 0.35:
+        return False
+    keys = (sub // 24).reshape(-1, 3)
+    _, n = np.unique(keys[~light.reshape(-1)], axis=0, return_counts=True)
+    return bool((n > 0.01 * n.sum()).sum() >= 6 and n.max() < 0.6 * n.sum())
+
+
+def unjoined(track, ink, other, step):
+    """[[k, why]]: between point k of a measured line and the next one the image does not show the line along the straight connection. A line is measured at every step-th column, and columns are left out where a mark
+    covers it or where it runs too steeply; what lies between can be a peak (2611.32326 Figure 6). "bends": the ink of the line is elsewhere in these columns. "covered": another ink lies on the connection.
+    "blank": no ink at all. The straight connection stays where the ink lies on it, and across the gaps of a dashed line."""
+    out = []
+    for k, ((c0, y0), (c1, y1)) in enumerate(zip(track, track[1:])):
+        far, covered = [], 0                         # how far the ink nearest to the connection is, column by column; None without ink
+        for c in range(int(c0) + 1, int(c1)):
+            y = y0 + (y1 - y0) * (c - c0) / (c1 - c0)
+            rows = np.nonzero(ink[:, c])[0]
+            far.append(float(np.abs(rows - y).min()) if len(rows) else None)
+            covered += (far[-1] is None or far[-1] > 4) and bool(other[max(0, int(y) - 1):int(y) + 3, c].any())
+        # a bend leaves the connection little by little; ink that is far away at once, in the gap of a dashed line, is another line of the colour
+        bends = blank = 0
+        runs = np.split(np.arange(len(far)), np.nonzero(np.diff([d is not None and d <= 4 for d in far]))[0] + 1) if far else []
+        for r in runs:
+            away = [far[m] for m in r]
+            if away[0] is not None and away[0] <= 4:
+                continue
+            if any(d is not None and d <= 8 for d in (away[0], away[-1])):
+                bends += len(r)
+            else:
+                blank += len(r)
+        n = len(far)
+        if bends >= max(4, 0.3 * n):
+            out.append([k, "bends"])
+        elif n > 1.5 * step and bends + blank >= 0.5 * n:
+            out.append([k, "covered" if covered >= 0.5 * (bends + blank) else "bends" if bends > blank else "blank"])
+    return out
+
+
+PALE = "a pale spot beside a stronger ink of its hue: it can be several points that overlap, and which one stands where is not known"
+
+
+def edges_are_no_marks(arr, series, X=None, Y=None):
+    """Where a dark line or dot ends in the white around it, an image has pale pixels of the same hue. They were a series of their own, and pieces of them its marks (2611.32326 Figure 6: 17 marks along the edges
+    of a blue line). Where the plot has a stronger ink of the same hue, a pale mark counts only as a connected spot of its colour, 8 pixels or more and 3 wide and high: an edge is a strip. It can still be several
+    pale points that overlap (2611.31536 Figure 5), and its note says so. A pale line that runs along the stronger ink counts only when it has 2 by 3 pixels of its colour at one of its points: a real line in a second blue has them, also where it runs beside the first. X, Y: the scales, value = a * pixel + b."""
+    rgb = lambda s: tuple(int(s["color"][k:k + 2], 16) for k in (1, 3, 5))
+    for s in series:
+        if s.get("neutral") or not s["markers"] and not s.get("curves"):
+            continue
+        c = rgb(s)
+        h, _, _ = colorsys.rgb_to_hls(*(v / 255 for v in c))
+        stronger = [d for o in series if o is not s and not o.get("neutral") for d in [rgb(o)]
+                    if min(d) < min(c) - 40 and abs((colorsys.rgb_to_hls(*(v / 255 for v in d))[0] - h + 0.5) % 1 - 0.5) < 0.045]
+        if not stronger or max(c) - min(c) < 20:
+            continue
+
+        def around(x, y, reach):
+            return arr[max(0, y - reach):y + reach + 1, max(0, x - reach):x + reach + 1].astype(int)
+
+        def solid(x, y, reach):
+            own = np.abs(around(x, y, reach) - np.array(c)).max(2) <= 16
+            return any(own[i:i + h_, j:j + w_].all() for h_, w_ in ((2, 3), (3, 2)) for i in range(own.shape[0] - h_ + 1) for j in range(own.shape[1] - w_ + 1))
+
+        def spot(x, y):
+            """The width, the height and the pixels of the largest connected spot of this colour that comes within 2 pixels of a point."""
+            own, best = np.abs(around(x, y, 7) - np.array(c)).max(2) <= 24, (0, 0, 0)
+            todo = {(int(i), int(j)) for i, j in zip(*np.nonzero(own))}
+            while todo:
+                queue, cells = [todo.pop()], []
+                while queue:
+                    i, j = queue.pop()
+                    cells.append((i, j))
+                    for q in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                        if q in todo:
+                            todo.remove(q)
+                            queue.append(q)
+                top, left = min(y, 7), min(x, 7)          # where the point is in this piece of the image
+                if any(max(abs(i - top), abs(j - left)) <= 2 for i, j in cells) and len(cells) > best[2]:
+                    best = (np.ptp([j for _, j in cells]) + 1, np.ptp([i for i, _ in cells]) + 1, len(cells))
+            return best
+        kept = []
+        for m in s["markers"]:
+            wide, high, n = spot(*(int(round(v)) for v in m["px"]))
+            if n >= 8 and min(wide, high) >= 3:
+                kept.append({**m, "note": "; ".join(t for t in (m.get("note"), PALE) if t)})
+        if len(kept) < len(s["markers"]):
+            s["edge_dots"] = len(s["markers"]) - len(kept)
+        s["markers"] = kept
+        if Y and s.get("curves"):
+            place = lambda q: [int(round((v - A["b"]) / A["a"] if A else v)) for v, A in zip(q, (X, Y))]
+            beside = lambda x, y: any((np.abs(around(x, y, 4) - np.array(d)).max(2) <= 30).any() for d in stronger)
+            real = [q for q in s["curves"] if sum(beside(*place(p)) for p in q) <= 0.5 * len(q) or any(solid(*place(p), 2) for p in q)]
+            if len(real) < len(s["curves"]):
+                if s.get("curve_gaps"):
+                    s["curve_gaps"] = [g for q, g in zip(s["curves"], s["curve_gaps"]) if any(q is z for z in real)]
+                s["edge_lines"], s["curves"] = len(s["curves"]) - len(real), real
+
+
 def analyse(arr, tol, want=()):
     """Axes, panels and series of one chart image: (result dict, overlay image)."""
     words = ocr_words(arr)
@@ -1401,9 +1560,26 @@ def analyse(arr, tol, want=()):
                 s = measure(arr, words, p, None, tol, band, ignore)
                 if any(s[kk] for kk in ("bars", "markers", "dotted_line_dots", "curves")):
                     series.append(dict(s, neutral=True))
+        edges_are_no_marks(arr, series, p["x"], p["y"])
+        # a number printed right over a bar that says what was measured: the bar and its value are certain
+        for q in ([] if not p["y"] else [q for s in series for q in s["bars"]]):
+            x0, y0, x1, _ = q["px"]
+            span = abs(p["y"]["labels"][0]["v"] - p["y"]["labels"][-1]["v"]) or 1
+            tall = max(8, int(np.median([n["y1"] - n["y0"] for n in p["y"]["labels"]])))
+            over = [w for w in words if re.fullmatch(r"[-−+]?\d+(?:\.\d+)?%?", w["t"]) and x0 - 2 <= (w["x0"] + w["x1"]) / 2 <= x1 + 2 and -3 <= y0 - w["y1"] <= 1.6 * (w["y1"] - w["y0"])]
+            if not over and sum(len(s["bars"]) for s in series) <= 40:          # read again on its own: the pass over the whole image misses many small numbers
+                over = [w for w in ocr_strip(arr, x0 - tall // 2, y0 - 2 * tall, x1 + tall // 2, y0 - 1) if re.fullmatch(r"[-−+]?\d+(?:\.\d+)?%?", w["t"])]
+            if len(over) == 1:
+                v = float(over[0]["t"].replace("−", "-").rstrip("%"))
+                q["printed"] = v
+                q["agrees"] = abs(v - q["top"]) <= 0.012 * span
         entry = {"panel": k, "plot_box_px": p["box"], "x_axis": ax(p["x"]), "y_axis": ax(p["y"]), "series": series}
         if not want and (bands := band_fills(arr, p)):
             entry["bands"] = bands
+        if trouble := scale_trouble(arr, words, p):
+            entry["scale_trouble"] = trouble
+        if looks_like_heat_map(arr[t:b, l:r]):
+            entry["heat_map"] = True
         if p.get("shared"):   # axes printed only on a neighbouring panel of the grid
             entry["axes_shared_with"] = {a: ps.index(q) + 1 for a, q in p["shared"].items() if q is not None}
         out["panels"].append(entry)
@@ -1433,6 +1609,10 @@ def analyse(arr, tol, want=()):
     out["unread_regions"] = [{"letter": g["letter"], "box_px": g["box"]} for g in regions if not g["read"]]
     out["axes_found"] = {"x": len(xs), "y": len(ys)}
     out["axes_without_panel"] = len([A for A in xs + ys if not any(A is p["x"] or A is p["y"] for p in ps)])
+    # the numbers of an axis that no plot uses, such as a second y axis on the right: chart_values.py needs them to say on which scale a reading stands
+    out["other_axes"] = [{"along": "x" if any(A is q for q in xs) else "y", "at_px": round(float(np.median([(n["x0"] + n["x1"]) / 2 if any(A is q for q in ys) else (n["y0"] + n["y1"]) / 2 for n in A["labels"]])), 1),
+                          "ticks": [[n["v"], round(n[A["along"]], 1)] for n in A["labels"]], "units_per_pixel": abs(A["a"]), "max_tick_residual": round(A["residual"], 6)}
+                         for A in xs + ys if not any(A is p["x"] or A is p["y"] for p in ps)]
     out["numbers_read"] = len(nums)
     return out, overlay
 
@@ -1455,7 +1635,7 @@ def _vector_fallback_pdfs(P, man, fig):
     pdfs = []
     for s in fig.get("sources") or []:
         if s.lower().endswith(".pdf") and (source := figure_source(P, s, man.get("src_root", "raw/src"))):
-            pdfs.append((pathlib.Path(s).stem, source, s))
+            pdfs.append((chart_stem(s), source, s))
     if fig.get("drawn_in_tex") and not pdfs:
         fid = fig.get("id")
         p = P / "work/figsrc" / f"{fid}.pdf"
@@ -1544,7 +1724,7 @@ def main():
         P = pathlib.Path(sys.argv[2]).resolve()
         man = json.loads((P / "work/manifest.json").read_text())
         doc = pymupdf.open(P / "raw/paper.pdf")
-        seen, measured = 0, []
+        seen, measured, broken = 0, [], {}
         for fig in man["figures"]:
             is_vec = fig.get("drawn_in_tex") or any(s.lower().endswith(".pdf") for s in fig.get("sources") or [])
             if is_vec and not _vector_fallback_pdfs(P, man, fig):
@@ -1557,6 +1737,15 @@ def main():
                 measured += run_figure(P, man, fig, doc, keep_empty=False)
             except Exception as e:   # one odd image must not stop the run
                 print(f"WARNING raster_chart {fig.get('id')}: {e}")
+                broken[fig.get("id")] = f"its measurement stopped with an error ({type(e).__name__})"
+        # what an earlier run measured and this one did not: an image that is gone, or a figure that is a drawing now
+        ids = {f.get("id") for f in man["figures"]}
+        for js in sorted((P / "work/charts").glob("*_raster.json")):
+            fid = json.loads(js.read_text()).get("figure")
+            if fid in ids and js.name[:-len("_raster.json")] not in {n for n, *_ in measured}:
+                why = broken.get(fid) or "no image of it was found to measure"
+                print(f"WARNING raster_chart {fid}: {js.name} is from an earlier run, and is not published: {why}")
+                mark_stale(js, why)
         print(f"raster_chart: {seen} raster figures, axes read in {len(measured)}"
               + (": " + ", ".join(f"{n} ({p} panels, {m} markers, {b} bars)" for n, p, m, b in measured) if measured else ""))
         return

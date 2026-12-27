@@ -42,6 +42,7 @@ import fetch as fetch_mod  # noqa: E402
 import guard  # noqa: E402
 import plain_words  # noqa: E402
 import safetext  # noqa: E402
+from figsource import chart_stem  # noqa: E402
 
 DEFAULT_PAPERS = corpus_mod.default_output_root(REPO)
 NO_FAILURE = ("PASS", "SCAN")      # SCAN: every check passed, but against OCR text rather than the printed page
@@ -441,7 +442,7 @@ def build_worklist(P):
         ev = []
         for s in (f.get("sources") or [f.get("source_file")]):
             if s:
-                cj = P / "work/charts" / f"{pathlib.Path(s).stem}.json"
+                cj = P / "work/charts" / f"{chart_stem(s)}.json"
                 if cj.exists():
                     ev.append(str(cj))
         for cand in [
@@ -1611,10 +1612,19 @@ def cmd_read(args):
         if cf.exists():
             import chart_values as chart_values_mod  # local import
             print("\n" + chart_values_mod.text(json.loads(cf.read_text()), cf.with_suffix(".csv"), cf))
+        said = []
+        if not cf.exists() and (O / "validation_report.md").exists():
+            import chart_values as chart_values_mod  # local import
+            number = found[0].get("number") if found else None
+            repeated = number and len(_printed("figure", number)) > 1
+            said = chart_values_mod.without_values((O / "validation_report.md").read_text(), number or key.removeprefix("fig"),
+                                                   object_id=key if repeated else None)
+            if said:
+                print(f"\n--- no measured values of {key} ---\n" + "\n".join(said))
         doubt = _uncertain("figures", key)
         for name, reason in doubt.items():
             print(f"\nPage of the PDF not certain for label {name}: {reason}")
-        if not pf.exists() and not jf.exists() and not cf.exists() and not doubt and not found:
+        if not pf.exists() and not jf.exists() and not cf.exists() and not said and not doubt and not found:
             raise SystemExit(f"figure {args.figure!r} not found in {O}")
         return 0
 

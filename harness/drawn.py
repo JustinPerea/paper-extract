@@ -9,6 +9,7 @@ import unicodedata
 from collections import Counter
 
 import pymupdf
+from figsource import chart_stem
 
 
 def flat(t):
@@ -19,7 +20,7 @@ def readings(P, f):
     """[(source or None, the saved reading)] of the figure f, in the order of its files."""
     out = []
     for s in (f.get("sources") or [None]):
-        p = P / "work/charts" / f"{pathlib.Path(s).stem if s else f['id']}.json"
+        p = P / "work/charts" / f"{chart_stem(s) if s else f['id']}.json"
         if p.exists():
             try:
                 out.append((s, json.loads(p.read_text())))
@@ -77,17 +78,21 @@ def shown(b):
 
 def printed_words(P, man, source, data):
     """Counter of the words that the drawing prints, read again from the page or from the figure's own file; None when neither is there."""
+    from chart_points import _numbers_apart
     where = data.get("crop_of")
     try:
         if where:
             page, area = pymupdf.open(P / where["pdf"])[where["page"] - 1], pymupdf.Rect(where["bbox_pt"])
-            words = [w[4] for w in page.get_text("words") if (pymupdf.Rect(w[:4]) & area).get_area() >= 0.6 * max(pymupdf.Rect(w[:4]).get_area(), 1e-6)]
+            words = [w for w in page.get_text("words") if (pymupdf.Rect(w[:4]) & area).get_area() >= 0.6 * max(pymupdf.Rect(w[:4]).get_area(), 1e-6)]
         else:
             from meaning import _fig_pdf
             file = next((p for p in (_fig_pdf(P, man, source), P / "work/pages" / f"{pathlib.Path(source).stem}.pdf") if p.exists() and p.suffix.lower() == ".pdf"), None)
             if file is None:
                 return None
-            words = [w[4] for w in pymupdf.open(file)[0].get_text("words")]
+            page = pymupdf.open(file)[0]
+            words = page.get_text("words")
+        # Apply the tick boundaries to the reopened drawing, independently of the saved reading.
+        words = [t for w in _numbers_apart(page, words) for t in w[4].split()]
     except (OSError, ValueError, RuntimeError, IndexError):
         return None
     return Counter(words)

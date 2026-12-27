@@ -23,11 +23,10 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import replace
-from pathlib import Path
 
 import pymupdf
 
-from figsource import figure_source
+from figsource import chart_stem, figure_source
 from numtrace import Num, Pool, normalize, parse, value_match
 
 LEVELS = ("label", "reference", "passage", "measured", "calculated", "counted", "elsewhere", "suspect", "untraced")
@@ -607,7 +606,7 @@ def _figure_evidence(P, f, doc):
     fid = f.get("id") or f"fig{f['number']}"
     printed, docs, charts = [f.get("caption") or "", f.get("source_text") or ""], [], P / "work/charts"
     sources = [s for s in (f.get("sources") or [f.get("source_file")]) if s]
-    for stem in dict.fromkeys([Path(s).stem for s in sources] + [fid]):
+    for stem in dict.fromkeys([chart_stem(s) for s in sources] + [fid]):
         cj = charts / f"{stem}.json"
         if cj.exists():
             docs.append(d := _load(cj))

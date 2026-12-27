@@ -114,7 +114,7 @@ def parse(text, words=False, normalized=False):
 
 def _same(claimed, step, sig, source, source_step):
     """Equal, or the claimed number is the source rounded to the precision the claim is written with."""
-    if abs(claimed - source) <= 1e-9 * max(1.0, abs(claimed), abs(source)):
+    if abs(claimed - source) <= 1e-12 * max(abs(claimed), abs(source)):          # the rounding of a product such as 0.07 × 100, and no more: 3e-10 is not 5e-10
         return True
     return sig >= 2 and source_step < step and abs(claimed - source) <= 0.5 * step * (1 + 1e-6)
 

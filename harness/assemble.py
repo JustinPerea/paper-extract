@@ -8,6 +8,7 @@ usage: assemble.py <paper_dir>
 """
 import json, pathlib, re, shutil, subprocess, sys, unicodedata
 import drawn
+from figsource import chart_stem
 from safetext import clean, code, esc, esc_with_addresses, fence, rich
 from texmath import cell_to_text, small_script, tex_to_text
 import latex_tables
@@ -262,21 +263,24 @@ def pgfplots_in_transcription(f, body):
 def vector_text_block(f):
     """Fallback for vector figures with no transcription: the text printed inside them, in PDF block order, after the
     labels the LaTeX sets around the panels."""
-    out, srcs = [], f.get("sources") or []
+    out, srcs, touching = [], f.get("sources") or [], False
     if f.get("source_text"):
         out.append(f"- around the panels (typed in the LaTeX): {esc(f['source_text'])}")
-    paths = [(k, s, W / "charts" / f"{pathlib.Path(s).stem}.json") for k, s in enumerate(srcs)]
+    paths = [(k, s, W / "charts" / f"{chart_stem(s)}.json") for k, s in enumerate(srcs)]
     if not paths:
         paths = [(0, f["id"], W / "charts" / f"{f['id']}.json")]
     for k, s, cj in paths:
         if cj.exists():
-            blocks = [drawn.shown(b) for b in drawn.kept(P, man, f, json.loads(cj.read_text()))]
+            data = json.loads(cj.read_text())
+            blocks = [drawn.shown(b) for b in drawn.kept(P, man, f, data)]
+            touching |= any(b.get("digits_in_a_row") for b in data.get("text_blocks") or [])
             if blocks:
                 out += ([f"Panel {k + 1} ({code(s)}):"] if len(srcs) > 1 else []) + [f"- {esc(b)}" for b in blocks]
     if not out:
         return None
     return ("Text printed inside the figure, machine-extracted from the vector PDF in block order "
-            "(positions and meaning not interpreted; raised and lowered characters are marked ^{…} and _{…}):\n\n"
+            "(positions and meaning not interpreted; raised and lowered characters are marked ^{…} and _{…}"
+            + ("; a long run of digits here can be several numbers of an axis that touch each other: read them in the figure" if touching else "") + "):\n\n"
             + "\n".join(out))
 
 
