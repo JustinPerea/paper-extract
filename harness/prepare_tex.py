@@ -1998,6 +1998,16 @@ figure_file_problems = {}    # {name in the LaTeX: why no file was used: several
 LEADS_OUT = "it leads out of raw/src"
 
 
+def _exact_case(path):
+    """On a case-insensitive disk, resolve() can keep the spelling from the LaTeX even for an existing file."""
+    folder = SRC_ROOT
+    for part in path.relative_to(SRC_ROOT).parts:
+        if part not in os.listdir(folder):
+            return False
+        folder /= part
+    return True
+
+
 def _any_case(path):
     """The files whose path below raw/src is `path` when the case of letters is ignored, as LaTeX and macOS find them."""
     parts = pathlib.Path(os.path.normpath(path.relative_to(SRC))).parts
@@ -2018,7 +2028,7 @@ def resolve_image(name):
         tries += ([base] if base.suffix.lower() in IMG_EXT else []) + [base.with_name(base.name + e) for e in IMG_EXT]
     for c in tries:
         rc = _safe_under(SRC_ROOT, c)
-        if rc and rc.is_file():
+        if rc and rc.is_file() and _exact_case(rc):
             return str(rc.relative_to(SRC_ROOT))
     for c in tries:
         fits = _any_case(c) if c.is_relative_to(SRC) else []

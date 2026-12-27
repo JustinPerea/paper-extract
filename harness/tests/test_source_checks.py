@@ -960,7 +960,7 @@ def test_figure_file_letter_case(td):
     man, out = _prepared(td / "one", "\\graphicspath{{Plots/}}\n" + body("Riskspread.pdf", "deep", "PLOTS/Low", "gone.pdf"),
                          ["plots/RiskSpread.pdf", "plots/Deep.PDF", "plots/low.pdf"])
     got = [f["sources"] for f in man["figures"]]
-    assert [s[0].lower() for s in got] == ["plots/riskspread.pdf", "plots/deep.pdf", "plots/low.pdf", "gone.pdf"], (got, out)
+    assert got == [["plots/RiskSpread.pdf"], ["plots/Deep.PDF"], ["plots/low.pdf"], ["gone.pdf"]], (got, out)
     assert all((td / "one/raw/src" / s[0]).is_file() for s in got[:3]) and "figure_file_problems" not in man, (got, out)
 
     (td / "a").write_text("")
