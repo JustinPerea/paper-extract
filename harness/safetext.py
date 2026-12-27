@@ -27,14 +27,29 @@ _OPENS = re.compile(r"<(?=[/!?]|[A-Za-z][A-Za-z0-9-]*[/>]|[A-Za-z][A-Za-z0-9+.-]
 _NAMED = re.compile(r"<[A-Za-z][A-Za-z0-9-]*(?:\s|\Z)")
 
 
-def _opens(s, k, begins, closes):
-    """Whether the < at s[k] opens something. begins: s is the beginning of a line; closes: a > comes in a later line of the paragraph."""
-    if _OPENS.match(s, k) or not _NAMED.match(s, k):
-        return bool(_OPENS.match(s, k))
+def _tag_bounds(s, begins, closes):
+    """Find the first nonspace on the line and the last > once for all the < signs in this piece."""
+    if "<" not in s:
+        return -1, -1
+    first = len(s) - len(s.lstrip()) if begins else -1          # only the first cell can begin the line
+    last_close = len(s) if closes else s.rfind(">")          # a later cell or line can close the tag
+    return first, last_close
+
+
+def _opens(s, k, first, last_close):
+    """Whether the < at s[k] opens something."""
+    if _OPENS.match(s, k):
+        return True
+    if not _NAMED.match(s, k):
+        return False
+    if k == first:
+        return True
+    if k >= last_close:
+        return False
     m = re.compile("[<>\"']").search(s, k + 1)          # outside quotation marks no tag has another < in it
     # ... unless it stands in an address: there it is written as &lt;, and stops nothing
     stopped = m and m[0] == "<" and not _HAS_ADDRESS.search(s, k, m.start())
-    return begins and not s[:k].strip() or (closes or s.rfind(">") > k) and not stopped
+    return not stopped
 
 
 _EMOJI = re.compile(r":(?:[a-z][a-z0-9_+-]*|[+-]1|100|1234):")          # GitHub shows ":boat:" as a picture
@@ -118,6 +133,7 @@ def _in_address(s, k, address):
 
 def _line(s, marks, closes, dollars=False, targets=False):
     out, k, end, address = [], 0, len(s), False
+    first, last_close = _tag_bounds(s, True, closes)
     bold = s.count("**") > 1          # "***q < 0.001" alone makes no bold text
     while k < end:
         c, after = s[k], s[k + 1:k + 2]
@@ -125,7 +141,7 @@ def _line(s, marks, closes, dollars=False, targets=False):
             out.append(m[0])
             k = m.end()
             continue
-        special = c == "`" or c == "<" and _opens(s, k, True, closes) or c == "]" and (after == "(" or after == ":" and targets) or not address and (
+        special = c == "`" or c == "<" and _opens(s, k, first, last_close) or c == "]" and (after == "(" or after == ":" and targets) or not address and (
             c == "\\" and (not after or after in PUNCTUATION) or c == "&" and _ENTITY.match(s, k) or c == "[" and after == "^" or c == "!" and after == "["
             or c == "*" and bold and "*" in (after, s[k - 1:k]) or c == "$" and not after.isspace() and (dollars or after and s.find("$", k + 1) >= 0) or c == ":" and _EMOJI.match(s, k))
         out.append(_safe(c, address) if special else c)
@@ -234,6 +250,7 @@ def _shows(shown, address):
 
 def _inline(s, links, bare, dollars, targets=False, begins=True, closes=True, address=False):
     out, k, end = [], 0, len(s)
+    first, last_close = _tag_bounds(s, begins, closes)
     alone = set()          # lengths of runs of backticks that have no partner further on
     while k < end:
         c, after = s[k], s[k + 1:k + 2]
@@ -262,7 +279,7 @@ def _inline(s, links, bare, dollars, targets=False, begins=True, closes=True, ad
             out.append(f"[{_inline(m[1], (), bare, dollars, targets)}]({m[2]})")
             k, address = m.end(), False
         else:
-            special = (c == "<" and _opens(s, k, begins, closes) or c == "]" and (after == "(" or after == ":" and targets) or c == "!" and after == "[" or c == "$" and dollars and after and not after.isspace())
+            special = (c == "<" and _opens(s, k, first, last_close) or c == "]" and (after == "(" or after == ":" and targets) or c == "!" and after == "[" or c == "$" and dollars and after and not after.isspace())
             was, address = address, _in_address(s, k, address)
             # in a report no address is a link: the sign that makes it one is written as an entity
             out.append(_safe(c, was) if special else f"&#{ord(c)};" if not bare and address and not was and c in ":.@" else c)
