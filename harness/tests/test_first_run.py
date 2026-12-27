@@ -1523,6 +1523,17 @@ The keeper of the lamp reads the lists aloud on every market day.
         assert not meaning.lines_of_right_equations(td, man, wrong), wrong
 
 
+def test_lowered_letter_in_front_of_a_power(td):
+    """signs.py: B_s^2 has a lowered s, as the PDF prints it, so it is not compared with the B_j of a formula that is like it. B_j^2 in its place is another letter."""
+    import signs
+    printed = ["the unit cost is (R/A_{K})^{1−v}W^{1−v} B^{2}_{s} dI_{s} and more of it"]
+    like = (1, "it falls by ((R/A_K)^{1-v}-W^{1-v})/B_j dI_j and more of it")
+    say = lambda t: signs.compare_scripts(printed, [like, (3, t)])[0]
+    right = "the unit cost is ((R/A_K)^{1-v}W^{1-v})/(B_s^2) dI_s and more of it"
+    assert not say(right), say(right)
+    assert signs.compare_scripts(printed, [(3, right.replace("B_s^2", "B_j^2"))])[0]
+
+
 def test_one_number_of_an_axis_above_a_caption(td):
     """"The scale is given in table.", then 2.5 in a line of its own, then a caption that the class prints without a number: the 5 is no number of the table. The right reading passes, and every number
     that is put into it fails. A label in small letters without a full stop, "table 2", and one with a full stop, "Table. 2", stay labels."""
