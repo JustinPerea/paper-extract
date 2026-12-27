@@ -482,7 +482,7 @@ def test_the_judge_fails_a_run(td):
     cp = subprocess.run([PY, "-B", str(copy / "validate.py"), str(P)], capture_output=True, text=True)
     assert cp.returncode == 1 and "**Verdict: FAIL**" in said() and "HTML or links in the report" in said() and "<b>x</b>" in said() and not judge.works(said(), addresses=False), said()[:900]
     (td / "bin").mkdir()          # a computer without pandoc
-    for tool in ("pdfinfo", "pdftoppm", "tesseract"):
+    for tool in ("pdfinfo", "pdftotext", "pdftoppm", "tesseract"):
         if shutil.which(tool):
             (td / "bin" / tool).symlink_to(shutil.which(tool))
     checked(P, PATH=str(td / "bin"))
