@@ -1583,6 +1583,23 @@ def test_printed_once_published_once(td):
     assert head.count("ada@example.org") == 1 and head.count("Office of the Harbour") == 3 and "- Kept by the town" in head, head
 
 
+def test_title_page_that_is_text(td):
+    """A title page that the author has typed as text, with an address that the page prints twice, a reference that is set like a note at the foot of page 1, and a note with the word "published", which looks
+    like a line of the class: each line stands in paper.md as often as the PDF prints it, and the notes behind the names are not lost."""
+    main = r"""\documentclass{article}\begin{document}
+\begin{center}{\bf Boats of the Old Harbour}\\[2ex]
+Report 47/05\\ Ada Pier\footnote{E-mail: ada@example.org} and Bo Moor\footnote{Most of these lists were published in the harbour town.}\\
+$^1$Department of Boats\\ University of the Harbour\\ $^2$Department of Ropes\\ University of the Harbour\end{center}
+\section{Counting}FILLER The lists are old \cite{quay}.
+{\footnotesize\begin{thebibliography}{1}\bibitem{quay} C. Quay. Ropes and Sails 67, 12, 1999.\end{thebibliography}}
+\end{document}
+""".replace("FILLER", FILLER)
+    res, md, report = latex_paper(td, main)
+    passes(res, md, report, "Boats of the Old Harbour", "ada@example.org")
+    for t, n in (("Report 47/05", 1), ("Department of Boats", 1), ("Department of Ropes", 1), ("University of the Harbour", 2), ("ada@example.org", 1), ("Most of these lists were published", 1), ("Ropes and Sails 67", 1)):
+        assert md.count(t) == n, (t, md)
+
+
 def test_labels_typed_around_a_drawing(td):
     """Labels that the LaTeX types around the files of a figure stand on the page one by one, and paper.md has them in one line: no sentence. One that the page does not print is named."""
     main = r"""\documentclass{article}\usepackage{graphicx}\title{Two Networks}\author{Ada Example}\date{}\begin{document}\maketitle

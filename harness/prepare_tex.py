@@ -11,7 +11,7 @@ import acronyms, units
 from collections import Counter
 from build_tex import BUILD_VERSION
 from labelpages import labels_not_there, labels_said, places, referenced, same_float
-import passages
+from views import venue_lines
 from texmath import infix_fractions, SYMBOLS as SYMBOL_NAMES, CLASS_THEOREMS, DROP_ARGS, DROP_NOARG, GLUE, NO_PRINT, PAGE_SETTING, PRINTS_LAST, skip_args, find_group, cell_to_text, find_main
 
 P = pathlib.Path(sys.argv[1]).resolve()
@@ -3383,19 +3383,30 @@ for m in re.finditer(r"\\altaffiliation\s*(?:\[[^\]]*\])?\s*(?=\{)", tex):
 
 
 
-def without_the_text(lines, body):
-    """The lines of the authors' block without the sentences that the text has as well, a permission above the title for example: running text that the PDF prints once is published once, as text."""
-    out, k = [], 0
-    while k < len(lines):
-        run = next((n for n in range(len(lines), k, -1) if passages.is_prose(" ".join(lines[k:n])) and _letters(" ".join(lines[k:n])) in body
-                    and printed_letters().count(_letters(" ".join(lines[k:n]))) == 1), None)
-        out += [] if run else [lines[k]]
-        k = run or k + 1
-    return out
+def without_the_text(lines):
+    """These lines of page 1 without those that the text or the list of references has too: some papers write their title page as text, and a permission above the title is a sentence of the text. A line
+    goes only when paper.md has it below as often as the PDF prints it, so nothing is lost, and what the page prints twice stays twice."""
+    signs = (_letters, lambda t: re.sub(r"[^a-z]", "", _letters(t)))          # also without digits: a mark behind a name is a command in the LaTeX
+    plain, k, bare = lambda t: re.sub(r"\\[A-Za-z@]+\*?", " ", t), 0, ""
+    while m := re.compile(r"\\(?:footnote|thanks|footnotetext)\s*(?:\[[^\]]*\])?\s*(?=\{)").search(doc, k):          # names that carry a note
+        try:
+            end = find_group(doc, m.end())[1]
+        except ValueError:
+            break
+        bare, k = bare + doc[k:m.start()], end
+    references = " | ".join(str(x) for b in bib for x in b.get("printed") or [])
+    below, printed = [plain(doc) + " " + references, plain(bare + doc[k:]) + " " + references], printed_text()
+    known = [([only(b) for b in below], only(printed), only) for only in signs]
+    return [t for t in lines if not any(len(w := only(t)) >= 4 and max(b.count(w) for b in bodies) >= all_printed.count(w) > 0 for bodies, all_printed, only in known)]
 
 
 if front.get("source") == "pdf" and front.get("author"):
-    front["author"] = without_the_text(front["author"], _letters(re.sub(r"\\[A-Za-z@]+\*?", " ", doc)))
+    front["author"] = without_the_text(front["author"])
+if front.get("page_notes"):
+    front["page_notes"] = without_the_text(front["page_notes"])
+# a note of the text that views.venue_lines() takes for a line of the class, because it says "published"
+if (_margin := venue_lines(P / "raw/paper.pdf") if (P / "raw/paper.pdf").is_file() else []) and (_ours := [t for t in _margin if t not in without_the_text([t])]):
+    front["margin_in_the_text"] = _ours
 (WORK / "body.tex").write_text(doc)
 if figure_file_problems:
     manifest["figure_file_problems"] = [f"{name}: {', '.join(files)}" for name, files in figure_file_problems.items()]

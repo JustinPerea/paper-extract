@@ -343,7 +343,7 @@ def auto_header(P, meta, man, author_source="the LaTeX source", venue=True):
     # the PDF's own lines are read in several ways, as the authors' block, the margin's text and a note: a line that page 1 prints once is published once
     once = lambda t: page.count(flat(t)) < 2
     block = {flat(l) for l in tb.get("author") or []}
-    v = [t for t in (venue_lines(P / "raw/paper.pdf") if venue else []) if not (flat(t) and flat(t) in block and once(t))]
+    v = [t for t in (venue_lines(P / "raw/paper.pdf") if venue else []) if not (flat(t) and flat(t) in block and once(t)) and t not in (tb.get("margin_in_the_text") or [])]
     if v:
         lines += ["", "**Printed in the page-1 margin by the class style (taken from the PDF):** " + esc(" ".join(v))]
     if tb.get("thanks"):
