@@ -28,6 +28,8 @@ NOTE = re.compile(r"(?i)\b(?:(PDF|extracted)\s+)?footnotes?\s+(?=\d)")
 PAGE = re.compile(r"\b(?:(?i:pages?[ -]+|pp?\.\s*)|pp?)(?=\d)")
 GROUP = re.compile(r"\b(\w+)\{([\w,]+)\}_(?:\{([\d,]+)\})(\w+\.pdf)")
 LABEL = re.compile(r"([A-Za-z]\.?)?(\d{1,4})(?:\(([A-Za-z])\)|([A-Za-z]))?(?!\w|\.\d)")
+SIDE = re.compile(r"(?:\s+\((left|right)\)|(?:\s+|-)(left|right)\b)", re.I)
+DESCRIPTION = re.compile(r"\s*\(([^();\n]+)\)")
 MORE = re.compile(r"\s*(?:,\s*(?:and\s+)?|and\s+|to\s+|[–−-])\s*")
 LETTER = re.compile(r"([a-zA-Z])(?!\w)")
 NUMBER = re.compile(r"\d{1,4}(?!\w|\.\d)")
@@ -44,11 +46,13 @@ class Ref:
     start: int
     end: int
     target: str
+    side: str = ""
 
 
 def series(text, m, kind, prefix="", plural=True):
     """Expand lists and ranges, keeping the span of the phrase that named each item."""
     pos, sep, items, values = m.end(), "", [], []
+    sides = {}
     while True:
         if kind == "figure" and (n := LABEL.match(text, pos)):
             base = prefix + (n[1] or "") + n[2]
@@ -73,6 +77,14 @@ def series(text, m, kind, prefix="", plural=True):
         items.append((base, panel))
         values.append(base + panel)
         end = n.end()
+        # An intervening description belongs to this member of a figure
+        # list. Never continue across a new category (e.g. Methods, Tables).
+        if kind == "figure" and (side := SIDE.match(text, end)):
+            sides[len(values) - 1] = (side[1] or side[2]).lower()
+            end = side.end()
+        elif kind == "figure" and plural and (desc := DESCRIPTION.match(text, end)):
+            if (join := MORE.match(text, desc.end())) and LABEL.match(text, join.end()):
+                end = desc.end()
         follow = MORE.match(text, end)
         if not follow or not plural and not panel and follow[0].strip().startswith(","):
             break
@@ -80,8 +92,8 @@ def series(text, m, kind, prefix="", plural=True):
         if not plural and panel and sep.strip().startswith(",") and re.match(r"\d+\b", text[pos:pos + 8]):
             break
     if items:
-        for value in values:
-            yield Ref(kind, m.start(), end, value)
+        for i, value in enumerate(values):
+            yield Ref(kind, m.start(), end, value, sides.get(i, ""))
 
 
 def references(line):
@@ -359,6 +371,11 @@ def definitions(lines, pages, text, authored, scan=False):
     return notes
 
 
+def line_at(lines, text, first=1):
+    """Return a line number only for a unique, complete match in this view."""
+    return first + lines.index(text) if lines.count(text) == 1 else None
+
+
 def ok(evidence):
     return "match", evidence
 
@@ -378,13 +395,22 @@ class Check:
         self.manifest = manifest
         self.lines = published.splitlines()
         self.outputs = dict(files(paper / "out"))
+        self.basenames = defaultdict(list)
+        for path in self.outputs:
+            self.basenames[path.rsplit("/", 1)[-1]].append(path)
         self.sources = dict(files(paper / "raw/src"))
         self.agents = agents
+        overview = agents["overview.md"].read_text().splitlines() if "overview.md" in agents else []
+        self.numbering_line = next((i for i, s in enumerate(overview, 1)
+                                    if re.search(r"\bnumbering\b[^.]{0,64}\b(?:PDF|print\w*)\b", s, re.I)), None)
         self.slim = self.outputs["paper.slim.md"].read_text() if "paper.slim.md" in self.outputs else ""
-        self.pointers = {m[1]: l for l in self.slim.splitlines() if l.startswith("> **Slim view:**")
+        self.slim_rows = self.slim.splitlines()
+        self.pointers = {m[1]: l for l in self.slim_rows if l.startswith("> **Slim view:**")
                          and (m := re.search(r"→ `(parts/[^`]+)`", l))}
         index = self.json("index.json", {})
-        self.index_images = {o["line_start"]: o.get("sidecars", []) for o in index.get("objects", []) if o["kind"] == "figure"}
+        objects = [o for o in index.get("objects", []) if o["kind"] == "figure"]
+        self.index_images = {o["line_start"]: o.get("sidecars", []) for o in objects}
+        self.figure_ends = {o["line_start"]: o["line_end"] for o in objects if "line_end" in o}
         self.eqs = {e["id"]: e for e in self.json("equations.json", [])}
         self.figs = {}
         self.numbered = defaultdict(list)
@@ -393,7 +419,7 @@ class Check:
             self.numbered[fig.number].append(fig)
         self.scan = manifest.get("scan") or "ocr_repairs.json" in self.outputs
         self.notes = definitions(self.lines, pages, self.page_text, authored, self.scan)
-        self.slim_lines = set(self.slim.splitlines())
+        self.slim_lines = set(self.slim_rows)
         # link_values moves an image line into the figure's own part when
         # there are chart values. A matching line in another part cannot count.
         self.part_images = {}
@@ -416,11 +442,12 @@ class Check:
                 if page := re.search(r"page (\d+) of the PDF", self.lines[i + 2]):
                     self.table_pages[m[1]] = int(page[1])
         self.headings = None
+        self.panel_locations = {}
 
     def json(self, name, default):
         return json.loads(self.outputs[name].read_text()) if name in self.outputs else default
 
-    def figure(self, target, by_id=False, image=None):
+    def figure(self, target, by_id=False, image=None, side=""):
         panel = ""
         if by_id:
             found = [self.figs[target]] if target in self.figs else []
@@ -439,7 +466,14 @@ class Check:
             return fail(f"slim view lacks the image line of {f.location()}")
         if panel and panel not in panels(f.caption) and not (f.page and panel in panels(self.pages[f.page - 1])):
             return fail(f"{f.location()} has no evidence of panel {panel} in caption or PDF")
-        where = f"{f.location()}, Figure {f.number}, {image or f.images[0]}, {f.part}"
+        # Several panels can share a file. An ordered list of images alone
+        # proves neither which one is on the right nor what its pixels show.
+        where = f"{f.location()}, Figure {f.number}, {image or ', '.join(f.images)}, {f.part}"
+        if side:
+            location = self.panel_location(f, side)
+            if not location:
+                return fail(f"{where} lacks a matching {side} panel description in both readings")
+            where += f", {side} panel described at {location}"
         if panel:
             where += f", panel {panel}"
         if "(unnumbered)" in self.lines[f.at - 1]:
@@ -526,10 +560,11 @@ class Check:
         use = "outside the displayed panels of" if omitted else "used in"
         return "source", f"source p.{ref.target} of {', '.join(keys)}, {use} {owner}"
 
-    def method(self, value, context, owner, refs):
+    def method(self, ref, line, context, owner, refs):
         """Method citations can name an intermediate used at extraction time.
         A reader instruction still needs a published file, even after a rebuild.
         """
+        value = ref.target
         if re.search(r"(?i)(?:see|open|read|available (?:at|in)|linked (?:at|in))\s+`?" + re.escape(value), context):
             return fail(f"{value} is outside out/ and cannot be opened from a saved bundle")
         if value.startswith("scratch/") and re.search(r"\b(?:script|earlier|during extraction)\b", context):
@@ -545,11 +580,27 @@ class Check:
             return "method", f"crop used during extraction, outside bundle. Current image for {fig.location()} is {', '.join(fig.images)}"
         pattern = value if "/" in value else "work/charts/" + value
         if pattern.startswith("work/charts/"):
-            ids = {owner} | {f.fid for r in refs if r.kind == "figure" for f in self.numbered.get(r.target, [])}
-            for fid in sorted(ids):
-                matched = sorted(fnmatch.filter(self.drawings(fid)[0], pattern))
-                if matched:
-                    return "method", f"out/charts/{fid}.json records {', '.join(matched)} as measurement input"
+            inputs, sources = self.drawings(owner)
+            matched = sorted(fnmatch.filter(inputs, pattern))
+            if "*" in pattern:
+                # A group cites the drawings of this figure. A single match
+                # from a neighboring figure cannot establish that set.
+                expected = {f"work/charts/{pathlib.PurePath(s).stem}.json" for s in sources}
+                wanted = sorted(fnmatch.filter(expected, pattern))
+                if not matched or matched != wanted:
+                    return fail(f"{owner} sources require {wanted} for {pattern}, measurements record {matched}")
+            if matched:
+                return "method", f"out/charts/{owner}.json records {', '.join(matched)} as measurement input"
+            # A specific file may be one half of an explicit comparison.
+            # A figure mentioned later or in another sentence has no bearing.
+            others = {f.fid for r in refs if r.kind == "figure" and r.end <= ref.start
+                      and re.search(r"\b(?:same|identical)\b[^.;]*\bas (?:in )?$", line[max(0, r.start - 120):r.start], re.I)
+                      and not re.search(r";|\.\s", line[r.end:ref.start])
+                      for f in self.numbered.get(r.target, []) if pattern in self.drawings(f.fid)[0]}
+            if len(others) == 1:
+                return "method", f"out/charts/{others.pop()}.json records {pattern} as measurement input"
+            if others:
+                return fail(f"ambiguous comparison for {pattern} in {sorted(others)}")
             # No chart series survives for some drawings. Check the intermediate
             # against the drawing's source, never present it as a published path.
             stems = {pathlib.PurePath(s).stem for s in self.figure_sources.get(owner, [])}
@@ -560,11 +611,52 @@ class Check:
                 return "method", f"measurement input for {fig.location()}, outside bundle"
         return fail(f"no measured file or matching source for {owner} and {value}")
 
-    def file(self, name, value, context, owner, refs):
+    def readings(self, fig):
+        """The full figure block and the part the slim pointer opens."""
+        if not fig or fig.at not in self.figure_ends or fig.part not in self.pointers or fig.part not in self.outputs:
+            return None
+        return self.lines[fig.at - 1:self.figure_ends[fig.at]], self.outputs[fig.part].read_text().splitlines()
+
+    def panel_location(self, fig, side):
+        key = fig.fid, side
+        if key not in self.panel_locations:
+            self.panel_locations[key] = None
+            if views := self.readings(fig):
+                full, part = views
+                label = re.compile(rf"^\*\*\({side}\)|\b{side} panel\b", re.I)
+                parts = {line: i for i, line in enumerate(part, 1) if label.search(line)}
+                for i, line in enumerate(full, fig.at):
+                    if line in parts:
+                        self.panel_locations[key] = f"paper.md:{i} and {fig.part}:{parts[line]}"
+                        break
+        return self.panel_locations[key]
+
+    def missing_link(self, fig, line, paths):
+        readings = self.readings(fig)
+        if not readings:
+            return "cannot verify the promised link in both views"
+        promise = settle(line)
+        missing = []
+        for file, rows, first in (("paper.md", readings[0], fig.at), (fig.part, readings[1], 1)):
+            at = line_at(rows, promise, first)
+            if at is None:
+                return f"cannot locate the link promise uniquely in {file}"
+            # A pointer on the parent slim page is outside the part. The
+            # filename in the promise cannot satisfy its own link either.
+            below = "\n".join(rows[at - first + 1:])
+            targets = {"../" + p if file == fig.part else p for p in paths}
+            links = re.finditer(r"`[^`\n]*`|(?<![\\!])\[[^][\n]+\]\(([^()\s]+)\)", below)
+            if not any(m[1] in targets for m in links):
+                missing.append(f"{file}:{at}")
+        if missing:
+            return f"no matching link below {' or '.join(missing)}"
+
+    def file(self, name, ref, line, context, owner, refs):
+        value = ref.target
         rel = value.removeprefix("out/")
         own = self.figs.get(owner)
         if value.startswith(("work/", "scratch/")) or re.fullmatch(r"fig\w+_(?:reading|raster)\.json", value):
-            return self.method(value, context, owner, refs)
+            return self.method(ref, line, context, owner, refs)
         if value in ("chart_points.py", "raster_chart.py", "harness/chart_points.py"):
             return "method", "program used for measurement"
         if "not part of" in context and value.endswith(".csv"):
@@ -596,6 +688,15 @@ class Check:
             if answer[0] == "source":
                 self.source_stems[owner].add(pathlib.PurePath(rel).stem)
             return answer
+        paths = self.basenames.get(value, []) if "/" not in value else [rel]
+        issues = []
+        if len(paths) > 1:
+            issues.append(f"ambiguous filename, use a full path from {', '.join(paths)}")
+        if re.match(r"`?\s*\(?linked\s+below\b", line[ref.end:ref.end + 64], re.I):
+            if problem := self.missing_link(own, line, paths):
+                issues.append(problem)
+        if issues:
+            return fail(". ".join(issues))
         if re.fullmatch(r"fig\w+\.json", rel):
             rel = "figures/" + rel
         if rel not in self.outputs:
@@ -611,6 +712,9 @@ class Check:
             fig = self.figs.get(fid)
             if not fig or (own and own != fig) or not any(f"`{rel}`" in self.pointers.get(p, "") for p in (fig.part, f"parts/{fid}_pgfplots.md")):
                 return fail(f"data file has no matching slim pointer for {owner or fid}")
+            data = "data/" + rel.split("/", 1)[1]
+            if data in self.agents and self.agents[data].read_bytes() != self.outputs[rel].read_bytes():
+                return fail(f"out/{rel} differs from agent/{data}")
         if rel.startswith("code/") and rel in self.agents and self.agents[rel].read_bytes() != self.outputs[rel].read_bytes():
             return fail(f"out/{rel} differs from agent/{rel}")
         if rel.startswith("equations/") and rel.endswith(".png"):
@@ -704,6 +808,14 @@ class Check:
             return fail(f"{d.location()} has no corresponding call in the paper")
         if not d.page:
             return fail(f"{d.location()} could not be located on a source page")
+        # A matching definition proves what the note meant. It does not
+        # make an unqualified extracted number a correct printed citation.
+        if ref.kind == "footnote" and d.printed and d.printed != d.label:
+            other = [n.location() for n in self.notes if n.printed == ref.target]
+            conflict = f" PDF footnote {ref.target} leads to {', '.join(other)}." if other else ""
+            review = f" and check the numbering statement at agent/overview.md:{self.numbering_line}" if self.numbering_line else ""
+            return fail(f"unqualified number points to {d.location()} by {anchor}.{conflict} "
+                        f"Use PDF footnote {d.printed} (extracted footnote {d.label}){review}")
         return ok(f"{d.location()}, {anchor}")
 
     def section_pages(self, before):
@@ -741,6 +853,31 @@ class Check:
             pages.add(fig.page + 1)
         return pages
 
+    def caption_order(self, fig, page, expected):
+        # figure_pages already located the end of the printed caption on
+        # the next PDF page. The transcription can repeat that very passage.
+        # Locate the whole caption heading and the beginning of the note.
+        readings = self.readings(fig)
+        note = self.saved.get(f"figures/{fig.fid}.md", "")
+        if not readings or not note:
+            return fail(f"cannot verify the order of caption and transcription for {fig.location()}")
+        full, part = readings
+        first = note.splitlines()[0]
+        start = line_at(full, first, fig.at)
+        part_start = line_at(part, first)
+        caption = line_at(self.slim_rows, self.lines[fig.at - 1])
+        pointer = line_at(self.slim_rows, self.pointers[fig.part])
+        if not all((start, part_start, caption, pointer)):
+            return fail(f"cannot locate the caption and transcription uniquely in both views for {fig.location()}")
+        evidence = (f"Figure {fig.number} caption ending on PDF p.{page} at paper.md:{fig.at} and paper.slim.md:{caption}, "
+                    f"transcription at paper.md:{start} and {fig.part}:{part_start} via paper.slim.md:{pointer}")
+        if (fig.at < start) != (caption < pointer):
+            return fail(f"views disagree on order of {evidence}")
+        actual = "before" if fig.at < start else "after"
+        if actual != expected:
+            return fail(f"caption end is {actual} the transcription, note says {expected}. {evidence}")
+        return ok(evidence)
+
     def page(self, ref, line, name, owner, refs):
         if "page range" in line and re.search(r"\(\d{4}[a-z]?\)", line):
             return "external", "bibliographic page range"
@@ -766,11 +903,18 @@ class Check:
         if m := re.search(r"\bTable (\d+)(?:,| \(| on)?$", before, re.I):
             p = self.table_pages.get(m[1])
             return ok(f"{where}, Table {m[1]}") if n == p else fail(f"Table {m[1]} has PDF page {p or '?'}")
-        if m := re.match(r" holds only the end of the Figure (\d+) caption", after):
-            figs = self.numbered.get(m[1], [])
-            if len(figs) != 1 or n != figs[0].page + 1 or n not in self.figure_pages(figs[0]):
-                return fail(f"{where} lacks the end of the caption of Figure {m[1]}")
-            return ok(f"{where}, end of caption of {figs[0].location()}")
+        # Limit directions to this page mention. A preceding range in
+        # the same sentence may refer to several different figures.
+        stop = min((r.start for r in refs if r.kind == "page" and r.start > ref.start), default=len(line))
+        clause = line[ref.end:stop].lower()
+        figures = {r.target for r in refs if r.kind == "figure" and ref.end <= r.start < stop}
+        if figures and "caption" in clause and re.search(r"\b(?:end|tail|continu\w*)\b", clause):
+            found = [f for label in figures for f in self.numbered.get(label, [])]
+            if len(figures) != 1 or len(found) != 1 or n != found[0].page + 1 or n not in self.figure_pages(found[0]):
+                return fail(f"{where} lacks a unique caption ending for Figure {', '.join(sorted(figures))}")
+            if order := re.search(r"\b(before|after)\b[^.;]*\btranscription\b", clause):
+                return self.caption_order(found[0], n, order[1])
+            return ok(f"{where}, end of caption of {found[0].location()}")
         group = [r.target for r in refs if r.kind == "page" and r.start == ref.start]
         numbers = {self.folios.get(t, int(t)) for t in group if t.isdigit()}
         labels = [r.target for r in refs if r.kind == "figure" and r.end <= ref.start
@@ -812,7 +956,7 @@ class Check:
     def resolve(self, name, field, line, context, ref, refs):
         owner = pathlib.PurePath(name).stem.split("_")[0]
         if ref.kind == "file":
-            return self.file(name, ref.target, context, owner, refs)
+            return self.file(name, ref, line, context, owner, refs)
         if ref.kind == "page count":
             actual = f"{len(self.pages)} PDF pages"
             return ok(actual) if ref.target == str(len(self.pages)) else fail(actual)
@@ -839,7 +983,11 @@ class Check:
                     phrase = compact(q[1])
                     found = [i for i, t in enumerate(self.page_text, 1) if phrase in t]
                     if found and phrase in compact(self.independent):
-                        return "quotation", f"quoted cross-reference in source text on PDF pages {found}"
+                        evidence = f"quoted cross-reference in source text on PDF pages {found}"
+                        if ref.side:
+                            status, target = self.figure(ref.target, side=ref.side)
+                            return status, f"{evidence}, {target}"
+                        return "quotation", evidence
                     return fail("quoted cross-reference absent from paper text or PDF")
         if ref.kind == "named footnote":
             return self.named_note(ref, line)
@@ -863,7 +1011,7 @@ class Check:
             f = self.figs.get(ref.target)
             if f and f.number != m[1]:
                 return fail(f"{ref.target} is Figure {f.number}, expected Figure {m[1]}")
-        return self.figure(ref.target, ref.kind == "figure id")
+        return self.figure(ref.target, ref.kind == "figure id", side=ref.side)
 
 
 def audit(paper, manifest=None, published=None, pages=None, links=()):

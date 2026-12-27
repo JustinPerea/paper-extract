@@ -859,13 +859,23 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **References in saved notes** (section 4c). A missing, inconsistent or unverifiable local destination fails the run.
   Start at the saved file and line in the report. Check the source, fix the note and convert again. The check reads
   Markdown including inline code, JSON fields including claim locations and table notes, and text in saved code files.
-  It expands lists and ranges. A numbered figure needs its own label, image, caption evidence and slim view. A scan
-  can have a printed figure label beside an unnumbered crop. The report distinguishes a missing index entry from a
-  missing figure. Footnotes are checked against the definition, the call, the printed page and the data address or
-  distinguishing words. PDF page numbers and journal folios can differ.
-  Literal filenames must match case. A quoted TeX graphics argument can use its proven source mapping. A temporary
-  measurement path can explain a method. It cannot serve as a link to a file readers should open. The check never
-  fetches URLs or runs code in a paper. It cannot verify general prose or recognize every phrasing of a reference.
+  It expands lists and ranges, including figure lists with descriptions between the labels. A numbered figure needs
+  its own label, images, caption evidence and slim view. A scan can have a printed label beside an unnumbered crop.
+  The report distinguishes a missing index entry from a missing figure. For a left or right panel, the ledger lists
+  the figure's images and locates the panel description in both readings. It cannot verify the pixels. If the note
+  says a caption continues before or after a transcription, the check compares their positions in both readings.
+
+  Footnotes need a definition, a call, the printed page and a data address or distinguishing words. When the printed
+  and extracted numbers differ, identify which you mean. Write both when a reader needs to follow the reference
+  in both versions, for example `PDF footnote 4 (extracted footnote 1)`. The numbers must lead to the same note.
+  PDF page numbers and journal folios can also differ.
+
+  Match filename case and include the folder when two files have the same name. Promise a link below a note only
+  if both the full figure and its separate part contain that link. A quoted TeX graphics argument can use its proven
+  source mapping. A measurement path can explain a method. A wildcard must match the current figure's recorded
+  inputs. An explicit comparison can cite an individual file from the other figure. Temporary files cannot serve
+  as reader links. The check never fetches URLs or runs code in a paper. It cannot verify general prose or recognize
+  every phrasing of a reference.
 
   To review saved bundles with physical `raw/`, `agent/` and `out/` folders, run
   `.venv/bin/python harness/noterefs.py path/to/papers/* > note-references.json` from the repository root.
