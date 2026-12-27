@@ -712,7 +712,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   `confirmed`, `runs agree`, `one run` or `check`), `readings`, `note`, `panel_left_out`, `x_label`, `x_unit`, `y_label` and `y_unit`. The JSON has the same values by panel and series, with each axis's label,
   unit, scale and printed tick labels, whether it could be calibrated, and how exact the values are. The numbers are the ones in
   `work/charts/`, with ten digits, so that a Mac and Linux write the same files. A cell with words of the paper that a spreadsheet would run as a formula (`=`, `+`, `-`, `@` at its start) has an apostrophe before it. One panel can have the same line twice, once from pixels and once read by a model: do not add them up.
-  `legend_text`: the only legend entry in the colour of a series whose own name stays open (three lines of one colour with other dashes: the family is known, the single line is not). `layer`: "1 of 2" keeps
+  `legend_text` gives a possible label by color when a series has no name. Several lines can share that color and differ in their dashes.
+  For drawn markers, the text may be a plot annotation. Check the printed key before using it as a label. `layer`: "1 of 2" keeps
   the bars of a stack apart that have one colour; which name belongs to which layer is not known. `x_unit`, `y_unit`: from the axis title, or % where the numbers have the sign (10 is 10%).
   `segment`: only points of a line with the same number are joined, and between two numbers there is a gap (the line leaves the plot, or it is another line of the same look). In an image it is also a place where the
   line was not measured: it bends between two samples, or something covers it; both points say which. Even within a segment, samples from an image can switch curves or miss a bend.
