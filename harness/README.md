@@ -835,8 +835,13 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **Notes** (section 1b, `note numbers`). A mark with another number than on the page fails. When every number is lower by the same amount because the first notes belong to the title, the report only says so.
 - **Automatic equations.** Section 3 compares each LaTeX display with the shared rendering, including row tags.
   Section 1b checks words in a matching display individually because a PDF can store a fraction in a different order.
-  On the PDF route that rule requires a glyph match. In an agent's block the checks count letters with their scripts and
-  primes, numbers, operators and integral signs. A change of order can pass.
+  On the PDF route that rule requires a glyph match. For an automatic display based on an accepted proposal,
+  validation reads the page glyphs again and replays the cached proposal and any corrections. The equation record,
+  the indexed display and its note must match. Only then does the validator set aside the attribution line when
+  checking paper words and numbers. Section 5 reports the result. A partly checked formula still carries its
+  warning about unmapped glyphs. Keep `work/docling/formulas.json` with the work files for this check.
+  In an agent's block the checks count letters with their scripts and primes, numbers, operators and integral signs.
+  A change of order can pass.
 - **What these do not see:** wrong letters and signs in many formulas (inside sentences, on the PDF route, the order in an agent's block), a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a heading that is written as text,
   text or a table that was moved past a figure, and a wrong description of a figure.
   The sentence for `PASS` at the top of the report says so.

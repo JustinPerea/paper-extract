@@ -36,6 +36,7 @@ import meaning
 import noterefs
 import drawn as drawings
 import passages
+import pdf_equations
 import plain_words
 import signs
 import structure
@@ -182,6 +183,62 @@ def as_published(text):
     return settle(text, LINKS)
 
 
+def check_pdf_proposals(text):
+    """Replay accepted PDF proposals. Only the final attribution line of an exact display is converter text.
+    The returned text keeps the formula and every line number. Section 5 reports each replay separately."""
+    if man.get("route") != "pdf" or man.get("scan"):
+        return text, {}
+    automatic = [(i, e) for i, e in enumerate(man["equations"])
+                 if e.get("rendering") == "proposal" and not (P / "agent/equations" / f"{e['id']}.md").exists()]
+    if not automatic:
+        return text, {}
+    try:
+        cache = json.loads((P / "work/docling/formulas.json").read_text())
+        sidecar = json.loads((O / "equations.json").read_text())
+        index = json.loads((O / "index.json").read_text())
+        objects = [o for o in index["objects"] if o["kind"] == "equation"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return text, {e["id"]: "cannot read the formula cache, equation records or index" for _, e in automatic}
+
+    lines, checks = text.split("\n"), {}
+    # The index gives both line and byte ranges in the unmodified publication.
+    byte_at = [0]
+    for line in lines:
+        byte_at.append(byte_at[-1] + len(line.encode()) + 1)
+    for i, e in automatic:
+        eid = e["id"]
+        try:
+            engine = cache["engine"]
+            if (engine != man["equation_engine"] or
+                    not re.fullmatch(r"Docling (?:\?|[0-9]+(?:\.[0-9]+)+(?:a[0-9]+|b[0-9]+|rc[0-9]+|\.post[0-9]+|\.dev[0-9]+)?) \(formula enrichment model\)", engine)):
+                checks[eid] = "the proposal engine does not match the formula cache"
+                continue
+            obj = objects[i]
+            if (eid != f"eq{i + 1}" or obj["id"] != eid or obj["number"] != e["number"] or
+                    obj.get("numbers") != (e["numbers"] if len(e["numbers"]) > 1 else None) or
+                    obj["sidecars"] != ["equations.json"] or sidecar[i] != e or
+                    e["crop"] != f"equations/{eid}.png" or not (O / e["crop"]).is_file()):
+                checks[eid] = "the index, equation record or crop does not match this display"
+                continue
+            page = _doc[int(e["page"]) - 1]
+            replay = pdf_equations.record(page, pymupdf.Rect(e["bbox"]), eid, e["numbers"], cache["formulas"], engine)
+            if not (replay["proposal_check"] or {}).get("ok") or dict(replay, rendering="proposal") != e:
+                checks[eid] = "the cached proposal, its glyph check or its repairs differ"
+                continue
+            expected = as_published(pdf_equations.proposal_block(replay))
+            note_line = pdf_equations.at_index(lines, obj, expected)
+            if (note_line is None or
+                    obj["byte_start"] != byte_at[obj["line_start"] - 1] or obj["byte_end"] != byte_at[obj["line_end"]] - 1):
+                checks[eid] = "the published formula or its attribution differs from the checked proposal"
+                continue
+            checks[eid] = ""
+            lines[note_line - 1] = ""
+        except (KeyError, IndexError, TypeError, ValueError):
+            checks[eid] = "incomplete data for the checked proposal"
+    return "\n".join(lines), checks
+
+
+md, proposal_checks = check_pdf_proposals(md)
 overview = as_published((P / "agent/overview.md").read_text().strip()) if (P / "agent/overview.md").exists() else ""
 evidence = md.replace(overview, "\n" * overview.count("\n")) if overview else md     # keeps paper.md line numbers
 transcriptions = sorted((P / "agent/figures").glob("*.md")) if (P / "agent/figures").is_dir() else []
@@ -2502,7 +2559,7 @@ if slim_f.exists() and idx_f.exists():
 else:
     report.append("- paper.slim.md / index.json missing")
     failures.append("slim view / index missing")
-mrep, mfail = meaning.run(P, O, man)
+mrep, mfail = meaning.run(P, O, man, proposal_checks)
 failures += mfail
 
 report += ["", "## 4. Claim re-computation", ""]

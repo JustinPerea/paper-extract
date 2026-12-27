@@ -210,14 +210,21 @@ def equation_words(line):
     return [w.lower() for w in re.findall(r"[^\W\d_]{3,}", line)]
 
 
-def check_equations(P, O, man):
+def check_equations(P, O, man, proposal_checks=None):
     rep, fails = ["### Equations (Unicode block vs LaTeX)", ""], []
     text = (O / "paper.md").read_text() if (O / "paper.md").exists() else ""
     for e in man["equations"]:
         f = P / "agent/equations" / f"{e['id']}.md"
         if not f.exists():
-            wrong = rendered(e, text, man["equations"])[0] if e.get("latex") and man.get("route") != "pdf" else None
-            rep.append(f"- {e['id']}: automatic rendering (no agent block)" + (" — skipped" if wrong is None else f"; FAIL: {wrong}" if wrong else ": OK, as rendered from the LaTeX"))
+            if proposal_checks and e["id"] in proposal_checks:
+                wrong = proposal_checks[e["id"]]
+                detail = "published proposal and attribution reproduced from the cache and PDF glyphs"
+                if not wrong and e["glyphs_unmapped"]:
+                    detail += f" (partly checked, {e['glyphs_unmapped']} unmapped glyphs)"
+            else:
+                wrong = rendered(e, text, man["equations"])[0] if e.get("latex") and man.get("route") != "pdf" else None
+                detail = "as rendered from the LaTeX"
+            rep.append(f"- {e['id']}: automatic rendering (no agent block)" + (" — skipped" if wrong is None else f"; FAIL: {wrong}" if wrong else f": OK, {detail}"))
             if wrong:
                 fails.append(f"equation {e['number'] or e['id']} meaning")
             continue
@@ -1327,10 +1334,10 @@ def check_figure_extrema(P, O, man):
     return rep, fails
 
 
-def run(P, O, man):
+def run(P, O, man, proposal_checks=None):
     rep, fails = ["", "## 5. Meaning checks (agent-written content vs source)", ""], []
     for r, f in (
-        check_equations(P, O, man),
+        check_equations(P, O, man, proposal_checks),
         check_charts(P, O, man, P / "work/overlays"),
         check_figure_text(P, O, man),
         check_figure_extrema(P, O, man),
