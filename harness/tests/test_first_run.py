@@ -1534,6 +1534,16 @@ def test_lowered_letter_in_front_of_a_power(td):
     assert signs.compare_scripts(printed, [(3, right.replace("B_s^2", "B_j^2"))])[0]
 
 
+def test_our_labels_are_no_printed_words(td):
+    """structure.py: "y-axis:" in front of a printed label is ours. The label itself has to be printed."""
+    import structure
+    norm = lambda t: re.findall(r"[a-z0-9]+", t.lower())
+    page = norm("Boats of the Old Harbour. Lamp Dev Accuracy. Rowing Steps (Thousands).")
+    say = lambda t: structure.foreign([(1, t)], set(zip(page, page[1:], page[2:])), "".join(page), norm)
+    assert not say("title: Boats of the Old Harbour · x-axis: Rowing Steps (Thousands) · y-axis: Lamp Dev Accuracy")
+    assert say("x-axis: Rowing Steps (Thousands) · y-axis: Lamp Test Failure of Nobody") == [(1, "Lamp Test Failure of Nobody")]
+
+
 def test_one_number_of_an_axis_above_a_caption(td):
     """"The scale is given in table.", then 2.5 in a line of its own, then a caption that the class prints without a number: the 5 is no number of the table. The right reading passes, and every number
     that is put into it fails. A label in small letters without a full stop, "table 2", and one with a full stop, "Table. 2", stay labels."""
