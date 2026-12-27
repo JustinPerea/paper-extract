@@ -100,8 +100,9 @@ scan, so they compared the output with OCR, not with the page. `FAIL`: the reaso
 
 ## Known limits
 
-- **The checks cover the paper's text, not the notes.** Numbers in agent-written notes are traced to the paper, and the ones
-  that cannot be traced are listed as a warning. A wrong statement in words is not noticed.
+- **Read the notes critically.** A saved note can fail validation if its file, figure, footnote or page reference no longer
+  matches the conversion. Section 4c of the report tells you where to look. Other numbers without support get a warning.
+  The checks can miss a wrong description or a reference expressed in unfamiliar words.
 - **Some errors in the paper's text pass too.** A Greek letter in place of a Latin one, or a digit moved from a subscript to a
   superscript, is not noticed. `harness/README.md` ("What accounting cannot see") has the measured rates.
 - **A scan is only as good as its OCR** until somebody corrects it from the page images.

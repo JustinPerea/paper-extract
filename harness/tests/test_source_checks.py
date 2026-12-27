@@ -37,6 +37,7 @@ import extract_table  # noqa: E402
 import fetch  # noqa: E402
 import glyphs  # noqa: E402
 import meaning  # noqa: E402
+import noterefs  # noqa: E402
 import raster_chart  # noqa: E402
 import scan  # noqa: E402
 import tablecheck  # noqa: E402
@@ -663,6 +664,45 @@ def test_glyph_labels_kept(td):
     label, source = kept[("9:38", "AAAAAL+Demo", json.dumps([[1, 10.0, 20.0]]))]
     path.write_text(json.dumps({"glyphs": [dict(g, label=label, label_source=source)]}))
     assert label == "μ" and glyphs._earlier_exact(path)[("9:38", "AAAAAL+Demo", json.dumps([[1, 10.0, 20.0]]))][1] == source
+
+
+def _saved_note_case(td, pid, name, line, stale, current, evidence):
+    """Use the real saved publication unchanged, with each historical spelling of the note."""
+    if not (PAPERS / pid / "raw/paper.pdf").exists():
+        raise Skip(pid)
+    p = td / pid
+    for folder in ("raw", "agent", "out"):
+        shutil.copytree(PAPERS / pid / folder, p / folder)
+    path = p / name
+    lines = path.read_text().splitlines(keepends=True)
+    original = lines[line - 1]
+    assert original.count(stale) + original.count(current) == 1
+    place = f"{name}:{line}:"
+    for value in (stale, current):
+        lines[line - 1] = original.replace(stale, value).replace(current, value)
+        path.write_text("".join(lines))
+        report, failures = noterefs.run(p)
+        findings = [s for s in report if place in s]
+        if value == stale:
+            assert failures == ["saved note references"] and len(findings) == 1, report
+            assert all(t in findings[0] for t in (stale, *evidence)), findings
+            assert any("run the conversion again" in s for s in report)
+        else:
+            assert not findings, findings
+            rows = [r for r in noterefs.audit(p)["references"] if r["file"] == name and r["line"] == line and r["reference"] == current]
+            assert len(rows) == 1 and rows[0]["status"] == "match", rows
+
+
+def test_saved_note_image(td):
+    """The whole page in the old note was replaced by a figure crop."""
+    _saved_note_case(td, "2611.31334", "agent/figures/fig5.md", 1,
+                     "figures/fig5_page8.png", "figures/fig5.png", ("figures/fig5.png", "absent"))
+
+
+def test_saved_note_footnote(td):
+    """The old number still exists but now refers to different content on another page."""
+    _saved_note_case(td, "2611.34722", "agent/header.md", 14, "footnote 6", "footnote 5",
+                     ("data URL", "[^5]", "p.8", "[^6]", "p.15"))
 
 
 def test_agent_numbers(td):
