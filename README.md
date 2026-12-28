@@ -1,155 +1,247 @@
 # paper-extract
 
-paper-extract turns a research paper into files an AI agent can read without looking at the PDF: one Markdown file with the
-whole text, tables as CSV and JSON, equations as plain Unicode, and charts as data. It then checks its own output against the
-PDF. The checks look for the paper's words and distinct numbers, excluding the arXiv stamp and recognized running headers and
-footers. They also compare the order of sentences and check table rows with numbers in at least two cells. An isolated missing
-row can fail the run when the rest of the table lines up with the page. A missing CSV or a layout the checker cannot match
-gets a warning. See the report for details.
+Research papers are written for people. Give an agent the plain text of a
+PDF and it may read thousands of words to find one number. A chart can
+turn into a list of labels with no way to tell which line is which.
 
-It takes an arXiv ID or link, a DOI (as `doi:10...` or `https://doi.org/10...`), a PDF link or a PDF on disk. By default, it tries
-the paper's LaTeX source when available. If there is no source or the build fails, it reads the PDF. It uses OCR for scans.
+I built paper-extract so an agent can find an answer with fewer tokens
+and show me where to check it on the page. It turns a paper into Markdown, CSV
+and JSON, then checks the result against the PDF and flags what’s uncertain.
 
-By default, `run` uses no language model. If you have configured a chart reader with `PAPER_EXTRACT_READER`, it can call
-that reader during conversion. On the PDF route, `pymupdf4llm` uses a local layout model to find the reading order.
-If Docling is installed, its formula model can propose LaTeX for equations. Set `PAPER_EXTRACT_DOCLING=off` to skip it.
+[Install](#install-from-source) · [Convert a PDF](#convert-one-pdf) · [Read the report](#interpret-the-report) · [Known limits](#known-limits)
 
-An agent can add notes about diagrams and symbols and write a one-page overview. The output labels these notes separately
-from the paper's own text.
+## How well could an agent answer questions?
 
-## Install
+Claude Haiku 5.5 answered the same 120 questions twice, once with each
+version of the paper. Each question started a fresh text-only session.
+The compact version included tables and notes an agent wrote.
 
-Tested on macOS with Python 3.12. You need pandoc, poppler, pdflatex and bibtex on your `PATH`.
-Tesseract and Ghostscript are optional:
+| What the agent could read | Correct answers | Median input tokens per question | Chart questions correct |
+| --- | ---: | ---: | ---: |
+| PDF text from `pdftotext` | 82 of 120 | about 66,000 | 7 of 32 |
+| Compact paper-extract files | 118 of 120 | about 8,000 | 30 of 32 |
 
-```bash
-brew install pandoc poppler tesseract      # tesseract is only needed for scans and image charts
-brew install --cask mactex-no-gui          # or any TeX Live with pdflatex and bibtex
-brew install ghostscript                   # only needed for papers with EPS figures; 10.08.0 or newer, or a patched Debian or Ubuntu package; older ones have security flaws
+This earlier test used 30 questions on each of four papers,
+[ResNet](https://arxiv.org/abs/1512.03385), [DPO](https://arxiv.org/abs/2305.18290),
+[Behavioral Sink](https://arxiv.org/abs/2611.32084) and
+[SCATTER](https://arxiv.org/abs/2611.34798).
+[How we counted tokens](#reading-test)
+
+My goal is a shared library of openly licensed papers that people can
+convert and check once. When an agent looks up a paper, paper-extract
+would check the library first. That library is still a plan.
+
+## How often did a conversion pass?
+
+We used these 85 papers while building the converter. We ran them again on Linux
+with version `88dc20e8aa7a` on December 28, 2026, starting from the source files
+without saved notes or repairs.
+
+| Passed every required check | Average share of PDF words accounted for | Conversion errors |
+| --- | --- | --- |
+| **15 of 85 (17.65%)** | **99.66%** across 84 scored papers | **1** of 85 |
+
+Of the 84 scored papers, **78 reached at least 99% word coverage** and
+**54 reached at least 99.9%**.
+
+In all, 69 papers failed validation. A table can contain all the right words
+and still put a number in the wrong column. The conversion error counts against
+the pass rate and has no word score.
+
+The release adds a memory limit to the Markdown check. The run above predates
+that change. We plan to test 30 previously unseen papers after release.
+[How we measured the results](#how-we-measured-the-results)
+
+## Install from source
+
+Use Python 3.12 or newer. `doctor` requires Pandoc with `--sandbox` support,
+Poppler and TeX Live with `pdflatex` and `bibtex` on your `PATH`.
+On macOS with Homebrew, run
+
+```sh
+brew install pandoc poppler
+brew install --cask mactex-no-gui
 ```
 
-Then:
+On macOS or Linux, clone the repository and install from source.
 
-```bash
-git clone https://github.com/JustinPerea/paper-extract.git
+```sh
+git clone https://github.com/JustinPerea/paper-extract
 cd paper-extract
 python3.12 -m venv .venv
 .venv/bin/pip install -e . -c constraints.txt
 .venv/bin/paper-extract doctor
 ```
 
-`constraints.txt` pins the versions used for the test results. Without it, pip can install newer versions or keep older ones
-already in the environment. Those versions may read some PDFs differently. `doctor` checks the required tools, including the
-PDF layout reader, and ends with `Doctor: PASS` if they are available. Missing optional tools produce warnings.
+Look for `Doctor: PASS` and read the warnings. The base install includes
+`pymupdf4llm` for PDF layout and `psutil` for the Markdown memory check.
+`doctor` checks both. Keep the version pins because updates can change
+reading order.
+The `pdf-layout` extra adds only Docling, an optional formula reader.
 
-On Linux, the versions in the `Dockerfile` reproduced the saved text for all 20 test papers. In the container, give `run` a
-mounted, writable `--out` folder. The default is inside the installed package.
+Install Tesseract for scans and image labels or Ghostscript for EPS figures.
+On macOS, use `brew install tesseract` or `brew install ghostscript`.
+Resolve Ghostscript warnings before converting EPS files.
 
-On Linux there is no sandbox by default, so convert only papers you trust. Without one, papers that need LuaLaTeX (XeLaTeX is
-tried instead) or biber are not fully built. With Docker on the computer, `PAPER_EXTRACT_SANDBOX=docker` and
-`PAPER_EXTRACT_DOCKER_IMAGE=<image>` (built from the `Dockerfile`) run the LaTeX tools and Ghostscript in a container.
-`harness/README.md` has the details.
+## Convert one PDF
 
-## Example: "Attention Is All You Need"
+Use a trusted PDF with selectable text. Save it as `paper.pdf` in the current
+directory. Choose a fresh folder for each paper. This command turns off
+configured chart readers and Docling for one run. It needs no subscription.
+The tokenizer may download data on first use. Before working offline, run
+one conversion with network access so it can cache that data.
 
-**1. Convert it.** This downloads the paper from arXiv on the first run.
-
-```bash
-.venv/bin/paper-extract run 1706.03762
+```sh
+env -u PAPER_EXTRACT_READER -u PAPER_EXTRACT_READER_2 -u PAPER_EXTRACT_READER_3 \
+  PAPER_EXTRACT_DOCLING=off \
+  .venv/bin/paper-extract run ./paper.pdf --dir papers/first
 ```
 
-The command ends with a summary in this format, followed by an explanation and the path to the report.
+Open `papers/first/out/validation_report.md` even on failure. If the run
+stopped before writing it, check the terminal error. When the run produces
+`papers/first/out/index.json`, pass the paper folder to `read`.
 
-```text
-Summary: <verdict> | accounted=<percent>% exact=<percent>% | route=<route> | missing_agent_files=<count> | bundle=<path>
+```sh
+.venv/bin/paper-extract read papers/first --status
+.venv/bin/paper-extract read papers/first --index
 ```
 
-Check the verdict first. `PASS` means every check that can fail the run passed. A run can account for every word and
-still fail another check. For example, a saved note might point to the wrong footnote. Section 4c lists the note and
-the destination to check.
+Pick a section from the index. Compare its lines in `papers/first/out/paper.md`
+with the PDF, including a number and its units. For a shorter view, open
+`paper.slim.md` alongside it. If the index lists `fig1`, try
+`.venv/bin/paper-extract read papers/first --figure fig1`.
 
-`missing_agent_files` counts optional notes. On the LaTeX route, five figures and five displays without notes,
-plus a missing header and overview, give a count of 12.
+## Interpret the report
 
-**2. Read it.** Open `papers/1706.03762/out/paper.md`, or let an agent load only what it needs. `papers/` is in the cloned
-repository, whatever folder you start from; `PAPER_EXTRACT_CORPUS` names another place.
+- **PASS** means all checks that can fail the run passed. Warnings can remain.
+- **SCAN** means those checks passed against text from optical
+  character recognition (OCR). Verify the words and
+  numbers against the page images.
+- **FAIL** means a check failed or a stage stopped. Inspect the listed
+  failures and affected pages before using the output.
 
-```bash
-.venv/bin/paper-extract read papers/1706.03762 --index               # sections and objects, with token counts
-.venv/bin/paper-extract read papers/1706.03762 --table 2             # one table, as Markdown and CSV
-.venv/bin/paper-extract read papers/1706.03762 --equation 1
-.venv/bin/paper-extract read papers/1706.03762 --figure 5            # figure text and any saved data
-.venv/bin/paper-extract read papers/1706.03762 --search warmup_steps
-```
+`exact` measures matches in sequences of eight normalized words. `accounted`
+also credits local rearrangements and matches in tables, figures and equations.
+Rule exclusions such as repeated page headers stay in the total and count as
+accounted for. Even complete coverage can hide a number in the wrong column
+or a wrong unit. Other checks can still fail.
 
-**3. Let an agent write the notes (optional).** This starts an agent command-line tool you already have (`droid`, `claude` or
-`codex`), gives it the list of missing files, and checks the paper again after each round, for at most 3 rounds (`--max-rounds`).
-`--agent` picks the tool. Before it writes notes, `decompose` can use installed `claude` and `codex` tools to read chart images.
-`--no-auto-readers` skips automatic selection. Readers you have set with `PAPER_EXTRACT_READER`, `PAPER_EXTRACT_READER_2`
-or `PAPER_EXTRACT_READER_3` can still run. Agents and model readers use your own subscription or key. Without a sandbox,
-the agent can read the files on your computer.
-
-```bash
-.venv/bin/paper-extract decompose 1706.03762
-```
-
-**Other commands and options**
-
-- `worklist <paper folder>` lists the missing notes and the problems the checks found.
-- `extract <paper folder> ... --cols "Label:Description"` makes a table of facts across converted papers, with quotes. It calls a
-  paid model and needs an OpenRouter key in `OPENROUTER_API_KEY`.
-- `run --out <folder>` sets the folder that holds the papers, and `--dir <folder>` the folder of this one paper.
-- `run --route pdf` reads the PDF directly. `run --route tex` tries LaTeX if the source is present and uses the PDF if it is absent.
-- `run --ocr force` forces the initial OCR pass on the PDF route. `run --ocr off` skips that pass. The converter can still use
-  OCR if the PDF has too little text.
-
-## What you get
-
-Everything is in `papers/<id>/out/`:
-
-| File | What it is |
-|---|---|
-| `paper.md` | The whole paper in reading order |
-| `paper.slim.md` | A shorter version: figures, tables, equation notes and references are one-line pointers to `parts/` |
-| `parts/` | The pieces those pointers lead to, one Markdown file each |
-| `index.json` | Where each section and object starts and its token count; the PDF page of each label of a paper with LaTeX source, and the labels whose page is not certain, with the reason |
-| `tables/` | Each table as CSV and JSON |
-| `figures/` | Each figure as an image, with data an agent curated as JSON |
-| `charts/` | The values measured in each chart, as CSV and JSON. Each value says how it was obtained: from the drawing, from pixels, or read by a model |
-| `equations.json`, `references.json` | Every display equation and reference |
-| `validation_report.md` | The checks: what passed, what did not, and which numbers in the notes could not be traced to the paper |
-
-The report starts with one of three verdicts. `PASS`: the text matches the PDF. `SCAN`: the checks passed, but the paper is a
-scan, so they compared the output with OCR, not with the page. `FAIL`: the reasons follow. The commands print `MISSING` when
-there is no report, and `UNKNOWN` when they find no verdict in it.
-
-If you see **Markdown check incomplete**, use the PDF. The short report names the file Pandoc could not finish checking
-and explains why. A memory stop can occur even when the word count matches the PDF.
+If you see **Markdown check incomplete**, use the PDF and check the named
+file. The tool stops the check when it sees Pandoc and its child processes
+using at least 1 GiB of resident memory. It samples about every 50 milliseconds,
+so memory use can briefly exceed that level. An incomplete check prevents a
+pass. Other stages can use more memory.
 
 ## Known limits
 
-- **Read the notes critically.** A saved note can fail validation if its file, figure, footnote or page reference no longer
-  matches the conversion. Section 4c of the report tells you where to look. Other numbers without support get a warning.
-  The checks can miss a wrong description or a reference expressed in unfamiliar words.
-- **Some errors in the paper's text pass too.** A Greek letter in place of a Latin one, or a digit moved from a subscript to a
-  superscript, is not noticed. `harness/README.md` ("What accounting cannot see") has the measured rates.
-- **A scan is only as good as its OCR** until somebody corrects it from the page images.
-- **Charts:** in vector drawings, line, bar (also stacked and horizontal) and scatter charts, bands and histograms are measured. Pie charts, the boxes of box plots, violins, heat maps and surfaces are not.
-  In charts stored as images, only lines and markers are measured, and upright bars whose printed value agrees; bands, horizontal bars and logarithmic axes are not.
-  Check the `note` beside each value and the warnings beside each range in `read --figure`. Two points can lie on different curves, and a line can follow the other y axis.
-  A sideways drawing can give accurate tick readings with x and y reversed. When you see **Unverified axes and values**,
-  compare the image and both axes with the printed page. The export keeps the coordinates of the stored drawing.
-  A text `PASS` does not verify any chart value. Check the printed axis and series before relying on a number, even one without a warning.
-  A pgfplots table marked **unverified** can combine several axes or show only the first y at a repeated x.
-  Check the panel labels and use the generated `figures/figN.json` for the typed pairs in source order.
-- **PDFs without LaTeX source** lose the layout of formulas inside sentences. Some fonts hide their characters; those are
-  printed as `⍰` until an agent labels them.
-- **Results depend on versions.** Another version of PyMuPDF or Tesseract may split words or lines differently.
-- **There is no license yet,** so this code is not open for reuse.
+- **Tables.** The PDF reader saves recognized grids as CSV. Other tables may
+  remain as text. Tables extracted from LaTeX come in CSV and JSON. The row
+  check needs numbers in at least two cells per row. Inspect rows that could
+  not be aligned and verify their column headings, signs and units.
+- **Charts.** Check chart values even when the text passes. The tool can
+  measure some horizontal and stacked bars in vector drawings. For a bar
+  measured from pixels, the chart table requires a matching printed value.
+  Look for CSV and JSON files and check the legend and both scales. A line
+  can be assigned to the wrong axis or series. A rotated drawing can swap x
+  and y. Inspect `y_axis`, `note` and `panel_left_out` in `out/charts/`. If a
+  table is marked **unverified**, check panel labels and repeated x values
+  against the drawing.
+- **Equations.** PDFs can lose inline formula layout or show `⍰` for a missing
+  symbol. Check signs, subscripts, exponents and similar-looking letters in
+  `out/equations.json` against the page or crops in `out/equations/`.
+- **Scans and notes.** OCR can misread a digit.
+  A saved note can describe the wrong figure even if the reference exists.
+  Check both against the page.
 
-## Where to go next
+## Other inputs and isolation
 
-- `harness/README.md`: how each stage works, the agent files, and how to read the validation report.
-- `AGENTS.md`: rules and commands for an agent working on this code.
-- The manuscript and its measurements are separate from this checkout.
-- The full test suite needs a separate collection of 20 converted papers.
+Both `run` and `decompose` accept arXiv IDs and links, DOIs prefixed with
+`doi:`, DOI links and PDF URLs. Use `--dir` to choose a writable folder.
+If you pass an existing folder that contains `raw/paper.pdf`, the tool
+reuses it in place unless you specify `--dir`.
+
+For a new paper, `--out` sets the parent folder. The default is `papers/`
+in the checkout for an editable install or under `site-packages` for a
+wheel. If you set `PAPER_EXTRACT_CORPUS`, the default is that folder or
+its `papers/` subfolder if one exists.
+
+The tool tries available LaTeX source first. It reads the PDF if the source
+is missing or its build fails. Check the report for fallback warnings. Use `--route pdf`
+to skip TeX.
+
+On macOS, TeX tools and agent workers use Seatbelt when available. Linux has
+no sandbox by default. Without one, LuaLaTeX and Biber are skipped and agents
+can read local files. `doctor` can pass without a sandbox.
+
+For Docker isolation, build the image with `docker build -t paper-extract .`.
+Set `PAPER_EXTRACT_SANDBOX=docker` and `PAPER_EXTRACT_DOCKER_IMAGE=paper-extract`
+for the host command. This runs TeX tools and Ghostscript in a container
+without network access. The main process stays on the host. The image lacks
+the Claude and Codex CLIs. To run the whole CLI in Docker, mount a writable
+folder and pass its container path to `--dir`.
+
+`run` can call configured chart readers. The optional `decompose` command can
+start agents and select readers automatically. These tools can send paper
+content to a provider and use your subscription or API credit. `extract`
+calls a paid model through OpenRouter.
+
+## How we measured the results
+
+### Reading test
+
+We checked the saved results of the December 8, 2026 reading test
+(code version `e9d7e9ea4455`). Both conditions
+used Claude Haiku 5.5 at low reasoning effort with no page images. The
+agent could open the files it needed. In the compact version it had an index,
+sections, tables and figure notes. In the other it had the text from
+`pdftotext`.
+
+We summed the input tokens across every turn for each question. The medians
+were 66,370.5 for plain text and 8,149.5 for the compact version. Some
+questions took much more reading. The means were 83,599 and 37,503.
+The scores include 12 questions where the right answer was that the paper
+didn't give the information. We used saved review decisions for 22 plain-text
+answers and 29 answers from the compact version. They resolved 50 answers
+the grader left open and changed one compact answer from wrong to correct.
+
+### Conversion test
+
+Five of 90 selected papers were unavailable. All 85 attempts count toward the
+pass rate. No attempt timed out. Each of the 84 papers with a word score has
+equal weight, including those that failed. We divided the number of PDF words
+accounted for by the total PDF words in each paper.
+
+| Word coverage | Result |
+| --- | --- |
+| Mean | 99.6606% |
+| Median | 99.9755% |
+| At least 99% | 78 of 84 (92.86%) |
+| At least 99.9% | 54 of 84 (64.29%) |
+
+We applied both thresholds before rounding. The score credits rule exclusions
+such as repeated page headers. It cannot establish reading order or numerical
+accuracy.
+
+While up to three conversions ran at once, Linux ran out of memory and
+stopped processes. The PDF conversion and two Pandoc checks on a different
+paper stopped around that time. Timing alone cannot establish the cause.
+That second paper failed four other checks. The final 12 attempts ran one at
+a time. Both later diagnostic attempts are excluded.
+
+Version IDs appeared on the first page of 60 papers. The other 25 were
+inferred. Checksums matched across the rerun. Without a complete set of
+checksums from the original downloads, earlier changes cannot be ruled out.
+
+## Planned after release
+
+- Test 30 papers the converter has never seen.
+- Repair small errors when the printed page supports the correction.
+- Find papers by question, with Exa as one of several search options.
+- Check a shared, searchable library for an existing conversion before
+  converting a paper again. Readers could contribute openly licensed papers.
+  Each conversion would need to pass review before it joined the library.
+- Show a full conversion and report review in a tutorial video.
+
+## License
+
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).

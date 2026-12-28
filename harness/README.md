@@ -15,62 +15,106 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 - PDF route only, optional: [Docling](https://github.com/docling-project/docling) (proposes LaTeX for display
   equations; found on `PATH`, at `~/miniconda3/bin/docling`, or via `PAPER_EXTRACT_DOCLING=<path>`;
   `PAPER_EXTRACT_DOCLING=off` disables it). Without it, equations are printed as the PDF's glyphs plus a crop.
-  Proposals are cached in `work/docling/formulas.json`; the corpus repository keeps those of its eight PDF-only papers in
-  `docling_formulas.json`.
+  Proposals are cached in `work/docling/formulas.json`. The private corpus kept `docling_formulas.json` for its
+  eight PDF-only papers. Those caches are not part of this checkout.
 - Optional: `tesseract` (`brew install tesseract`) enables three features: (1) automatic OCR pre-pass on scanned
   image-only PDFs (`ocr_pdf.py` via PyMuPDF + Tesseract, writing `work/ocr.pdf` while leaving `raw/paper.pdf` untouched),
   (2) OCR verification of raster/outlined figure text in `meaning.py`, and (3) tick-label OCR in `raster_chart.py`
   and `chart_points.py`.
-- Optional: multimodal chart readers for Stage 4c (`crop_read.py`). `harness/claude_reader.py` (Claude Code CLI)
-  and `harness/codex_reader.py` (Codex CLI) are included and auto-wired during `paper-extract decompose` whenever
-  raster charts exist without `*_reading.json`, running dual-model cross-checks plus targeted 3rd-reader
-  tiebreaking (`--tiebreak`). Override manually with `PAPER_EXTRACT_READER`, `PAPER_EXTRACT_READER_2`, and
-  `PAPER_EXTRACT_READER_3`.
+- **Optional chart readers** (`crop_read.py`, stage 4c). `run` can use configured readers. `decompose` can also
+  start agents and select available readers (`claude_reader.py` for Claude Code and `codex_reader.py` for Codex).
+  These tools can send paper content to a provider and use subscription or API credit. `--no-auto-readers` skips
+  the extra automatic passes. Configured readers can still run during the initial conversion.
+  Set `PAPER_EXTRACT_READER`, `PAPER_EXTRACT_READER_2` and `PAPER_EXTRACT_READER_3` to choose the readers.
+  `crop_read.py --tiebreak` can reuse a reader if no third command is set.
 
 ## Run
 
+Both `run` and `decompose` accept a DOI with the `doi:` prefix or as a link, for example `doi:10.1234/example`
+or `https://doi.org/10.1234/example`. A bare identifier is not parsed as a DOI. A link may lead to a page with
+no accessible PDF. If fetching fails, pass a local PDF instead.
+
+For a new paper, choose a fresh, writable folder with `--dir`. Examples are
+`.venv/bin/paper-extract run ./paper.pdf --dir papers/first` and
+`.venv/bin/paper-extract decompose ./paper.pdf --dir papers/second`. The second command can start agents.
+`--dir` takes precedence over `--out`, which sets the parent for automatically named folders. The default parent
+is `papers/` in an editable checkout or under `site-packages` for a wheel. `PAPER_EXTRACT_CORPUS` overrides
+that default with the folder it names or its `papers/` subfolder if present.
+
+An input folder containing `raw/paper.pdf` is reused in place by default.
+Passing a different `--dir` selects that folder without copying the input files. To start elsewhere, pass the PDF itself.
+
 ```bash
-# Install editable (exposes `paper-extract` inside .venv/bin/)
+# From the root of a fresh Git checkout
+python3.12 -m venv .venv
 .venv/bin/pip install -e . -c constraints.txt
 
 # Environment & sandbox self-check
 .venv/bin/paper-extract doctor [--json]
 
-# Turnkey CLI (accepts arXiv ID/URL, DOI, landing-page/PDF URL, or local .pdf path)
-.venv/bin/paper-extract run <input> [--out papers_dir] [--route auto|pdf|tex] [--json]
+# Inputs include arXiv IDs and links, prefixed DOIs and DOI links, landing pages, PDF URLs, local PDFs and paper folders
+.venv/bin/paper-extract run <input> [--dir paper_dir] [--out papers_dir] [--route auto|pdf|tex] [--json]
 .venv/bin/paper-extract worklist <paper_dir> [--json]
-.venv/bin/paper-extract decompose <input> [--route auto|pdf|tex] [--max-rounds 3] [--agent auto|droid|claude|codex] [--agent-cmd CMD] [--model MODEL] [--sandbox auto|seatbelt|docker|none] [--no-auto-readers] [--audit] [--audit-focus figures,tables,claims] [--audit-agent NAME] [--audit-model MODEL]
+.venv/bin/paper-extract decompose <input> [--dir paper_dir] [--out papers_dir] [--route auto|pdf|tex] [--max-rounds 3] [--agent auto|droid|claude|codex] [--agent-cmd CMD] [--model MODEL] [--sandbox auto|seatbelt|docker|none] [--no-auto-readers] [--audit] [--audit-focus figures,tables,claims] [--audit-agent NAME] [--audit-model MODEL]
 .venv/bin/paper-extract read <paper_dir> [--status | --index | --slim | --part ID | --section QUERY | --figure ID | --table ID | --equation ID | --search PATTERN]
 .venv/bin/paper-extract extract <paper_dir> [...] (--schema FILE | --cols "Label:Description") [--out-dir DIR] [--model MODEL] [--bundle slim|full] [--strict] [--json]
 
-# Legacy shell wrapper (also accepts arXiv ID, DOI, URL, or local PDF)
+# The shell wrapper takes an arXiv ID, prefixed DOI, URL or local PDF and a positional parent folder
 harness/run.sh <input> [papers_root]
 PAPER_ROUTE=pdf harness/run.sh <input>   # force the PDF route on a paper that has TeX source
 PAPER_ROUTE=tex harness/run.sh <input>   # strict TeX mode (fail instead of falling back to PDF route)
 
-# Unified regression & unit test suite
-.venv/bin/python harness/tests/run_all.py          # full suite incl. 20-paper validate.py sweep (uses local data or PAPER_EXTRACT_CORPUS)
-.venv/bin/python harness/tests/run_all.py --fast   # unit, CLI, local-PDF, and mutation tests only
-.venv/bin/python harness/tests/plant_errors.py     # which single errors a passing run hides (hours for all 12 papers)
-.venv/bin/python harness/tests/measure_extract.py  # how often `extract` accepts a wrong number (seconds)
+# Start here in a fresh checkout
+.venv/bin/python harness/tests/run_all.py --fast
+
+# With suitable saved conversions only
+.venv/bin/python harness/tests/run_all.py                      # adds validation and rebuild sweeps
+.venv/bin/python harness/tests/measure_extract.py              # check numbers in saved text without model calls
 ```
 
-Some tests read a corpus paper's PDF, LaTeX source or `work/`, which git ignores. In a fresh checkout those parts are skipped,
-named, and counted in the last line (`tests/needs.py`). Supply the local source and work files before rerunning.
+`--fast` includes unit, CLI, local PDF and mutation tests but omits both corpus sweeps. Some tests still need
+specific papers with `raw/paper.pdf` and `work/manifest.json`. Check the summary for failures and skips. A run
+with skips is partial.
+The restore command named in a skip message is unavailable in this checkout.
 
-### Papers nobody here has worked on
+The full suite needs at least one paper folder with `out/paper.md`. Use copies of your own passing conversions
+with `raw/` and `work/` intact.
 
-`tests/first_run/` measures what a stranger gets: each paper of a list is converted once, by a plain `run`, without agent files.
-`sample_papers.py --seed N --out roundN.json --exclude ...` draws 30 papers from arXiv, and the list is committed before any result is
-known. `measure.py roundN.json <folder with the papers> --out roundN_result.json` runs them and prints the table. The files hold ids and
-numbers only, no text of a paper. A round counts once; after its causes are fixed, the next number needs new papers.
+**Experimental diagnostics.** The planted-error scripts in `harness/tests/` (`plant_errors.py`, `compare_checks.py`
+and `planted_table.py`) are under review. We are withholding the comparison numbers while we check the method.
+Keep detailed results private because they can quote papers.
+
+Compare completed checks of an unchanged copy and an edited copy under the same settings. Require a new finding
+that identifies the specific value or passage you changed. An exit code alone, an interruption or an unrelated
+failure cannot show that the check identified the edit.
+
+### First runs and later checks of saved conversions
+
+In six rounds on December 24–25, 2026, `harness/tests/first_run/sample_papers.py` drew 30 papers per round
+from arXiv by seed. Each list was fixed before conversion. Each available paper had one plain `run` without
+agent files. Use new papers for a new first-run measurement. The draw and the code both varied between rounds.
+
+To inspect the saved counts without fetching or converting anything, run this from the checkout root.
+Append each remaining list followed by its matching result for a combined row. `PASS_when_measured` counts
+original passes. `PASS` counts passes in the saved verdicts.
+
+```bash
+d=harness/tests/first_run
+.venv/bin/python "$d/measure.py" --show "$d/round1.json" "$d/round1_result.json"
+```
+
+For a new round, use the scripts in `harness/tests/first_run/`.
+`sample_papers.py --seed N --out list.json --exclude earlier.json` excludes a previous list.
+`measure.py list.json <papers_folder> --out result.json` needs the source files in each paper's `raw/` folder.
+Use fresh folders without `agent/` and a new result file.
+Existing result rows are skipped by default. Review diagnostics for private text before sharing results.
 
 The source column records whether the draw listed LaTeX. A separate table counts attempts and passes by the route that ran.
 A forced PDF counts as a direct PDF. A run that tried LaTeX and fell back to the PDF counts only under PDF after LaTeX.
 A missing or contradictory route goes under Unknown. `measure.py --show` includes those four counts and their pass counts for each
 round and for the full set. It reads the older `latex_not_used` marker when a record predates `fallback_from_tex`.
 
-| Round (seed) | End with PASS now | With LaTeX source | Without | Words found, median |
+| Round (seed) | PASS after rechecking | With LaTeX source | Without | Words found, median |
 |---|---:|---:|---:|---:|
 | 1 | 1 of 29 | 0 of 20 | 1 of 9 | 99.875% |
 | 2 | 2 of 30 | 1 of 20 | 1 of 10 | 99.95% |
@@ -79,36 +123,39 @@ round and for the full set. It reads the older `latex_not_used` marker when a re
 | 5 | 2 of 29 | 1 of 20 | 1 of 9 | 99.97% |
 | 6 | 3 of 28 | 1 of 20 | 2 of 8 | 99.845% |
 
-180 papers were drawn, 120 with LaTeX source and 60 without. arXiv answered 404 for eight of those without, so 172 were tried. 169 of them have a share of words: in two a stage stopped (rounds 1 and 2), and one ran
-longer than 30 minutes (2402.11657, round 4). In rounds 4 to 6 that is 90 drawn, 85 tried and 84 measured. No paper of the six rounds ended with `SCAN`, which would not count as `PASS`. The median is the exact middle
-value, or the exact mean of the two middle ones, without rounding, and a share that was not measured does not count as zero: `measure.py --show round1.json round1_result.json ...` prints all of this. "Words found"
-says nothing about their order or place.
+Of 180 papers drawn, 120 had LaTeX source and 60 did not. arXiv returned HTTP 404 for eight without
+LaTeX, leaving 172 attempts. Of those, 169 had a word score. One run in each of rounds 1 and 2 stopped early,
+and another exceeded 30 minutes in round 4 (2402.11657). Rounds 4–6 had 90 draws, 85 attempts and 84 scores.
+No run ended in `SCAN`, which would not count as `PASS`. The median excludes missing scores. It uses the middle
+recorded value or the exact mean of the middle two. Word coverage says nothing about order or placement.
 
-"Now" means that the conversions of then were checked again by the present checks. What the first run gave stays in the files (`verdict_when_measured`, `words_found_when_measured`): 2, 5, 13, 3, 5 and 5 papers.
+The original pass counts were 2, 5, 13, 3, 5 and 5. The result files use `verdict_when_measured` and
+`words_found_when_measured` for original values where the checks changed a result. The pass column above
+reflects the December 25–26, 2026 rechecks of saved conversions.
 
-The rounds differ by the draw as much as by the code: do not read a single one as progress. **The numbers were corrected on 25 and 26 December.** When they were measured 33 papers passed, but some rules of the checks
-excused real errors. The 33 conversions of then were checked again with the repaired checks: 26 pass, and 7 had lost something, which the page shows (`verdict_when_measured` in the result files): an equation
-number, a year, words of a sentence, a formula with a caption, the labels of figures, axis numbers run together, a formula in the wrong place. On 26 December five more of the 26 fell: four have lines twice that the page prints
-once (authors, addresses, a reference, "Preprint submitted to"), and one has paragraphs in another order. Later that day four of the 21 fell: three have sentences of the text in the block of the authors, and one has lines of the
-column beside it in the list of a drawing. 17 of 172 pass now.
+Seven of the 33 original passes had missing or misplaced text, formulas, labels or numbers, leaving 26.
+On December 26, four papers failed for repeated lines and one for paragraph order, leaving 21.
+Three papers with body text in the author block and one with text from the next column in a drawing's list
+brought the rechecked total to **17 of 172**.
 
-**After every change of `validate.py`, run `compare_checks.py <old harness> harness --wide --papers ...`.** It plants errors of 37 kinds, many in one copy, and names each one that only the old checks catch.
-The 700 errors that were used before were planted in one way for each kind and hid three holes. On 25 December, 4,655 errors in the 20 papers and in six that nobody had worked on: the checks of `5f6fe17` catch 3,547 and those of now 4,308. Four were caught by the old ones only, and
-are caught since.
+The root README describes a separate Linux run on December 28, 2026, before the Markdown memory limit.
+It started from source without saved notes or repairs. **15 of 85** development papers passed and
+69 failed validation. One conversion error had no word score. Mean word coverage was **99.66% across 84 scored papers**.
 
 ### Corpus layout (`harness/corpus.py`)
 
-The 20-paper benchmark, extraction, and QA corpus lives in a separate private repository
-(ignored at `/papers/` in this code repository so ad-hoc local `paper-extract run` outputs never pollute git).
-Tests and QA runners resolve the corpus root automatically via `harness/corpus.py`:
-`PAPER_EXTRACT_CORPUS` (if set) → local `./papers/` (if non-empty) → a sibling checkout, if present.
+The 20-paper collection used for benchmarks, extraction and reading tests is private. Point
+`PAPER_EXTRACT_CORPUS` at your own collection of converted paper folders. The tools use its `papers/` subfolder
+if present, or the folder itself. With no setting, tests and reading tools look first in the checkout's nonempty
+`papers/`, then for a sibling corpus. The default output for new papers does not follow that sibling lookup.
 
 Under `--route auto` (default), if a stage of the LaTeX route fails, the pipeline
 automatically falls back to the PDF route, writes `work/tex_fallback.json` with the stage's last error line, and
 shows that line as a warning in `out/validation_report.md`. Read it: an error in our own code looks the same as a
 missing package (two papers fell back this way from 2026-12-06 to 2026-12-22).
 
-**A run always ends with a verdict and a report.** When a stage crashes, the report says which one (`stage 2 PDF route stopped`), keeps the
+**Check `out/validation_report.md` after a run.** If fetching stops before a report is written, read the terminal error.
+When a conversion stage stops the run, the report names it (`stage 2 PDF route stopped`), keeps the
 last lines of the error in `work/stage_error.log`, and says what the user can do. A crash in a chart stage does not cost the text: the run
 goes on, and the check that needs the stage fails. `validate.py` leaves a report too when it is started alone and breaks, or takes too long (`guard.py`): it may use 180 seconds
 of computing time, 10 more for each page, and 1800 at most, or `PAPER_EXTRACT_CHECK_SECONDS`. When the LaTeX route completes validation with FAIL and finds less than 98% of the printed words, and the
@@ -133,7 +180,7 @@ extraction, by comparing its lines with the files in `agent/`).
 aside, and a call that does not fit is not made. What cannot be excluded: a call that OpenRouter answers with an error may be charged without our seeing the amount.
 A paper that stops, at the limit or with an error, stops no other. The finished rows are written after every paper, the missing ones are named in all three
 files, the exit code is 1, and the same command with `--resume` asks only for them.
-When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` queries OpenAlex, Crossref, and the arXiv title API
+When a publisher URL hits HTTP 403/429 or a browser challenge, `fetch.py` may query OpenAlex, Crossref and the arXiv title API
 for an open-access or arXiv mirror (with DNS-pinned public-IP connections to block DNS-rebinding SSRF).
 TeX builds (`build_tex.py`), raster chart readers (`claude_reader.py`, `codex_reader.py`), and `decompose` / `--audit`
 agent workers run inside an OS sandbox (`harness/sandbox.py`): macOS Seatbelt by default on Darwin. **On Linux there is none by default.** With docker and
@@ -260,9 +307,9 @@ the `failures: [...]` list.
      that area to `work/figsrc/<id>.pdf` (vector) and writes `work/charts/<id>.json`, with `crop_of` giving the
      page and box. `out/figures/<id>.png` is a render of the crop. A figure stored as a PNG/JPEG is measured by
      `raster_chart.py` when its axes can be read: `work/charts/<id>_raster.json` and the overlay `<id>_raster.png`,
-     and read by a model (stage 4c): `work/charts/<id>_reading.json`;
-   - Both routes: **take plotted values from `out/charts/<figure id>.csv`** (or `paper-extract read <paper> --figure <id>`). It holds
-     everything the stages measured in that figure, under the figure's id, and says for each value how it was obtained. The files
+     and optionally read by a model (stage 4c) in `work/charts/<id>_reading.json`.
+   - For both routes, **check `out/charts/<figure id>.csv`** or use `paper-extract read <paper> --figure <id>`.
+     `how_obtained` distinguishes published measurements from model readings. Some detected marks are omitted. The files
      in `work/charts/` are what the stages work with: use them for the printed labels (`text_blocks`), the overlays and the
      `clipped_vertices`;
    - PDF route: `raw/paper.pdf`, `work/figures_hires/figN.png` (each figure at 300 dpi; `out/figures` is
@@ -279,7 +326,7 @@ the `failures: [...]` list.
 
 | # | Script | Reads | Writes |
 |---|---|---|---|
-| 1 | `fetch.py <spec> <paper_dir>` | arXiv API/URL, DOI, PDF/landing URL (with OpenAlex/Crossref/arXiv mirror fallback), or local PDF | `raw/` |
+| 1 | `fetch.py <spec> <paper_dir>` | arXiv ID or URL, `doi:` identifier, DOI link, PDF or landing page URL, or local PDF | `raw/` |
 | 1b | `build_tex.py <paper_dir>` | `raw/src` (auto-detects `pdflatex`/`xelatex`/`lualatex` and `bibtex`/`biber`) | `build/` (.aux, .bbl, .pdf) |
 | 1c | `ocr_pdf.py <paper_dir>` | `raw/paper.pdf` (PDF route; no-op on born-digital PDFs; Tesseract OCR pre-pass on scans) | searchable `work/ocr.pdf`, `work/ocr_prepass.json` (`raw/paper.pdf` untouched) |
 | 2 | `prepare_tex.py <paper_dir>` (`units.py` writes out siunitx, `acronyms.py` acronyms) | `raw/src`, `build/` | `work/body.tex`, `work/manifest.json` |
@@ -305,9 +352,10 @@ LaTeX into Unicode. `meaning.py` holds the meaning checks (below), `tablecheck.p
 `numtrace.py` the number reading shared with `extract`,
 and `scan.py` what is special about scans. `qa/` holds the agent reading test.
 
-A fresh run from only `raw/` and `agent/` must reproduce every saved `paper.md` of the corpus. `harness/tests/run_all.py`
-(section 7b) rebuilds each one and compares them, so a change to the code that alters published text, or a saved bundle
-older than the code, fails the tests. `out/figures/` and `out/tables/` are cleared and rebuilt on every run.
+For eligible saved conversions, section 7b of `harness/tests/run_all.py` copies each paper folder, reruns the
+assembly stages and compares `out/paper.md` line by line with the saved text. A difference fails the test.
+The rebuild also needs `build/` for a paper with `raw/src/` or `work/docling/` for a PDF-only paper.
+`out/figures/` and `out/tables/` are cleared and rebuilt on every run.
 
 ## What the automated stages handle
 
@@ -429,7 +477,9 @@ command that it does not know. Nothing that the page does not print is added thi
   .venv/bin/python harness/tests/random_charts.py --plotter <... seaborn and reportlab too> --first 50000 --count 0 --other 0 --wide 520     # 26 families of an independent trial
   ```
 
-  `tests/results/random_charts_2026-12-25.md`, `random_charts_2026-12-26.md`, `...-26b.md`, `...-26c.md` and `...-26d.md` have the results. `tests/chart_panels/check.py` checks one saved figure without any of these programs.
+  The saved trials in `harness/tests/results/` are `random_charts_2026-12-25.md`, `random_charts_2026-12-26.md`,
+  `random_charts_2026-12-26b.md`, `random_charts_2026-12-26c.md` and `random_charts_2026-12-26d.md`.
+  `harness/tests/chart_panels/check.py` checks one saved figure without any of these plotting programs.
 - **Header:** built from the metadata (including the licence), the author block as printed, title-block
   footnotes and the venue lines at the foot of page 1 when `agent/header.md` is absent. The page 1
   notes come only from that page. After the references, the reader looks on the final two pages for
@@ -463,8 +513,16 @@ command that it does not know. Nothing that the page does not print is added thi
   axes of the panels they line up with (`axes_shared_with`). Panel letters are read glyph by glyph; a lettered
   part with no measured panel is listed in `unread_regions` and still gets a reading packet. The drawn axes (`axis_frames`) and the line samples and symbols of a legend
   (`legend_lines`, `legend_swatches`) are no data; a legend needs a second row whose text and symbol line up. What only may be one of these is listed under `unsure` or has a
-  `note`. Stacked bars give
-  only the bottom segment; log axes, horizontal bars and pies are not measured. Images too large for Tesseract are read at a smaller scale (at most 8000 px a side, 40 Mpx). An x-label
+  `note`.
+
+  Pixel measurements use linear axes. The bar detector looks for solid upright rectangles touching the baseline.
+  It can find the segment of a stack that touches the baseline, but it cannot measure the full stack, horizontal
+  bars, logarithmic scales or pie slices. A `from pixels` bar row requires a match between the measured endpoint
+  and a number read as printed for that bar, within 1.2% of the span of the y-axis tick labels. OCR looks above
+  the bar. Alternatively, a reader can mark an entire matching series as printed. The CSV gives the
+  estimate in `y` and the printed number in `note`. Check both against the image.
+
+  Images too large for Tesseract are read at a smaller scale (at most 8000 px a side, 40 Mpx). An x-label
   row that runs under two side-by-side panels is split where another panel's y axis stands between two of its
   labels and no spine runs across the gap; where every label has one tick mark on the panel's spine, the axis is
   fitted on the tick marks rather than on the labels' ink (2611.33634 Figure S2: a 4% scale error removed).
@@ -506,12 +564,18 @@ command that it does not know. Nothing that the page does not print is added thi
   none more than 1% off unflagged. The `"readers"` list in the reading names
   the commands used.
 
-Not handled: raster figures whose axes `raster_chart.py` cannot read (transcribe those by hand and label them
-as read off the image; a panel's `image_only` fits give the scale), log axes, horizontal, stacked and pie charts
-(measure them from `work/figsrc/figN.pdf` and say how in the transcription; for a raster one, a `crop_read.py`
-reading still gives proposals, with no pixel check), and the layout of inline math
-in PDF-route papers (scripts and fractions come out as the PDF prints the glyphs, in text-layer order; see
-below).
+**Check the chart against the page.** In vector drawings, the tool can fit some logarithmic axes and measure
+horizontal bars and aligned stacks when it can identify the rectangles and fit the value axis. A bar row gives
+the endpoint in `x` for a horizontal bar or `y` for an upright bar. For a stacked bar, the endpoint alone
+does not give the segment size. Check `baseline` and never assume a missing baseline is zero. Check the
+legend, both scales, `y_axis`, `note` and `panel_left_out` in `out/charts/`.
+
+For pie slices, unreadable axes or missing values, inspect the PDF or `work/figsrc/figN.pdf` when available.
+An `image_only` panel can have fitted scales without measured points. A model reading can lack a pixel check.
+If you measure by hand, say how in the transcription and label estimates as such. Leave uncertain values out.
+
+The PDF route does not preserve inline math layout. Scripts and fractions follow the PDF's text-layer order
+as described below.
 
 ## PDF route (no TeX source)
 
@@ -544,15 +608,15 @@ order in which the PDF itself stores its text agrees with it much better than wi
     A second suggestion comes from the equation proposals: each proposal that still passes the glyph check
     with the unknown glyphs hidden is aligned with the display's glyphs, and the character it has at each
     unknown glyph's spot is a reading (`work/glyphs/engine_labels.json`: votes per glyph, and the label if
-    one exists). On 2611.34798 this reads 45 of the 57 glyphs, all agreeing with the agent's labels, and a
-    deliberately wrong label was flagged. Readings are never applied; a label that checked proposals read
-    differently is a warning in the report. Proposals do not distinguish italic from upright letters.
+    one exists). On 2611.34798 this reads 45 of the 57 glyphs, all agreeing with the agent's labels.
+    Readings are never applied automatically. The report warns when a checked proposal and a label disagree.
+    Proposals do not distinguish italic from upright letters.
     A third reading needs no engine: Tesseract reads each glyph alone (`--psm 10`, 1200 dpi, up to three of its
     occurrences, the most common answer, none on a tie). Where that reading and the shape suggestion agree
     (letter case and dash variants aside), `unmapped.json` gives the glyph an `ocr_shape` reading. On
     2611.34798 all 42 such agreements matched the label (OCR alone matched 51 of 106; it reads letters and
     digits well, symbols and accents poorly), and they cover 7 of the 12 glyphs that proposals do not read.
-    A label that disagrees with an `ocr_shape` reading is a warning (a label changed from 𝐾 to 𝐻 was flagged).
+    A label that disagrees with an `ocr_shape` reading gives a warning.
     The report and the **Repaired text layer** note count the agent labels that agree with a reading made
     without the agent (a checked proposal, or OCR and shape together). Accents, big delimiters and symbols
     such as ⊤ still rest on the agent's label alone.
@@ -660,8 +724,9 @@ order in which the PDF itself stores its text agrees with it much better than wi
   "Appendix A" alone on a line is never a head. What the layout model alone calls a header is not enough: it takes first lines of text, captions
   and formulas for one. Such a line stays in the text, or in the notes on page 1. The report lists every line and number that was left out.
 
-Tested on five PDF-only papers, three TeX papers forced through the PDF route and one synthetic scan: all at
-100% accounting; then on two more PDF-only papers, an APS letter (1602.03837) and a
+In an early PDF-route trial, the five PDF-only papers and three TeX papers forced through that route each
+reached 100% word accounting. The synthetic scan in that trial checked only whether OCR text survived.
+It could not establish OCR accuracy. Later trials included two more PDF-only papers, an APS letter (1602.03837) and a
 biology paper with a supplement (2611.33634).
 
 ## Ids for agent files
@@ -887,12 +952,14 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
   table's page in the same order, beside the row's label and under their columns, and every cell of the CSV must equal
-  its Markdown cell. A row that is not found that way fails the run.
+  its Markdown cell. If the report warns that rows could not be aligned, check the labels and values against the
+  printed table even if the run passed.
 - **Figure files** (section 1b). A figure's file is found whatever the case of its letters, as LaTeX does. When only files that differ in
   case fit and there is more than one, none is used and the run fails (`figure files`). The run also fails when a file in
   `work/charts/` is about a figure this conversion does not have, for example after a fallback to the PDF (`chart files without a
   figure`).
-- **Agent text.** Every agent-written file must appear in `paper.md` word for word, so an edit to `paper.md` alone fails.
+- **Agent text.** Check that passages from agent notes match the text in `paper.md`. Correct the source note
+  and regenerate the bundle. Do not edit `paper.md` directly.
 - **Agent-written numbers** (section 4b). Each number in an overview, header, figure note or equation note is traced to
   the paper (a passage with the same words nearby, a label,
   a reference), to the figure's chart data, or to a calculation; `agentnums.py` lists the levels. The ones with no
@@ -981,19 +1048,12 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
   and fails the run. Fix the output; add an `EXCLUDE` rule only for text that is not paper content. Exact
   8-gram coverage is also reported (97.76% for 2611.34624). It cannot reach 100%, because figures, tables
   and equations are restructured on purpose.
-- **What accounting cannot see** (measured by random deletions from `paper.md`): deleting text the PDF
-  prints once was caught in 61 of 62 sentence trials and 63 of 64 trials of 2–6 words. Deleting one copy of a passage the PDF prints several times (3, 5 or 8 words, eight papers) was caught in 91 of 96 trials, and in 94 of 96 after later fixes (trials now skip explanations and extraction notes, which are not paper text). A footnote quoted in a
-  table's extraction note is now caught. The two remaining misses delete words that the same object
-  prints again nearby: the tail of DPO's Eq. (14), whose words the break rule finds in Eq. (13) and the next
-  paragraph, and a venue name that other reference entries also print.
-  A Greek letter in place of a Latin one, or a digit moved between a subscript and a superscript, is not noticed: the comparison
-  keeps only the letters a to z and digits, and drops Greek letters and the level of a script.
-- **Errors planted one at a time** (`tests/plant_errors.py`, Round 40). Before that round a passing run hid 48 of 60 swapped table
-  cells, all 18 sentences added to an appendix, all 50 equation symbols changed only in the published file, and all 120 digits changed
-  in overviews. With the current checks, on the six papers they were tuned on and on six others: 444 of 450 and 464 of 470 errors in body text and
-  appendix, 120 of 120 twice in equations, 47 of 50 and 58 of 60 swapped cells, and 124 of 180 and 89 of 180 digits in agent notes (listed as
-  untraced, or the run fails). Eleven papers were measured on Linux, 2611.34624 on macOS and again on Linux with the same result.
-  `tests/planted_table.py` prints the table from the saved counts.
+- **Limits of word matching.** Repeated wording can hide a missing passage. Verify footnotes, references and
+  nearby equations in their original locations. The word comparison uses the letters a to z and digits. Check
+  Greek letters, subscripts and superscripts against the page.
+- **Check numbers in context.** A number can appear in the wrong cell or support a different claim.
+  Compare table values with their row and column headings. Trace numbers in notes to the supporting passage,
+  figure or calculation, including signs and units.
 - Claims: see "Claims" above. Section 4 lists every claim; `PAPER` lines are known inconsistencies.
 - **Views:** expanding `paper.slim.md` must reproduce `paper.md` exactly, and every `index.json` range must
   start at its heading or object.
@@ -1026,13 +1086,11 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
     fails. A value with no such reading is accepted if it lies within 2% of a measured curve, marker or dot of
     the panel; values with neither are a warning. Each reading also gets a report line (confirmed, runs agree,
     one run only, runs or pixels disagree), which never fails the run. Without a reading, a value is also checked against the colours of
-    its own series: the measured inks whose tracks it follows (median within 1% of the span). A value that lies
-    on another ink's track but off the track of every colour of its own fails (tracks bridged over gaps of 15%
-    of the x span, where crossing lines break them); where one of its colours has no track at that x it passes,
-    since a branch of a shared line may be drawn there. Moving a 2611.32084 Figure 5 value onto another line
-    fails with or without a reading (four moves tested); a value moved off every line is only a
-    warning. A wrong measurement you have
-    checked on the image goes in `agent/measure_disputes.json`;
+    its own series, using the measured inks whose tracks it follows (median within 1% of the span). The check
+    looks for a value on another track that lies off all the tracks of its own series. Tracks can bridge gaps
+    of 15% of the x span where lines cross. If a color has no track at that x, a branch of a shared line may
+    be missing from the measurements. A value off every measured line may produce only a warning. Check the
+    image and record any verified measurement dispute in `agent/measure_disputes.json`.
   - every series in a line-data JSON must lie on one drawn polyline of its panel: each vertex within half a
     unit of its last printed decimal (at least 0.5 pt), after that panel's fits, and its name must occur in the
     transcription. Drawn polylines of 3 or more vertices that no series claims are counted, not failed (a
@@ -1059,9 +1117,6 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **Raised marks:** footnote and affiliation marks glued to words in the PDF are dropped before matching,
   and their count is reported.
 
-Each check was tested by mutation: a changed equation symbol, a chart
-point moved 15%, a changed figure label, an edited part file, a shifted index range, deleted inline math,
-footnote text or brace labels, and wrong or stale claims each fail the run.
 ## Reading test
 
 `qa/README.md` describes an agent reading test: questions written from the PDF alone, answered by

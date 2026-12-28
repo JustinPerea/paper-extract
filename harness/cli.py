@@ -2045,8 +2045,13 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run", help="Run deterministic extraction + validation on any paper")
-    p_run.add_argument("input", help="arXiv ID, arXiv URL, direct PDF URL, local PDF path, or paper dir")
-    p_run.add_argument("--out", help="Papers root directory (default: ./papers)")
+    p_run.add_argument("input", help="arXiv ID or URL, DOI with a doi: prefix, DOI link, direct PDF URL, "
+                                     "local PDF path, or existing paper directory")
+    p_run.add_argument("--out", help="Root for new paper folders. The default is papers/ in the checkout "
+                                     "for an editable install or in site-packages for a wheel. If you set "
+                                     "PAPER_EXTRACT_CORPUS, the default is that folder or its papers/ "
+                                     "subfolder if one exists. Existing paper directories with raw/paper.pdf "
+                                     "are reused in place unless you pass --dir.")
     p_run.add_argument("--dir", help="Explicit output paper directory")
     p_run.add_argument("--route", choices=("auto", "pdf", "tex"), default="auto")
     p_run.add_argument("--ocr", choices=("auto", "force", "off"), default="auto",
@@ -2060,8 +2065,13 @@ def main(argv=None):
     p_wl.set_defaults(func=cmd_worklist)
 
     p_dec = sub.add_parser("decompose", help="End-to-end extraction + headless agent authoring + validation loop")
-    p_dec.add_argument("input", help="arXiv ID, arXiv URL, direct PDF URL, local PDF path, or paper dir")
-    p_dec.add_argument("--out", help="Papers root directory (default: ./papers)")
+    p_dec.add_argument("input", help="arXiv ID or URL, DOI with a doi: prefix, DOI link, direct PDF URL, "
+                                     "local PDF path, or existing paper directory")
+    p_dec.add_argument("--out", help="Root for new paper folders. The default is papers/ in the checkout "
+                                     "for an editable install or in site-packages for a wheel. If you set "
+                                     "PAPER_EXTRACT_CORPUS, the default is that folder or its papers/ "
+                                     "subfolder if one exists. Existing paper directories with raw/paper.pdf "
+                                     "are reused in place unless you pass --dir.")
     p_dec.add_argument("--dir", help="Explicit output paper directory")
     p_dec.add_argument("--route", choices=("auto", "pdf", "tex"), default="auto")
     p_dec.add_argument("--ocr", choices=("auto", "force", "off"), default="auto",

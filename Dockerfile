@@ -70,7 +70,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends cm-super && rm 
 RUN useradd --create-home --shell /bin/bash paperextract
 
 WORKDIR /app
-COPY pyproject.toml constraints.txt ./
+COPY pyproject.toml constraints.txt README.md LICENSE ./
 COPY harness ./harness
 
 RUN pip install --no-cache-dir . -c constraints.txt

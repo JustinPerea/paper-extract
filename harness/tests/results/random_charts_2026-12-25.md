@@ -207,8 +207,8 @@ that is not a fault of the comparison. The rows of the 20 papers were right in t
 
 ## The other tests with the last code
 
-`9884a5e` with the corpus at its recorded comparison revision outside this history, both cloned anew, on Linux, in four parts at the same time (606 seconds): every one of the 20 papers validates and gives the same text again, and the planted errors
-are found. Five tests fail and five are skipped (three need the macOS sandbox, one `codex`, one Docker). The five are `test_title_block_and_notes`, `test_changes_that_must_be_found`,
+`9884a5e` with the corpus at its recorded comparison revision outside this history, both cloned anew, on Linux, in four parts at the same time (606 seconds): every one of the 20 papers validates and gives the same text again.
+The planted-error comparison is under review. Five tests fail and five are skipped (three need the macOS sandbox, one `codex`, one Docker). The five are `test_title_block_and_notes`, `test_changes_that_must_be_found`,
 `test_definitions_of_other_files`, `test_arxiv_words_and_compounds` and `test_chart_values_are_published`. They came with the merge of `f565fe6`, fail there without the chart code too, and pass when the chart
 code of `9884a5e` is put on `21fcd43`, the state before that merge. The 14 tests of the reading-test runners pass.
 

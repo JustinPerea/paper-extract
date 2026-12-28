@@ -1,12 +1,14 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "paper-extract"
 version = "0.2.0"
-description = "Verified extraction of research papers into agent-readable Markdown, CSV/JSON tables, calibrated vector chart series, and Unicode equations"
-readme = "harness/README.md"
+description = "Convert research papers to Markdown and check the results against the PDF."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pymupdf>=1.24",
@@ -38,4 +40,4 @@ include = ["harness", "harness.*"]
 exclude = ["harness.tests*", "harness.qa*"]
 
 [tool.setuptools.package-data]
-harness = ["*.json"]
+harness = ["*.json", "README.md"]
