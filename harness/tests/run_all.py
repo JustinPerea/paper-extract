@@ -233,22 +233,53 @@ def test_mutations():
         def clone_paper(pid, name):
             src = PAPERS / pid
             dst = td / name
+            assert not src.is_symlink()
             for sub in ("raw", "work", "out", "agent"):
-                if (src / sub).exists():
-                    if sub == "raw":
-                        dst.mkdir(parents=True, exist_ok=True)
-                        (dst / "raw").symlink_to(src / "raw")
-                    else:
-                        shutil.copytree(src / sub, dst / sub)
+                root = src / sub
+                assert not root.is_symlink()
+                if sub == "raw" or root.exists():
+                    assert not any(f.is_symlink() for f in root.rglob("*"))
+                    shutil.copytree(root, dst / sub)
             return dst
 
-        def validate_ok(p):
+        def validate(p, *, deleted=None, inserted_at=None):
+            import ast
+            path = p / "out/validation_report.md"
+            path.unlink(missing_ok=True)
             cp = subprocess.run([PY, str(HARNESS / "validate.py"), str(p)], capture_output=True, text=True)
-            return cp.returncode == 0 and "**Verdict: PASS**" in cp.stdout
+            # The guard also writes a FAIL report when validation stops (exit 3).
+            assert cp.returncode in (0, 1), f"validation stopped (exit {cp.returncode})"
+            assert "Traceback" not in cp.stderr and "Traceback (most recent call last)" not in cp.stdout
+            text, out = path.read_text(), cp.stdout.splitlines()
+            assert len(out) >= 5 and out[-1].startswith("failures: ")
+            failures = ast.literal_eval(out[-1].removeprefix("failures: "))
+            assert isinstance(failures, list) and cp.returncode == int(bool(failures))
+            header = (f"**Verdict: FAIL** (failures: {', '.join(failures)})" if failures else
+                      "**Verdict: PASS** (every check below that can fail the run passed)")
+            assert [s for s in out if s.startswith("**Verdict:")] == [header]
+            stats = re.findall(r"^- (?:PDF words|Exact 8-gram|Accounted for|Unaccounted).*", text, re.M)
+            tail = len(out) - len(stats) - 1
+            assert len(stats) >= 3 and out[tail:-1] == stats
+            summary = "\n".join(out[out.index(header):tail])
+            assert text.startswith("# Validation report\n\n" + summary + "\n") and text.count("\n**Verdict:") == 1
+            assert not re.search(r"stopped|incomplete|did not finish|not checked|nothing compared", header, re.I)
+            parts = re.split(r"^## (\d+[a-z]?)\. .+\n", text, flags=re.M)
+            ids = parts[1::2]
+            # Text through saved notes, then the meaning and chart checks.
+            assert ids[:7] == ["1", "2", "3", "3b", "4", "4b", "4c"] and len(ids) >= 9
+            assert len(set(ids)) == len(ids) and text.endswith("\n") and all(s.strip() for s in parts[2::2])
+            sections = dict(zip(ids, parts[2::2]))
+            if deleted:
+                missing = re.findall(r"^- p\d+: .* — missing: (\{[^{}]*\}) \(", sections["1"], re.M)
+                lost = {w for row in missing for w in ast.literal_eval(row)}
+                assert lost.intersection(re.findall(r"[a-z0-9]+", deleted.lower())), "no missing word from the deletion"
+            if inserted_at:
+                assert re.search(rf"^  - L{inserted_at}: .* — extra: ", sections["1"], re.M), "wrong insertion line"
+            return set(failures), sections
 
         # Control (TeX route: 2611.34624)
         c1 = clone_paper("2611.34624", "ctrl_tex")
-        assert validate_ok(c1), "unmodified TeX control failed"
+        assert not validate(c1)[0], "unmodified TeX control failed"
         print("  ok  TeX unmodified control -> PASS")
 
         # Mutation 1: delete a body sentence
@@ -261,7 +292,7 @@ def test_mutations():
         idx = txt.index(target)
         end = txt.index(".", idx) + 1
         (m1 / "out/paper.md").write_text(txt[:idx] + txt[end:])
-        assert not validate_ok(m1), "sentence deletion was not caught"
+        assert "unaccounted text" in validate(m1, deleted=txt[idx:end])[0], "sentence deletion was not caught"
         print("  ok  sentence deletion -> FAIL (caught)")
 
         # Mutation 2: delete a Markdown table row while leaving CSV intact
@@ -270,21 +301,28 @@ def test_mutations():
         lines2 = txt2.splitlines(keepends=True)
         drop_i = next(i for i, l in enumerate(lines2) if hashlib.sha256(l.strip().encode()).hexdigest()
                       == "8fb1522c07e7e1f388d4aae0431230d72e27e934a9cdc9bc17f99c1920c18444")
-        del lines2[drop_i]
+        deleted = lines2.pop(drop_i)
         (m2 / "out/paper.md").write_text("".join(lines2))
-        assert not validate_ok(m2), "Markdown table row deletion was not caught"
+        assert "unaccounted text" in validate(m2, deleted=deleted)[0], "Markdown table row deletion was not caught"
         print("  ok  Markdown table row deletion (CSV untouched) -> FAIL (caught)")
 
         # Mutation 3: PDF-route control + number deletion (1602.03837)
         c2 = clone_paper("1602.03837", "ctrl_pdf")
-        assert validate_ok(c2), "unmodified PDF control failed"
+        assert not validate(c2)[0], "unmodified PDF control failed"
         print("  ok  PDF-route unmodified control -> PASS")
 
         m3 = clone_paper("1602.03837", "mut_num")
         txt3 = (m3 / "out/paper.md").read_text()
-        assert "150914" in txt3
-        (m3 / "out/paper.md").write_text(txt3.replace("150914", "XXXXXX"))
-        assert not validate_ok(m3), "numeric deletion on PDF route was not caught"
+        number, replacement = "150914", "XXXXXX"
+        assert number in txt3
+        (m3 / "out/paper.md").write_text(txt3.replace(number, replacement))
+        failed, details = validate(m3)
+        # The PDF check can name the missing token or the word that replaced it.
+        lost = re.search(rf"^- p\d+: .* — missing: .*'{number}': ", details["1"], re.M)
+        added = re.search(rf"^  - L\d+: .* — extra: .*'{replacement.lower()}': ", details["1"], re.M)
+        assert ("missing numbers" in failed and f"  - `{number}` — context: " in details["2"]
+                or "unaccounted text" in failed and lost
+                or "inserted/ungrounded text" in failed and added), "numeric deletion on PDF route was not caught"
         print("  ok  PDF-route numeric token deletion -> FAIL (caught)")
 
         # Mutation 4: inserted negation in body prose (Section 1b symmetric precision check)
@@ -295,7 +333,9 @@ def test_mutations():
         at4 = re.match(r"(?:\S+ ){3}", anchor4).end()
         assert anchor4 in txt4
         (m4 / "out/paper.md").write_text(txt4.replace(anchor4, anchor4[:at4] + "never " + anchor4[at4:], 1))
-        assert not validate_ok(m4), "inserted negation in body prose was not caught"
+        # Both paragraph insertions start two newlines below this same anchor.
+        line = txt4.count("\n", 0, txt4.index(anchor4)) + 1
+        assert "inserted/ungrounded text" in validate(m4, inserted_at=line)[0], "inserted negation in body prose was not caught"
         print("  ok  inserted negation in body prose -> FAIL (caught)")
 
         # Mutation 5: fabricated body prose paragraph
@@ -303,21 +343,38 @@ def test_mutations():
         txt5 = (m5 / "out/paper.md").read_text()
         fab = "\n\nOur fabricated experiment demonstrates completely unrelated synthetic findings across twenty imaginary benchmarks with zero grounding in the source document.\n\n"
         (m5 / "out/paper.md").write_text(txt5.replace(anchor4, fab + anchor4, 1))
-        assert not validate_ok(m5), "fabricated body paragraph was not caught"
+        assert "inserted/ungrounded text" in validate(m5, inserted_at=line + 2)[0], "fabricated body paragraph was not caught"
         print("  ok  fabricated body paragraph -> FAIL (caught)")
 
         # Mutation 6: sign flip on a negative number (signed number check)
         m6 = clone_paper("1602.03837", "mut_sign")
-        txt6 = (m6 / "out/paper.md").read_text()
-        assert "−0.07" in txt6
-        (m6 / "out/paper.md").write_text(txt6.replace("−0.07", "+0.07").replace("-0.07", "+0.07"))
-        assert not validate_ok(m6), "sign flip on negative number was not caught"
+        # Section 2 pools paper.md and the CSVs. A copy of the negative in either keeps the sign present.
+        md6 = m6 / "out/paper.md"
+        negative = "−0.07"
+        signed = re.compile(r"[-−]" + re.escape(negative[1:]) + r"(?!\d|\.\d|[Ee][+−-]?\d)")
+        changes = {}
+        for path in [md6, *(m6 / "out/tables").glob("*.csv")]:
+            text = path.read_bytes().decode("utf-8")
+            if path == md6:
+                assert any(m[0] == negative for m in signed.finditer(text))
+            edited, count = signed.subn("+" + negative[1:], text)
+            if count:
+                changes[path] = edited.encode("utf-8")
+        assert md6 in changes and len(changes) > 1, "expected the negative in paper.md and a table CSV"
+        for path, data in changes.items():
+            path.write_bytes(data)
+            assert path.read_bytes() == data
+        failed, details = validate(m6)
+        missing = f"  - signed `-{negative[1:]}` missing minus sign in output"
+        assert "missing signed numbers" in failed and missing in details["2"].splitlines(), "sign flip on negative number was not caught"
         print("  ok  sign flip on negative number -> FAIL (caught)")
 
         # Mutation 7: sidecar drift (agent/data/*.json diverges from out/figures/*.json)
-        m7 = clone_paper("1706.03762", "mut_sidecar")
-        sc = m7 / "agent/data/fig3.json"
-        if sc.exists():
+        sidecar_paper = "1706.03762"
+        if has_sources(sidecar_paper, "sidecar consistency"):
+            m7 = clone_paper(sidecar_paper, "mut_sidecar")
+            sc = m7 / "agent/data/fig3.json"
+            assert not validate(m7)[0], "unmodified sidecar control failed"
             sc.write_text(sc.read_text() + "\n")
             sc_data = json.loads(sc.read_text())
             if isinstance(sc_data, dict):
@@ -325,7 +382,9 @@ def test_mutations():
             elif isinstance(sc_data, list):
                 sc_data.append({"_tampered": True})
             sc.write_text(json.dumps(sc_data))
-            assert not validate_ok(m7), "sidecar mismatch was not caught"
+            failed, details = validate(m7)
+            sidecar = f"  - out/figures/{sc.name} missing or out of sync with agent/data/{sc.name}"
+            assert "sidecar consistency" in failed and sidecar in details["2"].splitlines(), "sidecar mismatch was not caught"
             print("  ok  sidecar agent/data vs out/figures mismatch -> FAIL (caught)")
 
         # Mutation 8: 1-word directional polarity flip in body prose (tests _POLARITY_WORDS)
@@ -335,7 +394,7 @@ def test_mutations():
         (m8 / "out/paper.md").write_text(txt8.replace(anchor4, anchor4[:at4] + "significantly " + anchor4[at4:], 1))
         # Also test direct directional polarity swap ("significantly" -> "higher" inside sentence)
         (m8 / "out/paper.md").write_text(txt8.replace(anchor4, anchor4[:at4] + "lower " + anchor4[at4:], 1))
-        assert not validate_ok(m8), "1-word polarity insertion in body prose was not caught"
+        assert "inserted/ungrounded text" in validate(m8, inserted_at=line)[0], "1-word polarity insertion in body prose was not caught"
         print("  ok  1-word directional polarity insertion -> FAIL (caught)")
 
         # Mutation 9: domain-vocabulary hallucinated paragraph (all words in PDF vocab, zero PDF bigrams)
@@ -346,25 +405,28 @@ def test_mutations():
             "evaluation dataset summary prompt length system result agent method training experiment.\n\n"
         )
         (m9 / "out/paper.md").write_text(txt9.replace(anchor4, dom_fab + anchor4, 1))
-        assert not validate_ok(m9), "domain-vocabulary fabricated paragraph was not caught"
+        assert "inserted/ungrounded text" in validate(m9, inserted_at=line + 2)[0], "domain-vocabulary fabricated paragraph was not caught"
         print("  ok  domain-vocabulary fabricated paragraph (bigram check) -> FAIL (caught)")
 
         # Mutation 10: duplicate number dropped / cell mutated in Markdown table part (CSV multiplicity parity)
         m10 = clone_paper("2611.34624", "mut_tblmult")
         tpart = m10 / "out/parts/table01.md"
         tcsv = m10 / "out/tables/table01.csv"
-        if tpart.exists() and tcsv.exists():
-            pt = tpart.read_text()
-            mnum = re.search(r"\b\d+\.\d+\b", pt)
-            assert mnum, "no decimal in table01.md"
-            (m10 / "out/parts/table01.md").write_text(pt.replace(mnum.group(0), "0.000", 1))
-            assert not validate_ok(m10), "table CSV/Markdown numeric multiplicity mismatch was not caught"
-            print("  ok  table CSV/Markdown numeric multiplicity mismatch -> FAIL (caught)")
+        assert tpart.is_file() and tcsv.is_file()
+        pt = tpart.read_text()
+        mnum = re.search(r"\b\d+\.\d+\b", pt)
+        assert mnum, "no decimal in table01.md"
+        tpart.write_text(pt[:mnum.start()] + "0.000" + pt[mnum.end():])
+        failed, details = validate(m10)
+        prefix = f"  - {tcsv.name} vs parts/{tpart.name}: missing counts="
+        lost = re.search(rf"^{re.escape(prefix)}.*'{re.escape(mnum[0])}': [1-9]", details["2"], re.M)
+        assert "table number multiplicity" in failed and lost, "table CSV/Markdown numeric multiplicity mismatch was not caught"
+        print("  ok  table CSV/Markdown numeric multiplicity mismatch -> FAIL (caught)")
 
         # Mutation 11: live cell()/col() claims.json evaluation + missing claims.json failure when tables exist
         m11 = clone_paper("2611.34624", "mut_claims")
         (m11 / "agent/claims.json").unlink()
-        assert not validate_ok(m11), "missing agent/claims.json on paper with tables was not caught"
+        assert "missing claims.json" in validate(m11)[0], "missing agent/claims.json on paper with tables was not caught"
         print("  ok  missing agent/claims.json (paper has tables) -> FAIL (caught)")
         # Live cell() expression passing on real CSV cell, then failing when CSV cell is tampered
         t1_rows = [r for r in (m11 / "out/tables/table01.csv").read_text().splitlines() if r.strip()]
@@ -387,23 +449,27 @@ def test_mutations():
             "tol": 0.001,
             "where": "Table 1",
         }]))
-        assert validate_ok(m11), "live cell() claim check should PASS on matching CSV cell"
-        (m11 / "agent/claims.json").write_text(json.dumps([{
+        assert not validate(m11)[0], "live cell() claim check should PASS on matching CSV cell"
+        mismatch = {
             "claim": "live CSV cell check wrong",
             "stated": num_cell[2] + 5.0,
             "expr": f"cell('table01', {num_cell[0]}, {num_cell[1]})",
             "tol": 0.001,
             "where": "Table 1",
-        }]))
-        assert not validate_ok(m11), "live cell() claim mismatch was not caught"
+        }
+        (m11 / "agent/claims.json").write_text(json.dumps([mismatch]))
+        failed, details = validate(m11)
+        diff = (f"- DIFF {mismatch['claim']} — stated {mismatch['stated']}, "
+                f"recomputed {num_cell[2]:.4f} ({mismatch['where']})")
+        assert "claims" in failed and diff in details["4"].splitlines(), "live cell() claim mismatch was not caught"
         print("  ok  live cell() claims.json check (match -> PASS, mismatch -> FAIL) verified")
 
         # Mutation 12: fabricated number in agent/overview.md surfaces explicit warning
         m12 = clone_paper("1512.03385", "mut_ovnum")
         ov = m12 / "agent/overview.md"
         ov.write_text(ov.read_text() + "\n\nFabricated overview claim: error dropped by -98.765 in test.\n")
-        cp12 = subprocess.run([PY, str(HARNESS / "validate.py"), str(m12)], capture_output=True, text=True)
-        rpt12 = (m12 / "out/validation_report.md").read_text()
+        _, details = validate(m12)
+        rpt12 = details["4b"]
         assert re.search(r"- `agent/overview\.md`:.*\b98\.765", rpt12) and "not traced to the paper" in rpt12, rpt12[:600]
         print("  ok  untraced number in agent/overview.md -> listed in the validation report")
 
