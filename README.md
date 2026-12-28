@@ -123,6 +123,9 @@ The report starts with one of three verdicts. `PASS`: the text matches the PDF. 
 scan, so they compared the output with OCR, not with the page. `FAIL`: the reasons follow. The commands print `MISSING` when
 there is no report, and `UNKNOWN` when they find no verdict in it.
 
+If you see **Markdown check incomplete**, use the PDF. The short report names the file Pandoc could not finish checking
+and explains why. A memory stop can occur even when the word count matches the PDF.
+
 ## Known limits
 
 - **Read the notes critically.** A saved note can fail validation if its file, figure, footnote or page reference no longer

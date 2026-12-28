@@ -4,18 +4,23 @@ Every document here is our own; none holds text of a paper.
 Run by run_all.py; on its own: .venv/bin/python harness/tests/test_safety.py [part of a test's name ...]
 """
 import concurrent.futures
+import contextlib
+import errno
 import functools
+import io
 import json
 import os
 import pathlib
 import random
 import re
+import runpy
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 import pymupdf
@@ -451,6 +456,509 @@ def test_quote_without_the_backslashes(td):
     (td / "out/paper.md").write_text("# Boats\n\nThe end is marked by \\<EOS> after 12 boats.\n")
     for quote in ("marked by <EOS> after 12 boats", "marked by \\<EOS> after 12 boats"):
         assert extract_table.verify_quote(td / "out", quote, "paper.md", "12")["verified"], quote
+
+
+_EMPTY_TREE = """print('{"blocks": []}')"""
+_SLOW_TREE = "import time; time.sleep(1)\n" + _EMPTY_TREE
+
+
+@contextlib.contextmanager
+def _pandoc(program, children=None):
+    """Stand in for just the executable. Keep the real streams, process group and wait."""
+    import psutil
+    popen, started = subprocess.Popen, []
+
+    def launch(cmd, **options):
+        assert cmd == ["pandoc", "--sandbox", "-f", "gfm", "-t", "json"] and not options.get("shell")
+        p = popen([PY, "-I", "-c", program], **options)
+        started.append(p)
+        if children is not None:
+            # Start the timer only once the helper has actually forked.
+            root = psutil.Process(p.pid)
+            for _ in range(300):
+                children[:] = root.children()
+                if children:
+                    break
+                time.sleep(0.01)
+        return p
+
+    try:
+        with mock.patch.object(shutil, "which", return_value="pandoc"), mock.patch.object(subprocess, "Popen", launch):
+            yield started
+    finally:
+        for child in children or ():
+            with contextlib.suppress(psutil.NoSuchProcess):
+                child.kill()
+        for p in started:
+            if p.returncode is None:
+                p.kill()
+                p.wait()
+
+
+def test_pandoc_process_io(td):
+    """Two large outputs before a large input, a quick exit, no executable, and launch and reader errors."""
+    program = """import json, sys
+sys.stdout.write(" " * 200000)
+sys.stderr.write("x" * 200000)
+print(json.dumps({"blocks": [{"t": "Str", "c": sys.stdin.buffer.read().decode()}]}))
+"""
+    text = "boats é\n" * 30000
+    with _pandoc(program):
+        assert judge._said(judge.tree(text)) == text
+    with _pandoc(_EMPTY_TREE):
+        assert judge.works("boats") == []
+
+    # macOS can refuse the group signal while the exited leader is still a zombie.
+    def denied(pgid, sig):
+        p = started[0]
+        assert pgid == p.pid
+        if sig == signal.SIGKILL:
+            assert p.returncode is None
+            raise PermissionError(errno.EPERM, "unreaped leader")
+        assert sig == 0 and p.returncode == 0
+        if probe is not None:
+            raise probe
+
+    for probe in (ProcessLookupError(errno.ESRCH, "gone"), None, PermissionError(errno.EPERM, "unknown")):
+        with _pandoc(_EMPTY_TREE) as started, mock.patch.object(os, "killpg", side_effect=denied) as group:
+            found = judge.works("boats")
+            assert group.call_count == 2 and started[0].returncode == 0
+            if isinstance(probe, ProcessLookupError):
+                assert found == [], found
+            else:
+                assert "could not stop the process group" in found[0][1], found
+
+    with mock.patch.object(shutil, "which", return_value=None):
+        assert judge.works("boats") is None
+    with mock.patch.object(shutil, "which", return_value="pandoc"), mock.patch.object(subprocess, "Popen", side_effect=FileNotFoundError):
+        assert "could not be started" in judge.works("boats")[0][1]
+    for program in ("raise SystemExit(1)", "print('bad JSON')", "print('{}')"):
+        with _pandoc(program):
+            assert judge.works("boats")[0][0] == "a file that pandoc cannot judge"
+
+
+def test_pandoc_process_stop(td):
+    """Fail closed on memory, missing or broken monitoring, and reap on cancellation. The next check still works."""
+    import psutil
+    import tomllib
+    with _pandoc(_SLOW_TREE) as started, mock.patch.object(judge, "MAX_RSS_BYTES", 1, create=True):
+        found = judge.works("boats")
+        assert found and "memory limit" in found[0][1] and started[0].returncode == -signal.SIGKILL, found
+    with _pandoc(_EMPTY_TREE) as started, mock.patch.dict(sys.modules, {"psutil": None}):
+        assert "monitor could not start" in judge.works("boats")[0][1] and not started
+    with _pandoc(_EMPTY_TREE) as started, mock.patch.object(signal, "getsignal", return_value=signal.SIG_IGN):
+        assert "cannot track" in judge.works("boats")[0][1] and not started
+    for target, method, error in ((psutil, "Process", psutil.AccessDenied()), (psutil.Process, "memory_info", psutil.AccessDenied()),
+                                  (psutil.Process, "memory_info", KeyboardInterrupt())):
+        with _pandoc(_SLOW_TREE) as started, mock.patch.object(target, method, side_effect=error):
+            try:
+                found = judge.works("boats")
+                assert isinstance(error, psutil.AccessDenied) and "monitor" in found[0][1]
+            except KeyboardInterrupt:
+                assert isinstance(error, KeyboardInterrupt)
+            assert started[0].returncode == -signal.SIGKILL
+    for error in (PermissionError, ProcessLookupError, PermissionError(errno.EPERM, "live leader")):
+        with (_pandoc(_SLOW_TREE) as started, mock.patch.object(judge, "MAX_RSS_BYTES", 1, create=True),
+              mock.patch.object(os, "killpg", side_effect=error) as group):
+            assert "monitor" in judge.works("boats")[0][1] and started[0].returncode == -signal.SIGKILL
+            group.assert_called_once_with(started[0].pid, signal.SIGKILL)
+
+    # An empty group only resolves the cleanup error. Keep a failure on the last sample.
+    watch = judge._watch
+
+    def stop_at_exit(*args):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            watch(*args)
+        raise problem
+
+    for problem, why in ((judge._Stopped("memory limit"), "memory limit"), (subprocess.TimeoutExpired("pandoc", 1), "seconds"),
+                         (psutil.AccessDenied(), "monitor failed")):
+        with (_pandoc(_EMPTY_TREE) as started, mock.patch.object(judge, "_watch", stop_at_exit),
+              mock.patch.object(os, "killpg", side_effect=[PermissionError(errno.EPERM, "zombie"), ProcessLookupError(errno.ESRCH, "gone")])):
+            found = judge.works("boats")
+            assert why in found[0][1] and started[0].returncode == 0, found
+
+    # Darwin can report a zombie or NoSuchProcess before a wait can collect the child.
+    def launch(cmd, **streams):
+        blocks = [] if vanished else [{"t": "Image", "c": [[], [], ["boat.png", ""]]}]
+        streams["stdout"].write(json.dumps({"blocks": blocks}).encode())
+        return child
+
+    def collect(timeout=None):
+        assert timeout is not None and 0 < timeout <= 1
+        if code is None:          # even the direct kill was refused
+            raise subprocess.TimeoutExpired("pandoc", timeout)
+        child.returncode = code
+        return code
+
+    for vanished, code in ((False, 0), (True, 0), (True, 1), (True, None)):
+        root = mock.Mock()
+        root.status.side_effect = [psutil.NoSuchProcess(123) if vanished else psutil.STATUS_ZOMBIE]
+        child = mock.Mock(pid=mock.sentinel.pandoc, returncode=None)
+        child.poll.return_value = None
+        child.wait.side_effect = collect
+        child.kill.side_effect = PermissionError(errno.EPERM, "direct kill refused")
+        with (mock.patch.object(shutil, "which", return_value="pandoc"), mock.patch.object(subprocess, "Popen", side_effect=launch),
+              mock.patch.object(psutil, "Process", return_value=root), mock.patch.object(guard, "kill_descendants") as descendants,
+              mock.patch.object(os, "killpg", side_effect=[PermissionError(errno.EPERM, "unreaped"), ProcessLookupError(errno.ESRCH, "gone")]) as group):
+            found = judge.works("boats")
+            child.poll.assert_called_once_with()
+            if code is None:
+                assert "could not confirm" in found[0][1] and child.wait.call_count == 2, found
+                group.assert_called_once_with(child.pid, signal.SIGKILL)
+                descendants.assert_called_once_with(child)
+                child.kill.assert_called_once_with()
+            else:
+                assert group.call_args_list == [mock.call(child.pid, signal.SIGKILL), mock.call(child.pid, 0)]
+                child.wait.assert_called_once()
+                descendants.assert_not_called()
+                child.kill.assert_not_called()
+                if code:
+                    assert "monitor failed" in found[0][1], found
+                elif vanished:
+                    assert found == [], found
+                else:
+                    assert found == [("a picture", "boat.png")], found
+    with _pandoc(_EMPTY_TREE):
+        assert judge.works("boats") == []
+    deps = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert any(re.match(r"psutil\b", d) for d in deps)
+
+
+def test_pandoc_process_guard_cancellation(td):
+    """The outer guard lets the validator unwind its own child cleanup and always waits for it."""
+    for force in (False, True):
+        validator = mock.Mock(stderr=[])
+        validator.wait.side_effect = [KeyboardInterrupt(), subprocess.TimeoutExpired("validate", 1), -signal.SIGKILL] if force else [KeyboardInterrupt(), -signal.SIGINT]
+        with mock.patch.object(subprocess, "Popen", return_value=validator):
+            try:
+                guard.run("validate.py", td)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("lost the cancellation")
+        validator.send_signal.assert_called_once_with(signal.SIGINT)
+        assert validator.kill.called == force and validator.wait.call_count == 2 + force
+
+
+_SLEEPING_FAMILY = """import subprocess, sys, time
+subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(5)"])
+time.sleep(5)
+"""
+
+
+def _assert_stopped(child):
+    import psutil
+    with contextlib.suppress(psutil.NoSuchProcess):
+        for _ in range(100):
+            if not child.is_running() or child.status() == psutil.STATUS_ZOMBIE:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("Pandoc's child survived the stop")
+
+
+def test_pandoc_process_children(td):
+    """Neither process alone reaches the limit. Both are stopped on their combined size and on timeout."""
+    import psutil
+    for limit, seconds, why in ((11, 2, "memory limit"), (20, 0.1, "seconds"), (11, 2, "process group")):
+        children = []
+        denied = mock.patch.object(os, "killpg", side_effect=PermissionError) if why == "process group" else contextlib.nullcontext()
+        with (_pandoc(_SLEEPING_FAMILY, children) as started, denied,
+              mock.patch.object(psutil.Process, "memory_info", return_value=SimpleNamespace(rss=6)),
+              mock.patch.object(judge, "MAX_RSS_BYTES", limit, create=True), mock.patch.object(judge, "SECONDS", seconds)):
+            found = judge.works("boats")
+            assert why in found[0][1] and started[0].returncode == -signal.SIGKILL, found
+            assert len(children) == 1
+            _assert_stopped(children[0])
+
+
+def test_pandoc_process_sigterm(td):
+    """Terminate an isolated guard job. Both helpers in the separate session must stop, even if the validator hangs."""
+    import psutil
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        raise AssertionError("cannot reserve the test job PID until wait")
+    for inherited in (signal.SIG_IGN, lambda *_: None):
+        with mock.patch.object(signal, "getsignal", return_value=inherited), mock.patch.object(signal, "signal") as change:
+            with guard.defer_termination() as pending:
+                assert not pending()
+            change.assert_not_called()
+
+    script = td / "validator.py"
+    for sig, force in ((signal.SIGTERM, False), (signal.SIGTERM, True), (signal.SIGHUP, False)):
+        script.write_text(f"""import signal, sys
+sys.path.insert(0, {str(HARNESS)!r})
+import guard, judge, psutil
+signal.signal({int(sig)}, signal.SIG_DFL)
+if guard.INSIDE not in sys.argv:
+    sys.exit(guard.run(__file__, sys.argv[1]))
+if {force}:
+    signal.signal({int(sig)}, signal.SIG_IGN)
+judge._run([sys.executable, "-I", "-c", {_SLEEPING_FAMILY!r}], psutil)
+""")
+        owned = []
+        job = subprocess.Popen([PY, "-I", "-B", str(script), str(td)], start_new_session=True)
+        try:
+            root = psutil.Process(job.pid)
+            for _ in range(300):
+                owned = root.children(recursive=True)
+                if len(owned) == 3:
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("the validator and both helpers did not start")
+            # The unreaped session leader must still own this group, separate from the test runner.
+            if not root.is_running() or job.pid <= 1 or job.pid == os.getpgrp() or os.getsid(job.pid) != job.pid or os.getpgid(job.pid) != job.pid:
+                raise AssertionError("refusing to signal an unverified test group")
+            assert sum(os.getpgid(child.pid) != job.pid for child in owned) == 2
+            os.killpg(job.pid, sig)
+            assert job.wait(timeout=3) == -sig
+            for child in owned:
+                _assert_stopped(child)
+        finally:
+            for child in reversed(owned):
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    child.kill()
+            if job.returncode is None:
+                job.kill()
+                job.wait()
+
+
+def _markdown_sample(td):
+    body = "The boats leave the harbour in the morning.\n"
+    P = small_paper(td, body)
+    (P / "raw/metadata.json").unlink()          # a single sentence without a title block
+    files = {"paper.md": {"tokens": 8}, "paper.slim.md": {"tokens": 8}}
+    for name in files:
+        (P / "out" / name).write_text(body)
+    (P / "out/source_comments.md").write_text("Comments\n")
+    (P / "out/index.json").write_text(json.dumps(dict(files=files, sections=[], objects=[], tokenizer="test")))
+    manifest = P / "work/manifest.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "latex_error": "<b>omit-this-warning</b>"}))
+    return P
+
+
+def _judge_run(P, stop=None, link=None, monitor=False, picture=None):
+    """Run validate.py in the current interpreter so only the specified read hits a low limit or missing monitor."""
+    reads, tree, output = [], judge.tree, io.StringIO()
+
+    def read(md):
+        reads.append(md)
+        if len(reads) == stop:
+            problem = mock.patch.dict(sys.modules, {"psutil": None}) if monitor else mock.patch.object(judge, "MAX_RSS_BYTES", 1, create=True)
+            with _pandoc(_SLOW_TREE), problem:
+                return tree(md)
+        if len(reads) == link:
+            return [{"t": "Link", "c": [["", [], []], [{"t": "Str", "c": "boats"}], ["https://e.example", ""]]}]
+        if len(reads) == picture:
+            return [{"t": "Image", "c": [["", [], []], [], ["https://e.example/image", ""]]}]
+        return []
+
+    script = str(HARNESS / "validate.py")
+    with mock.patch.object(judge, "tree", read), mock.patch.object(sys, "argv", [script, str(P)]), contextlib.redirect_stdout(output):
+        try:
+            runpy.run_path(script)
+        except SystemExit as ex:
+            return ex.code, reads, output.getvalue(), (P / "out/validation_report.md").read_text()
+    raise AssertionError("validate.py did not return a verdict")
+
+
+def _read_json(P, view):
+    with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.suppress(SystemExit):
+        cli_mod.main(["read", str(P), view, "--json"])
+    return json.loads(output.getvalue())
+
+
+def test_pandoc_validation_files(td):
+    """Stop at each of the four reads, suppress later reads, keep the counts and never publish a stale PASS."""
+    P = _markdown_sample(td)
+    for n, name in enumerate(("paper.md", "paper.slim.md", "source_comments.md", "validation_report.md"), 1):
+        (P / "out/validation_report.md").write_text("**Verdict: PASS**")
+        rc, reads, said, report = _judge_run(P, stop=n, monitor=n == 2)
+        assert rc == guard.STOPPED and len(reads) == n, (rc, len(reads), said)
+        if n == 4:
+            assert "**Verdict: PASS**" in reads[-1] and "omit-this-warning" in reads[-1], reads[-1]
+        parsed = cli_mod._parse_report(P)
+        assert parsed["verdict"] == "FAIL" and len(parsed["failures"]) == 1, parsed
+        assert (parsed["pdf_words"], parsed["exact"], parsed["accounted"]) == (8, 100, 100), parsed
+        for text in (said, report, parsed["failures"][0], cli_mod.plain_words.from_report(report)):
+            assert f"Markdown check incomplete for {name}" in text and ("monitor" if n == 2 else "memory limit") in text, text
+            assert not any(t in text for t in ("HTML or links", "PASS", "You can use", "omit-this-warning")), text
+    for view in ("--status", "--index"):
+        for flags in ([], ["--json"]):
+            with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.suppress(SystemExit):
+                cli_mod.main(["read", str(P), view, *flags])
+            assert "FAIL" in output.getvalue() and "Markdown check incomplete for validation_report.md" in output.getvalue()
+            if flags:
+                data = json.loads(output.getvalue())
+                assert data["verdict"] == "FAIL" and data["failures"] == parsed["failures"] and data["markdown_findings"] == 0, data
+    rc, reads, said, report = _judge_run(P)
+    assert rc == 0 and len(reads) == 4 and "**Verdict: PASS**" in report and "incomplete" not in said, said
+    for view in ("--status", "--index"):
+        data = _read_json(P, view)
+        assert "failures" not in data and "markdown_findings" not in data and "incomplete" not in str(data), data
+        if view == "--status":
+            assert data["verdict"] == "PASS"
+    rc, reads, said, report = _judge_run(_markdown_sample(td / "next"))
+    assert rc == 0 and len(reads) == 4 and "**Verdict: PASS**" in said and "incomplete" not in report, said
+
+
+def test_pandoc_validation_findings(td):
+    """A report link overturns a passing draft. A real earlier link and a separate failure survive an incomplete check."""
+    P = _markdown_sample(td)
+    rc, reads, said, report = _judge_run(P, link=4)
+    assert rc == 1 and "**Verdict: PASS**" in reads[-1]
+    assert "HTML or links in the report" in report and "incomplete" not in report
+    assert "PASS" not in report + said and "You can use" not in cli_mod.plain_words.from_report(report), said
+    (P / "out/paper.slim.md").write_text("Different text\n")
+    import meaning
+    with mock.patch.object(meaning, "run", return_value=([], ["figure 1, ) <b>x</b> [a](https://e.example) text"])):
+        rc, reads, said, report = _judge_run(P, link=1, stop=3)
+    failures = cli_mod._parse_report(P)["failures"]
+    assert rc == guard.STOPPED and len(reads) == 3 and "HTML or links from the paper" in failures and "slim view expansion" in failures, failures
+    assert "source_comments.md" in failures[-1] and "Findings in the finished files: 1" in report, report
+    assert not any(marker in report + said for marker in ("<b>", "https://", "[a]")), (report, said)
+
+
+def test_pandoc_validation_kinds(td):
+    """A hidden character on the stopped read or a picture on an earlier read has its own name and count."""
+    P = _markdown_sample(td)
+    for comments, picture, kind in (("boat\u202egnp.exe", None, "a character that nobody sees in source_comments.md"),
+                                    ("Comments", 2, "a picture in paper.slim.md")):
+        (P / "out/source_comments.md").write_text(comments + "\n")
+        rc, reads, said, report = _judge_run(P, stop=3, monitor=True, picture=picture)
+        parsed = cli_mod._parse_report(P)
+        assert rc == guard.STOPPED and len(reads) == 3 and parsed["markdown_findings"] == 1, parsed
+        assert len(parsed["failures"]) == 2 and kind in parsed["failures"], parsed
+        assert "Markdown check incomplete for source_comments.md" in parsed["failures"][-1] and "monitor" in parsed["failures"][-1]
+        assert "Findings in the finished files: 1" in report and "HTML or links" not in said + report
+        assert not any(t in said + report for t in ("\u202e", "https://", "omit-this-warning", "PASS"))
+        for view in ("--status", "--index"):
+            data = _read_json(P, view)
+            assert data["failures"] == parsed["failures"] and data["markdown_findings"] == 1, data
+
+
+def test_pandoc_validation_file_errors(td):
+    """Keep a stop through an unreadable slim part, another check breaking, or a finished file that cannot be read."""
+    import meaning
+    P = _markdown_sample(td)
+    slim = P / "out/paper.slim.md"
+    original = slim.read_text()
+    slim.write_text("> **Slim view:** Detail → `parts/missing.md`\n")
+    rc, reads, said, report = _judge_run(P, stop=1)
+    parsed = cli_mod._parse_report(P)
+    assert rc == guard.STOPPED and len(reads) == 1 and parsed["verdict"] == "FAIL", parsed
+    assert (parsed["pdf_words"], parsed["exact"], parsed["accounted"]) == (8, 100, 100), parsed
+    assert "slim view expansion" in parsed["failures"] and "missing slim view part" in parsed["failures"]
+    for text in (said, report, parsed["failures"][-1]):
+        assert "Markdown check incomplete for paper.md" in text and "memory limit" in text and "parts/missing" not in text, text
+    slim.write_text(original)
+    with mock.patch.object(meaning, "run", side_effect=RuntimeError("<b>later error</b>")):
+        try:
+            _judge_run(P, link=1, stop=2, monitor=True)
+        except RuntimeError as ex:
+            assert str(ex) == "<b>later error</b>"
+        else:
+            raise AssertionError("expected the later check to break")
+    parsed = cli_mod._parse_report(P)
+    assert parsed["markdown_findings"] == 1 and "a link in paper.md" in parsed["failures"] and guard.CHECKS_PENDING in parsed["failures"]
+    assert "paper.slim.md" in parsed["failures"][-1] and "monitor" in parsed["failures"][-1] and "<b>" not in str(parsed)
+    comments = P / "out/source_comments.md"
+    comments.unlink()
+    comments.mkdir()
+    rc, reads, said, report = _judge_run(P, link=1)
+    assert rc == guard.STOPPED and len(reads) == 2 and "source_comments.md because the file could not be read" in report
+    assert "a link in paper.md" in report and "PASS" not in report + said and guard.CHECKS_PENDING not in report
+
+
+def test_pandoc_fallback(td):
+    """The run summary and JSON keep the stop whether the PDF comparison is skipped, restored or selected."""
+    P = _markdown_sample(td)
+    rc, _, _, report = _judge_run(P, stop=4)
+    _, _, _, completed = _judge_run(P, link=1, picture=2)
+    _, _, _, comparison = _judge_run(P, stop=4, picture=2)
+    with mock.patch.dict(os.environ, {cli_mod.plain_words.RUN_SUMMARY: "1"}):
+        _, _, picture_progress, picture_only = _judge_run(P, picture=1)
+        comments = P / "out/source_comments.md"
+        comments.write_text("boat\u202egnp.exe\n")
+        _, _, hidden_progress, hidden_only = _judge_run(P)
+        comments.write_text("Comments\n")
+    (P / "raw/src").mkdir()
+    low = report.replace("Accounted for: **100.00%**", "Accounted for: **40.00%**")
+    prior = (1, "**Verdict: FAIL** (failures: unaccounted text)\n- PDF words: 12\n- Accounted for: **50.00%**\n")
+
+    def run(results, as_json=True):
+        pending, output = list(results), io.StringIO()
+
+        def stage(cmd, cwd, env, **kwargs):
+            if pathlib.Path(cmd[1]).name != "validate.py":
+                return 0, ""
+            code, text = pending.pop(0)
+            if "by pandoc's reading" in text:
+                assert env.get(cli_mod.plain_words.RUN_SUMMARY) == "1"
+            (P / "out").mkdir(exist_ok=True)
+            (P / "out/validation_report.md").write_text(text)
+            return code, ""
+
+        args = SimpleNamespace(input=str(P), out=None, dir=str(P), route="auto", json=as_json)
+        with mock.patch.dict(os.environ, {"PAPER_ROUTE": "tex"}), mock.patch.object(cli_mod, "_run_stage", stage), contextlib.redirect_stdout(output):
+            assert cli_mod.cmd_run(args) == 1
+        text = output.getvalue()
+        assert not pending and "Markdown check incomplete for validation_report.md" in text and "PASS" not in text, text
+        return json.loads(text) if as_json else text
+
+    assert "Summary: FAIL" in run([(rc, low)], False)
+    # A crash after saving the report, or even a zero exit status, must not start another validation.
+    for inconsistent in (1, 0):
+        assert "memory limit" in run([(inconsistent, low)], False)
+        res = run([(inconsistent, low)])
+        assert res["exit_code"] == guard.STOPPED and res["stopped_in"] == "6 validate" and res["verdict"] == "FAIL", res
+        assert res["route"] == "tex" and "memory limit" in res["failures"][-1]
+    index = P / "out/index.json"
+    original = index.read_text()
+    index.write_text("{")
+    res = run([(1, low)])
+    assert res["exit_code"] == guard.STOPPED and res["tokens"] == {} and res["pdf_words"] == 8, res
+    index.write_text(original)
+    # Retain the TeX numbers and the two separate totals when a stopped PDF comparison loses.
+    kept = prior[1].replace("unaccounted text", "unaccounted text, HTML or links from the paper")
+    kept += "- Exact 8-gram coverage (strictest view): **41.67%**\n" + next(line for line in completed.splitlines() if "by pandoc's reading" in line) + "\n"
+    res = run([(1, kept), (rc, comparison.replace("Accounted for: **100.00%**", "Accounted for: **40.00%**"))])
+    saved = (P / "out/validation_report.md").read_text()
+    assert "Findings in the finished files: 2" in saved and "Findings in the PDF comparison: 1" in saved and "https://" not in saved
+    for data in (res, cli_mod._parse_report(P), _read_json(P, "--status"), _read_json(P, "--index")):
+        assert data["verdict"] == "FAIL" and data["markdown_findings"] == 2 and data["pdf_comparison_markdown_findings"] == 1, data
+        assert "unaccounted text" in data["failures"] and "PDF comparison - a picture in paper.slim.md" in data["failures"]
+        assert sum("Markdown check incomplete" in f for f in data["failures"]) == 1 and "during the PDF comparison" in data["failures"][-1]
+    assert (res["route"], res["pdf_words"], res["exact"], res["accounted"]) == ("tex", 12, 41.67, 50)
+    # Use the completed report, including the judge's detail rows. Only a real link should retain the old label here.
+    res = run([(1, completed.replace("Accounted for: **100.00%**", "Accounted for: **50.00%**")), (rc, low)])
+    assert "HTML or links from the paper" in res["failures"] and "a link in paper.md" in res["failures"], res
+    for progress, full, kind in ((picture_progress, picture_only, "a picture in paper.md"),
+                                 (hidden_progress, hidden_only, "a character that nobody sees in source_comments.md")):
+        assert "HTML or links from the paper" in full and kind in progress and "HTML or links" not in progress
+        steps = [(1, full.replace("Accounted for: **100.00%**", "Accounted for: **50.00%**")), (rc, low)]
+        plain, res = run(steps, False), run(steps)
+        assert res["route"] == "tex" and res["exit_code"] == guard.STOPPED and res["accounted"] == 50, res
+        texts = [plain, res["in_plain_words"], (P / "out/validation_report.md").read_text()]
+        for data in (res, cli_mod._parse_report(P), _read_json(P, "--status"), _read_json(P, "--index")):
+            assert data["verdict"] == "FAIL" and data["markdown_findings"] == 1 and data["pdf_comparison_markdown_findings"] == 0, data
+            assert kind in data["failures"] and sum(f.startswith("Markdown check incomplete") for f in data["failures"]) == 1, data
+            assert "HTML or links" not in str(data) and "e.example" not in str(data) and "0x202e" not in str(data), data
+        for view in ("--status", "--index"):
+            with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.suppress(SystemExit):
+                cli_mod.main(["read", str(P), view])
+            texts.append(output.getvalue())
+        for text in texts:
+            assert kind in text and "during the PDF comparison" in text, text
+            assert "Findings in the finished files: 1" in text and "Findings in the PDF comparison: 0" in text, text
+            assert not any(t in text for t in ("HTML or links", "a link in", "e.example", "0x202e", "\u202e", "omit-this-warning", "PASS")), text
+    for attempts, route, share in (([(rc, low)], "tex", 40), ([prior, (rc, low)], "tex", 50), ([prior, (rc, report)], "pdf", 100)):
+        res = run(attempts)
+        assert res["exit_code"] == guard.STOPPED and res["stopped_in"] == "6 validate" and res["verdict"] == "FAIL", res
+        assert res["route"] == route and res["accounted"] == share and "memory limit" in res["in_plain_words"], res
+        if share == 50:
+            assert "unaccounted text" in res["failures"] and res["pdf_words"] == 12, res
 
 
 def test_the_judge_fails_a_run(td):

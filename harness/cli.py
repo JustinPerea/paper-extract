@@ -40,6 +40,7 @@ import build_tex as build_mod  # noqa: E402
 import corpus as corpus_mod  # noqa: E402
 import fetch as fetch_mod  # noqa: E402
 import guard  # noqa: E402
+import judge  # noqa: E402
 import plain_words  # noqa: E402
 import safetext  # noqa: E402
 from figsource import PGFPLOTS_INTRO, PGFPLOTS_SOURCE, chart_stem, pgfplots_note, pgfplots_warning  # noqa: E402
@@ -67,10 +68,15 @@ def _parse_report(P):
     m_ex = re.search(r"Exact 8-gram coverage[^*]*\*\*([\d.]+)%\*\*", txt)
     m_w = re.search(r"PDF words:\s*(\d+)", txt)
 
-    failures = []
+    failures, counts = [], {}
     m_vfail = re.search(r"\*\*Verdict:\s*FAIL\*\*\s*\(failures?:\s*([^)]+)\)", txt)
     if m_vfail:
         failures = [f.strip() for f in m_vfail.group(1).split(",") if f.strip()]
+        # Both the regular report and a short stop report can be the retained result.
+        if m := re.search(rf"(?m)^- (?:{re.escape(plain_words.PANDOC_COUNT)}|Findings in the finished files): (\d+)(?: FAIL| OK)?$", txt):
+            counts["markdown_findings"] = int(m[1])
+        if m := re.search(r"(?m)^- Findings in the PDF comparison: (\d+)$", txt):
+            counts["pdf_comparison_markdown_findings"] = int(m[1])
     else:
         m_fail = re.search(r"failures:\s*(\[.*?\])", txt)
         if m_fail:
@@ -111,6 +117,7 @@ def _parse_report(P):
         "exact": float(m_ex.group(1)) if m_ex else None,
         "pdf_words": int(m_w.group(1)) if m_w else None,
         "failures": failures,
+        **counts,
         "warnings": warnings,
         "missing_agent_files": missing_agent,
     }
@@ -216,6 +223,27 @@ def _put_back(P):
     aside.rmdir()
 
 
+def _markdown_stop(report):
+    if report["verdict"] == "FAIL":
+        return next((f for f in report["failures"] if isinstance(f, str) and f.startswith(judge.INCOMPLETE)), None)
+
+
+def _retained_failures(path, before):
+    """Read only the fixed file and kind prefixes below the completed check's total, never the quoted text."""
+    total = before.get("markdown_findings")
+    if not total:
+        return before["failures"]
+    kinds = []
+    with path.open() as lines:
+        if f"- {plain_words.PANDOC_COUNT}: {total} FAIL\n" in lines:
+            for _ in range(total):
+                row = re.match(r"  - (paper(?:\.slim)?\.md|source_comments\.md): (HTML|a link|a picture|a character that nobody sees): `", next(lines, ""))
+                if not row:
+                    break
+                kinds.append(row.groups())
+    return plain_words.markdown_names(before["failures"], kinds, total)
+
+
 def _pdf_is_better(P, stages, env, before, quiet, kept=()):
     """Convert the PDF's own text too, and keep that result when it passes or loses less than half as many words; else put the first one back. `kept`: the
     chart files that were there before this run; they stay in either case."""
@@ -242,6 +270,15 @@ def _pdf_is_better(P, stages, env, before, quiet, kept=()):
                 break
         after = _parse_report(P)
         better = after["verdict"] in NO_FAILURE or after["accounted"] is not None and 100 - after["accounted"] < (100 - before["accounted"]) / 2
+        if not better and (reason := _markdown_stop(after)):
+            # Restoring the LaTeX output must not hide a stop during the comparison.
+            other = [f"PDF comparison - {f}" for f in after["failures"] if f != reason]
+            reason += " during the PDF comparison"
+            report = aside / "out/validation_report.md"
+            retained = _retained_failures(report, before)
+            report.write_text(plain_words.markdown_failure(
+                [*retained, *other, reason], reason, before["pdf_words"], before["exact"], before["accounted"],
+                findings=before.get("markdown_findings"), comparison_findings=after.get("markdown_findings")))
     finally:
         for d in parts:
             if better:
@@ -357,18 +394,27 @@ def run_pipeline(spec, out_root=None, paper_dir=None, route="auto", ocr="auto", 
         break
 
     rep = _parse_report(P)
-    if route == "auto" and not use_pdf_route and not stopped and not agent_files and rep["verdict"] == "FAIL" and rep["accounted"] is not None and rep["accounted"] < ENOUGH_TEXT:
+    if _markdown_stop(rep):          # the child may have been interrupted after writing the report
+        val_rc, stopped = guard.STOPPED, "6 validate"
+    elif route == "auto" and not use_pdf_route and not stopped and not agent_files and rep["verdict"] == "FAIL" and rep["accounted"] is not None and rep["accounted"] < ENOUGH_TEXT:
         if not quiet:
             print(f"== The LaTeX gave only {rep['accounted']}% of the printed words; trying the PDF")
         if _pdf_is_better(P, pdf_stages, env, rep, quiet, kept_charts):
             use_pdf_route = fallback_from_tex = True
-            rep = _parse_report(P)
+        rep = _parse_report(P)
+        if _markdown_stop(rep):
+            val_rc, stopped = guard.STOPPED, "6 validate"
+        elif fallback_from_tex:
             val_rc = 0 if rep["verdict"] in NO_FAILURE else 1
     idx_path = P / "out/index.json"
     tokens = {}
-    if idx_path.exists():
-        idx = json.loads(idx_path.read_text())
-        tokens = {k: v.get("tokens") for k, v in idx.get("files", {}).items()}
+    try:
+        if idx_path.exists():
+            idx = json.loads(idx_path.read_text())
+            tokens = {k: v.get("tokens") for k, v in idx.get("files", {}).items()}
+    except (OSError, ValueError, AttributeError):
+        if not _markdown_stop(rep):          # a broken index must not hide an already saved stop
+            raise
     summary = {
         "paper_dir": str(P),
         "route": "pdf" if use_pdf_route else "tex",
@@ -1141,8 +1187,9 @@ def _run_agent_worker(P, prompt_file, agent="auto", agent_cmd=None, model=None, 
 
 
 def cmd_run(args):
+    # Even with --json the command prints the summary and echoes failed stages to stderr.
     res = run_pipeline(args.input, out_root=args.out, paper_dir=args.dir, route=args.route, ocr=getattr(args, "ocr", "auto"),
-                       quiet=args.json, prints_summary=not args.json)
+                       quiet=args.json, prints_summary=True)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
@@ -1518,6 +1565,10 @@ def cmd_read(args):
         raise SystemExit(f"read: {P} has no out/index.json (run `paper-extract run` first)")
     idx = json.loads((O / "index.json").read_text())
     rep = _parse_report(P)
+    markdown_stop = _markdown_stop(rep)
+    if markdown_stop:
+        details = {k: rep[k] for k in ("failures", "markdown_findings", "pdf_comparison_markdown_findings") if k in rep}
+        notice = plain_words.markdown_notice(rep["failures"], markdown_stop, rep.get("markdown_findings"), rep.get("pdf_comparison_markdown_findings"))
 
     if args.status:
         payload = {
@@ -1539,12 +1590,16 @@ def cmd_read(args):
         }
         axes = plain_words.chart_warning(O, idx.get("objects", []))
         if args.json:
+            if markdown_stop:
+                payload.update(details)
             if axes:
                 payload["warnings"] = [axes]
             print(json.dumps(payload, indent=2, ensure_ascii=False))
         else:
             print(f"{payload['paper']} ({payload['id']})")
             print(f"Verdict: {payload['verdict']} | accounted={payload['accounted']}% | exact={payload['exact']}% | words={payload['pdf_words']}")
+            if markdown_stop:
+                print(*notice, sep="\n")
             if axes:
                 print(axes, plain_words.CHECK_AXES)
             finfo = payload["files"] or {}
@@ -1766,11 +1821,15 @@ def cmd_read(args):
     # Default / --index: compact map of sections & objects
     axes = plain_words.chart_warning(O, idx.get("objects", []))
     if args.json:
+        if markdown_stop:
+            idx.update(verdict=rep["verdict"], **details)
         if axes and axes not in idx.get("warnings", []):
             idx.setdefault("warnings", []).append(axes)
         print(json.dumps(idx, indent=2, ensure_ascii=False))
     else:
         print(f"# {idx.get('paper')} ({idx.get('arxiv_id')}) | Verdict: {rep['verdict']} ({rep['accounted']}%)")
+        if markdown_stop:
+            print(*notice, sep="\n")
         if axes:
             print(axes, plain_words.CHECK_AXES)
         print("## Sections")
@@ -1847,6 +1906,7 @@ def run_doctor():
         ("pymupdf", "pymupdf"),
         ("pymupdf4llm", "pymupdf4llm.helpers.document_layout"),
         ("numpy", "numpy"),
+        ("psutil", "psutil"),
         ("bibtexparser", "bibtexparser"),
         ("pylatexenc", "pylatexenc"),
         ("tiktoken", "tiktoken"),

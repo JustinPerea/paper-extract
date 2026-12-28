@@ -9,7 +9,7 @@ route**; papers that arXiv only has as a PDF take the **PDF route** (below), inc
 - `pandoc`, TeX Live (`pdflatex`, `xelatex`/`lualatex`, `bibtex`/`biber`), poppler (`pdftotext`, `pdftoppm`, `pdfinfo`)
 - Python 3.12+ via `pyproject.toml`: `.venv/bin/pip install -e . -c constraints.txt` (or
   `uv pip install -e . -c constraints.txt --python .venv/bin/python`), which installs the `paper-extract` console script and
-  runtime dependencies (`pymupdf`, `pymupdf4llm`, `numpy`, `bibtexparser`, `pylatexenc`, `tiktoken`, `fonttools`,
+  runtime dependencies (`pymupdf`, `pymupdf4llm`, `numpy`, `psutil`, `bibtexparser`, `pylatexenc`, `tiktoken`, `fonttools`,
   `pyyaml`, `requests`, `tabulate`). `constraints.txt` pins the versions the test results were made with.
   A newer PyMuPDF can split or order PDF text differently, which changes `paper.md`.
 - PDF route only, optional: [Docling](https://github.com/docling-project/docling) (proposes LaTeX for display
@@ -111,7 +111,7 @@ missing package (two papers fell back this way from 2026-12-06 to 2026-12-22).
 **A run always ends with a verdict and a report.** When a stage crashes, the report says which one (`stage 2 PDF route stopped`), keeps the
 last lines of the error in `work/stage_error.log`, and says what the user can do. A crash in a chart stage does not cost the text: the run
 goes on, and the check that needs the stage fails. `validate.py` leaves a report too when it is started alone and breaks, or takes too long (`guard.py`): it may use 180 seconds
-of computing time, 10 more for each page, and 1800 at most, or `PAPER_EXTRACT_CHECK_SECONDS`. When the LaTeX route ends with FAIL and finds less than 98% of the printed words, and the
+of computing time, 10 more for each page, and 1800 at most, or `PAPER_EXTRACT_CHECK_SECONDS`. When the LaTeX route completes validation with FAIL and finds less than 98% of the printed words, and the
 paper has no agent files, the PDF's own text is converted too, and the better of the two results stays (`_pdf_is_better` in `cli.py`).
 
 Under `--agent auto` (default), `paper-extract decompose` tries installed headless CLIs
@@ -170,6 +170,13 @@ model. An agent can still tell its model by itself where it was started.
 - characters that nobody sees are left out: controls of a terminal, and marks that turn the direction of the text around;
 - pandoc judges the result (`judge.py`): `validate.py` lets it read `paper.md`, `paper.slim.md`, `source_comments.md` and the report as GitHub's Markdown, and anything in its syntax tree that
   works and that we did not write fails the run (`HTML or links from the paper`). Without pandoc the report says that this was not checked.
+
+On macOS and Linux each of these reads has 120 seconds. The validator samples the combined resident memory of Pandoc and its
+children about every 50 ms and stops the read at 1 GiB. Memory can exceed that threshold between samples. If Pandoc cannot
+finish or the monitor fails, validation skips the remaining reads. The short `FAIL` report names the incomplete Markdown
+check and the file, keeps earlier failures and word counts, and omits excerpts. A saved stop prevents a PDF retry even if
+the validator exited with a different status. If a PDF comparison already started and LaTeX wins, the report and JSON
+list the PDF findings separately from the findings in the retained files.
 
 An address that the paper prints is still a link to itself in most readers of `paper.md`. In the report it is not.
 

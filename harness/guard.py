@@ -2,6 +2,7 @@
 
 A paper can be written by anybody. Whatever is in it, `validate.py` leaves a verdict: it starts itself a second time, waits for that program, and writes the report when the program ends without
 one. The program may use so many seconds of the processor and no more. What other programs use does not count, so a busy computer changes little."""
+import contextlib
 import json
 import os
 import pathlib
@@ -15,6 +16,7 @@ import time
 import safetext
 
 INSIDE = "--inside-the-guard"
+CHECKS_PENDING = "a later validation check did not finish"
 STOPPED = 3                     # exit code of validate.py when the check did not get to its end. 1: it did, and the paper failed
 SECONDS = (180, 10, 1800)       # for a paper, for each of its pages, and at most. The slowest of the 20 test papers took 53 seconds by the clock, with other work on the computer
 BY_THE_CLOCK = 3600             # for a check that waits for something instead of working
@@ -44,6 +46,43 @@ def limit(pages=0):
     signal.setitimer(signal.ITIMER_PROF, max(0.1, n + 5 - time.process_time()))
 
 
+@contextlib.contextmanager
+def defer_termination():
+    """Remember the first cancellation until the child is reaped. Leave ignored and custom handlers alone."""
+    pending, previous = None, {}
+
+    def request(sig, _frame):
+        nonlocal pending
+        pending = pending or sig
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+                handler = signal.getsignal(sig)
+                if handler == signal.SIG_DFL or (sig == signal.SIGINT and handler is signal.default_int_handler):
+                    previous[sig] = signal.signal(sig, request)
+        yield lambda: pending
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if pending is not None:
+            signal.raise_signal(pending)
+
+
+def kill_descendants(p):
+    """Last resort while we still own the unreaped child. psutil checks identities before signaling."""
+    if p.returncode is not None or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        return
+    try:
+        import psutil
+    except ImportError:          # a validator without the monitor cannot have started Pandoc
+        return
+    with contextlib.suppress(psutil.Error, OSError):
+        for child in reversed(psutil.Process(p.pid).children(recursive=True)):
+            with contextlib.suppress(psutil.Error, OSError):
+                child.kill()
+
+
 def run(script, paper):
     """Run the check of a paper in a program of its own; its exit code, or STOPPED with a report about that."""
     P = pathlib.Path(paper).resolve()
@@ -51,7 +90,6 @@ def run(script, paper):
     report.unlink(missing_ok=True)          # after a crash there must be no report of the last run
     cmd = [sys.executable, *(["-B"] if sys.dont_write_bytecode else []), str(script), str(paper), INSIDE]
     sys.stdout.flush()
-    p = subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True, errors="replace")
     kept = []
 
     def show():
@@ -59,20 +97,50 @@ def run(script, paper):
             sys.stderr.write(safetext.clean(line))          # an error can quote the paper, also the characters that steer a terminal
             kept.append(line)
             del kept[:-400]
-    reader = threading.Thread(target=show, daemon=True)
-    reader.start()
-    most = max(BY_THE_CLOCK, 4 * seconds())
-    try:
-        rc = p.wait(timeout=most)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        rc = p.wait()
-        kept.append(f"TookTooLong: the check did not end within {most} seconds\n")
-    except BaseException:
-        p.kill()
-        raise
-    reader.join(timeout=5)
+
+    def cancel(sig=signal.SIGINT):
+        # Let validate.py reap Pandoc in its private session before forcing an exit.
+        p.send_signal(sig)
+        try:
+            return p.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            kill_descendants(p)
+            p.kill()
+            return p.wait()
+
+    with defer_termination() as terminating:
+        reader = threading.Thread(target=show, daemon=True)
+        most = max(BY_THE_CLOCK, 4 * seconds())
+        p = subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True, errors="replace")
+        try:
+            reader.start()
+            deadline = time.monotonic() + most
+            while not terminating():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    rc = cancel()
+                    kept.append(f"TookTooLong: the check did not end within {most} seconds\n")
+                    break
+                try:
+                    rc = p.wait(timeout=min(0.25, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            else:
+                rc = cancel(terminating())
+        except BaseException:
+            cancel()
+            raise
+        finally:
+            if reader.ident is not None:
+                reader.join(timeout=5)
     if report.exists():
+        if rc and rc != STOPPED:
+            with report.open(errors="replace") as saved:
+                header = "".join(saved.readline() for _ in range(3))
+            if CHECKS_PENDING in header:          # the validator saved a Markdown stop before the later error
+                print(safetext.clean(header))
+                return STOPPED
         return rc
     if rc == -signal.SIGPROF:
         kept.append("TookTooLong: the check took more computing time than it may, and did not stop by itself\n")

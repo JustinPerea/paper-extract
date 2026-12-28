@@ -9,6 +9,7 @@ from collections import Counter
 from safetext import code, esc, unescaped
 
 HEADING = "## In plain words"
+PANDOC_COUNT = "HTML, pictures and links in the finished files that the converter did not write, by pandoc's reading"
 RUN_SUMMARY = "_PAPER_EXTRACT_RUN_SUMMARY"  # The command prints the explanation after the validation stage.
 _AXES = "The x and y axes may be reversed in the measured values for "
 CHECK_AXES = "Check both axes against the printed page before using the flagged chart values."
@@ -98,6 +99,48 @@ def chart_warning(out, objects):
 
 def warning_lines(warnings):
     return ["**Warnings** (do not fail the run):", ""] + [f"- {w}" for w in warnings] + [""] if warnings else []
+
+
+def failure_label(text):
+    """A figure or equation label must not introduce a link, a line break or a verdict delimiter."""
+    return esc(re.sub(r"(?i)www\.|[^a-z0-9 ./_-]", "?", text))
+
+
+def markdown_names(failures, kinds, total=None):
+    """Use the judge's file and finding names. A completed report lists only the first ten findings per file."""
+    names, counts = dict.fromkeys(failures), Counter(kinds)
+    if counts and not any(what in ("HTML", "a link") for _, what in counts):
+        names.pop("HTML or links from the paper", None)
+    complete = total is None or counts.total() == total
+    for (name, what), count in counts.items():
+        names[f"{what} in {name}" + (f" - {count} times" if complete and count > 1 else "")] = None
+    return names
+
+
+def markdown_notice(failures, reason, findings, comparison_findings):
+    """The same safe explanation for the short report, run summary and reader."""
+    lines = [failure_label(reason) + ".", "Use the PDF until the Markdown passes validation."]
+    if findings is not None or comparison_findings is not None:
+        lines += [""] + [f"- {failure_label(f)}" for f in failures if f != reason]
+    if findings is not None:
+        lines.append(f"- Findings in the finished files: {findings}")
+    if comparison_findings is not None:
+        lines.append(f"- Findings in the PDF comparison: {comparison_findings}")
+    return lines
+
+
+def markdown_failure(failures, reason, words, exact, accounted, *, findings=None, comparison_findings=None):
+    """A report that needs no further Markdown check. Omit all excerpts and warnings."""
+    names = ", ".join(map(failure_label, failures))
+    lines = ["# Validation report", "", f"**Verdict: FAIL** (failures: {names})", "", HEADING, "",
+             *markdown_notice(failures, reason, findings, comparison_findings), "", "## 1. Text accounting", ""]
+    if words is not None:
+        lines.append(f"- PDF words: {words}")
+    if exact is not None:
+        lines.append(f"- Exact 8-gram coverage (strictest view): **{exact:.2f}%**")
+    if accounted is not None:
+        lines.append(f"- Accounted for: **{accounted:.2f}%**")
+    return "\n".join(lines) + "\n"
 
 
 def explain(verdict, failures, total, missing, added, left, numbers, tables, folder, no_figure_notes=0, install=None, fell_back=None, route="tex", unknown=0, signs=(), order=(), other=(), misplaced=(), halves=0,

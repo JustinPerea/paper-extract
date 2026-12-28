@@ -2527,16 +2527,49 @@ for k, v in leftovers.items():
         report += [f"  - `{m.group()}` ({where(m.start())})" for m in _latex_cmd_matches[:20]]
     if v:
         failures.append(k)
+
+
+def _markdown_failure(failure, message=None, body=None, *, pending=False):
+    """Only a completed read with real findings can include the rejected report as fenced text."""
+    names = plain_words.markdown_names(failures, _markdown_kinds) if body is None else dict.fromkeys(failures)
+    if pending:
+        names[guard.CHECKS_PENDING] = None
+    names[failure] = None
+    summary = plain_words.markdown_failure(names, message or failure, tot, exact_share * 100, acc * 100,
+                                           findings=_markdown_kinds.total() if body is None or _markdown_kinds else None)
+    final = summary if body is None else summary + "\n## Report as text\n\n" + fence(body) + "\n"
+    (O / "validation_report.md").write_text(final)
+    if pending:
+        return
+    print(summary)
+    print("failures:", list(map(plain_words.failure_label, names)))
+    sys.exit(guard.STOPPED if body is None else 1)
+
+
 # pandoc reads the finished files: nothing in them may work as HTML or as a link that we did not write
-_works = [(name, judge.works((O / name).read_text(), LINKS)) for name in ("paper.md", "paper.slim.md", "source_comments.md") if (O / name).exists()]
-if any(w is None for _, w in _works):
+_works, _markdown_stop = [], None
+for name in ("paper.md", "paper.slim.md", "source_comments.md"):
+    try:
+        if not (O / name).exists():
+            continue
+        findings, _markdown_stop = judge.check(name, (O / name).read_text(), LINKS)
+    except (OSError, UnicodeError):
+        _markdown_stop = f"{judge.INCOMPLETE}{name} because the file could not be read"
+        break
+    _works.append((name, findings))
+    if _markdown_stop:
+        break
+_markdown_kinds = Counter((name, what) for name, w in _works for what, _ in (w or ()))
+if _markdown_kinds:
+    failures.append("HTML or links from the paper")
+if _markdown_stop:
+    # Keep the known stop even if a later, unrelated check crashes. Replace this summary when those checks finish.
+    _markdown_failure(_markdown_stop, pending=True)
+elif any(w is None for _, w in _works):
     report.append("- HTML and links in the finished files: not checked, because pandoc is not installed")
 else:
-    _n = sum(len(w) for _, w in _works)
-    report.append(f"- HTML, pictures and links in the finished files that the converter did not write, by pandoc's reading: {_n} {'OK' if not _n else 'FAIL'}")
+    report.append(f"- {plain_words.PANDOC_COUNT}: {_markdown_kinds.total()} {'FAIL' if _markdown_kinds else 'OK'}")
     report += [f"  - {name}: {what}: {code(t[:200])}" for name, w in _works for what, t in w[:10]]
-    if _n:
-        failures.append("HTML or links from the paper")
 cited = set(re.findall(r"\(([^()]*?\d{4}[a-z]?)\)", md))
 labels = {b["label"] for b in man["bibliography"]}
 used = {l for l in labels if l in md}
@@ -2547,10 +2580,16 @@ report += ["", "## 3b. Slim view and index", ""]
 slim_f, idx_f = O / "paper.slim.md", O / "index.json"
 idx = {}
 if slim_f.exists() and idx_f.exists():
-    slim = slim_f.read_text()
-    expanded = re.sub(r"(?m)^> \*\*Slim view:\*\* .*?→ `(parts/[\w.]+\.md)`.*$",
-                      lambda m: (O / m.group(1)).read_text().rstrip("\n"), slim)
-    same = expanded == md
+    try:
+        slim = slim_f.read_text()
+        expanded = re.sub(r"(?m)^> \*\*Slim view:\*\* .*?→ `(parts/[\w.]+\.md)`.*$",
+                          lambda m: (O / m.group(1)).read_text().rstrip("\n"), slim)
+        same = expanded == md
+    except (OSError, UnicodeError) as ex:
+        if not _markdown_stop:
+            raise
+        same = False
+        failures.append("missing slim view part" if isinstance(ex, FileNotFoundError) else "could not read paper.slim.md or one of its parts")
     report.append(f"- expanding every pointer in paper.slim.md reproduces paper.md exactly: {'OK' if same else 'FAIL'}")
     if not same:
         failures.append("slim view expansion")
@@ -2877,6 +2916,8 @@ if mf.exists() and json.loads(mf.read_text()):
     warnings.insert(0, f"agent files not written yet: {json.loads(mf.read_text())} (the run can pass without them, "
                        f"but the extraction is not finished; see the README's agent-file table)")
 failures[:] = dict.fromkeys(failures)          # two checks can find the same kind of error; the name stands once
+if _markdown_stop:
+    _markdown_failure(_markdown_stop)
 VERDICT = "FAIL" if failures else "SCAN" if OCR_SOURCE else "PASS"
 head = [f"**Verdict: {VERDICT}**" + {
     "FAIL": f" (failures: {', '.join(failures)})",
@@ -2914,14 +2955,24 @@ head += plain_words.explain(
 report[2:2] = head
 _one_line = lambda ls: "\n".join(" ".join(clean(l).split("\n")) for l in ls)          # a line break in a piece of the paper begins no line of ours
 _final = harmless(_one_line(report) + "\n")
-if _live := judge.works(_final, addresses=False):          # the report is the file that people trust
-    failures.append("HTML or links in the report")
-    _final = (f"# Validation report\n\n**Verdict: FAIL** (failures: {', '.join(failures)})\n\nSomething in this report would work as HTML or as a link ({len(_live)}, the first is "
-              f"{_live[0][0]}). That is a fault in paper-extract, so please report it. The report as text:\n\n{fence(_final)}\n")
+_live, _markdown_stop = judge.check("validation_report.md", _final, addresses=False)
+if _markdown_stop:
+    _markdown_kinds.update(("validation_report.md", what) for what, _ in _live)
+    _markdown_failure(_markdown_stop)
+if _live:
+    # Quote the body as before, without the superseded verdict or its advice.
+    _markdown_failure("HTML or links in the report",
+                      f"Pandoc found {len(_live)} problem{'s' if len(_live) != 1 else ''} in validation_report.md. The first was {_live[0][0]}. Please report this error",
+                      _final.split("\n", 2 + len(head))[-1])
 (O / "validation_report.md").write_text(_final)
-if _axes_warning and os.environ.get(plain_words.RUN_SUMMARY) == "1":
-    # The final summary will print the chart warning and next step. Keep the verdict and all other warnings here.
-    head = head[:2] + plain_words.warning_lines(warnings)
+if os.environ.get(plain_words.RUN_SUMMARY) == "1":
+    if _markdown_kinds and not any(what in ("HTML", "a link") for _, what in _markdown_kinds):
+        # The command prints this route before it knows whether the PDF comparison will finish.
+        failures = list(plain_words.markdown_names(failures, _markdown_kinds))
+        head = [f"**Verdict: FAIL** (failures: {', '.join(failures)})", ""] + plain_words.warning_lines(warnings)
+    elif _axes_warning:
+        # The final summary will print the chart warning and next step. Keep the verdict and all other warnings here.
+        head = head[:2] + plain_words.warning_lines(warnings)
 print(harmless(_one_line(head)))
 print("\n".join(l for l in report if re.match(r"- (PDF words|Exact 8-gram|Accounted for|Unaccounted)", l)))
 print("failures:", failures)
