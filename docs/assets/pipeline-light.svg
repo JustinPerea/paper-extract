@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="838" height="367" viewBox="0 0 760 333" role="img"><title>How paper-extract converts and checks a paper</title><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}.b{font-weight:600}</style><defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 7 4 1 7" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.5" y="57.5" width="123" height="75" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="14" y="82" font-size="14" fill="#1f2328" class="b">Your paper</text>
+<text x="14" y="102" font-size="12.5" fill="#59636e">PDF, arXiv ID,</text>
+<text x="14" y="119" font-size="12.5" fill="#59636e">DOI or link</text>
+<rect x="170.5" y="0.5" width="151" height="75" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="184" y="25" font-size="14" fill="#1f2328" class="b">LaTeX source</text>
+<text x="184" y="45" font-size="12.5" fill="#59636e">tried first when the</text>
+<text x="184" y="62" font-size="12.5" fill="#59636e">paper has it</text>
+<rect x="170.5" y="114.5" width="151" height="75" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="184" y="139" font-size="14" fill="#1f2328" class="b">PDF</text>
+<text x="184" y="159" font-size="12.5" fill="#59636e">text and layout, or</text>
+<text x="184" y="176" font-size="12.5" fill="#59636e">OCR for a scan</text>
+<rect x="368.5" y="57.5" width="177" height="75" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+<text x="382" y="82" font-size="14" fill="#1f2328" class="b">Markdown, CSV, JSON</text>
+<text x="382" y="102" font-size="12.5" fill="#59636e">text, tables, equations</text>
+<text x="382" y="119" font-size="12.5" fill="#59636e">and chart values</text>
+<rect x="594.5" y="57.5" width="165" height="75" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1"/>
+<text x="608" y="82" font-size="14" fill="#1f2328" class="b">Check</text>
+<text x="608" y="102" font-size="12.5" fill="#59636e">words, numbers, table</text>
+<text x="608" y="119" font-size="12.5" fill="#59636e">rows and structure</text>
+<path d="M128 86h19V38h19" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M128 104h19v48h19" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M192 80v30" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="4 3"/>
+<text x="201" y="99" font-size="12" fill="#59636e">missing or fails</text>
+<path d="M326 38h19v48h19" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M326 152h19v-48h19" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M550 95h40" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M62 137v79H650V137" fill="none" stroke="#0969da" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="368" y="208" font-size="12" fill="#59636e">the original PDF, to compare with</text>
+<path d="M700 137v99H121v18" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M380 236v18" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M639 236v18" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="0.5" y="258.5" width="241" height="73" rx="8" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="23" cy="279" r="8" fill="#1a7f37"/>
+<path transform="translate(23 279)" d="M-3.6 .2l2.4 2.4 4.8-5.2" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="284" font-size="14" fill="#1f2328" class="b">PASS</text>
+<text x="14" y="305" font-size="12.5" fill="#59636e">Every check that can fail the run</text>
+<text x="14" y="322" font-size="12.5" fill="#59636e">passed. Warnings can remain.</text>
+<rect x="259.5" y="258.5" width="241" height="73" rx="8" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="282" cy="279" r="8" fill="#9a6700"/>
+<path transform="translate(282 279)" d="M-3.6 0h7.2" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="297" y="284" font-size="14" fill="#1f2328" class="b">SCAN</text>
+<text x="273" y="305" font-size="12.5" fill="#59636e">The same, but against OCR text.</text>
+<text x="273" y="322" font-size="12.5" fill="#59636e">Compare it with the page images.</text>
+<rect x="518.5" y="258.5" width="241" height="73" rx="8" fill="none" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="541" cy="279" r="8" fill="#d1242f"/>
+<path transform="translate(541 279)" d="M-2.8-2.8l5.6 5.6M2.8-2.8l-5.6 5.6" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="556" y="284" font-size="14" fill="#1f2328" class="b">FAIL</text>
+<text x="532" y="305" font-size="12.5" fill="#59636e">A check failed or a step stopped.</text>
+<text x="532" y="322" font-size="12.5" fill="#59636e">The report says where to look.</text>
+</svg>

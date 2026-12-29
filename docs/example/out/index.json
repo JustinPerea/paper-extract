@@ -1,0 +1,113 @@
+{
+ "paper": "How Long Does Tea Stay Warm?",
+ "arxiv_id": "paper",
+ "tokenizer": "o200k_base",
+ "files": {
+  "paper.md": {
+   "tokens": 757,
+   "lines": 72,
+   "bytes": 2842
+  },
+  "paper.slim.md": {
+   "tokens": 660,
+   "lines": 50,
+   "bytes": 2633
+  }
+ },
+ "how_to_use": "Line ranges are 1-based and inclusive in paper.md. Read a section or object by its range, or read paper.slim.md and open the parts/*.md file a pointer names. Expanding every pointer in paper.slim.md with its part file reproduces paper.md exactly (checked by validate.py).",
+ "sections": [
+  {
+   "title": "How Long Does Tea Stay Warm?",
+   "level": 1,
+   "line_start": 1,
+   "line_end": 72,
+   "byte_start": 0,
+   "byte_end": 2842,
+   "tokens": 757
+  },
+  {
+   "title": "Abstract",
+   "level": 2,
+   "line_start": 14,
+   "line_end": 17,
+   "byte_start": 892,
+   "byte_end": 1121,
+   "tokens": 55
+  },
+  {
+   "title": "1 Method",
+   "level": 2,
+   "line_start": 18,
+   "line_end": 31,
+   "byte_start": 1121,
+   "byte_end": 1875,
+   "tokens": 198
+  },
+  {
+   "title": "2 Results",
+   "level": 2,
+   "line_start": 32,
+   "line_end": 72,
+   "byte_start": 1875,
+   "byte_end": 2842,
+   "tokens": 302
+  }
+ ],
+ "objects": [
+  {
+   "kind": "equation",
+   "number": "1",
+   "id": "eq1",
+   "section": "1 Method",
+   "line_start": 22,
+   "line_end": 28,
+   "byte_start": 1260,
+   "byte_end": 1758,
+   "tokens": 137,
+   "part": null,
+   "sidecars": [
+    "equations.json"
+   ]
+  },
+  {
+   "kind": "figure",
+   "number": "1",
+   "id": "fig1",
+   "section": "2 Results",
+   "line_start": 36,
+   "line_end": 60,
+   "byte_start": 2006,
+   "byte_end": 2604,
+   "tokens": 178,
+   "part": "parts/fig1.md",
+   "sidecars": [
+    "figures/fig1.png",
+    "charts/fig1.csv",
+    "charts/fig1.json"
+   ]
+  },
+  {
+   "kind": "table",
+   "number": "1",
+   "id": "table01",
+   "section": "2 Results",
+   "line_start": 62,
+   "line_end": 72,
+   "byte_start": 2606,
+   "byte_end": 2841,
+   "tokens": 90,
+   "part": "parts/table01.md",
+   "sidecars": [
+    "tables/table01.csv"
+   ]
+  }
+ ],
+ "parts": {
+  "fig1": {
+   "tokens": 92
+  },
+  "table01": {
+   "tokens": 55
+  }
+ }
+}

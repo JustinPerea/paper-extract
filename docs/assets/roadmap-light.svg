@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="838" height="299" viewBox="0 0 760 271" role="img"><title>What paper-extract does today and what is planned</title><style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif}.m{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}.b{font-weight:600}</style><defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 7 4 1 7" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="0.75" y="0.75" width="224.5" height="60.5" rx="8" fill="none" stroke="#818b98" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="14" y="25" font-size="14" fill="#1f2328" class="b">Search by question</text>
+<text x="14" y="45" font-size="12.5" fill="#59636e">Exa is one of several options</text>
+<rect x="267.75" y="0.75" width="224.5" height="60.5" rx="8" fill="none" stroke="#818b98" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="281" y="25" font-size="14" fill="#1f2328" class="b">Shared library</text>
+<text x="281" y="45" font-size="12.5" fill="#59636e">look there before converting</text>
+<rect x="0.75" y="104.75" width="224.5" height="60.5" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.25"/>
+<text x="14" y="129" font-size="14" fill="#1f2328" class="b">Give it a paper</text>
+<text x="14" y="149" font-size="12.5" fill="#59636e">PDF, arXiv ID, DOI or link</text>
+<rect x="267.75" y="104.75" width="224.5" height="60.5" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.25"/>
+<text x="281" y="129" font-size="14" fill="#1f2328" class="b">Convert and check</text>
+<text x="281" y="149" font-size="12.5" fill="#59636e">files and a report</text>
+<rect x="534.75" y="104.75" width="224.5" height="60.5" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.25"/>
+<text x="548" y="129" font-size="14" fill="#1f2328" class="b">Your agent reads it</text>
+<text x="548" y="149" font-size="12.5" fill="#59636e">index, section, then figure or table</text>
+<rect x="267.75" y="208.75" width="224.5" height="60.5" rx="8" fill="none" stroke="#818b98" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="281" y="233" font-size="14" fill="#1f2328" class="b">Repair small errors</text>
+<text x="281" y="253" font-size="12.5" fill="#59636e">when the printed page supports it</text>
+<rect x="534.75" y="208.75" width="224.5" height="60.5" rx="8" fill="none" stroke="#818b98" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="548" y="233" font-size="14" fill="#1f2328" class="b">Share a conversion</text>
+<text x="548" y="253" font-size="12.5" fill="#59636e">after it passes review</text>
+<path d="M230 31h33" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="4 3"/>
+<path d="M380 66v34" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="4 3"/>
+<text x="390" y="87" font-size="12" fill="#59636e">not there yet</text>
+<path d="M497 31H647V100" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="4 3"/>
+<text x="507" y="23" font-size="12" fill="#59636e">already converted</text>
+<path d="M230 135h33" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M497 135h33" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M380 170v34" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="4 3"/>
+<path d="M497 239h33" fill="none" stroke="#818b98" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" stroke-dasharray="4 3"/>
+<rect x="0.75" y="219.75" width="22" height="14" rx="4" fill="#ddf4ff" stroke="#0969da" stroke-width="1.25"/>
+<text x="32" y="231.5" font-size="13" fill="#1f2328">Works today</text>
+<rect x="0.75" y="243.75" width="22" height="14" rx="4" fill="none" stroke="#818b98" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="32" y="255.5" font-size="13" fill="#1f2328">Planned</text>
+</svg>

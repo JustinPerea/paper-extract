@@ -1,0 +1,153 @@
+{
+ "figure": "fig1",
+ "number": "1",
+ "caption": "Temperature of the tea in each cup over one hour.",
+ "page": "1",
+ "about": "The extractor measured these values in the figure. Check them against the paper. A passing text check does not verify chart values, even those without warnings. See how_obtained, exactness and the notes.",
+ "csv": "charts/fig1.csv",
+ "values": {
+  "from the drawing": 42
+ },
+ "points_given_twice": 21,
+ "methods": {
+  "from the drawing": "chart_points.py: the coordinates of the lines and marks in the PDF, converted with a scale fitted to the printed tick labels. Symbols of a legend, the frame of the plot and arrowheads are left out where that is certain; where it is not, the value has a note"
+ },
+ "panels": [
+  {
+   "panel": 1,
+   "name": null,
+   "source_file": "fig1.pdf",
+   "measurements": [
+    {
+     "how_obtained": "from the drawing",
+     "measured_in": "work/charts/fig1.json",
+     "panel_there": 0,
+     "axes": {
+      "x": {
+       "label": "Time (minutes)",
+       "unit": "minutes",
+       "scale": "linear",
+       "calibrated": true,
+       "printed_ticks": [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+       "largest_tick_label_error": 6.097398319e-05,
+       "error_given": "in units of the axis",
+       "one_point": 0.2134084531
+      },
+      "y": {
+       "label": "Temperature (°C)",
+       "unit": "°C",
+       "scale": "linear",
+       "calibrated": true,
+       "printed_ticks": [100.0, 80.0, 60.0, 40.0, 20.0],
+       "largest_tick_label_error": 0.0002809353743,
+       "error_given": "in units of the axis",
+       "one_point": 0.7023359694
+      }
+     },
+     "exactness": "the place of each mark is taken from the PDF without rounding, and the scale is fitted to the tick marks at the printed numbers. In charts drawn from known data, values without a note were at most 0.35 points of the page from the true ones; one_point says what that is in units of the axis. A line has the points the drawing program kept: it can leave out points in the middle of a straight stretch. Programs that draw for a screen (D3, Vega) set the tick marks half a pixel beside the data, and the values are then off by as much",
+     "series": [
+      {
+       "name": "Glass",
+       "colour": "#d9601a",
+       "mark": "line",
+       "dash": "solid",
+       "line_width": 1.39,
+       "points": [
+        {"x": -4.4e-05, "y": 89.999932, "segment": 1, "same_point": "line 1, point 1"},
+        {"x": 9.99997, "y": 70.999968, "segment": 1, "same_point": "line 1, point 2"},
+        {"x": 19.999987, "y": 56.999995, "segment": 1, "same_point": "line 1, point 3"},
+        {"x": 30.000005, "y": 47.000013, "segment": 1, "same_point": "line 1, point 4"},
+        {"x": 40.000022, "y": 40.000027, "segment": 1, "same_point": "line 1, point 5"},
+        {"x": 50.000036, "y": 35.000041, "segment": 1, "same_point": "line 1, point 6"},
+        {"x": 60.000054, "y": 31.000051, "segment": 1, "same_point": "line 1, point 7"}
+       ],
+       "warnings": []
+      },
+      {
+       "name": "Stoneware",
+       "colour": "#1f6fd0",
+       "mark": "line",
+       "dash": "solid",
+       "line_width": 1.39,
+       "points": [
+        {"x": -4.4e-05, "y": 89.999932, "segment": 2, "same_point": "line 2, point 1"},
+        {"x": 9.99997, "y": 77.999955, "segment": 2, "same_point": "line 2, point 2"},
+        {"x": 19.999987, "y": 67.999978, "segment": 2, "same_point": "line 2, point 3"},
+        {"x": 30.000005, "y": 59.999991, "segment": 2, "same_point": "line 2, point 4"},
+        {"x": 40.000022, "y": 53.000005, "segment": 2, "same_point": "line 2, point 5"},
+        {"x": 50.000036, "y": 48.000019, "segment": 2, "same_point": "line 2, point 6"},
+        {"x": 60.000054, "y": 43.000023, "segment": 2, "same_point": "line 2, point 7"}
+       ],
+       "warnings": []
+      },
+      {
+       "name": "Steel",
+       "colour": "#00977a",
+       "mark": "line",
+       "dash": "solid",
+       "line_width": 1.39,
+       "points": [
+        {"x": -4.4e-05, "y": 89.999932, "segment": 3, "same_point": "line 3, point 1"},
+        {"x": 9.99997, "y": 85.999947, "segment": 3, "same_point": "line 3, point 2"},
+        {"x": 19.999987, "y": 81.999945, "segment": 3, "same_point": "line 3, point 3"},
+        {"x": 30.000005, "y": 77.999955, "segment": 3, "same_point": "line 3, point 4"},
+        {"x": 40.000022, "y": 74.999959, "segment": 3, "same_point": "line 3, point 5"},
+        {"x": 50.000036, "y": 70.999968, "segment": 3, "same_point": "line 3, point 6"},
+        {"x": 60.000054, "y": 67.999978, "segment": 3, "same_point": "line 3, point 7"}
+       ],
+       "warnings": []
+      },
+      {
+       "name": "Glass",
+       "colour": "#d9601a",
+       "mark": "marker (circle)",
+       "points": [
+        {"x": -4.4e-05, "y": 89.999937, "same_point": "line 1, point 1"},
+        {"x": 9.99997, "y": 70.999971, "same_point": "line 1, point 2"},
+        {"x": 19.999989, "y": 56.999995, "same_point": "line 1, point 3"},
+        {"x": 30.000005, "y": 47.000013, "same_point": "line 1, point 4"},
+        {"x": 40.000022, "y": 40.000027, "same_point": "line 1, point 5"},
+        {"x": 50.000036, "y": 35.000041, "same_point": "line 1, point 6"},
+        {"x": 60.000054, "y": 31.000051, "same_point": "line 1, point 7"}
+       ],
+       "warnings": []
+      },
+      {
+       "name": "Stoneware",
+       "colour": "#1f6fd0",
+       "mark": "marker (circle)",
+       "points": [
+        {"x": -4.4e-05, "y": 89.999937, "same_point": "line 2, point 1"},
+        {"x": 9.99997, "y": 77.999952, "same_point": "line 2, point 2"},
+        {"x": 19.999989, "y": 67.999973, "same_point": "line 2, point 3"},
+        {"x": 30.000005, "y": 59.999991, "same_point": "line 2, point 4"},
+        {"x": 40.000022, "y": 53.000005, "same_point": "line 2, point 5"},
+        {"x": 50.000036, "y": 48.000019, "same_point": "line 2, point 6"},
+        {"x": 60.000054, "y": 43.000023, "same_point": "line 2, point 7"}
+       ],
+       "warnings": []
+      },
+      {
+       "name": "Steel",
+       "colour": "#00977a",
+       "mark": "marker (circle)",
+       "points": [
+        {"x": -4.4e-05, "y": 89.999937, "same_point": "line 3, point 1"},
+        {"x": 9.99997, "y": 85.999952, "same_point": "line 3, point 2"},
+        {"x": 19.999989, "y": 81.999945, "same_point": "line 3, point 3"},
+        {"x": 30.000005, "y": 77.999952, "same_point": "line 3, point 4"},
+        {"x": 40.000022, "y": 74.999959, "same_point": "line 3, point 5"},
+        {"x": 50.000036, "y": 70.999971, "same_point": "line 3, point 6"},
+        {"x": 60.000054, "y": 67.999973, "same_point": "line 3, point 7"}
+       ],
+       "warnings": []
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "panels_without_values": [],
+ "values_left_out": [],
+ "drawn_but_not_measured": []
+}

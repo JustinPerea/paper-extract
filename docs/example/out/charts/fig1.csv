@@ -1,0 +1,43 @@
+panel,panel_name,series,legend_text,colour,dash,line_width,mark,layer,segment,same_point,category,x,y,y_low,y_high,x_low,x_high,baseline,y_axis,how_obtained,agreement,readings,note,panel_left_out,x_label,x_unit,y_label,y_unit
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 1",,-4.4e-05,89.999932,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 2",,9.99997,70.999968,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 3",,19.999987,56.999995,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 4",,30.000005,47.000013,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 5",,40.000022,40.000027,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 6",,50.000036,35.000041,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,solid,1.39,line,,1,"line 1, point 7",,60.000054,31.000051,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 1",,-4.4e-05,89.999932,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 2",,9.99997,77.999955,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 3",,19.999987,67.999978,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 4",,30.000005,59.999991,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 5",,40.000022,53.000005,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 6",,50.000036,48.000019,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,solid,1.39,line,,2,"line 2, point 7",,60.000054,43.000023,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 1",,-4.4e-05,89.999932,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 2",,9.99997,85.999947,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 3",,19.999987,81.999945,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 4",,30.000005,77.999955,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 5",,40.000022,74.999959,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 6",,50.000036,70.999968,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,solid,1.39,line,,3,"line 3, point 7",,60.000054,67.999978,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 1",,-4.4e-05,89.999937,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 2",,9.99997,70.999971,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 3",,19.999989,56.999995,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 4",,30.000005,47.000013,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 5",,40.000022,40.000027,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 6",,50.000036,35.000041,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Glass,,#d9601a,,,marker (circle),,,"line 1, point 7",,60.000054,31.000051,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 1",,-4.4e-05,89.999937,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 2",,9.99997,77.999952,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 3",,19.999989,67.999973,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 4",,30.000005,59.999991,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 5",,40.000022,53.000005,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 6",,50.000036,48.000019,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Stoneware,,#1f6fd0,,,marker (circle),,,"line 2, point 7",,60.000054,43.000023,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 1",,-4.4e-05,89.999937,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 2",,9.99997,85.999952,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 3",,19.999989,81.999945,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 4",,30.000005,77.999952,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 5",,40.000022,74.999959,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 6",,50.000036,70.999971,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C
+1,,Steel,,#00977a,,,marker (circle),,,"line 3, point 7",,60.000054,67.999973,,,,,,,from the drawing,,,,,Time (minutes),minutes,Temperature (°C),°C

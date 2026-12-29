@@ -1,0 +1,56 @@
+\documentclass[11pt]{article}
+\usepackage[letterpaper,margin=1in,top=0.7in,bottom=0.6in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,booktabs,amsmath,pgfplots,caption,xcolor}
+\pgfplotsset{compat=1.17}
+\captionsetup{labelfont=bf}
+\definecolor{cglass}{HTML}{D9601A}\definecolor{cstone}{HTML}{1F6FD0}\definecolor{csteel}{HTML}{00977A}
+\pagestyle{empty}
+\setlength{\textfloatsep}{8pt}\setlength{\intextsep}{8pt}
+\pdfinfo{/Title (How Long Does Tea Stay Warm?) }
+\begin{document}
+\begin{center}
+{\small EXAMPLE PAGE. Written for the paper-extract README. The measurements are invented.}\\[14pt]
+{\LARGE\bfseries How Long Does Tea Stay Warm?}\\[8pt]
+{\large An example paper with three cups}
+\end{center}
+\section*{Abstract}
+We pour tea at 90 degrees into three cups and follow it for one hour in a room at 20 degrees. The steel cup keeps the tea above 60 degrees for the whole hour. The glass cup falls below 60 degrees within 20 minutes.
+\section{Method}
+Each cup holds 250 ml. A probe in the middle of the cup reads the temperature every 10 minutes. We describe the cooling with
+\begin{equation}
+T(t) = T_r + (T_0 - T_r)\, e^{-kt}
+\end{equation}
+where $T_r$ is the temperature of the room, $T_0$ is the temperature at the start and $k$ is the cooling rate of the cup.
+\section{Results}
+Figure~\ref{fig:cool} shows the three curves. Table~\ref{tab:cups} gives the rate for each cup and the time until the tea reaches 60 degrees.
+\begin{figure}[h!]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=11.5cm,height=5.6cm,xlabel={Time (minutes)},ylabel={Temperature (°C)},xmin=0,xmax=60,ymin=20,ymax=100,
+ xtick={0,10,20,30,40,50,60},ytick={20,40,60,80,100},legend pos=outer north east,legend cell align=left,legend style={draw=none,fill=none},
+ every axis plot/.append style={line width=1.4pt,mark size=2pt},axis line style={black!70},tick align=outside,tick pos=left]
+\addplot[color=cglass,mark=*] coordinates {(0,90)(10,71)(20,57)(30,47)(40,40)(50,35)(60,31)};
+\addlegendentry{Glass}
+\addplot[color=cstone,mark=*] coordinates {(0,90)(10,78)(20,68)(30,60)(40,53)(50,48)(60,43)};
+\addlegendentry{Stoneware}
+\addplot[color=csteel,mark=*] coordinates {(0,90)(10,86)(20,82)(30,78)(40,75)(50,71)(60,68)};
+\addlegendentry{Steel}
+\end{axis}
+\end{tikzpicture}
+\caption{Temperature of the tea in each cup over one hour.}\label{fig:cool}
+\end{figure}
+\begin{table}[h!]
+\centering
+\caption{Cooling rate and time to 60 degrees.}\label{tab:cups}
+\begin{tabular}{l@{\hspace{28pt}}c@{\hspace{28pt}}c}
+\toprule
+Cup & Hourly rate & Minutes to 60 °C \\
+\midrule
+Glass & 1.88 & 18 \\
+Stoneware & 1.12 & 30 \\
+Steel & 0.38 & 88 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\end{document}

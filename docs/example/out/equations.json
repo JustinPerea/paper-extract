@@ -1,0 +1,25 @@
+[
+ {
+  "id": "eq1",
+  "number": "1",
+  "numbers": [
+   "1"
+  ],
+  "page": "1",
+  "bbox": [
+   243.0,
+   273.0,
+   542.0,
+   286.0
+  ],
+  "glyphs": "T(t) = Tr + (T0 −Tr) e−kt",
+  "latex": null,
+  "glyphs_checked": "T(t) = Tr + (T0 −Tr) e−kt",
+  "glyphs_unmapped": 0,
+  "latex_proposal": null,
+  "latex_proposal_engine": null,
+  "proposal_check": null,
+  "crop": "equations/eq1.png",
+  "rendering": "layout"
+ }
+]

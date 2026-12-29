@@ -4,6 +4,8 @@ paper-extract converts research papers into Markdown, CSV and JSON and checks th
 it does and `harness/README.md` before changing a
 stage or an agent file.
 
+This file is for changing the code. To set the tool up and convert a paper for someone, follow [docs/agent-guide.md](docs/agent-guide.md).
+
 ## Setup
 
 ```bash
@@ -58,6 +60,7 @@ From a fresh checkout, start with the fast suite and the reading-test unit tests
 | `harness/sandbox.py` | Limits process access when a sandbox is enabled. Linux has no sandbox by default. |
 | `harness/run.sh` | The same steps as a shell script |
 | `harness/qa/` | Reading tests, grader and summaries of earlier results |
+| `docs/` | Install, use, limits, results and the guide for a person's agent. `docs/example/` is a made-up page with its output, and `docs/assets/draw.py` draws the README's pictures from it |
 | `papers/` | Your own conversions. Git ignores it |
 
 ## Rules that matter
