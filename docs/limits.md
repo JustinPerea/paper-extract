@@ -7,6 +7,8 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
   headings, signs and units.
   The checker can mark a row with swapped numbers as a match if two or more other rows show the same numbers in that order.
   Compare each of those rows with the PDF, including its label.
+  The checker can mistake numbers in the label column for data and miss a swap.
+  If two tables on one page share headings and row labels, it can miss values swapped between them.
 - **Charts.** Check chart values even when the text passes. The tool can measure some horizontal and stacked bars in vector drawings. For
   a bar measured from pixels, the chart table requires a matching printed value. Look for CSV and JSON files and check the legend and both
   scales. A line can be assigned to the wrong axis or series. A rotated drawing can swap x and y. Inspect `y_axis` (the left or the right
