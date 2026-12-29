@@ -5,6 +5,8 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
 - **Tables.** The PDF reader saves recognized grids as CSV. Other tables may remain as text. Tables extracted from LaTeX come in CSV and
   JSON. The row check needs numbers in at least two cells per row. Inspect rows that could not be aligned and verify their column
   headings, signs and units.
+  The checker can mark a row with swapped numbers as a match if two or more other rows show the same numbers in that order.
+  Compare each of those rows with the PDF, including its label.
 - **Charts.** Check chart values even when the text passes. The tool can measure some horizontal and stacked bars in vector drawings. For
   a bar measured from pixels, the chart table requires a matching printed value. Look for CSV and JSON files and check the legend and both
   scales. A line can be assigned to the wrong axis or series. A rotated drawing can swap x and y. Inspect `y_axis` (the left or the right
