@@ -90,12 +90,17 @@ question.
 ```
 
 Start with the index and open only what the question needs. Then compare every number you use with the page itself, a chart value above
-all. This finds the pages that contain a word, "steel" in this case, and then makes a picture of page 3:
+all. The first command below finds the pages that contain a word, "steel" in this case:
 
 ```sh
 for p in $(seq 1 $(pdfinfo papers/<short-name>/raw/paper.pdf | awk '/^Pages/ {print $2}')); do
   pdftotext -f $p -l $p papers/<short-name>/raw/paper.pdf - | grep -q "steel" && echo "page $p"; done
-pdftoppm -f 3 -l 3 -r 110 -png papers/<short-name>/raw/paper.pdf papers/<short-name>/page
+```
+
+Then make a picture of the page it found and look at it. In the example page that is page 1, so both numbers are 1:
+
+```sh
+pdftoppm -f 1 -l 1 -r 110 -png papers/<short-name>/raw/paper.pdf papers/<short-name>/page
 ```
 
 If the parts you opened don't hold the answer, read all of `out/paper.md` before you say that the paper doesn't give it.
