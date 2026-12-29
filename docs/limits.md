@@ -13,6 +13,8 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
   a bar measured from pixels, the chart table requires a matching printed value. Look for CSV and JSON files and check the legend and both
   scales. A line can be assigned to the wrong axis or series. A rotated drawing can swap x and y. Inspect `y_axis` (the left or the right
   scale), `note` (what stays doubtful) and `panel_left_out` in `out/charts/`. If a table is marked **unverified**, check panel labels and repeated x values against the drawing.
+  If the vector chart reader stops with an error while `run` compares the PDF with LaTeX, the PDF can still get a `PASS`
+  without the report mentioning that error.
 - **Equations.** PDFs can lose inline formula layout or show `⍰` for a missing symbol. Check signs, subscripts, exponents and
   similar-looking letters in `out/equations.json` against the page or crops in `out/equations/`.
 - **Scans and notes.** OCR can misread a digit. A saved note, which an agent wrote about a figure or table, can describe the wrong figure
