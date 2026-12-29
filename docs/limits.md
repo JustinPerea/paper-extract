@@ -9,6 +9,7 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
   or at least two other rows show the numbers in that order. It can mistake digits in a label for data or accept `2A` for `A2`.
   If two tables on one page share headings and row labels, it can miss values swapped between them. This can also happen
   when the first table continues from the previous page.
+  The row check can accept a number from a nearby note in place of a blank cell.
 - **Charts.** Check chart values even when the text passes. The tool can measure some horizontal and stacked bars in vector drawings. For
   a bar measured from pixels, the chart table requires a matching printed value. Look for CSV and JSON files and check the legend and both
   scales. A line can be assigned to the wrong axis or series. A rotated drawing can swap x and y. Inspect `y_axis` (the left or the right
