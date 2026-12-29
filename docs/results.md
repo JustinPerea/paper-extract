@@ -27,36 +27,48 @@ version. They resolved 50 answers the grader left open and changed one compact a
 
 ## Conversion test
 
-We used these 85 papers while building the converter. We ran them again on Linux with version `88dc20e8aa7a` on December 28, 2026,
-starting from the source files without saved notes or repairs.
+We converted both sets from the original files without saved notes or repairs. The papers, operating systems and versions differ, so
+the gap between the two results cannot tell us how much the converter changed.
 
-| Passed every required check | Average share of PDF words accounted for | Conversion errors |
-| --- | --- | --- |
-| **15 of 85 (17.65%)** | **99.66%** across 84 scored papers | **1** of 85 |
+| Outcome | Previously unseen papers | Papers used during development |
+| --- | ---: | ---: |
+| Attempted | 30 of 30 selected | 85 of 90 selected |
+| Passed every required check | **3 of 30 (10%)** | **15 of 85 (17.65%)** |
+| Failed validation | 27 | 69 |
+| Conversion errors | 0 | 1 |
+| Timed out | 0 | 0 |
 
-In all, 69 papers failed validation. A table can contain all the right words and still put a number in the wrong column. The conversion
-error counts against the pass rate and has no word score.
+**Previously unseen papers.** On December 29, 2026 (UTC), we ran the first public release, `92b6704ad828`, on macOS 27.4.
+We fixed a random seed before sampling and excluded papers already known to the project, regardless of version. We drew six arXiv
+papers each from biology, computer science, economics, mathematics and physics. Each field contributed four with LaTeX source and
+two with only a PDF. This mix cannot tell us how often the tool will pass on arXiv as a whole.
 
-The release adds a memory limit to the Markdown check. The run above predates that change. We plan to test 30 previously unseen papers
-after release.
+We ran each paper once, one at a time, with a 30-minute limit. All 20 LaTeX papers stayed on the LaTeX route and failed validation.
+Of the 10 PDF-only papers, three passed and seven failed validation. These were different papers, so this does not compare the two
+routes on the same inputs.
 
-Five of 90 selected papers were unavailable. All 85 attempts count toward the pass rate. No attempt timed out. Each of the 84 papers with
-a word score has equal weight, including those that failed. We divided the number of PDF words accounted for by the total PDF words in
-each paper.
+**Papers used during development.** We ran them again on Linux with version `88dc20e8aa7a` on December 28, 2026, before the
+release added a memory limit to the Markdown check. Five selected papers were unavailable. Every attempt counts toward the pass
+rate, including the conversion error, which has no word score.
 
-| Word coverage | Result |
-| --- | --- |
-| Mean | 99.6606% |
-| Median | 99.9755% |
-| At least 99% | 78 of 84 (92.86%) |
-| At least 99.9% | 54 of 84 (64.29%) |
+| Word coverage | Previously unseen papers | Papers used during development |
+| --- | ---: | ---: |
+| Papers with a score | 30 of 30 | 84 of 85 |
+| Mean | 99.8224% | 99.6606% |
+| Median | 99.9718% | 99.9755% |
+| At least 99% | 30 of 30 (100%) | 78 of 84 (92.86%) |
+| At least 99.9% | 19 of 30 (63.33%) | 54 of 84 (64.29%) |
 
-We applied both thresholds before rounding. The score credits rule exclusions such as repeated page headers. It cannot establish reading
-order or numerical accuracy.
+For each scored paper we subtracted unaccounted words from the total PDF word count and divided by that total. Each paper has equal
+weight, including those that failed validation. We applied both thresholds before rounding. Each mark in the README chart stands for
+one attempted paper. The outline in each development coverage row marks the missing score.
 
-While up to three conversions ran at once, Linux ran out of memory and stopped processes. The PDF conversion and two Pandoc checks on a
-different paper stopped around that time. Timing alone cannot establish the cause. That second paper failed four other checks. The final
-12 attempts ran one at a time. Both later diagnostic attempts are excluded.
+The count includes words left out by a rule, such as repeated page headers. It cannot establish reading order or numerical accuracy.
+Of the 27 unseen papers that failed validation, 21 had unaccounted words. The other six failed despite accounting for every word.
 
-Version IDs appeared on the first page of 60 papers. The other 25 were inferred. Checksums matched across the rerun. Without a complete
-set of checksums from the original downloads, earlier changes cannot be ruled out.
+**Linux run details.** While up to three conversions ran at once, Linux ran out of memory and stopped processes. The PDF conversion and
+two Pandoc checks on a different paper stopped around that time. Timing alone cannot establish the cause. That second paper failed
+four other checks. The final 12 attempts ran one at a time. Both later diagnostic attempts are excluded.
+
+In the development set, version IDs appeared on the first page of 60 papers. We inferred the other 25. Checksums matched across
+the rerun. Without a complete set of checksums from the original downloads, earlier changes cannot be ruled out.

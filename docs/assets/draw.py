@@ -21,7 +21,18 @@ PAGE = HERE.parent / "example/paper.pdf"
 # docs/results.md
 TOKENS = {"pdf": 66_000, "files": 8_000}        # median input tokens per question
 CORRECT = {"pdf": 82, "files": 118, "of": 120}
-PAPERS = [("99%+ of words accounted for", 78, 84), ("99.9%+ of words accounted for", 54, 84), ("Passed every required check", 15, 85)]
+PAPERS = [
+    ("30 previously unseen papers on macOS", [
+        ("99%+ of words accounted for", 30, 30),
+        ("99.9%+ of words accounted for", 19, 30),
+        ("Passed every required check", 3, 30),
+    ]),
+    ("85 papers used during development on Linux", [
+        ("99%+ of words accounted for", 78, 84),
+        ("99.9%+ of words accounted for", 54, 84),
+        ("Passed every required check", 15, 85),
+    ]),
+]
 
 THEMES = {
     "light": dict(ink="#1f2328", muted="#59636e", line="#d1d9e0", strong="#818b98", panel="#f6f8fa", accent="#0969da", soft="#ddf4ff",
@@ -247,19 +258,25 @@ def reading(theme, ex, phone):
 def results(theme, phone):
     d = Drawing(phone, theme)
     x0, full = (0, 360) if phone else (206, 430)
-    pitch = full / 85
-    for k, (name, n, of) in enumerate(PAPERS):
-        y = k * (58 if phone else 38)
-        by = y + 22 if phone else y + 2
-        last = k == 2
-        d.text(0, y + (14 if phone else 18), name, bold=last)
-        d.text(d.w, y + (14 if phone else 18), f"{n} of {of} papers", bold=True, anchor="end")
-        for j in range(85):
-            if j < of:
-                d.raw(f'<rect x="{x0 + j * pitch:.2f}" y="{by}" width="{pitch * .62:.2f}" height="22" rx="1" fill="{d.c[("ok" if last else "accent") if j < n else "off"]}"/>')
-            else:
-                d.raw(f'<rect x="{x0 + j * pitch + .5:.2f}" y="{by + .5}" width="{pitch * .62 - 1:.2f}" height="21" rx="1" fill="none" stroke="{d.c["strong"]}" stroke-width=".8"/>')
-    d.save(f"results-{'phone-' if phone else ''}{theme}.svg", by + 24, "How many papers reached each level in the conversion test")
+    y = 0
+    for heading, rows in PAPERS:
+        d.text(0, y + 15, heading, bold=True, size=14)
+        y += 28
+        attempted = rows[-1][2]
+        pitch = full / attempted
+        for k, (name, n, of) in enumerate(rows):
+            by = y + 22 if phone else y + 2
+            last = k == 2
+            d.text(0, y + (14 if phone else 18), name, bold=last)
+            d.text(d.w, y + (14 if phone else 18), f"{n} of {of} papers", bold=True, anchor="end")
+            for j in range(attempted):
+                if j < of:
+                    d.raw(f'<rect x="{x0 + j * pitch:.2f}" y="{by}" width="{pitch * .62:.2f}" height="22" rx="1" fill="{d.c[("ok" if last else "accent") if j < n else "off"]}"/>')
+                else:
+                    d.raw(f'<rect x="{x0 + j * pitch + .5:.2f}" y="{by + .5}" width="{pitch * .62 - 1:.2f}" height="21" rx="1" fill="none" stroke="{d.c["strong"]}" stroke-width=".8"/>')
+            y += 58 if phone else 38
+        y += 8
+    d.save(f"results-{'phone-' if phone else ''}{theme}.svg", by + 24, "Word coverage and required checks on previously unseen papers and papers used during development")
 
 
 def node(d, x, y, w, h, head, sub, stroke="line", fill="panel"):

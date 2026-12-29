@@ -78,17 +78,19 @@ differ.
   <source media="(max-width: 900px) and (prefers-color-scheme: dark)" srcset="docs/assets/results-phone-dark.svg">
   <source media="(max-width: 900px)" srcset="docs/assets/results-phone-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results-dark.svg">
-  <img src="docs/assets/results-light.svg" alt="78 of 84 papers had at least 99% of their words accounted for, 54 of 84 at least 99.9%, and 15 of 85 passed every required check.">
+  <img src="docs/assets/results-light.svg" alt="Of 30 previously unseen papers, 3 passed every required check, all 30 reached 99% word coverage and 19 reached 99.9%. Of 85 papers used during development, 15 passed. Among the 84 with scores, 78 reached 99% and 54 reached 99.9%.">
 </picture>
 </p>
 
-**15 of 85 papers passed every required check. On average, 99.66% of a paper’s words were accounted for** across the 84 with a score.
-That means a word was found in the converted files, or left out by a rule, such as a repeated page header. One conversion stopped with an
-error.
+**3 of 30 previously unseen papers passed every required check.** The other 27 failed validation. The tool accounted for an average of
+99.82% of the PDF words per paper. Six papers failed even with every word accounted for.
 
-A paper can have every word and still fail, because a number can land in the wrong column. The report lists what failed, and you can still
-read the files. We used these papers while building the tool, and converted them again from the source files without saved notes or
-repairs. [How we measured the conversions](docs/results.md#conversion-test)
+**15 of 85 papers we used while building the tool passed every required check.** Of the rest, 69 failed validation and one conversion
+stopped with an error. Word coverage averaged 99.66% across the 84 papers with a score.
+
+A word counts if the tool found it or a rule left it out, as with repeated page headers. A number can still land in the wrong column.
+The report lists what failed. The two tests used different papers, systems and versions.
+[How we measured the conversions](docs/results.md#conversion-test)
 
 ## How it works
 
@@ -130,8 +132,7 @@ to it. When an agent looks up a paper, paper-extract would check the library fir
 </picture>
 </p>
 
-I also plan a test on 30 papers the tool has never seen, and a tutorial video that shows a full conversion and how to review
-its report.
+I plan a tutorial video that shows a full conversion and how to review its report.
 
 ## More
 
