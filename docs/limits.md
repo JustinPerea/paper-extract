@@ -22,6 +22,8 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
 - **Scans and notes.** OCR can misread a digit. A saved note, which an agent wrote about a figure or table, can describe the wrong figure
   even if the figure it names exists. Check both against the page.
 - **Words.** Even complete word coverage can hide a number in the wrong column or a wrong unit.
+  If a number appears in several rows, the report can show complete word coverage and `PASS` even when one copy changed.
+  Check each row the report says it could not verify.
   [Interpret the report](use.md#interpret-the-report) explains the two coverage numbers.
 - **Interrupted checks.** If the checker exits with an error just after saving a `PASS` report, `run` can still return success when it
   chooses the PDF over LaTeX. Even with the PDF alone, `decompose --skip-agent` can return success while its JSON shows a nonzero
