@@ -1,10 +1,13 @@
 # Known limits
 
-A `PASS` covers the checks the tool can make. These are the places where a wrong value can still get through.
+A `PASS` covers only the checks the tool can make. Whatever the verdict, compare the quotes and values you use with the page image.
 
 - **Tables.** The PDF reader saves recognized grids as CSV. Other tables may remain as text. Tables extracted from LaTeX come in CSV and
   JSON. The row check needs numbers in at least two cells per row. Inspect rows that could not be aligned and verify their column
   headings, signs and units.
+  Section 3 of the validation report compares the number of table headings in `paper.md` with the number of tables in the
+  conversion manifest. That count can say `OK` in a `FAIL` report. `read --table` can succeed yet show another table’s rows
+  or no rows. Compare the requested table’s caption and rows with the PDF.
   Check numbers near the page edge against the PDF. In a one-page table with one number per row, the checker can
   mistake a value for a page or line number and give a wrong value a `PASS`.
   Compare each row’s label and numbers with the PDF, even if the row matched. The checker can miss a swap when a table footer,
@@ -26,6 +29,9 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
 - **Scans and notes.** OCR can misread a digit. A saved note, which an agent wrote about a figure or table, can describe the wrong figure
   even if the figure it names exists. Check both against the page.
 - **Words.** Even complete word coverage can hide a number in the wrong column or a wrong unit.
+  The PDF’s text layer can contain a period where the page shows `>`. A raised digit can become a footnote reference.
+  Margin numbers can appear inside a quote, and a line-break hyphen can remain inside a word.
+  Check the page even when a `FAIL` report says it found everything else.
   If a number appears in several rows, the report can show complete word coverage and `PASS` even when one copy changed.
   Check each row the report says it could not verify.
   [Interpret the report](use.md#interpret-the-report) explains the two coverage numbers.
@@ -33,4 +39,6 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
   chooses the PDF over LaTeX. Even with the PDF alone, `decompose --skip-agent` can return success while its JSON shows a nonzero
   `exit_code`. Repeat an interrupted check before relying on the report.
 - **Memory.** The Markdown check stops at about 1 GiB, and the paper then can't pass. Other stages can use more.
-- **Isolation.** Linux has no sandbox by default. See [isolation and cost](safety.md).
+- **Isolation and cost.** Linux has no sandbox by default. If a report suggests `decompose`, running it can send
+  paper content to a provider and use subscription or API credit. An agent should ask you first.
+  See [isolation and cost](safety.md).
