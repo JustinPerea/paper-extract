@@ -5,6 +5,8 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
 - **Tables.** The PDF reader saves recognized grids as CSV. Other tables may remain as text. Tables extracted from LaTeX come in CSV and
   JSON. The row check needs numbers in at least two cells per row. Inspect rows that could not be aligned and verify their column
   headings, signs and units.
+  Check numbers near the page edge against the PDF. In a one-page table with one number per row, the checker can
+  mistake a value for a page or line number and give a wrong value a `PASS`.
   Compare each row’s label and numbers with the PDF, even if the row matched. The checker can miss a swap when a table footer,
   a nearby figure legend or at least two other rows show the numbers in that order. It can mistake digits in a label for data
   or accept `2A` for `A2`. It can also miss a word moved from the first value cell into the row label.
