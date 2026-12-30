@@ -8,6 +8,8 @@ A `PASS` covers the checks the tool can make. These are the places where a wrong
   Compare each row’s label and numbers with the PDF, even if the row matched. The checker can miss a swap when a table footer,
   a nearby figure legend or at least two other rows show the numbers in that order. It can mistake digits in a label for data
   or accept `2A` for `A2`. It can also miss a word moved from the first value cell into the row label.
+  When two rows share a label, a swap can get a `PASS` if the other row shows the numbers in that order, even when the
+  blank cells are in different columns.
   If two tables on one page share headings and row labels, it can miss values swapped between them. This can also happen
   when the first table continues from the previous page.
   The row check can accept a number from a nearby note in place of a blank cell.
