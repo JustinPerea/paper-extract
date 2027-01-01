@@ -15,6 +15,8 @@ A `PASS` covers only the checks the tool can make. Whatever the verdict, compare
   or accept `2A` for `A2`. It can also miss a word moved from the first value cell into the row label.
   When two rows share a label, a swap can get a `PASS` if the other row shows the numbers in that order, even when the
   blank cells are in different columns.
+  The checker does not compare the label or the columns of a row with a merged cell. If two such rows have their values
+  swapped, the paper can still get a `PASS`.
   If two tables on one page share headings and row labels, it can miss values swapped between them. This can also happen
   when the first table continues from the previous page.
   The row check can accept a number from a nearby note in place of a blank cell.
