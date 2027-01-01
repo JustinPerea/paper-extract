@@ -88,6 +88,11 @@ differ.
 **15 of 85 papers we used while building the tool passed every required check.** Of the rest, 69 failed validation and one conversion
 stopped with an error. Word coverage averaged 99.66% across the 84 papers with a score.
 
+Eight of these 15 papers were read from the PDF. We later found errors in all eight that the report does not name. Two have scrambled
+math, one has a torn caption, and two have table cells in the wrong column. In the other three, headings or a reference are wrong. Four
+of the 15 also contain symbols the tool could not read, marked with `⍰`.
+[What we found in the papers that passed](docs/results.md#papers-that-passed)
+
 A word counts if the tool found it or a rule left it out, as with repeated page headers. A number can still land in the wrong column.
 The report lists what failed. The two tests used different papers, systems and versions.
 [How we measured the conversions](docs/results.md#conversion-test)
@@ -109,6 +114,8 @@ provider and cost money. [What runs where, and what it costs](docs/safety.md)
 ## Limits
 
 - **A `PASS` can still hide a wrong number.** Compare the numbers you use with the page, including the column and the unit.
+- **A `PASS` can hide scrambled math** when the PDF stores its characters in the wrong order, because the checks compare with that stored
+  text, or when the tool misplaces parts of a fraction. We have not looked for this in the 3 unseen papers that passed.
 - **Tables** the reader doesn’t recognize can stay as text.
 - **Charts.** A line can be assigned to the wrong axis or series.
 - **Equations** from a PDF can lose their layout, or show `⍰` for a missing symbol.

@@ -28,6 +28,11 @@ A `PASS` covers only the checks the tool can make. Whatever the verdict, compare
   without the report mentioning that error.
 - **Equations.** PDFs can lose inline formula layout or show `⍰` for a missing symbol. Check signs, subscripts, exponents and
   similar-looking letters in `out/equations.json` against the page or crops in `out/equations/`.
+  A `PASS` can hide scrambled math inside sentences when the PDF itself stores the characters in the wrong order, because the
+  checks compare with that stored text, or when the tool misplaces parts of a fraction. We found
+  [20 such places in two papers that passed](results.md#papers-that-passed). We have not looked for this in the 3 unseen papers that passed.
+  A paper with `⍰` in its text can also get a `PASS`. Look each one up on the page. The number of symbols under **Next step** in the
+  report is too high, because it also counts the `⍰` signs in the tool's own notes at the top of `paper.md`.
 - **Scans and notes.** OCR can misread a digit. A saved note, which an agent wrote about a figure or table, can describe the wrong figure
   even if the figure it names exists. Check both against the page.
 - **Words.** Even complete word coverage can hide a number in the wrong column or a wrong unit.

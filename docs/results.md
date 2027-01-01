@@ -72,3 +72,33 @@ four other checks. The final 12 attempts ran one at a time. Both later diagnosti
 
 In the development set, version IDs appeared on the first page of 60 papers. We inferred the other 25. Checksums matched across
 the rerun. Without a complete set of checksums from the original downloads, earlier changes cannot be ruled out.
+
+### Papers that passed
+
+On December 31, 2026, we looked for errors in the 15 development papers that passed. Eight of them were read from the PDF. We compared every
+page of six of these with the output, and searched the other two for errors in the math. We ran only two searches on the seven papers
+with LaTeX source, for exponents turned into note marks and for lost fractions. They reported no errors there.
+
+| What we found | Papers |
+| --- | ---: |
+| Errors that the report does not name | at least 8 of 15 |
+| Symbols the tool could not read, marked `⍰` | 4 of 15 |
+
+| Paper | Errors that the report does not name |
+| --- | --- |
+| arXiv 1509.07642v1 | Math in sentences is scrambled in 13 places on pages 5, 8 and 9. The PDF stores most of those characters in the wrong order. |
+| arXiv 1505.03769v1 | Fractions in sentences are torn apart in seven places on pages 10, 11 and 24. |
+| arXiv 2405.10851v1 | The caption of Figure 1 is torn into three pieces, and some body text is listed as words in Figure 6. |
+| arXiv 1812.09385v1 | In Table 3, two columns share one cell in every row. |
+| arXiv 2409.12251v1 | In Tables 4 and 5, part of the last day's heading is in the first column. |
+| arXiv 0711.0202v1 | Two labels inside Figure 2 became section headings. |
+| arXiv 1201.2061v1 | Reference 13 is split into two entries. |
+| arXiv 2103.13114v1 | The heading of section 2.5 is joined to the paragraph before it. |
+
+We found smaller losses too, such as an index that lost its position. We did not check chart values, CSV files or cropped pictures.
+
+Four papers have `⍰` where the tool could not read a symbol. We counted 376 in 1505.03769v1, 18 in 1201.2061v1, 16 in 1509.07642v1 and 2 in 1812.09385v1. Their
+reports say 383, 36, 21 and 6, because they also count the `⍰` signs in the tool's own notes. In 1201.2061v1 a formula is unreadable in
+two places.
+
+The 15 papers can contain other errors. We have not looked for these errors in the three unseen papers that passed.

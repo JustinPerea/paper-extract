@@ -48,7 +48,8 @@ The files are in `out/`. [The output bundle](../harness/README.md#output-bundle-
 
 ## Interpret the report
 
-- **PASS** means all checks that can fail the run passed. Warnings can remain.
+- **PASS** means all checks that can fail the run passed. Warnings can remain, and so can symbols the tool could not read, marked `⍰`.
+  The report gives their number under **Next step**. It is too high, because it includes the tool's own notes.
 - **SCAN** means those checks passed against text from optical character recognition (OCR). Verify the words and numbers against the
   page images.
 - **FAIL** means a check failed or a stage stopped. Inspect the listed failures and affected pages before using the output.

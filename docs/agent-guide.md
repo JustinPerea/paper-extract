@@ -75,7 +75,8 @@ an error code when the verdict is `FAIL`. If there is a report, continue with st
 Open `papers/<short-name>/out/validation_report.md`. Tell the person the verdict, each failure and the warnings that matter for their
 question.
 
-- `PASS`: every check that can fail the run passed. Warnings can remain.
+- `PASS`: every check that can fail the run passed. Warnings can remain, and so can symbols the tool could not read, marked `⍰`. Tell the
+  person about them, and look them up on the page. The number under "Next step" is too high: it includes the tool's own notes.
 - `SCAN`: the same, but against text from OCR. Compare words and numbers with the page images.
 - `FAIL`: a check failed or a stage stopped. Look at the listed pages before you use a part of the output.
 

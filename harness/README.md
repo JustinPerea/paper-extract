@@ -575,7 +575,7 @@ An `image_only` panel can have fitted scales without measured points. A model re
 If you measure by hand, say how in the transcription and label estimates as such. Leave uncertain values out.
 
 The PDF route does not preserve inline math layout. Scripts and fractions follow the PDF's text-layer order
-as described below.
+as described below. It can also put parts of a fraction in the wrong place, take an exponent for a footnote mark, and leave a caption split.
 
 ## PDF route (no TeX source)
 
@@ -948,6 +948,8 @@ then reported as `PAPER` and does not fail, and it fails as `STALE` if it ever m
 - **What these do not see:** wrong letters and signs in many formulas (inside sentences, on the PDF route, the order in an agent's block), a wrong bracket, quotation mark or other punctuation mark, a space beside a sign, a heading that is written as text,
   text or a table that was moved past a figure, and a wrong description of a figure.
   The sentence for `PASS` at the top of the report says so.
+  They also miss symbols that the PDF itself stores in the wrong order, because they compare with that stored text, and parts of a
+  fraction that the tool puts in the wrong place. The sentence does not say this yet.
 - **LaTeX left in the text** (section 1b). A command name of the paper's source that stands in `paper.md` as a word the PDF
   never prints ("binom 3nj^n"), or is glued to what follows it ("partialB_q"), fails the run.
 - **Table rows** (section 2). Counting numbers cannot see two swapped cells. Each row's numbers must be printed on the
