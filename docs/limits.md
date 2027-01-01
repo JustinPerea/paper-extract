@@ -33,6 +33,10 @@ A `PASS` covers only the checks the tool can make. Whatever the verdict, compare
   [20 such places in two papers that passed](results.md#papers-that-passed). We have not looked for this in the 3 unseen papers that passed.
   A paper with `⍰` in its text can also get a `PASS`. Look each one up on the page. The number of symbols under **Next step** in the
   report is too high, because it also counts the `⍰` signs in the tool's own notes at the top of `paper.md`.
+- **Pandoc 3.15.** If the heading of a main section has a line break in the LaTeX source, `paper.md` shows it without
+  `##`, and the section is missing from `index.json`. Its text is still in `paper.md`, but the report can say `PASS`.
+  Compare the section list with the paper. The heading comes out right with Pandoc 3.7.0.2. We have not tested the
+  versions in between.
 - **Scans and notes.** OCR can misread a digit. A saved note, which an agent wrote about a figure or table, can describe the wrong figure
   even if the figure it names exists. Check both against the page.
 - **Words.** Even complete word coverage can hide a number in the wrong column or a wrong unit.
