@@ -119,6 +119,7 @@ provider and cost money. [What runs where, and what it costs](docs/safety.md)
 - **A `PASS` can hide scrambled math** when the PDF stores its characters in the wrong order, because the checks compare with that stored
   text, or when the tool misplaces parts of a fraction. We have not looked for this in the 3 unseen papers that passed.
 - **A `PASS` can hide a wrong exponent in a sentence.** A raised number or letter can turn into a footnote mark or drop to the line, and the check does not notice.
+- **Subscripts from a PDF are often written flat.** `f0` can mean f with a subscript 0, and the check does not say so.
 - **Tables** the reader doesn’t recognize can stay as text.
 - **Charts.** A line can be assigned to the wrong axis or series.
 - **Equations** from a PDF can lose their layout, or show `⍰` for a missing symbol.
