@@ -88,9 +88,11 @@ differ.
 **15 of 85 papers we used while building the tool passed every required check.** Of the rest, 69 failed validation and one conversion
 stopped with an error. Word coverage averaged 99.66% across the 84 papers with a score.
 
-Eight of these 15 papers were read from the PDF. We later found errors in all eight that the report does not name. Two have scrambled
-math, one has a torn caption, and two have table cells in the wrong column. In the other three, headings or a reference are wrong. Four
-of the 15 also contain symbols the tool could not read, marked with `⍰`.
+We later checked every page of 13 of these papers, and only the math in the other two. We found errors the reports missed in 14 of the 15.
+Of the eight converted from PDFs, two had scrambled math, two others had table errors, and the remaining four had caption, heading or
+reference errors. In the seven papers with LaTeX source, we found no incorrect numerical values, mathematical signs, equations or table
+entries. Six of them had smaller errors, such as a title cut in half. Four of the 15 also contain symbols the tool could not read, marked
+with `⍰`.
 [What we found in the papers that passed](docs/results.md#papers-that-passed)
 
 A word counts if the tool found it or a rule left it out, as with repeated page headers. A number can still land in the wrong column.

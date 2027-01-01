@@ -75,16 +75,17 @@ the rerun. Without a complete set of checksums from the original downloads, earl
 
 ### Papers that passed
 
-On December 31, 2026, we looked for errors in the 15 development papers that passed. Eight of them were read from the PDF. We compared every
-page of six of these with the output, and searched the other two for errors in the math. We ran only two searches on the seven papers
-with LaTeX source, for exponents turned into note marks and for lost fractions. They reported no errors there.
+On December 31, 2026, an AI agent compared every page of 13 of the 15 passing development papers with the Markdown. In the other two,
+1509.07642v1 and 1505.03769v1, we only looked for errors in the math.
 
 | What we found | Papers |
 | --- | ---: |
-| Errors that the report does not name | at least 8 of 15 |
+| Errors that the report does not name | 14 of 15 |
 | Symbols the tool could not read, marked `⍰` | 4 of 15 |
 
-| Paper | Errors that the report does not name |
+**Eight papers read from the PDF.** All eight have errors that the report does not name.
+
+| Paper | Main errors |
 | --- | --- |
 | arXiv 1509.07642v1 | Math in sentences is scrambled in 13 places on pages 5, 8 and 9. The PDF stores most of those characters in the wrong order. |
 | arXiv 1505.03769v1 | Fractions in sentences are torn apart in seven places on pages 10, 11 and 24. |
@@ -95,10 +96,23 @@ with LaTeX source, for exponents turned into note marks and for lost fractions. 
 | arXiv 1201.2061v1 | Reference 13 is split into two entries. |
 | arXiv 2103.13114v1 | The heading of section 2.5 is joined to the paragraph before it. |
 
+**Seven papers with LaTeX source.** We found no incorrect numerical values, mathematical signs, equations or table entries in them, and no
+lost or moved sentence. We counted smaller errors in six. In the seventh, arXiv q-bio/0510028v1, we did not count changes in emphasis and
+missing panel labels in Figures 4 and 10.
+
+| Paper | Main errors |
+| --- | --- |
+| arXiv q-bio/0407025v1 | The title holds only its first half. The second half stands alone below the author line. |
+| arXiv 2002.08813v3 | The numbers that link the authors to their institutes are missing. So is an entry of the legend in Figure 1. |
+| arXiv 2304.14820v3 | The first three authors' footnote marks appear on the next author's line. |
+| arXiv 2002.06616v2 | The second part of the caption of Figure 1 follows a note of the tool, so it can look like the tool's own text. |
+| arXiv 1805.12102v1 | The letters that link the author to the institutes are joined to the name: "Ran Huanga,b". |
+| arXiv 1601.04253v1 | The heading of the reference list appears twice. Three references have author names that differ from the page. |
+
 We found smaller losses too, such as an index that lost its position. We did not check chart values, CSV files or cropped pictures.
 
-Four papers have `⍰` where the tool could not read a symbol. We counted 376 in 1505.03769v1, 18 in 1201.2061v1, 16 in 1509.07642v1 and 2 in 1812.09385v1. Their
-reports say 383, 36, 21 and 6, because they also count the `⍰` signs in the tool's own notes. In 1201.2061v1 a formula is unreadable in
-two places.
+Four papers have `⍰` where the tool could not read a symbol. We counted 376 in 1505.03769v1, 18 in 1201.2061v1, 16 in 1509.07642v1 and 2 in
+1812.09385v1. Their reports say 383, 36, 21 and 6, because they also count the `⍰` signs in the tool's own notes. In 1201.2061v1 a formula
+is unreadable in two places.
 
 The 15 papers can contain other errors. We have not looked for these errors in the three unseen papers that passed.
